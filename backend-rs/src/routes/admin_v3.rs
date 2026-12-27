@@ -935,82 +935,308 @@ pub async fn restore_user_snapshot(
 // 3. ECONOMY HEALTH DASHBOARD & SUPER ADMIN REBASE TOOL (PILLAR 3 + 4)
 // =========================================================================
 
+fn read_bson_i64_safe(doc: &Document, key: &str) -> i64 {
+    match doc.get(key) {
+        Some(mongodb::bson::Bson::Int64(v)) => *v,
+        Some(mongodb::bson::Bson::Int32(v)) => *v as i64,
+        Some(mongodb::bson::Bson::Double(v)) if v.is_finite() => v.round() as i64,
+        Some(mongodb::bson::Bson::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// `GET /api/admin/economy/health` — Total supply MLC/MLD, 14-day Faucet vs Sink series, Top rich & inflation alerts.
+/// Powered by resilient MongoDB Aggregation Pipelines + 45s L1 Moka TTL cache (handles empty collections,
+/// legacy `mlg_*` keys, BSON DateTime vs ISO String vs epoch ms, and Int32/Int64/Double numbers safely).
 pub async fn get_economy_health(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
+
+    if let Some(cached) = state.cache.admin_economy_health.get("global").await {
+        state.cache.record_hit();
+        return Ok(Json(cached));
+    }
+    state.cache.record_miss();
+
     let db = state.db.get().await?;
     let cfg = load_runtime_config(&state, &db).await;
-    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
-    let ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
+    let threshold = cfg.inflation_alert_threshold_mlc.max(1);
+    let wallets_col = db.col::<Document>("user_wallets");
+    let ledger_col = db.col::<Document>("reward_ledger");
 
-    let all_wallets = wallets_col
-        .find(doc! {})
-        .await?
-        .try_collect::<Vec<_>>()
-        .await?;
+    let supply_pipeline = vec![
+        doc! {
+            "$project": {
+                "bal": {
+                    "$convert": {
+                        "input": { "$ifNull": ["$balance", 0_i64] },
+                        "to": "long",
+                        "onError": 0_i64,
+                        "onNull": 0_i64
+                    }
+                },
+                "mld": {
+                    "$convert": {
+                        "input": { "$ifNull": ["$mld_balance", { "$ifNull": ["$mlg_balance", 0_i64] }] },
+                        "to": "long",
+                        "onError": 0_i64,
+                        "onNull": 0_i64
+                    }
+                }
+            }
+        },
+        doc! {
+            "$group": {
+                "_id": null,
+                "wallet_count": { "$sum": 1_i64 },
+                "total_mlc_supply": { "$sum": "$bal" },
+                "total_mld_supply": { "$sum": "$mld" },
+                "anomaly_count": {
+                    "$sum": { "$cond": [{ "$gte": ["$bal", threshold] }, 1_i64, 0_i64] }
+                }
+            }
+        },
+    ];
 
-    let mut total_mlc_supply: i64 = 0;
-    let mut total_mld_supply: i64 = 0;
-    let mut alert_wallets: Vec<&UserWalletDoc> = Vec::new();
-    for w in &all_wallets {
-        total_mlc_supply = total_mlc_supply.saturating_add(w.balance);
-        total_mld_supply = total_mld_supply.saturating_add(w.mld_balance);
-        if w.balance >= cfg.inflation_alert_threshold_mlc {
-            alert_wallets.push(w);
+    let top_pipeline = vec![
+        doc! { "$sort": { "balance": -1 } },
+        doc! { "$limit": 15_i64 },
+        doc! {
+            "$project": {
+                "_id": 0,
+                "user_id": { "$ifNull": ["$user_id", ""] },
+                "balance": {
+                    "$convert": {
+                        "input": { "$ifNull": ["$balance", 0_i64] },
+                        "to": "long",
+                        "onError": 0_i64,
+                        "onNull": 0_i64
+                    }
+                },
+                "mld_balance": {
+                    "$convert": {
+                        "input": { "$ifNull": ["$mld_balance", { "$ifNull": ["$mlg_balance", 0_i64] }] },
+                        "to": "long",
+                        "onError": 0_i64,
+                        "onNull": 0_i64
+                    }
+                },
+                "total_earned": {
+                    "$convert": {
+                        "input": { "$ifNull": ["$total_earned", 0_i64] },
+                        "to": "long",
+                        "onError": 0_i64,
+                        "onNull": 0_i64
+                    }
+                }
+            }
+        },
+    ];
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let fourteen_days_ago_ms = now_ms - 14 * 24 * 60 * 60 * 1000;
+    let fourteen_days_ago_dt = mongodb::bson::DateTime::from_millis(fourteen_days_ago_ms);
+    let fourteen_days_ago_iso = chrono::DateTime::from_timestamp_millis(fourteen_days_ago_ms)
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_default();
+
+    let ledger_pipeline = vec![
+        doc! {
+            "$match": {
+                "$or": [
+                    { "created_at_ms": { "$gte": fourteen_days_ago_ms } },
+                    { "created_at": { "$gte": fourteen_days_ago_dt } },
+                    { "created_at": { "$gte": &fourteen_days_ago_iso } }
+                ]
+            }
+        },
+        doc! {
+            "$addFields": {
+                "__ms_num": {
+                    "$convert": {
+                        "input": "$created_at_ms",
+                        "to": "long",
+                        "onError": 0_i64,
+                        "onNull": 0_i64
+                    }
+                },
+                "__delta_mlc": {
+                    "$convert": {
+                        "input": { "$ifNull": ["$delta_mlc", 0_i64] },
+                        "to": "long",
+                        "onError": 0_i64,
+                        "onNull": 0_i64
+                    }
+                },
+                "__delta_mld": {
+                    "$convert": {
+                        "input": { "$ifNull": ["$delta_mld", { "$ifNull": ["$delta_mlg", 0_i64] }] },
+                        "to": "long",
+                        "onError": 0_i64,
+                        "onNull": 0_i64
+                    }
+                }
+            }
+        },
+        doc! {
+            "$addFields": {
+                "__event_date": {
+                    "$cond": [
+                        { "$gt": ["$__ms_num", 0_i64] },
+                        { "$toDate": "$__ms_num" },
+                        {
+                            "$cond": [
+                                { "$eq": [{ "$type": "$created_at" }, "date"] },
+                                "$created_at",
+                                {
+                                    "$dateFromString": {
+                                        "dateString": { "$toString": { "$ifNull": ["$created_at", ""] } },
+                                        "onError": null,
+                                        "onNull": null
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        },
+        doc! {
+            "$match": {
+                "__event_date": { "$gte": fourteen_days_ago_dt }
+            }
+        },
+        doc! {
+            "$group": {
+                "_id": {
+                    "$dateToString": {
+                        "format": "%Y-%m-%d",
+                        "date": "$__event_date",
+                        "timezone": "+07:00"
+                    }
+                },
+                "faucet_mlc": {
+                    "$sum": { "$cond": [{ "$gt": ["$__delta_mlc", 0_i64] }, "$__delta_mlc", 0_i64] }
+                },
+                "sink_mlc": {
+                    "$sum": { "$cond": [{ "$lt": ["$__delta_mlc", 0_i64] }, { "$abs": "$__delta_mlc" }, 0_i64] }
+                },
+                "mld_minted": {
+                    "$sum": { "$cond": [{ "$gt": ["$__delta_mld", 0_i64] }, "$__delta_mld", 0_i64] }
+                }
+            }
+        },
+    ];
+
+    let (supply_res, top_res, ledger_res) = tokio::join!(
+        async {
+            match wallets_col.aggregate(supply_pipeline).await {
+                Ok(cur) => cur.try_collect::<Vec<Document>>().await,
+                Err(e) => Err(e),
+            }
+        },
+        async {
+            match wallets_col.aggregate(top_pipeline).await {
+                Ok(cur) => cur.try_collect::<Vec<Document>>().await,
+                Err(e) => Err(e),
+            }
+        },
+        async {
+            match ledger_col.aggregate(ledger_pipeline).await {
+                Ok(cur) => cur.try_collect::<Vec<Document>>().await,
+                Err(e) => Err(e),
+            }
+        },
+    );
+
+    let supply_rows =
+        supply_res.map_err(|e| AppError::db_op("/api/admin/economy/health", "users(wallet)", e))?;
+    let top_docs =
+        top_res.map_err(|e| AppError::db_op("/api/admin/economy/health", "users(wallet)", e))?;
+    let ledger_rows = match ledger_res {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::error!(
+                endpoint = "/api/admin/economy/health",
+                collection = "economy_ledger(reward_ledger)",
+                error = %e,
+                "14-day Faucet vs Sink aggregation failed; returning empty series"
+            );
+            Vec::new()
         }
-    }
-
-    let mut sorted = all_wallets.clone();
-    sorted.sort_by_key(|w| std::cmp::Reverse(w.balance));
-    let top_wallets: Vec<UserWalletDoc> = sorted.into_iter().take(15).collect();
-
-    let mut uid_set: Vec<String> = top_wallets.iter().map(|w| w.user_id.clone()).collect();
-    for aw in &alert_wallets {
-        if !uid_set.contains(&aw.user_id) {
-            uid_set.push(aw.user_id.clone());
-        }
-    }
-    let user_map: HashMap<String, User> = if uid_set.is_empty() {
-        HashMap::new()
-    } else {
-        db.col::<User>("users")
-            .find(doc! { "id": { "$in": &uid_set } })
-            .await?
-            .try_collect::<Vec<_>>()
-            .await?
-            .into_iter()
-            .map(|u| (u.id.clone(), u))
-            .collect()
     };
 
-    let top_accounts: Vec<serde_json::Value> = top_wallets
+    let (wallet_count, total_mlc_supply, total_mld_supply, anomaly_count) =
+        match supply_rows.first() {
+            Some(row) => (
+                read_bson_i64_safe(row, "wallet_count").max(0) as usize,
+                read_bson_i64_safe(row, "total_mlc_supply"),
+                read_bson_i64_safe(row, "total_mld_supply"),
+                read_bson_i64_safe(row, "anomaly_count").max(0) as usize,
+            ),
+            None => (0, 0, 0, 0),
+        };
+
+    let uid_set: Vec<String> = top_docs
+        .iter()
+        .filter_map(|d| d.get_str("user_id").ok().map(str::trim))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let mut user_map: HashMap<String, (String, String, String)> = HashMap::with_capacity(uid_set.len());
+    if !uid_set.is_empty() {
+        match db
+            .col::<Document>("users")
+            .find(doc! { "id": { "$in": &uid_set } })
+            .projection(doc! { "_id": 0, "id": 1, "username": 1, "full_name": 1, "role": 1 })
+            .await
+        {
+            Ok(cur) => {
+                if let Ok(docs) = cur.try_collect::<Vec<Document>>().await {
+                    for u in docs {
+                        if let Ok(uid) = u.get_str("id") {
+                            let username = u.get_str("username").unwrap_or("unknown").to_string();
+                            let full_name = u.get_str("full_name").unwrap_or("Người dùng").to_string();
+                            let role = u.get_str("role").unwrap_or("STUDENT").to_string();
+                            user_map.insert(uid.to_string(), (username, full_name, role));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    endpoint = "/api/admin/economy/health",
+                    collection = "users",
+                    error = %e,
+                    "Failed to hydrate top_accounts user metadata"
+                );
+            }
+        }
+    }
+
+    let top_accounts: Vec<serde_json::Value> = top_docs
         .iter()
         .map(|w| {
-            let u = user_map.get(&w.user_id);
+            let uid = w.get_str("user_id").unwrap_or("");
+            let bal = read_bson_i64_safe(w, "balance");
+            let mld = read_bson_i64_safe(w, "mld_balance");
+            let earned = read_bson_i64_safe(w, "total_earned");
+            let u = user_map.get(uid);
             json!({
-                "user_id": w.user_id,
-                "username": u.map(|x| x.username.as_str()).unwrap_or("unknown"),
-                "full_name": u.map(|x| x.full_name.as_str()).unwrap_or("Người dùng"),
-                "role": u.map(|x| x.role.as_str()).unwrap_or("STUDENT"),
-                "mlc_balance": w.balance,
-                "mld_balance": w.mld_balance,
-                "total_earned": w.total_earned,
-                "is_anomaly": w.balance >= cfg.inflation_alert_threshold_mlc,
+                "user_id": uid,
+                "username": u.map(|x| x.0.as_str()).unwrap_or("unknown"),
+                "full_name": u.map(|x| x.1.as_str()).unwrap_or("Người dùng"),
+                "role": u.map(|x| x.2.as_str()).unwrap_or("STUDENT"),
+                "mlc_balance": bal,
+                "mld_balance": mld,
+                "total_earned": earned,
+                "is_anomaly": bal >= threshold,
             })
         })
         .collect();
-
-    // 14-day Faucet vs Sink series from `reward_ledger`
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let fourteen_days_ago = now_ms - 14 * 24 * 60 * 60 * 1000;
-    let recent_rows = ledger_col
-        .find(doc! { "created_at_ms": { "$gte": fourteen_days_ago } })
-        .await?
-        .try_collect::<Vec<_>>()
-        .await?;
 
     let mut daily_map: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
     for day_offset in (0..14).rev() {
@@ -1019,19 +1245,19 @@ pub async fn get_economy_health(
     }
     let mut total_faucet_14d: i64 = 0;
     let mut total_sink_14d: i64 = 0;
-    for row in recent_rows {
-        let day_key = utc7_date_from_ms(row.created_at_ms);
-        let entry = daily_map.entry(day_key).or_insert((0, 0, 0));
-        if row.delta_mlc > 0 {
-            entry.0 += row.delta_mlc;
-            total_faucet_14d += row.delta_mlc;
-        } else if row.delta_mlc < 0 {
-            entry.1 += row.delta_mlc.abs();
-            total_sink_14d += row.delta_mlc.abs();
-        }
-        if row.delta_mld > 0 {
-            entry.2 += row.delta_mld;
-        }
+    for row in ledger_rows {
+        let Ok(day_key) = row.get_str("_id") else {
+            continue;
+        };
+        let faucet = read_bson_i64_safe(&row, "faucet_mlc").max(0);
+        let sink = read_bson_i64_safe(&row, "sink_mlc").max(0);
+        let mld_minted = read_bson_i64_safe(&row, "mld_minted").max(0);
+        let entry = daily_map.entry(day_key.to_string()).or_insert((0, 0, 0));
+        entry.0 = entry.0.saturating_add(faucet);
+        entry.1 = entry.1.saturating_add(sink);
+        entry.2 = entry.2.saturating_add(mld_minted);
+        total_faucet_14d = total_faucet_14d.saturating_add(faucet);
+        total_sink_14d = total_sink_14d.saturating_add(sink);
     }
 
     let daily_series: Vec<serde_json::Value> = daily_map
@@ -1047,8 +1273,8 @@ pub async fn get_economy_health(
         })
         .collect();
 
-    Ok(Json(json!({
-        "wallet_count": all_wallets.len(),
+    let payload = json!({
+        "wallet_count": wallet_count,
         "total_mlc_supply": total_mlc_supply,
         "total_mld_supply": total_mld_supply,
         "total_faucet_14d": total_faucet_14d,
@@ -1058,11 +1284,19 @@ pub async fn get_economy_health(
         } else {
             0.0
         },
-        "inflation_threshold_mlc": cfg.inflation_alert_threshold_mlc,
-        "anomaly_count": alert_wallets.len(),
+        "inflation_threshold_mlc": threshold,
+        "anomaly_count": anomaly_count,
         "top_accounts": top_accounts,
         "daily_series": daily_series,
-    })))
+    });
+
+    state
+        .cache
+        .admin_economy_health
+        .insert("global".to_string(), payload.clone())
+        .await;
+
+    Ok(Json(payload))
 }
 
 #[derive(Deserialize)]
@@ -1220,6 +1454,7 @@ pub async fn rebase_economy(
             }),
         )
         .await;
+        state.cache.invalidate_admin_caches().await;
     }
 
     Ok(Json(json!({

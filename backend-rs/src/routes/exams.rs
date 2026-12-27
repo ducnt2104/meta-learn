@@ -574,6 +574,15 @@ pub struct StartExamResponse {
     pub attempt_seed: String,
 }
 
+/// Accepts BOTH compact v5.0 answer tuple arrays (`[[idx, value], ...]`) AND legacy/map
+/// payloads (`{ "question_id": value }`) without ever returning HTTP 422 on submit.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum CompactAnswersInput {
+    Tuples(Vec<(usize, serde_json::Value)>),
+    Map(HashMap<String, serde_json::Value>),
+}
+
 #[derive(Deserialize)]
 pub struct SubmitExamRequest {
     pub attempt_id: String,
@@ -583,13 +592,93 @@ pub struct SubmitExamRequest {
     pub class_name: String,
     #[serde(default)]
     pub answers: Vec<AnswerEntry>,
-    /// Compact v5.0 answer array payload: `[(question_index, value), ...]`.
+    /// Compact v5.0 answer payload: either `[(question_index, value), ...]` OR `{ question_id: value }`.
     #[serde(default)]
-    pub compact_answers: Option<Vec<(usize, serde_json::Value)>>,
+    pub compact_answers: Option<CompactAnswersInput>,
     #[serde(default)]
     pub question_timings: Vec<QuestionTiming>,
     #[serde(default)]
     pub tab_switch_count: u32,
+}
+
+fn value_to_answer_entry(q: &QuestionSnapshot, val: &serde_json::Value) -> AnswerEntry {
+    let mut entry = AnswerEntry {
+        question_id: q.id.clone(),
+        selected_index: None,
+        tf_answers: None,
+        short_answer: None,
+        essay_text: None,
+        essay_media_ids: Vec::new(),
+    };
+    match q.question_type {
+        QuestionType::McqSingle => {
+            if let Some(n) = val.as_u64() {
+                entry.selected_index = Some(n as usize);
+            } else if let Some(s) = val.as_str() {
+                if let Ok(n) = s.trim().parse::<usize>() {
+                    entry.selected_index = Some(n);
+                }
+            } else if let Some(obj) = val.as_object() {
+                entry.selected_index = obj
+                    .get("selected_index")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
+            }
+        }
+        QuestionType::TrueFalseGroup => {
+            let mut tf_map = HashMap::new();
+            if let Some(obj) = val.as_object() {
+                for (k, v) in obj {
+                    if let Some(b) = v.as_bool() {
+                        tf_map.insert(k.clone(), b);
+                    }
+                }
+            } else if let Some(arr) = val.as_array() {
+                for (idx, item_val) in arr.iter().enumerate() {
+                    if let Some(b) = item_val.as_bool() {
+                        let key = q
+                            .true_false_items
+                            .get(idx)
+                            .map(|it| it.id.clone())
+                            .unwrap_or_else(|| ((b'a' + (idx as u8).min(25)) as char).to_string());
+                        tf_map.insert(key, b);
+                    }
+                }
+            }
+            if !tf_map.is_empty() {
+                entry.tf_answers = Some(tf_map);
+            }
+        }
+        QuestionType::ShortAnswer => {
+            if let Some(s) = val.as_str() {
+                entry.short_answer = Some(s.to_string());
+            } else if val.is_number() || val.is_boolean() {
+                entry.short_answer = Some(val.to_string());
+            } else if let Some(obj) = val.as_object() {
+                entry.short_answer = obj
+                    .get("short_answer")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+            }
+        }
+        QuestionType::Essay => {
+            if let Some(s) = val.as_str() {
+                entry.essay_text = Some(s.to_string());
+            } else if let Some(obj) = val.as_object() {
+                entry.essay_text = obj
+                    .get("essay_text")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                if let Some(arr) = obj.get("essay_media_ids").and_then(|v| v.as_array()) {
+                    entry.essay_media_ids = arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                }
+            }
+        }
+    }
+    entry
 }
 
 /// Expands compact v5.0 answer tuples `[(question_index, value)]` into canonical `AnswerEntry` items
@@ -603,83 +692,21 @@ pub fn expand_compact_answers(
         let Some(q) = questions.get(*q_idx) else {
             continue;
         };
-        let mut entry = AnswerEntry {
-            question_id: q.id.clone(),
-            selected_index: None,
-            tf_answers: None,
-            short_answer: None,
-            essay_text: None,
-            essay_media_ids: Vec::new(),
-        };
-        match q.question_type {
-            QuestionType::McqSingle => {
-                if let Some(n) = val.as_u64() {
-                    entry.selected_index = Some(n as usize);
-                } else if let Some(s) = val.as_str() {
-                    if let Ok(n) = s.trim().parse::<usize>() {
-                        entry.selected_index = Some(n);
-                    }
-                } else if let Some(obj) = val.as_object() {
-                    entry.selected_index = obj
-                        .get("selected_index")
-                        .and_then(|v| v.as_u64())
-                        .map(|n| n as usize);
-                }
-            }
-            QuestionType::TrueFalseGroup => {
-                let mut tf_map = HashMap::new();
-                if let Some(obj) = val.as_object() {
-                    for (k, v) in obj {
-                        if let Some(b) = v.as_bool() {
-                            tf_map.insert(k.clone(), b);
-                        }
-                    }
-                } else if let Some(arr) = val.as_array() {
-                    for (idx, item_val) in arr.iter().enumerate() {
-                        if let Some(b) = item_val.as_bool() {
-                            let key = q
-                                .true_false_items
-                                .get(idx)
-                                .map(|it| it.id.clone())
-                                .unwrap_or_else(|| ((b'a' + (idx as u8).min(25)) as char).to_string());
-                            tf_map.insert(key, b);
-                        }
-                    }
-                }
-                if !tf_map.is_empty() {
-                    entry.tf_answers = Some(tf_map);
-                }
-            }
-            QuestionType::ShortAnswer => {
-                if let Some(s) = val.as_str() {
-                    entry.short_answer = Some(s.to_string());
-                } else if val.is_number() || val.is_boolean() {
-                    entry.short_answer = Some(val.to_string());
-                } else if let Some(obj) = val.as_object() {
-                    entry.short_answer = obj
-                        .get("short_answer")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string);
-                }
-            }
-            QuestionType::Essay => {
-                if let Some(s) = val.as_str() {
-                    entry.essay_text = Some(s.to_string());
-                } else if let Some(obj) = val.as_object() {
-                    entry.essay_text = obj
-                        .get("essay_text")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string);
-                    if let Some(arr) = obj.get("essay_media_ids").and_then(|v| v.as_array()) {
-                        entry.essay_media_ids = arr
-                            .iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect();
-                    }
-                }
-            }
+        out.push(value_to_answer_entry(q, val));
+    }
+    out
+}
+
+/// Expands object-map compact answers (`{ question_id: value }`) into canonical `AnswerEntry` items.
+pub fn expand_compact_answers_map(
+    compact: &HashMap<String, serde_json::Value>,
+    questions: &[QuestionSnapshot],
+) -> Vec<AnswerEntry> {
+    let mut out = Vec::with_capacity(compact.len());
+    for q in questions {
+        if let Some(val) = compact.get(&q.id) {
+            out.push(value_to_answer_entry(q, val));
         }
-        out.push(entry);
     }
     out
 }
@@ -778,7 +805,7 @@ pub async fn list_exams(
     // Both TEACHER & STUDENT can list exams they created; ADMIN sees all.
     // Projected aggregation omits `questions[]` by default and batches submission counts in 1 query!
     let db = state.db.get().await?;
-    let mut base_filter = if auth.user.role == Role::Admin {
+    let mut base_filter = if auth.user.role.is_admin() {
         doc! { "deleted_at": null }
     } else {
         doc! { "creator_id": &auth.user.id, "deleted_at": null }
@@ -2961,6 +2988,15 @@ pub async fn submit_public_exam(
         ));
     }
 
+    // Validate schedule window BEFORE atomically claiming `submitted = true` so a rejected check
+    // never strands an attempt without a persisted Submission!
+    check_exam_schedule(
+        exam.available_from.as_deref(),
+        exam.available_to.as_deref(),
+        now_ms,
+        true,
+    )?;
+
     // RTT #1: Single atomic ownership-guarded claim (`submitted != true -> true`) returning attempt + snapshot!
     let attempts_col = db.col::<ExamAttempt>("exam_attempts");
     let claimed_attempt = attempts_col
@@ -2972,7 +3008,8 @@ pub async fn submit_public_exam(
             },
         )
         .return_document(mongodb::options::ReturnDocument::Before)
-        .await?;
+        .await
+        .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?;
 
     let attempt = match claimed_attempt {
         Some(a) => a,
@@ -2983,7 +3020,8 @@ pub async fn submit_public_exam(
                     "attempt_id": attempt_id_trimmed,
                     "exam_id": &exam.id,
                 })
-                .await?
+                .await
+                .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?
                 .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
 
             let owner_ok = if let Some(ref user) = opt_auth.0 {
@@ -3002,7 +3040,8 @@ pub async fn submit_public_exam(
                 if let Some(existing_sub) = db
                     .col::<Submission>("submissions")
                     .find_one(doc! { "attempt_id": attempt_id_trimmed, "exam_id": &exam.id })
-                    .await?
+                    .await
+                    .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "submissions", e))?
                 {
                     let elapsed_ms = submit_t0.elapsed().as_secs_f64() * 1000.0;
                     state.telemetry.record_exam_submit_ms(elapsed_ms);
@@ -3020,13 +3059,6 @@ pub async fn submit_public_exam(
         }
     };
 
-    // Enforce server-side timer & schedule window with 15s grace window for network latency.
-    check_exam_schedule(
-        exam.available_from.as_deref(),
-        exam.available_to.as_deref(),
-        now_ms,
-        true,
-    )?;
     let is_unlimited_time = exam.duration_minutes == 0 || attempt.expires_at_ms <= 0;
     let elapsed_ms_attempt = (now_ms - attempt.started_at_ms).max(0) as u64;
     let (is_late, duration_ms) = if is_unlimited_time {
@@ -3044,7 +3076,9 @@ pub async fn submit_public_exam(
         None => match db
             .col::<AttemptSnapshot>("attempt_snapshots")
             .find_one(doc! { "attempt_id": &attempt.attempt_id })
-            .await?
+            .await
+            .ok()
+            .flatten()
         {
             Some(s) => s,
             None => build_attempt_snapshot_for_user(
@@ -3063,8 +3097,17 @@ pub async fn submit_public_exam(
     let effective_answers = if !req.answers.is_empty() {
         req.answers.clone()
     } else if let Some(ref compact) = req.compact_answers {
-        if !compact.is_empty() {
-            expand_compact_answers(compact, &snapshot.questions)
+        let expanded = match compact {
+            CompactAnswersInput::Tuples(tuples) if !tuples.is_empty() => {
+                expand_compact_answers(tuples, &snapshot.questions)
+            }
+            CompactAnswersInput::Map(map) if !map.is_empty() => {
+                expand_compact_answers_map(map, &snapshot.questions)
+            }
+            _ => Vec::new(),
+        };
+        if !expanded.is_empty() {
+            expanded
         } else {
             attempt.draft_answers.clone()
         }
@@ -3141,17 +3184,46 @@ pub async fn submit_public_exam(
         cheat_logs: Vec::new(),
     };
 
-    // RTT #2 (Concurrent Critical Path via `tokio::try_join!`):
-    // Persist submission AND award authoritative idempotent score MLC concurrently!
-    let insert_sub_fut = async {
-        db.col::<Submission>("submissions")
-            .insert_one(&submission)
-            .await
-            .map_err(AppError::from)
-    };
-    let reward_fut = async {
-        if let Some(ref sid) = student_id {
-            match award_exam_score_reward_fast(
+    // Resilient Write (Stage 1): ALWAYS persist the graded submission FIRST before any reward/ledger work!
+    // If inserting fails transiently, roll back `attempt.submitted = false` so retries never strand the student.
+    if let Err(insert_err) = db.col::<Submission>("submissions").insert_one(&submission).await {
+        let err_str = insert_err.to_string();
+        if err_str.contains("E11000") || err_str.contains("duplicate key") {
+            if let Ok(Some(existing_sub)) = db
+                .col::<Submission>("submissions")
+                .find_one(doc! { "attempt_id": &attempt.attempt_id, "exam_id": &exam.id })
+                .await
+            {
+                let elapsed_ms = submit_t0.elapsed().as_secs_f64() * 1000.0;
+                state.telemetry.record_exam_submit_ms(elapsed_ms);
+                return Ok(build_submit_response_from_existing(
+                    &exam,
+                    &existing_sub,
+                    now_ms,
+                    elapsed_ms,
+                ));
+            }
+        }
+        // Compensating rollback so automatic client retry can claim & submit cleanly
+        let _ = attempts_col
+            .update_one(
+                doc! { "attempt_id": &attempt.attempt_id, "exam_id": &exam.id },
+                doc! { "$set": { "submitted": false } },
+            )
+            .await;
+        return Err(AppError::db_op(
+            "/api/public/exams/{code}/submit",
+            "submissions",
+            insert_err,
+        ));
+    }
+
+    // Resilient Write (Stage 2): Award MLC/MLD strictly isolated from submission persistence.
+    // Bounded by a 4s timeout and full error fallback so wallet/tx issues NEVER break exam submission!
+    let mlc_reward: Option<SubmitMlcOutcome> = if let Some(ref sid) = student_id {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            award_exam_score_reward_fast(
                 &state,
                 &db,
                 &exam,
@@ -3161,32 +3233,47 @@ pub async fn submit_public_exam(
                 graded.max_score_centi,
                 time_spent_seconds,
                 graded.total_questions,
-            )
-            .await
-            {
-                Ok(outcome) => Ok(Some(outcome)),
-                Err(err) => {
-                    tracing::warn!(error = ?err, exam_id = %exam.id, user_id = %sid, "Exam MLC reward processing failed");
-                    Ok(None)
-                }
+            ),
+        )
+        .await
+        {
+            Ok(Ok(outcome)) => Some(outcome),
+            Ok(Err(err)) => {
+                tracing::error!(
+                    endpoint = "/api/public/exams/{code}/submit",
+                    collection = "user_wallets/economy_ledger",
+                    exam_id = %exam.id,
+                    user_id = %sid,
+                    error = ?err,
+                    "Exam MLC reward failed after submission saved (isolated fallback)"
+                );
+                None
             }
-        } else {
-            Ok(Some(SubmitMlcOutcome {
-                score_awarded_mlc: 0,
-                top1_bounty_mlc: 0,
-                total_awarded_mlc: 0,
-                awarded_mld: 0,
-                is_personal_best: false,
-                reached_rank: None,
-                daily_cap: state.config.mlc_daily_cap,
-                daily_remaining: state.config.mlc_daily_cap,
-                reason: "GUEST_NO_REWARD".to_string(),
-                wallet_balance: None,
-                wallet_mld_balance: None,
-            }))
+            Err(_) => {
+                tracing::warn!(
+                    endpoint = "/api/public/exams/{code}/submit",
+                    exam_id = %exam.id,
+                    user_id = %sid,
+                    "Exam MLC reward timed out (>4s) after submission saved; continuing cleanly"
+                );
+                None
+            }
         }
+    } else {
+        Some(SubmitMlcOutcome {
+            score_awarded_mlc: 0,
+            top1_bounty_mlc: 0,
+            total_awarded_mlc: 0,
+            awarded_mld: 0,
+            is_personal_best: false,
+            reached_rank: None,
+            daily_cap: state.config.mlc_daily_cap,
+            daily_remaining: state.config.mlc_daily_cap,
+            reason: "GUEST_NO_REWARD".to_string(),
+            wallet_balance: None,
+            wallet_mld_balance: None,
+        })
     };
-    let (_, mlc_reward) = tokio::try_join!(insert_sub_fut, reward_fut)?;
 
     // ALL non-critical post-submit work offloaded AFTER critical path completes:
     // 1. Background worker jobs (Essay AI grading, Mistake Notebook sync, Snapshot pruning, Stats, Audit)

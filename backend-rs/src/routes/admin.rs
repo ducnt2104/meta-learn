@@ -138,11 +138,61 @@ pub struct AddKeyRequest {
     pub label: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct CachedAdminDbCounts {
+    total_users: u64,
+    admin_count: u64,
+    teacher_count: u64,
+    student_count: u64,
+    active_users: u64,
+    total_classes: u64,
+    total_exams: u64,
+    total_submissions: u64,
+    total_learning_paths: u64,
+    total_library_labs: u64,
+    total_library_usage: u64,
+    lesson_library_usage: u64,
+    lab_library_usage: u64,
+    verified_library_assets: u64,
+    hidden_library_assets: u64,
+    estimated_tokens_saved: u64,
+    open_feedbacks: u64,
+}
+
 pub async fn get_stats(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> AppResult<Json<AdminStatsResponse>> {
     auth.require_admin()?;
+    if let Some(cached_val) = state.cache.admin_stats.get("global").await {
+        if let Ok(c) = serde_json::from_value::<CachedAdminDbCounts>(cached_val) {
+            state.cache.record_hit();
+            return Ok(Json(AdminStatsResponse {
+                total_users: c.total_users,
+                admin_count: c.admin_count,
+                teacher_count: c.teacher_count,
+                student_count: c.student_count,
+                active_users: c.active_users,
+                total_classes: c.total_classes,
+                total_exams: c.total_exams,
+                total_submissions: c.total_submissions,
+                total_learning_paths: c.total_learning_paths,
+                total_library_labs: c.total_library_labs,
+                total_library_usage: c.total_library_usage,
+                lesson_library_usage: c.lesson_library_usage,
+                lab_library_usage: c.lab_library_usage,
+                verified_library_assets: c.verified_library_assets,
+                hidden_library_assets: c.hidden_library_assets,
+                estimated_tokens_saved: c.estimated_tokens_saved,
+                open_feedbacks: c.open_feedbacks,
+                cache_stats: state.cache.stats(),
+                recent_events: state.worker.recent_events(),
+                gemini_pool: state.gemini.summary().await,
+            }));
+        }
+    }
+    state.cache.record_miss();
+
     let db = state.db.get().await?;
     let users = db.col::<Document>("users");
     let classes_col = db.col::<Document>("classes");
@@ -159,7 +209,7 @@ pub async fn get_stats(
                 "$sum": {
                     "$cond": [
                         { "$eq": [{ "$toUpper": { "$ifNull": ["$asset_type", ""] } }, "LESSON"] },
-                        { "$ifNull": ["$usage_count", 0_i64] },
+                        { "$convert": { "input": { "$ifNull": ["$usage_count", 0_i64] }, "to": "long", "onError": 0_i64, "onNull": 0_i64 } },
                         0_i64
                     ]
                 }
@@ -168,7 +218,7 @@ pub async fn get_stats(
                 "$sum": {
                     "$cond": [
                         { "$ne": [{ "$toUpper": { "$ifNull": ["$asset_type", ""] } }, "LESSON"] },
-                        { "$ifNull": ["$usage_count", 0_i64] },
+                        { "$convert": { "input": { "$ifNull": ["$usage_count", 0_i64] }, "to": "long", "onError": 0_i64, "onNull": 0_i64 } },
                         0_i64
                     ]
                 }
@@ -198,7 +248,7 @@ pub async fn get_stats(
         gemini_pool,
     ) = tokio::join!(
         users.count_documents(doc! {}),
-        users.count_documents(doc! { "role": "ADMIN" }),
+        users.count_documents(doc! { "role": { "$in": ["ADMIN", "SUPER_ADMIN"] } }),
         users.count_documents(doc! { "role": "TEACHER" }),
         users.count_documents(doc! { "role": "STUDENT" }),
         users.count_documents(doc! { "is_active": true }),
@@ -221,6 +271,7 @@ pub async fn get_stats(
         d.get_i64(k)
             .map(|v| v.max(0) as u64)
             .or_else(|_| d.get_i32(k).map(|v| v.max(0) as u64))
+            .or_else(|_| d.get_f64(k).map(|v| if v.is_finite() { v.max(0.0).round() as u64 } else { 0 }))
             .unwrap_or(0)
     };
     let (lesson_library_usage, lab_library_usage, verified_library_assets, hidden_library_assets) =
@@ -235,24 +286,32 @@ pub async fn get_stats(
                 None => (0, 0, 0, 0),
             },
             Err(e) => {
-                tracing::warn!(error = %e, "Failed to aggregate shared_library for token-savings KPI");
+                tracing::error!(
+                    endpoint = "/api/admin/stats",
+                    collection = "shared_library",
+                    error = %e,
+                    "Failed to aggregate shared_library for token-savings KPI"
+                );
                 (0, 0, 0, 0)
             }
         };
     let total_library_usage = lesson_library_usage.saturating_add(lab_library_usage);
     let estimated_tokens_saved = estimate_tokens_saved(lesson_library_usage, lab_library_usage);
 
-    Ok(Json(AdminStatsResponse {
-        total_users: total_users?,
-        admin_count: admin_count?,
-        teacher_count: teacher_count?,
-        student_count: student_count?,
-        active_users: active_users?,
-        total_classes: total_classes?,
-        total_exams: total_exams?,
-        total_submissions: total_submissions?,
-        total_learning_paths: total_learning_paths?,
-        total_library_labs: total_library_labs?,
+    let counts = CachedAdminDbCounts {
+        total_users: total_users.map_err(|e| AppError::db_op("/api/admin/stats", "users", e))?,
+        admin_count: admin_count.map_err(|e| AppError::db_op("/api/admin/stats", "users", e))?,
+        teacher_count: teacher_count.map_err(|e| AppError::db_op("/api/admin/stats", "users", e))?,
+        student_count: student_count.map_err(|e| AppError::db_op("/api/admin/stats", "users", e))?,
+        active_users: active_users.map_err(|e| AppError::db_op("/api/admin/stats", "users", e))?,
+        total_classes: total_classes.map_err(|e| AppError::db_op("/api/admin/stats", "classes", e))?,
+        total_exams: total_exams.map_err(|e| AppError::db_op("/api/admin/stats", "exams", e))?,
+        total_submissions: total_submissions
+            .map_err(|e| AppError::db_op("/api/admin/stats", "submissions", e))?,
+        total_learning_paths: total_learning_paths
+            .map_err(|e| AppError::db_op("/api/admin/stats", "learning_paths", e))?,
+        total_library_labs: total_library_labs
+            .map_err(|e| AppError::db_op("/api/admin/stats", "shared_library", e))?,
         total_library_usage,
         lesson_library_usage,
         lab_library_usage,
@@ -260,6 +319,32 @@ pub async fn get_stats(
         hidden_library_assets,
         estimated_tokens_saved,
         open_feedbacks: open_feedbacks.unwrap_or(0),
+    };
+    if let Ok(val) = serde_json::to_value(&counts) {
+        state
+            .cache
+            .admin_stats
+            .insert("global".to_string(), val)
+            .await;
+    }
+    Ok(Json(AdminStatsResponse {
+        total_users: counts.total_users,
+        admin_count: counts.admin_count,
+        teacher_count: counts.teacher_count,
+        student_count: counts.student_count,
+        active_users: counts.active_users,
+        total_classes: counts.total_classes,
+        total_exams: counts.total_exams,
+        total_submissions: counts.total_submissions,
+        total_learning_paths: counts.total_learning_paths,
+        total_library_labs: counts.total_library_labs,
+        total_library_usage: counts.total_library_usage,
+        lesson_library_usage: counts.lesson_library_usage,
+        lab_library_usage: counts.lab_library_usage,
+        verified_library_assets: counts.verified_library_assets,
+        hidden_library_assets: counts.hidden_library_assets,
+        estimated_tokens_saved: counts.estimated_tokens_saved,
+        open_feedbacks: counts.open_feedbacks,
         cache_stats: state.cache.stats(),
         recent_events: state.worker.recent_events(),
         gemini_pool: gemini_pool.unwrap_or(PoolSummary {

@@ -552,27 +552,63 @@ pub async fn list_giftcode_redemptions(
 // =========================================================================
 
 #[derive(Deserialize)]
+struct AdminUserResourcesRequestRaw {
+    #[serde(default)]
+    mlc_mode: Option<String>,
+    #[serde(default)]
+    mlc_amount: Option<i64>,
+    #[serde(default)]
+    mld_mode: Option<String>,
+    #[serde(default)]
+    mlg_mode: Option<String>,
+    #[serde(default)]
+    mld_amount: Option<i64>,
+    #[serde(default)]
+    mlg_amount: Option<i64>,
+    #[serde(default)]
+    grant_items: Vec<String>,
+    #[serde(default)]
+    revoke_items: Vec<String>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    locked: Option<bool>,
+    #[serde(default)]
+    muted_until_ms: Option<i64>,
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(from = "AdminUserResourcesRequestRaw")]
 pub struct AdminUserResourcesRequest {
-    #[serde(default)]
     pub mlc_mode: Option<String>, // "add" | "sub" | "set"
-    #[serde(default)]
     pub mlc_amount: Option<i64>,
-    #[serde(default, alias = "mlg_mode")]
     pub mld_mode: Option<String>, // "add" | "sub" | "set"
-    #[serde(default, alias = "mlg_amount")]
     pub mld_amount: Option<i64>,
-    #[serde(default)]
     pub grant_items: Vec<String>,
-    #[serde(default)]
     pub revoke_items: Vec<String>,
-    #[serde(default)]
     pub role: Option<String>,
-    #[serde(default)]
     pub locked: Option<bool>,
-    #[serde(default)]
     pub muted_until_ms: Option<i64>,
-    #[serde(default)]
     pub reason: String,
+}
+
+impl From<AdminUserResourcesRequestRaw> for AdminUserResourcesRequest {
+    fn from(r: AdminUserResourcesRequestRaw) -> Self {
+        Self {
+            mlc_mode: r.mlc_mode,
+            mlc_amount: r.mlc_amount,
+            mld_mode: r.mld_mode.or(r.mlg_mode),
+            mld_amount: r.mld_amount.or(r.mlg_amount),
+            grant_items: r.grant_items,
+            revoke_items: r.revoke_items,
+            role: r.role,
+            locked: r.locked,
+            muted_until_ms: r.muted_until_ms,
+            reason: r.reason,
+        }
+    }
 }
 
 /// `POST /api/admin/users/{id}/resources`
@@ -772,6 +808,8 @@ pub async fn adjust_user_resources(
         }),
     )
     .await;
+
+    state.cache.invalidate_admin_caches().await;
 
     Ok(Json(json!({
         "ok": true,

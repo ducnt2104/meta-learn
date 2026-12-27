@@ -545,6 +545,10 @@ export function ExamRoomPage() {
   );
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const restoredToastAttemptRef = useRef<string | null>(null);
+  const lastServerAutosaveAtRef = useRef<number>(0);
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [formulaPadOpen, setFormulaPadOpen] = useState<Record<string, boolean>>({});
   const [uploadingEssayImg, setUploadingEssayImg] = useState<string | null>(null);
@@ -744,6 +748,27 @@ export function ExamRoomPage() {
     focusedStartRef.current = { qId: questions[focusedIdx]?.id || null, at: Date.now() };
   }, [phase, focusedIdx, questions, flushFocusedTiming]);
 
+  const notifySessionRestoredOnce = useCallback(
+    (resumedAttemptId: string, offlineMode: boolean) => {
+      const guardKey = `${examCode}:${resumedAttemptId}:${offlineMode ? 'offline' : 'online'}`;
+      if (restoredToastAttemptRef.current === guardKey) return;
+      restoredToastAttemptRef.current = guardKey;
+      toast.info(
+        offlineMode
+          ? 'Đang làm bài ngoại tuyến — đã khôi phục đầy đủ bài làm và thời gian còn lại trên máy.'
+          : 'Đã khôi phục phiên làm bài trước đó.',
+        { id: `exam-session-restored-${resumedAttemptId}` }
+      );
+    },
+    [examCode, toast]
+  );
+
+  // Reset restore-toast guard only when navigating to a different exam code
+  useEffect(() => {
+    restoredToastAttemptRef.current = null;
+    setSubmitError(null);
+  }, [examCode]);
+
   // Load exam metadata & bulletproof online/offline attempt resume
   useEffect(() => {
     if (!examCode) return;
@@ -814,11 +839,7 @@ export function ExamRoomPage() {
       dirtySyncRef.current = Boolean(snap.dirty_sync);
       setLastSavedAt(snap.updated_at_ms || now);
       setPhase('taking');
-      toast.info(
-        offlineMode
-          ? 'Đang làm bài ngoại tuyến — đã khôi phục đầy đủ bài làm và thời gian còn lại trên máy.'
-          : 'Đã khôi phục phiên làm bài trước đó.'
-      );
+      notifySessionRestoredOnce(snap.attempt_id, offlineMode);
       return true;
     };
 
@@ -981,7 +1002,7 @@ export function ExamRoomPage() {
               if (localSnap?.dirty_sync || (localSnap?.pending_cheat_logs?.length || 0) > 0) {
                 void flushExamOutboxAndReconcileRefs();
               }
-              toast.info('Đã khôi phục phiên làm bài trước đó.');
+              notifySessionRestoredOnce(resumed.attempt_id, false);
               return;
             }
           } catch (resumeErr) {
@@ -1022,7 +1043,7 @@ export function ExamRoomPage() {
     return () => {
       active = false;
     };
-  }, [examCode, encodedCode, retryNonce, toast]);
+  }, [examCode, encodedCode, retryNonce, notifySessionRestoredOnce, flushExamOutboxAndReconcileRefs]);
 
   // Countdown until exam opens if `available_from` is in the future
   useEffect(() => {
@@ -1151,10 +1172,47 @@ export function ExamRoomPage() {
     };
   }, [phase, exam?.id, attemptId, studentName, className, questions.length, sendProctorEvent]);
 
-  // Debounced 300ms local draft save + silent 3s server autosave (zero main-thread jank)
+  // Debounced 450ms local draft save (localStorage/IndexedDB) + throttled 18s server autosave
+  // Prevents spamming `/autosave` on every single option click while keeping zero-loss local drafts!
+  const SERVER_AUTOSAVE_MIN_INTERVAL_MS = 18_000;
+  const SERVER_AUTOSAVE_DEBOUNCE_MS = 3_000;
+
+  const flushServerAutosaveNow = useCallback(
+    (stateToSync: AttemptAnswerState, switchesToSync: number) => {
+      const s = snapshotRefs.current;
+      if (!s.attemptId || !dirtySyncRef.current) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const guestToken =
+        loadGuestExamToken(examCode) || (s.exam?.id ? loadGuestExamToken(s.exam.id) : null);
+      lastServerAutosaveAtRef.current = Date.now();
+      api
+        .post(
+          `/api/attempts/${s.attemptId}/autosave`,
+          {
+            answers: buildAnswerPayload(stateToSync, s.questions),
+            question_timings: Object.entries(s.timingsMs).map(([question_id, time_ms]) => ({
+              question_id,
+              time_ms,
+            })),
+            tab_switch_count: switchesToSync,
+          },
+          { headers: buildExamGuestHeaders(guestToken) }
+        )
+        .then(() => {
+          persistSessionSnapshot({ answers: stateToSync, dirty_sync: false }, { silent: true });
+        })
+        .catch(() => {
+          // Keep dirty_sync = true so next periodic sync or reconnect retries cleanly
+        });
+    },
+    [examCode, persistSessionSnapshot]
+  );
+
   const scheduleAutosave = useCallback(
     (nextState: AttemptAnswerState, nextSwitches = tabSwitches) => {
       if (!attemptId) return;
+      setSubmitError(null);
+      dirtySyncRef.current = true;
       if (localDraftDebounceRef.current) clearTimeout(localDraftDebounceRef.current);
       localDraftDebounceRef.current = setTimeout(() => {
         saveExamDraft({
@@ -1177,33 +1235,32 @@ export function ExamRoomPage() {
           tab_switch_count: nextSwitches,
           dirty_sync: true,
         });
-      }, 300);
+      }, 450);
 
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      const guestToken = loadGuestExamToken(examCode) || (exam?.id ? loadGuestExamToken(exam.id) : null);
+      const elapsedSinceLastSync = Date.now() - lastServerAutosaveAtRef.current;
+      const delayMs =
+        elapsedSinceLastSync >= SERVER_AUTOSAVE_MIN_INTERVAL_MS
+          ? SERVER_AUTOSAVE_DEBOUNCE_MS
+          : Math.max(
+              SERVER_AUTOSAVE_DEBOUNCE_MS,
+              SERVER_AUTOSAVE_MIN_INTERVAL_MS - elapsedSinceLastSync
+            );
       autosaveTimerRef.current = setTimeout(() => {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-        api
-          .post(
-            `/api/attempts/${attemptId}/autosave`,
-            {
-              answers: buildAnswerPayload(nextState, questions),
-              question_timings: Object.entries(timingsMs).map(([question_id, time_ms]) => ({
-                question_id,
-                time_ms,
-              })),
-              tab_switch_count: nextSwitches,
-            },
-            { headers: buildExamGuestHeaders(guestToken) }
-          )
-          .then(() => {
-            persistSessionSnapshot({ answers: nextState, dirty_sync: false });
-          })
-          .catch(() => {});
-      }, 3000);
+        flushServerAutosaveNow(nextState, nextSwitches);
+      }, delayMs);
     },
-    [attemptId, draftKey, examCode, exam?.id, studentName, className, timingsMs, tabSwitches, questions, persistSessionSnapshot]
+    [
+      attemptId,
+      draftKey,
+      studentName,
+      className,
+      timingsMs,
+      tabSwitches,
+      persistSessionSnapshot,
+      flushServerAutosaveNow,
+    ]
   );
 
   // Global keyboard shortcuts during exam taking (`1`-`4` select option A-D, `ArrowLeft`/`ArrowRight` navigate)
@@ -1252,33 +1309,28 @@ export function ExamRoomPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [phase, questions, focusedIdx, visibleQuestionWindow, graphicsSpec.enableTransitions, scheduleAutosave]);
 
-  // Guaranteed 3-second periodic local draft checkpoint during active exam taking (F5 / disconnect protection)
+  // Periodic 20s background server sync ONLY when there are unsynced local changes (zero idle spam!)
   useEffect(() => {
     if (phase !== 'taking' || !attemptId) return;
     const interval = window.setInterval(() => {
-      void saveExamDraft({
-        share_code: draftKey,
-        attempt_id: attemptId,
-        student_name: studentName,
-        class_name: className,
-        answers: answerState.mcq,
-        tf_answers: answerState.tf,
-        short_answers: answerState.short,
-        essay_texts: answerState.essayText,
-        essay_media: answerState.essayMedia,
-        question_timings: timingsMs,
-        tab_switch_count: tabSwitches,
-        updated_at: Date.now(),
-      }).then(() => setLastSavedAt(Date.now()));
-    }, 3000);
-    return () => window.clearInterval(interval);
-  }, [phase, attemptId, draftKey, studentName, className, answerState, timingsMs, tabSwitches]);
+      if (!dirtySyncRef.current) return;
+      const s = snapshotRefs.current;
+      flushServerAutosaveNow(s.answerState, s.tabSwitches);
+    }, 20_000);
+    return () => {
+      window.clearInterval(interval);
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      if (localDraftDebounceRef.current) clearTimeout(localDraftDebounceRef.current);
+    };
+  }, [phase, attemptId, flushServerAutosaveNow]);
 
   const handleSubmitExam = useCallback(
     async (isAuto = false) => {
-      if (submitting || phase !== 'taking') return;
+      if (submittingRef.current || submitting || phase !== 'taking') return;
+      submittingRef.current = true;
       flushFocusedTiming();
       setSubmitting(true);
+      setSubmitError(null);
       setConfirmSubmitOpen(false);
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
 
@@ -1289,16 +1341,21 @@ export function ExamRoomPage() {
 
       const elapsed = Math.max(1, Math.round((Date.now() - startedAtClientRef.current) / 1000));
       const fullAnswers = buildAnswerPayload(answerState, questions);
-      const compactAnswers: Record<string, unknown> = {};
+      const qIndexById = new Map<string, number>();
+      questions.forEach((q, idx) => qIndexById.set(q.id, idx));
+      // Valid v5.0 compact tuple array `[[question_index, value], ...]` (matches Rust backend contract!)
+      const compactAnswers: Array<[number, unknown]> = [];
       for (const a of fullAnswers) {
+        const idx = qIndexById.get(a.question_id);
+        if (idx === undefined) continue;
         if (typeof a.selected_index === 'number') {
-          compactAnswers[a.question_id] = a.selected_index;
+          compactAnswers.push([idx, a.selected_index]);
         } else if (a.tf_answers && Object.keys(a.tf_answers).length > 0) {
-          compactAnswers[a.question_id] = a.tf_answers;
+          compactAnswers.push([idx, a.tf_answers]);
         } else if (a.short_answer) {
-          compactAnswers[a.question_id] = a.short_answer;
+          compactAnswers.push([idx, a.short_answer]);
         } else if (a.essay_text) {
-          compactAnswers[a.question_id] = a.essay_text;
+          compactAnswers.push([idx, a.essay_text]);
         }
       }
       const payload = {
@@ -1317,11 +1374,36 @@ export function ExamRoomPage() {
       try {
         const guestToken =
           loadGuestExamToken(examCode) || (exam?.id ? loadGuestExamToken(exam.id) : null);
-        const res = await api.post<SubmissionResult>(
-          `/api/public/exams/${encodedCode}/submit`,
-          payload,
-          { headers: buildExamGuestHeaders(guestToken) }
-        );
+
+        // Automatic Exponential Backoff retry (up to 3 attempts) on transient network / 5xx errors
+        const MAX_SUBMIT_ATTEMPTS = 3;
+        let res: SubmissionResult | null = null;
+        let lastErr: unknown = null;
+        for (let attemptNo = 1; attemptNo <= MAX_SUBMIT_ATTEMPTS; attemptNo += 1) {
+          try {
+            res = await api.post<SubmissionResult>(
+              `/api/public/exams/${encodedCode}/submit`,
+              payload,
+              { headers: buildExamGuestHeaders(guestToken) }
+            );
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const retryable =
+              (err instanceof ApiError && (err.status === 0 || err.status >= 500)) ||
+              (typeof navigator !== 'undefined' && !navigator.onLine);
+            if (!retryable || attemptNo >= MAX_SUBMIT_ATTEMPTS) {
+              break;
+            }
+            const backoffMs = 800 * Math.pow(2, attemptNo - 1);
+            await new Promise((resolve) => setTimeout(resolve, backoffMs));
+          }
+        }
+        if (!res) {
+          throw lastErr ?? new Error('Không thể nộp bài lúc này. Vui lòng thử lại.');
+        }
+
         sendProctorEvent({
           type: 'submit',
           attempt_id: attemptId,
@@ -1336,6 +1418,7 @@ export function ExamRoomPage() {
         setSyncedMistakeIndices({});
         setGuestInviteDismissed(false);
         setQueuedOfflineMeta(null);
+        setSubmitError(null);
         setPhase('submitted');
         if (
           (typeof res.score === 'number' && res.score >= 8.0) ||
@@ -1369,11 +1452,13 @@ export function ExamRoomPage() {
         toast.success(
           isAuto
             ? 'Đã hết thời gian hoặc vượt giới hạn giám sát — bài làm đã được nộp tự động.'
-            : res.message || 'Nộp bài thành công!'
+            : res.message || 'Nộp bài thành công!',
+          { id: 'exam-submit-success' }
         );
       } catch (err) {
         const isNetFail =
-          (err instanceof ApiError && (err.status === 0 || err.status >= 502)) || !navigator.onLine;
+          (err instanceof ApiError && (err.status === 0 || err.status >= 502)) ||
+          (typeof navigator !== 'undefined' && !navigator.onLine);
         if (isNetFail) {
           const queued = await enqueueOfflineSubmission(examCode, studentName.trim(), payload);
           await deleteExamSessionSnapshot(examCode);
@@ -1396,14 +1481,23 @@ export function ExamRoomPage() {
           });
           setPhase('submitted');
           playSfx('exam_submit');
-          toast.warning('Mất kết nối — bài làm đã được lưu trên thiết bị và sẽ tự nộp khi có mạng.');
+          toast.warning(
+            'Mất kết nối sau 3 lần thử — bài làm đã được lưu an toàn trên thiết bị và sẽ tự nộp khi có mạng.',
+            { id: 'exam-submit-offline' }
+          );
         } else {
-          toast.error(err instanceof Error ? err.message : 'Lỗi nộp bài — bản nháp vẫn được giữ an toàn.');
+          const reason =
+            err instanceof Error && err.message.trim()
+              ? err.message.trim()
+              : 'Lỗi nộp bài — bản nháp vẫn được giữ an toàn.';
+          setSubmitError(reason);
+          toast.error(reason, { id: 'exam-submit-error', durationMs: 6500 });
         }
       } finally {
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('metalearn:fx-pause', { detail: { paused: false } }));
         }
+        submittingRef.current = false;
         setSubmitting(false);
       }
     },
@@ -1422,6 +1516,8 @@ export function ExamRoomPage() {
       examCode,
       draftKey,
       exam,
+      isAuthenticated,
+      syncNow,
       sendProctorEvent,
       toast,
     ]
@@ -3122,10 +3218,47 @@ export function ExamRoomPage() {
               disabled={submitting}
               className="btn-accent text-xs"
             >
-              <Send className="h-3.5 w-3.5" /> Nộp bài
+              {submitting ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Đang nộp bài...
+                </>
+              ) : (
+                <>
+                  <Send className="h-3.5 w-3.5" /> Nộp bài
+                </>
+              )}
             </button>
           </div>
         </div>
+
+        {submitError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
+          >
+            <span className="inline-flex items-center gap-2 font-medium">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              Không thể nộp bài: {submitError} (bài làm của bạn vẫn được lưu an toàn).
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleSubmitExam(false)}
+                className="btn-accent min-h-[28px] px-3 py-1 text-xs font-semibold"
+              >
+                Thử nộp lại
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubmitError(null)}
+                className="shrink-0 font-semibold underline"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+        )}
 
         {examMode !== 'PRACTICE' &&
           exam.anti_cheat_config?.enabled !== false &&

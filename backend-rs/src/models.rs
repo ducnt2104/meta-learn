@@ -5,7 +5,7 @@ use std::fmt;
 pub use crate::models_v2::*;
 pub use crate::models_v25::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Role {
     #[serde(rename = "SUPER_ADMIN", alias = "SUPERADMIN")]
@@ -13,6 +13,7 @@ pub enum Role {
     Admin,
     Moderator,
     Teacher,
+    #[default]
     Student,
 }
 
@@ -78,32 +79,39 @@ impl fmt::Display for Role {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub username: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub email: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub full_name: String,
+    #[serde(default)]
     pub role: Role,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub password_hash: String,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", deserialize_with = "deserialize_bool_default_true")]
     pub is_active: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub email_verified: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub education_level: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub grade_level: String,
     #[serde(default)]
     pub school_name: Option<String>,
     #[serde(default)]
     pub muted_until_ms: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub dashboard_layout: Vec<String>,
     #[serde(default)]
     pub default_graphics_tier: Option<u8>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub token_version: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub created_at: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub updated_at: String,
 }
 
@@ -670,24 +678,52 @@ impl Exam {
     }
 }
 
+fn default_bson_now() -> mongodb::bson::DateTime {
+    mongodb::bson::DateTime::now()
+}
+
+/// Tolerantly deserializes `BsonDateTime` from BSON DateTime, ISO-8601 string, epoch ms, or null/missing.
+fn deserialize_bson_datetime_flex<'de, D>(deserializer: D) -> Result<mongodb::bson::DateTime, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<mongodb::bson::Bson>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(mongodb::bson::Bson::DateTime(dt)) => dt,
+        Some(mongodb::bson::Bson::Int64(ms)) => mongodb::bson::DateTime::from_millis(ms),
+        Some(mongodb::bson::Bson::Int32(ms)) => mongodb::bson::DateTime::from_millis(ms as i64),
+        Some(mongodb::bson::Bson::String(s)) => chrono::DateTime::parse_from_rfc3339(s.trim())
+            .map(|dt| mongodb::bson::DateTime::from_millis(dt.timestamp_millis()))
+            .unwrap_or_else(|_| mongodb::bson::DateTime::now()),
+        _ => mongodb::bson::DateTime::now(),
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExamAttempt {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub attempt_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub exam_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub share_code: String,
     #[serde(default)]
     pub student_id: Option<String>,
     #[serde(default)]
     pub guest_session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub student_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub class_name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub question_order: Vec<usize>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub option_orders: Vec<Vec<usize>>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub started_at_ms: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub expires_at_ms: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub submitted: bool,
     #[serde(default)]
     pub exam_mode: ExamMode,
@@ -695,25 +731,27 @@ pub struct ExamAttempt {
     pub sub_exam_code: Option<String>,
     #[serde(default)]
     pub snapshot_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub attempt_seed: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub draft_answers: Vec<AnswerEntry>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub draft_timings: Vec<QuestionTiming>,
     #[serde(default)]
     pub draft_updated_at_ms: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cheat_violation_count: u32,
     /// Embedded exam snapshot stored inline inside `exam_attempts` during active taking
     /// and pruned (`$unset`) right after submission grading completes (Zero separate collection!).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<AttemptSnapshot>,
+    #[serde(default = "default_bson_now", deserialize_with = "deserialize_bson_datetime_flex")]
     pub created_at: mongodb::bson::DateTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnswerEntry {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub question_id: String,
     #[serde(default)]
     pub selected_index: Option<usize>,
@@ -723,7 +761,7 @@ pub struct AnswerEntry {
     pub short_answer: Option<String>,
     #[serde(default)]
     pub essay_text: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub essay_media_ids: Vec<String>,
 }
 
@@ -742,7 +780,9 @@ impl AnswerEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionTiming {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub question_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub time_ms: u64,
 }
 
@@ -808,20 +848,23 @@ pub struct SubmissionDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Submission {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub exam_id: String,
     #[serde(default)]
     pub attempt_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub exam_title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub subject: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub share_code: String,
     #[serde(default)]
     pub student_id: Option<String>,
     #[serde(default)]
     pub guest_session_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub student_name: String,
     #[serde(default)]
     pub class_name: String,

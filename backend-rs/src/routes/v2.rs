@@ -266,7 +266,7 @@ fn ensure_attempt_access(
     guest_secret: &str,
 ) -> AppResult<()> {
     if let Some(u) = user {
-        if u.role == Role::Admin || attempt.student_id.as_deref() == Some(u.id.as_str()) {
+        if u.role.is_admin() || attempt.student_id.as_deref() == Some(u.id.as_str()) {
             return Ok(());
         }
     }
@@ -594,7 +594,7 @@ pub async fn get_submission_review(
         .0
         .as_ref()
         .map(|u| {
-            u.role == Role::Admin
+            u.role.is_admin()
                 || exam_opt
                     .as_ref()
                     .map(|e| can_manage_exam(e, u))

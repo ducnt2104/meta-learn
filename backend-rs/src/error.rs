@@ -188,6 +188,28 @@ impl AppError {
             message: message.into(),
         }
     }
+
+    /// Logs detailed MongoDB context (`endpoint`, `collection`, `error`, `kind`) to tracing/stderr
+    /// while returning a clean user-facing error response (No Silent Errors).
+    pub fn db_op(
+        endpoint: &'static str,
+        collection: &'static str,
+        err: mongodb::error::Error,
+    ) -> Self {
+        tracing::error!(
+            endpoint = endpoint,
+            collection = collection,
+            error = %err,
+            kind = ?err.kind,
+            labels = ?err.labels(),
+            "MongoDB operation failed"
+        );
+        let msg = err.to_string();
+        if msg.contains("E11000") || msg.contains("duplicate key") {
+            return AppError::conflict("Dữ liệu bị trùng lặp (khóa duy nhất đã tồn tại).");
+        }
+        AppError::internal("Lỗi thao tác cơ sở dữ liệu.")
+    }
 }
 
 impl IntoResponse for AppError {
@@ -266,7 +288,12 @@ impl IntoResponse for AppError {
 
 impl From<mongodb::error::Error> for AppError {
     fn from(err: mongodb::error::Error) -> Self {
-        tracing::error!(error = %err, "MongoDB error");
+        tracing::error!(
+            error = %err,
+            kind = ?err.kind,
+            labels = ?err.labels(),
+            "MongoDB error"
+        );
         let msg = err.to_string();
         if msg.contains("E11000") || msg.contains("duplicate key") {
             return AppError::conflict("Dữ liệu bị trùng lặp (khóa duy nhất đã tồn tại).");

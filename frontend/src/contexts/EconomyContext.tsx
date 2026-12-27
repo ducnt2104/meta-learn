@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { useInRouterContext, useLocation } from 'react-router-dom';
 import {
   CATALOG_BY_CATEGORY,
   CATEGORY_META,
@@ -2093,12 +2094,7 @@ export function useEconomy(): EconomyContextValue {
   return ctx;
 }
 
-/**
- * Mounts `<EffectsStage />` once at app root (`App.tsx`), wired seamlessly to
- * `EconomyContext` equipped loadout, live Shop preview overrides, audio toggles,
- * and `ThemeContext`'s low-spec performance mode.
- */
-export function GlobalEffectsOverlay(): React.ReactElement | null {
+function GlobalEffectsOverlayInner({ isExamRoute }: { isExamRoute: boolean }): React.ReactElement | null {
   const {
     wallet,
     effectToggles,
@@ -2110,20 +2106,20 @@ export function GlobalEffectsOverlay(): React.ReactElement | null {
 
   const stageToggles = useMemo<EffectToggles>(
     () => ({
-      backgrounds: effectToggles.backgrounds,
-      cursorTrails: effectToggles.cursorTrails,
-      clickEffects: effectToggles.clickEffects,
-      taskEffects: effectToggles.taskEffects,
+      backgrounds: effectToggles.backgrounds && !isExamRoute,
+      cursorTrails: effectToggles.cursorTrails && !isExamRoute,
+      clickEffects: effectToggles.clickEffects && !isExamRoute,
+      taskEffects: effectToggles.taskEffects && !isExamRoute,
       uiEffects: effectToggles.uiEffects,
       sounds: effectToggles.sounds && !soundMuted,
       avatarFrames: effectToggles.avatarFrames,
     }),
-    [effectToggles, soundMuted]
+    [effectToggles, soundMuted, isExamRoute]
   );
 
   return (
     <>
-      {wallet.equipped.animated_theme && effectToggles.backgrounds && (
+      {!isExamRoute && wallet.equipped.animated_theme && effectToggles.backgrounds && (
         <AnimatedThemeCanvas
           animatedThemeId={wallet.equipped.animated_theme}
           reduceMotion={effectiveReducedMotion}
@@ -2141,10 +2137,33 @@ export function GlobalEffectsOverlay(): React.ReactElement | null {
         toggles={stageToggles}
         intensity={effectIntensity}
         lowSpecMode={settings.lowSpecMode}
+        paused={isExamRoute}
         previewOverride={previewOverride}
       />
     </>
   );
+}
+
+function GlobalEffectsOverlayWithRouter(): React.ReactElement | null {
+  const { pathname } = useLocation();
+  const isExamRoute = pathname === '/exam' || pathname.startsWith('/exam/');
+  return <GlobalEffectsOverlayInner isExamRoute={isExamRoute} />;
+}
+
+/**
+ * Mounts `<EffectsStage />` once at app root (`App.tsx`), wired seamlessly to
+ * `EconomyContext` equipped loadout, live Shop preview overrides, audio toggles,
+ * `ThemeContext`'s low-spec performance mode, and automatic particle pause on `/exam/*` routes.
+ */
+export function GlobalEffectsOverlay(): React.ReactElement | null {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <GlobalEffectsOverlayWithRouter />;
+  }
+  const fallbackExam =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/exam' || window.location.pathname.startsWith('/exam/'));
+  return <GlobalEffectsOverlayInner isExamRoute={fallbackExam} />;
 }
 
 export function buildSanitizedPresetLoadout(

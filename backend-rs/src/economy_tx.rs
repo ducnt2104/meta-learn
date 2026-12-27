@@ -199,11 +199,17 @@ fn is_duplicate_key_error(err: &mongodb::error::Error) -> bool {
     s.contains("E11000") || s.contains("duplicate key")
 }
 
-fn is_tx_unsupported_error(err: &mongodb::error::Error) -> bool {
+fn is_tx_fallback_error(err: &mongodb::error::Error) -> bool {
     let s = err.to_string();
-    s.contains("Transaction numbers are only allowed on a replica set")
+    err.contains_label("TransientTransactionError")
+        || err.contains_label("UnknownTransactionCommitResult")
+        || s.contains("Transaction numbers are only allowed on a replica set")
         || s.contains("IllegalOperation")
+        || s.contains("WriteConflict")
+        || s.contains("NoSuchTransaction")
         || s.contains("code: 20")
+        || s.contains("code: 112")
+        || s.contains("code: 251")
 }
 
 /// Expands theme keys (`cyberpunk` <-> `theme:cyberpunk`) cleanly so ownership checks always match.
@@ -279,8 +285,12 @@ pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<Ml
                 {
                     Ok(outcome) => {
                         if let Err(commit_err) = session.commit_transaction().await {
-                            if is_tx_unsupported_error(&commit_err) {
-                                tracing::debug!("Standalone MongoDB detected on commit; falling back to atomic conditional path");
+                            if is_tx_fallback_error(&commit_err) {
+                                tracing::warn!(
+                                    collection = "user_wallets/mlc_transactions",
+                                    error = %commit_err,
+                                    "MongoDB transaction commit failed with retryable/unsupported error; falling back to atomic path"
+                                );
                                 return execute_standalone_atomic(
                                     db,
                                     &spec,
@@ -292,7 +302,7 @@ pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<Ml
                                 )
                                 .await;
                             }
-                            return Err(AppError::from(commit_err));
+                            return Err(AppError::db_op("economy_tx", "user_wallets", commit_err));
                         }
                         return Ok(outcome);
                     }
@@ -305,8 +315,8 @@ pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<Ml
                     }
                 }
             }
-            Err(err) if is_tx_unsupported_error(&err) => {
-                tracing::debug!("Standalone MongoDB does not support transactions; using atomic fallback");
+            Err(err) if is_tx_fallback_error(&err) => {
+                tracing::debug!(error = %err, "MongoDB transactions unavailable; using atomic fallback");
             }
             Err(err) => {
                 tracing::warn!(error = %err, "Failed to start MongoDB transaction; using atomic fallback");
@@ -356,10 +366,10 @@ async fn execute_in_session(
         .session(&mut *session)
         .await
         .map_err(|e| {
-            if is_tx_unsupported_error(&e) {
+            if is_tx_fallback_error(&e) {
                 SessionExecErr::UnsupportedStandalone
             } else {
-                SessionExecErr::App(AppError::from(e))
+                SessionExecErr::App(AppError::db_op("economy_tx", "mlc_transactions", e))
             }
         })?;
     if let Some(tx_doc) = existing_tx {
@@ -405,7 +415,13 @@ async fn execute_in_session(
         .return_document(ReturnDocument::After)
         .session(&mut *session)
         .await
-        .map_err(|e| SessionExecErr::App(AppError::from(e)))?
+        .map_err(|e| {
+            if is_tx_fallback_error(&e) {
+                SessionExecErr::UnsupportedStandalone
+            } else {
+                SessionExecErr::App(AppError::db_op("economy_tx", "user_wallets", e))
+            }
+        })?
     {
         Some(w) => w,
         None => {
@@ -478,7 +494,13 @@ async fn execute_in_session(
         .insert_one(&tx_doc)
         .session(&mut *session)
         .await
-        .map_err(|e| SessionExecErr::App(AppError::from(e)))?;
+        .map_err(|e| {
+            if is_tx_fallback_error(&e) {
+                SessionExecErr::UnsupportedStandalone
+            } else {
+                SessionExecErr::App(AppError::db_op("economy_tx", "mlc_transactions", e))
+            }
+        })?;
 
     let reward_entry = RewardLedgerDoc {
         id: Uuid::new_v4().to_string(),

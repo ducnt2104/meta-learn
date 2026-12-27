@@ -26,6 +26,7 @@ use std::time::Duration;
 
 pub const MIGRATION_V4_2_ID: &str = "v4_2_consolidated_12";
 pub const MIGRATION_V5_0_ID: &str = "v5_0_mlg_to_mld_and_shop";
+pub const MIGRATION_V5_0_1_ID: &str = "v5_0_1_cleanup_duplicate_mlg_keys";
 
 fn read_bson_i64(d: &Document, key: &str) -> i64 {
     match d.get(key) {
@@ -241,6 +242,157 @@ pub async fn run_v5_0_mlg_to_mld_migration(db: &Database) {
     );
 }
 
+/// Idempotent cleanup migration `v5_0_1_cleanup_duplicate_mlg_keys`:
+/// After ensuring `mld_*` holds the authoritative balance/value, safely `$unset`s legacy `mlg_*`
+/// shadow keys so documents stay compact and never carry duplicate legacy fields.
+pub async fn run_v5_0_1_cleanup_duplicate_mlg_keys(db: &Database) {
+    let mig_col = db.collection::<Document>("schema_migrations");
+    let already_applied = mig_col
+        .find_one(doc! { "_id": MIGRATION_V5_0_1_ID })
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    if already_applied {
+        tracing::debug!(
+            migration = MIGRATION_V5_0_1_ID,
+            "v5.0.1 duplicate MLG key cleanup already applied"
+        );
+        return;
+    }
+
+    tracing::info!(
+        migration = MIGRATION_V5_0_1_ID,
+        "Cleaning up duplicate legacy mlg_* keys after v5.0 MLD migration"
+    );
+
+    let mut wallets_cleaned = 0u64;
+    let mut mails_cleaned = 0u64;
+    let mut giftcodes_cleaned = 0u64;
+    let mut ledger_cleaned = 0u64;
+
+    // 1. Wallets: ensure mld_balance & mld_total_earned are preserved, then $unset mlg_*
+    let users_col = db.collection::<Document>("users");
+    if let Ok(mut cur) = users_col
+        .find(doc! {
+            "doc_kind": "wallet",
+            "$or": [
+                { "mlg_balance": { "$exists": true } },
+                { "mlg_total_earned": { "$exists": true } }
+            ]
+        })
+        .batch_size(250)
+        .await
+    {
+        while let Ok(Some(wdoc)) = cur.try_next().await {
+            if let Some(id) = wdoc.get("_id").cloned() {
+                let mut update = doc! {
+                    "$unset": { "mlg_balance": "", "mlg_total_earned": "" }
+                };
+                if let Some(set_doc) = transform_wallet_mlg_to_mld(&wdoc) {
+                    update.insert("$set", set_doc);
+                }
+                if users_col.update_one(doc! { "_id": id }, update).await.is_ok() {
+                    wallets_cleaned += 1;
+                }
+            }
+        }
+    }
+
+    // 2. Mails: preserve rewards.mld, then $unset rewards.mlg
+    let inbox_col = db.collection::<Document>("social_inbox");
+    if let Ok(mut cur) = inbox_col
+        .find(doc! { "doc_kind": "mail", "rewards.mlg": { "$exists": true } })
+        .batch_size(250)
+        .await
+    {
+        while let Ok(Some(mdoc)) = cur.try_next().await {
+            if let Some(id) = mdoc.get("_id").cloned() {
+                let mut update = doc! { "$unset": { "rewards.mlg": "" } };
+                if let Some(set_doc) = transform_rewards_mlg_to_mld(&mdoc) {
+                    update.insert("$set", set_doc);
+                }
+                if inbox_col.update_one(doc! { "_id": id }, update).await.is_ok() {
+                    mails_cleaned += 1;
+                }
+            }
+        }
+    }
+
+    // 3. Giftcodes: preserve rewards.mld, then $unset rewards.mlg
+    let econ_col = db.collection::<Document>("economy_ledger");
+    if let Ok(mut cur) = econ_col
+        .find(doc! { "doc_kind": "giftcode", "rewards.mlg": { "$exists": true } })
+        .batch_size(250)
+        .await
+    {
+        while let Ok(Some(gdoc)) = cur.try_next().await {
+            if let Some(id) = gdoc.get("_id").cloned() {
+                let mut update = doc! { "$unset": { "rewards.mlg": "" } };
+                if let Some(set_doc) = transform_rewards_mlg_to_mld(&gdoc) {
+                    update.insert("$set", set_doc);
+                }
+                if econ_col.update_one(doc! { "_id": id }, update).await.is_ok() {
+                    giftcodes_cleaned += 1;
+                }
+            }
+        }
+    }
+
+    // 4. Reward ledger: preserve delta_mld & balance_mld_after, then $unset legacy delta_mlg/balance_mlg_after
+    if let Ok(mut cur) = econ_col
+        .find(doc! {
+            "doc_kind": "reward_ledger",
+            "$or": [
+                { "delta_mlg": { "$exists": true } },
+                { "balance_mlg_after": { "$exists": true } }
+            ]
+        })
+        .batch_size(250)
+        .await
+    {
+        while let Ok(Some(ldoc)) = cur.try_next().await {
+            if let Some(id) = ldoc.get("_id").cloned() {
+                let mut update = doc! {
+                    "$unset": { "delta_mlg": "", "balance_mlg_after": "" }
+                };
+                if let Some(set_doc) = transform_reward_ledger_mlg_to_mld(&ldoc) {
+                    update.insert("$set", set_doc);
+                }
+                if econ_col.update_one(doc! { "_id": id }, update).await.is_ok() {
+                    ledger_cleaned += 1;
+                }
+            }
+        }
+    }
+
+    let _ = mig_col
+        .replace_one(
+            doc! { "_id": MIGRATION_V5_0_1_ID },
+            doc! {
+                "_id": MIGRATION_V5_0_1_ID,
+                "version": "5.0.1",
+                "status": "completed",
+                "applied_at": now_iso(),
+                "wallets_cleaned": wallets_cleaned as i64,
+                "mails_cleaned": mails_cleaned as i64,
+                "giftcodes_cleaned": giftcodes_cleaned as i64,
+                "ledger_cleaned": ledger_cleaned as i64,
+            },
+        )
+        .upsert(true)
+        .await;
+
+    tracing::info!(
+        migration = MIGRATION_V5_0_1_ID,
+        wallets_cleaned,
+        mails_cleaned,
+        giftcodes_cleaned,
+        ledger_cleaned,
+        "Completed v5.0.1 duplicate MLG key cleanup"
+    );
+}
+
 /// Pure document transformer used by both the live migration runner and unit tests.
 /// Guarantees idempotency: running it once or ten times produces the exact same `_id` and fields.
 pub fn transform_legacy_doc_for_consolidation(
@@ -308,6 +460,7 @@ pub async fn run_startup_migrations(db: &Database) {
     if already_applied && legacy_to_migrate.is_empty() {
         ensure_consolidated_indexes(db).await;
         run_v5_0_mlg_to_mld_migration(db).await;
+        run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
         tracing::debug!(
             migration = MIGRATION_V4_2_ID,
             "MongoDB 12-collection schema already migrated; indexes verified"
@@ -532,6 +685,7 @@ pub async fn run_startup_migrations(db: &Database) {
         .await;
 
     run_v5_0_mlg_to_mld_migration(db).await;
+    run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
 }
 
 async fn create_indexes_resilient(db: &Database, collection: &str, indexes: Vec<IndexModel>) {
@@ -695,7 +849,10 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .keys(doc! { "doc_kind": 1, "student_id": 1, "submitted_at_ms": -1 })
                     .build(),
                 IndexModel::builder()
-                    .keys(doc! { "doc_kind": 1, "exam_id": 1, "student_id": 1 })
+                    .keys(doc! { "doc_kind": 1, "exam_id": 1, "student_id": 1, "submitted_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "attempt_id": 1, "exam_id": 1 })
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "exam_id": 1, "guest_session_id": 1 })
@@ -877,6 +1034,12 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .keys(doc! { "doc_kind": 1, "user_id": 1, "created_at_ms": -1 })
                     .build(),
                 IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "created_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "created_at_ms": -1, "tx_type": 1 })
+                    .build(),
+                IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "exam_id": 1, "user_id": 1, "claim_type": 1 })
                     .build(),
                 IndexModel::builder()
@@ -996,6 +1159,12 @@ pub async fn ensure_consolidated_indexes(db: &Database) {
     for (col_name, indexes) in build_consolidated_index_specs() {
         create_indexes_resilient(db, col_name, indexes).await;
     }
+}
+
+/// Alias entry point ensuring all critical MongoDB indexes exist on startup.
+#[allow(dead_code)]
+pub async fn ensure_indexes(db: &Database) {
+    ensure_consolidated_indexes(db).await;
 }
 
 #[cfg(test)]

@@ -20,6 +20,8 @@ export interface EffectsStageProps {
   toggles?: Partial<EffectToggles>;
   intensity?: EffectIntensity;
   lowSpecMode?: boolean;
+  /** Pauses the rAF particle loop and hides the canvas (e.g. inside active `/exam/*` routes). */
+  paused?: boolean;
   previewOverride?: EffectsPreviewOverride | null;
 }
 
@@ -33,6 +35,7 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
   toggles,
   intensity = 'normal',
   lowSpecMode = false,
+  paused = false,
   previewOverride,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -112,12 +115,12 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
   // Attach single unified pooled canvas loop
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || paused || lowSpecMode || intensity === 'off') return;
     canvasEngine.attach(canvas);
     return () => {
       canvasEngine.detach();
     };
-  }, []);
+  }, [paused, lowSpecMode, intensity]);
 
   // Push config updates cleanly without recreating the rAF loop
   useEffect(() => {
@@ -126,12 +129,13 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
       cursorTrailId: effectiveCursorTrailId,
       clickEffectId: effectiveClickEffectId,
       taskEffectId: effectiveTaskEffectId,
-      enableBackground: mergedToggles.backgrounds,
-      enableCursorTrail: mergedToggles.cursorTrails,
-      enableClickEffect: mergedToggles.clickEffects,
-      enableTaskEffect: mergedToggles.taskEffects,
-      intensity,
+      enableBackground: mergedToggles.backgrounds && !paused,
+      enableCursorTrail: mergedToggles.cursorTrails && !paused,
+      enableClickEffect: mergedToggles.clickEffects && !paused,
+      enableTaskEffect: mergedToggles.taskEffects && !paused,
+      intensity: paused ? 'off' : intensity,
       lowSpecMode,
+      paused,
     });
   }, [
     effectiveBackgroundId,
@@ -144,9 +148,10 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
     mergedToggles.taskEffects,
     intensity,
     lowSpecMode,
+    paused,
   ]);
 
-  if (lowSpecMode || intensity === 'off') {
+  if (paused || lowSpecMode || intensity === 'off') {
     return null;
   }
 

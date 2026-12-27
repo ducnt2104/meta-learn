@@ -232,7 +232,7 @@ export function A50AnswerSheet({
         className="btn-accent w-full text-xs"
         disabled={submitting}
       >
-        Nộp bài ({answeredCount}/{questions.length})
+        {submitting ? 'Đang nộp bài...' : `Nộp bài (${answeredCount}/${questions.length})`}
       </button>
     </div>
   );

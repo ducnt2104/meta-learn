@@ -60,6 +60,8 @@ pub struct AppCache {
     pub economy_config: Cache<String, serde_json::Value>,
     pub active_broadcasts: Cache<String, serde_json::Value>,
     pub global_leaderboard: Cache<String, serde_json::Value>,
+    pub admin_stats: Cache<String, serde_json::Value>,
+    pub admin_economy_health: Cache<String, serde_json::Value>,
     hits: AtomicU64,
     misses: AtomicU64,
 }
@@ -89,7 +91,7 @@ impl AppCache {
                 .build(),
             public_exams: Cache::builder()
                 .max_capacity(96)
-                .time_to_live(Duration::from_secs(120))
+                .time_to_live(Duration::from_secs(300))
                 .build(),
             featured_exams: Cache::builder()
                 .max_capacity(4)
@@ -109,7 +111,7 @@ impl AppCache {
                 .build(),
             exams_by_code: Cache::builder()
                 .max_capacity(64)
-                .time_to_live(Duration::from_secs(120))
+                .time_to_live(Duration::from_secs(300))
                 .build(),
             leaderboards: Cache::builder()
                 .max_capacity(96)
@@ -183,6 +185,14 @@ impl AppCache {
                 .max_capacity(16)
                 .time_to_live(Duration::from_secs(30))
                 .build(),
+            admin_stats: Cache::builder()
+                .max_capacity(4)
+                .time_to_live(Duration::from_secs(45))
+                .build(),
+            admin_economy_health: Cache::builder()
+                .max_capacity(4)
+                .time_to_live(Duration::from_secs(45))
+                .build(),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
         }
@@ -238,6 +248,13 @@ impl AppCache {
         self.system_config.invalidate_all();
         self.active_broadcasts.invalidate_all();
         self.economy_config.invalidate_all();
+        self.admin_stats.invalidate_all();
+        self.admin_economy_health.invalidate_all();
+    }
+
+    pub async fn invalidate_admin_caches(&self) {
+        self.admin_stats.invalidate_all();
+        self.admin_economy_health.invalidate_all();
     }
 
     pub async fn invalidate_exam(&self, share_code: &str, exam_id: &str) {
@@ -333,6 +350,8 @@ impl AppCache {
         self.economy_config.invalidate_all();
         self.active_broadcasts.invalidate_all();
         self.global_leaderboard.invalidate_all();
+        self.admin_stats.invalidate_all();
+        self.admin_economy_health.invalidate_all();
     }
 }
 

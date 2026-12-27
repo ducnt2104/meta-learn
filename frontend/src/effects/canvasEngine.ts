@@ -24,6 +24,7 @@ export interface CanvasEngineConfig {
   enableTaskEffect: boolean;
   intensity: EffectIntensity;
   lowSpecMode: boolean;
+  paused?: boolean;
 }
 
 export const TASK_EFFECT_EVENT = 'metalearn:task-effect';
@@ -196,7 +197,7 @@ class UnifiedCanvasEngine {
   }
 
   private isEngineAllowed(): boolean {
-    return !this.profile.reducedMotion && this.config.intensity !== 'off';
+    return !this.profile.reducedMotion && this.config.intensity !== 'off' && !this.config.paused;
   }
 
   private ensureLoopState(): void {

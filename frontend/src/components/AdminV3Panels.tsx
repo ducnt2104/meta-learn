@@ -546,7 +546,10 @@ export const AdminEconomyHealthPanel: React.FC = () => {
       const res = await getAdminEconomyHealth();
       setHealth(res);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Không tải được dữ liệu sức khỏe kinh tế.');
+      toast.error(
+        err instanceof Error ? err.message : 'Không tải được dữ liệu sức khỏe kinh tế.',
+        { id: 'admin-economy-health-error' }
+      );
     } finally {
       setLoading(false);
     }

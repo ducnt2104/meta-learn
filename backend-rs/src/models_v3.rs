@@ -10,38 +10,145 @@ where
     Ok(opt.unwrap_or_default())
 }
 
+fn deserialize_opt_i64_flex<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptI64Visitor;
+    impl<'de> serde::de::Visitor<'de> for OptI64Visitor {
+        type Value = Option<i64>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an integer, float, numeric string, or null")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D2>(self, d: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            d.deserialize_any(self)
+        }
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+        fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E> {
+            Ok(Some(v as i64))
+        }
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v.min(i64::MAX as u64) as i64))
+        }
+        fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+            Ok(if v.is_finite() { Some(v.round() as i64) } else { Some(0) })
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            let t = v.trim();
+            if t.is_empty() {
+                return Ok(None);
+            }
+            Ok(t.parse::<i64>()
+                .ok()
+                .or_else(|| t.parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| n.round() as i64)))
+        }
+    }
+    deserializer.deserialize_any(OptI64Visitor)
+}
+
+fn deserialize_i64_flex<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(deserialize_opt_i64_flex(deserializer)?.unwrap_or(0))
+}
+
+fn deserialize_u64_flex<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(deserialize_opt_i64_flex(deserializer)?.unwrap_or(0).max(0) as u64)
+}
+
+fn deserialize_u32_flex<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(deserialize_opt_i64_flex(deserializer)?
+        .unwrap_or(0)
+        .clamp(0, u32::MAX as i64) as u32)
+}
+
+fn deserialize_f64_flex_one<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Number(n)) => n.as_f64().filter(|v| v.is_finite()).unwrap_or(1.0),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(1.0),
+        _ => 1.0,
+    })
+}
+
+fn first_non_empty(primary: Option<String>, fallback: Option<String>) -> String {
+    if let Some(p) = primary {
+        if !p.trim().is_empty() {
+            return p;
+        }
+    }
+    fallback.unwrap_or_default()
+}
+
 // =========================================================================
 // METALEARN AI v3.0 ULTRA — ECONOMY, WALLET, LEDGER & OUTBOX MODELS
 // =========================================================================
 
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ExamEquippedLoadoutRaw {
+    #[serde(default)]
+    exam_theme: Option<String>,
+    #[serde(default)]
+    theme: Option<String>,
+    #[serde(default)]
+    answer_effect: Option<String>,
+    #[serde(default)]
+    transition_effect: Option<String>,
+    #[serde(default)]
+    transition: Option<String>,
+    #[serde(default)]
+    timer_skin: Option<String>,
+    #[serde(default)]
+    timer_style: Option<String>,
+    #[serde(default)]
+    celebration_effect: Option<String>,
+    #[serde(default)]
+    celebration: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ExamEquippedLoadoutRaw")]
 pub struct ExamEquippedLoadout {
-    #[serde(
-        default,
-        alias = "theme",
-        deserialize_with = "deserialize_null_default"
-    )]
     pub exam_theme: String,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub answer_effect: String,
-    #[serde(
-        default,
-        alias = "transition",
-        deserialize_with = "deserialize_null_default"
-    )]
     pub transition_effect: String,
-    #[serde(
-        default,
-        alias = "timer_style",
-        deserialize_with = "deserialize_null_default"
-    )]
     pub timer_skin: String,
-    #[serde(
-        default,
-        alias = "celebration",
-        deserialize_with = "deserialize_null_default"
-    )]
     pub celebration_effect: String,
+}
+
+impl From<ExamEquippedLoadoutRaw> for ExamEquippedLoadout {
+    fn from(raw: ExamEquippedLoadoutRaw) -> Self {
+        Self {
+            exam_theme: first_non_empty(raw.exam_theme, raw.theme),
+            answer_effect: raw.answer_effect.unwrap_or_default(),
+            transition_effect: first_non_empty(raw.transition_effect, raw.transition),
+            timer_skin: first_non_empty(raw.timer_skin, raw.timer_style),
+            celebration_effect: first_non_empty(raw.celebration_effect, raw.celebration),
+        }
+    }
 }
 
 /// Canonical client-facing Exam Room Loadout DTO (`equipped_exam_loadout`), exposed alongside
@@ -95,21 +202,31 @@ pub struct ExamShopItemDoc {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MlcLedgerDoc {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub idempotency_key: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub user_id: String,
     #[serde(default)]
     pub exam_id: Option<String>,
     /// "EXAM_SCORE_REWARD" | "BOUNTY_FUND_ESCROW" | "BOUNTY_TOP1_MILESTONE" | "BOUNTY_FINAL_JACKPOT" | "BOUNTY_REFUND" | "SHOP_PURCHASE" | "OTHER"
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tx_type: String,
     /// "CREDIT" | "DEBIT"
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub direction: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub amount: i64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub balance_after: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title_vi: String,
     #[serde(default)]
     pub metadata: serde_json::Value,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub created_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub created_at_ms: i64,
 }
 
@@ -251,87 +368,189 @@ pub struct AudioPrefsDoc {
     pub playlists: Vec<AudioPlaylistPref>,
 }
 
+/// Dual-key tolerant raw deserializer for `UserWalletDoc`: accepts legacy `mlg_*` alone,
+/// canonical `mld_*` alone, OR both simultaneously without ever throwing serde `duplicate field`.
+#[derive(Debug, Clone, Deserialize)]
+struct UserWalletDocRaw {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    user_id: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    balance: i64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    total_earned: i64,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    mld_balance: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    mlg_balance: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    mld_total_earned: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    mlg_total_earned: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_u64_flex")]
+    exp: u64,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    daily_streak: u32,
+    #[serde(default)]
+    last_checkin_date: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    owned_items: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    equipped: EquippedLoadout,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    exam_equipped: ExamEquippedLoadout,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    presets: Vec<LoadoutPreset>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    onboarding_completed_v1: bool,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    read_handbook_chapters: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    claimed_milestones: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    daily_caps_date: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    daily_caps_used: HashMap<String, u32>,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    daily_mlc_earned: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    daily_target_counts: HashMap<String, u32>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    cosmetic_tiers: HashMap<String, u8>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    streak_shields_month_key: String,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    streak_shields_bought_this_month: u32,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    arena_tickets: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    mystery_pity: HashMap<String, u32>,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    streak_freezes: u32,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    double_mlc_until_ms: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    ai_pro_credits: u32,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    extra_playlist_slots: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    daily_gift_sent_date: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    daily_gift_sent_mlc: i64,
+    #[serde(default)]
+    pet_state: Option<StudyPetState>,
+    #[serde(default)]
+    audio_prefs: Option<AudioPrefsDoc>,
+    #[serde(default = "default_wallet_schema_version", deserialize_with = "deserialize_u32_flex")]
+    schema_version: u32,
+    #[serde(default, deserialize_with = "deserialize_u64_flex")]
+    version: u64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    updated_at_ms: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    created_at: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "UserWalletDocRaw")]
 pub struct UserWalletDoc {
     pub id: String,
     pub user_id: String,
-    #[serde(default)]
     pub balance: i64,
-    #[serde(default)]
     pub total_earned: i64,
     /// v5.0 Dual-Currency: Kim Cương Tri Thức (MLD — rare achievement diamond, non-farmable).
-    #[serde(default, alias = "mlg_balance")]
     pub mld_balance: i64,
-    #[serde(default, alias = "mlg_total_earned")]
     pub mld_total_earned: i64,
-    #[serde(default)]
     pub exp: u64,
-    #[serde(default)]
     pub daily_streak: u32,
-    #[serde(default)]
     pub last_checkin_date: Option<String>,
-    #[serde(default)]
     pub owned_items: Vec<String>,
-    #[serde(default)]
     pub equipped: EquippedLoadout,
-    #[serde(default)]
     pub exam_equipped: ExamEquippedLoadout,
-    #[serde(default)]
     pub presets: Vec<LoadoutPreset>,
-    #[serde(default)]
     pub onboarding_completed_v1: bool,
-    #[serde(default)]
     pub read_handbook_chapters: Vec<String>,
-    #[serde(default)]
     pub claimed_milestones: Vec<String>,
-    #[serde(default)]
     pub daily_caps_date: String,
-    #[serde(default)]
     pub daily_caps_used: HashMap<String, u32>,
     /// Anti-inflation daily repeatable MLC counter (UTC+7 day).
-    #[serde(default)]
     pub daily_mlc_earned: i64,
     /// Anti-inflation per-target repeat counts for diminishing returns (100% -> 25% -> 0% today).
-    #[serde(default)]
     pub daily_target_counts: HashMap<String, u32>,
     /// Hard-sink upgraded cosmetic tiers (`item_id -> tier 1..=4`).
-    #[serde(default)]
     pub cosmetic_tiers: HashMap<String, u8>,
     /// Monthly cap tracker for `perk_streak_shield` (max 3/month, UTC+7 `YYYY-MM`).
-    #[serde(default)]
     pub streak_shields_month_key: String,
-    #[serde(default)]
     pub streak_shields_bought_this_month: u32,
     /// Hard-sink weekly academic arena tickets.
-    #[serde(default)]
     pub arena_tickets: u32,
     // v3.0 Deep Economy, Mystery Box Pity, Utilities, Pet & Audio Persistence
-    #[serde(default)]
     pub mystery_pity: HashMap<String, u32>,
-    #[serde(default)]
     pub streak_freezes: u32,
-    #[serde(default)]
     pub double_mlc_until_ms: Option<i64>,
-    #[serde(default)]
     pub ai_pro_credits: u32,
-    #[serde(default)]
     pub extra_playlist_slots: u32,
-    #[serde(default)]
     pub daily_gift_sent_date: String,
-    #[serde(default)]
     pub daily_gift_sent_mlc: i64,
-    #[serde(default)]
     pub pet_state: Option<StudyPetState>,
-    #[serde(default)]
     pub audio_prefs: Option<AudioPrefsDoc>,
-    #[serde(default = "default_wallet_schema_version")]
     pub schema_version: u32,
-    #[serde(default)]
     pub version: u64,
-    #[serde(default)]
     pub updated_at_ms: i64,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl From<UserWalletDocRaw> for UserWalletDoc {
+    fn from(r: UserWalletDocRaw) -> Self {
+        Self {
+            id: r.id,
+            user_id: r.user_id,
+            balance: r.balance,
+            total_earned: r.total_earned,
+            mld_balance: r.mld_balance.or(r.mlg_balance).unwrap_or(0),
+            mld_total_earned: r.mld_total_earned.or(r.mlg_total_earned).unwrap_or(0),
+            exp: r.exp,
+            daily_streak: r.daily_streak,
+            last_checkin_date: r.last_checkin_date,
+            owned_items: r.owned_items,
+            equipped: r.equipped,
+            exam_equipped: r.exam_equipped,
+            presets: r.presets,
+            onboarding_completed_v1: r.onboarding_completed_v1,
+            read_handbook_chapters: r.read_handbook_chapters,
+            claimed_milestones: r.claimed_milestones,
+            daily_caps_date: r.daily_caps_date,
+            daily_caps_used: r.daily_caps_used,
+            daily_mlc_earned: r.daily_mlc_earned,
+            daily_target_counts: r.daily_target_counts,
+            cosmetic_tiers: r.cosmetic_tiers,
+            streak_shields_month_key: r.streak_shields_month_key,
+            streak_shields_bought_this_month: r.streak_shields_bought_this_month,
+            arena_tickets: r.arena_tickets,
+            mystery_pity: r.mystery_pity,
+            streak_freezes: r.streak_freezes,
+            double_mlc_until_ms: r.double_mlc_until_ms,
+            ai_pro_credits: r.ai_pro_credits,
+            extra_playlist_slots: r.extra_playlist_slots,
+            daily_gift_sent_date: r.daily_gift_sent_date,
+            daily_gift_sent_mlc: r.daily_gift_sent_mlc,
+            pet_state: r.pet_state,
+            audio_prefs: r.audio_prefs,
+            schema_version: if r.schema_version == 0 {
+                default_wallet_schema_version()
+            } else {
+                r.schema_version
+            },
+            version: r.version,
+            updated_at_ms: r.updated_at_ms,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+        }
+    }
 }
 
 pub fn default_wallet_schema_version() -> u32 {
@@ -340,15 +559,23 @@ pub fn default_wallet_schema_version() -> u32 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoinLedgerEntry {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub user_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub idempotency_key: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub reason: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub amount: i64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub balance_after: i64,
     #[serde(default)]
     pub metadata: serde_json::Value,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub created_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub created_at_ms: i64,
 }
 
@@ -368,20 +595,46 @@ pub struct SyncOutboxMutation {
 // v3.0 REWARD BUNDLE, MAIL/INBOX, GIFTCODE, ADMIN AUDIT, QUESTS, CHAT, LABS
 // =========================================================================
 
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RewardBundleRaw {
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    mlc: i64,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    mld: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    mlg: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    items: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_u64_flex")]
+    exp: u64,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    ai_boost: u32,
+    #[serde(default)]
+    title: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(from = "RewardBundleRaw")]
 pub struct RewardBundle {
-    #[serde(default)]
     pub mlc: i64,
-    #[serde(default, alias = "mlg")]
     pub mld: i64,
-    #[serde(default)]
     pub items: Vec<String>,
-    #[serde(default)]
     pub exp: u64,
-    #[serde(default)]
     pub ai_boost: u32,
-    #[serde(default)]
     pub title: Option<String>,
+}
+
+impl From<RewardBundleRaw> for RewardBundle {
+    fn from(r: RewardBundleRaw) -> Self {
+        Self {
+            mlc: r.mlc,
+            mld: r.mld.or(r.mlg).unwrap_or(0),
+            items: r.items,
+            exp: r.exp,
+            ai_boost: r.ai_boost,
+            title: r.title,
+        }
+    }
 }
 
 impl RewardBundle {
@@ -494,15 +747,19 @@ pub struct GiftcodeRedemptionDoc {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminAuditLogDoc {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub actor_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub actor_name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub action: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub target_type: String,
     #[serde(default)]
     pub target_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub reason: String,
     #[serde(default)]
     pub before: Option<serde_json::Value>,
@@ -510,25 +767,35 @@ pub struct AdminAuditLogDoc {
     pub after: Option<serde_json::Value>,
     #[serde(default)]
     pub details: serde_json::Value,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub created_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub created_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MlcTransactionDoc {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub user_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub idempotency_key: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub kind: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub amount: i64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub balance_after: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub items_granted: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub items_revoked: Vec<String>,
     #[serde(default)]
     pub metadata: serde_json::Value,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub created_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
     pub created_at_ms: i64,
 }
 
@@ -809,8 +1076,47 @@ pub struct LabProgressDoc {
 // v3.0 ULTRA — REWARD LEDGER, PROFILE SNAPSHOTS, SYSTEM OPS & PRIVATE GROUPS
 // =========================================================================
 
+#[derive(Debug, Clone, Deserialize)]
+struct RewardLedgerDocRaw {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    user_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    idempotency_key: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    currency: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    delta_mlc: i64,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    delta_mld: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    delta_mlg: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_u64_flex")]
+    delta_exp: u64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    balance_mlc_after: i64,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    balance_mld_after: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    balance_mlg_after: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    reason: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    flow_type: String,
+    #[serde(default = "default_diminishing_one", deserialize_with = "deserialize_f64_flex_one")]
+    diminishing_factor: f64,
+    #[serde(default)]
+    metadata: serde_json::Value,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    created_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    created_at_ms: i64,
+}
+
 /// Authoritative idempotent Dual-Currency (MLC + MLD) reward & sink ledger stored in `reward_ledger`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "RewardLedgerDocRaw")]
 pub struct RewardLedgerDoc {
     pub id: String,
     pub user_id: String,
@@ -818,61 +1124,146 @@ pub struct RewardLedgerDoc {
     /// "MLC" | "MLD" | "DUAL"
     pub currency: String,
     pub delta_mlc: i64,
-    #[serde(default, alias = "delta_mlg")]
     pub delta_mld: i64,
-    #[serde(default)]
     pub delta_exp: u64,
     pub balance_mlc_after: i64,
-    #[serde(default, alias = "balance_mlg_after")]
     pub balance_mld_after: i64,
     pub reason: String,
     /// "faucet" | "sink" | "transfer" | "admin" | "rebase"
-    #[serde(default)]
     pub flow_type: String,
-    #[serde(default = "default_diminishing_one")]
     pub diminishing_factor: f64,
-    #[serde(default)]
     pub metadata: serde_json::Value,
     pub created_at: String,
     pub created_at_ms: i64,
+}
+
+impl From<RewardLedgerDocRaw> for RewardLedgerDoc {
+    fn from(r: RewardLedgerDocRaw) -> Self {
+        Self {
+            id: r.id,
+            user_id: r.user_id,
+            idempotency_key: r.idempotency_key,
+            currency: if r.currency.eq_ignore_ascii_case("MLG") {
+                "MLD".to_string()
+            } else {
+                r.currency
+            },
+            delta_mlc: r.delta_mlc,
+            delta_mld: r.delta_mld.or(r.delta_mlg).unwrap_or(0),
+            delta_exp: r.delta_exp,
+            balance_mlc_after: r.balance_mlc_after,
+            balance_mld_after: r.balance_mld_after.or(r.balance_mlg_after).unwrap_or(0),
+            reason: r.reason,
+            flow_type: r.flow_type,
+            diminishing_factor: r.diminishing_factor,
+            metadata: r.metadata,
+            created_at: r.created_at,
+            created_at_ms: r.created_at_ms,
+        }
+    }
 }
 
 fn default_diminishing_one() -> f64 {
     1.0
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct ProfileSnapshotDocRaw {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    user_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    trigger: String,
+    #[serde(default)]
+    actor_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    full_name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    role: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    education_level: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    grade_level: String,
+    #[serde(default)]
+    school_name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    wallet_balance_mlc: i64,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    wallet_balance_mld: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    wallet_balance_mlg: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_u64_flex")]
+    wallet_exp: u64,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    daily_streak: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    owned_items: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    equipped: EquippedLoadout,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    exam_equipped: ExamEquippedLoadout,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    presets: Vec<LoadoutPreset>,
+    #[serde(default, deserialize_with = "deserialize_u64_flex")]
+    wallet_version: u64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    created_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    created_at_ms: i64,
+}
+
 /// Automatic backup snapshot of a user's profile + wallet loadout before major mutations (Admin 1-click restore).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "ProfileSnapshotDocRaw")]
 pub struct ProfileSnapshotDoc {
     pub id: String,
     pub user_id: String,
     pub trigger: String,
-    #[serde(default)]
     pub actor_id: Option<String>,
     pub full_name: String,
     pub role: String,
-    #[serde(default)]
     pub education_level: String,
-    #[serde(default)]
     pub grade_level: String,
-    #[serde(default)]
     pub school_name: Option<String>,
     pub wallet_balance_mlc: i64,
-    #[serde(default, alias = "wallet_balance_mlg")]
     pub wallet_balance_mld: i64,
     pub wallet_exp: u64,
     pub daily_streak: u32,
-    #[serde(default)]
     pub owned_items: Vec<String>,
-    #[serde(default)]
     pub equipped: EquippedLoadout,
-    #[serde(default)]
     pub exam_equipped: ExamEquippedLoadout,
-    #[serde(default)]
     pub presets: Vec<LoadoutPreset>,
     pub wallet_version: u64,
     pub created_at: String,
     pub created_at_ms: i64,
+}
+
+impl From<ProfileSnapshotDocRaw> for ProfileSnapshotDoc {
+    fn from(r: ProfileSnapshotDocRaw) -> Self {
+        Self {
+            id: r.id,
+            user_id: r.user_id,
+            trigger: r.trigger,
+            actor_id: r.actor_id,
+            full_name: r.full_name,
+            role: r.role,
+            education_level: r.education_level,
+            grade_level: r.grade_level,
+            school_name: r.school_name,
+            wallet_balance_mlc: r.wallet_balance_mlc,
+            wallet_balance_mld: r.wallet_balance_mld.or(r.wallet_balance_mlg).unwrap_or(0),
+            wallet_exp: r.wallet_exp,
+            daily_streak: r.daily_streak,
+            owned_items: r.owned_items,
+            equipped: r.equipped,
+            exam_equipped: r.exam_equipped,
+            presets: r.presets,
+            wallet_version: r.wallet_version,
+            created_at: r.created_at,
+            created_at_ms: r.created_at_ms,
+        }
+    }
 }
 
 /// Global Broadcast Banner displayed across the app (`info` | `maintenance` | `event`).

@@ -13,6 +13,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 struct DbInner {
+    client: Option<Client>,
     db: Option<Database>,
     last_attempt: Option<Instant>,
 }
@@ -29,6 +30,7 @@ impl DbManager {
         Self {
             config,
             inner: Arc::new(RwLock::new(DbInner {
+                client: None,
                 db: None,
                 last_attempt: None,
             })),
@@ -56,8 +58,9 @@ impl DbManager {
 
     pub async fn connect_initial(&self) -> bool {
         match self.try_connect().await {
-            Ok(db) => {
+            Ok((client, db)) => {
                 let mut inner = self.inner.write().await;
+                inner.client = Some(client);
                 inner.db = Some(db);
                 inner.last_attempt = Some(Instant::now());
                 self.healthy.store(true, Ordering::Relaxed);
@@ -66,6 +69,7 @@ impl DbManager {
             Err(msg) => {
                 tracing::warn!("{msg}");
                 let mut inner = self.inner.write().await;
+                inner.client = None;
                 inner.db = None;
                 inner.last_attempt = Some(Instant::now());
                 self.healthy.store(false, Ordering::Relaxed);
@@ -80,7 +84,7 @@ impl DbManager {
             return false;
         };
         matches!(
-            tokio::time::timeout(Duration::from_secs(2), db.run_command(doc! { "ping": 1 })).await,
+            tokio::time::timeout(Duration::from_secs(4), db.run_command(doc! { "ping": 1 })).await,
             Ok(Ok(_))
         )
     }
@@ -107,7 +111,8 @@ impl DbManager {
         }
         guard.last_attempt = Some(Instant::now());
         match self.try_connect().await {
-            Ok(db) => {
+            Ok((client, db)) => {
+                guard.client = Some(client);
                 guard.db = Some(db.clone());
                 self.healthy.store(true, Ordering::Relaxed);
                 Ok(db)
@@ -120,7 +125,7 @@ impl DbManager {
         }
     }
 
-    async fn try_connect(&self) -> Result<Database, String> {
+    async fn try_connect(&self) -> Result<(Client, Database), String> {
         let uri = self.config.mongodb_uri.as_deref().ok_or_else(|| {
             "MONGODB_URI is not configured; running without database persistence.".to_string()
         })?;
@@ -135,8 +140,8 @@ impl DbManager {
             Compressor::Zstd { level: None },
             Compressor::Snappy,
         ]);
-        opts.connect_timeout = Some(Duration::from_secs(4));
-        opts.server_selection_timeout = Some(Duration::from_secs(4));
+        opts.connect_timeout = Some(Duration::from_secs(10));
+        opts.server_selection_timeout = Some(Duration::from_secs(10));
         opts.app_name = Some("metalearn-ai-backend".to_string());
 
         let client = Client::with_options(opts)
@@ -158,8 +163,15 @@ impl DbManager {
             tracing::warn!(error = %e, "Failed to bootstrap initial Super Admin account");
         }
 
-        tracing::info!(db = %self.config.mongodb_db_name, "Connected to MongoDB successfully");
-        Ok(db)
+        tracing::info!(
+            db = %self.config.mongodb_db_name,
+            min_pool_size = self.config.mongodb_min_pool_size,
+            max_pool_size = self.config.mongodb_max_pool_size,
+            connect_timeout_secs = 10,
+            server_selection_timeout_secs = 10,
+            "Connected to MongoDB singleton client successfully"
+        );
+        Ok((client, db))
     }
 }
 

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, AlertTriangle, XCircle, Info, X } from 'lucide-react';
 import { createId } from '@/lib/id';
 
@@ -10,12 +10,15 @@ export interface ToastAction {
 }
 
 interface ToastOptions {
+  /** Optional stable deduplication ID; active toasts with the same ID are refreshed in place. */
+  id?: string;
   action?: ToastAction;
   durationMs?: number;
 }
 
 interface ToastItem {
   id: string;
+  dedupKey: string;
   message: string;
   variant: ToastVariant;
   action?: ToastAction;
@@ -34,30 +37,83 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const remove = useCallback((id: string) => {
+    const existingTimer = timersRef.current.get(id);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      timersRef.current.delete(id);
+    }
     setItems((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
   }, []);
 
   const push = useCallback(
     (variant: ToastVariant, message: string, options?: ToastOptions) => {
-      const id = createId('toast');
-      setItems((prev) => [...prev.slice(-4), { id, message, variant, action: options?.action }]);
+      const normalizedMsg = message.trim();
+      if (!normalizedMsg) return;
+      const dedupKey = options?.id ? `id:${options.id}` : `${variant}:${normalizedMsg}`;
+      const stableId = options?.id ? `toast_${options.id}` : createId('toast');
       const delay = options?.durationMs ?? (options?.action ? 6500 : 4200);
-      setTimeout(() => remove(id), delay);
+
+      setItems((prev) => {
+        const matchIdx = prev.findIndex((item) => item.dedupKey === dedupKey);
+        if (matchIdx >= 0) {
+          const existing = prev[matchIdx];
+          const oldTimer = timersRef.current.get(existing.id);
+          if (oldTimer !== undefined) clearTimeout(oldTimer);
+          timersRef.current.set(
+            existing.id,
+            setTimeout(() => remove(existing.id), delay)
+          );
+          const updated: ToastItem = {
+            ...existing,
+            message: normalizedMsg,
+            variant,
+            action: options?.action ?? existing.action,
+          };
+          const next = [...prev];
+          next[matchIdx] = updated;
+          return next;
+        }
+
+        timersRef.current.set(
+          stableId,
+          setTimeout(() => remove(stableId), delay)
+        );
+        return [
+          ...prev.slice(-4),
+          { id: stableId, dedupKey, message: normalizedMsg, variant, action: options?.action },
+        ];
+      });
     },
     [remove]
   );
 
-  const toast = {
-    success: (m: string, o?: ToastOptions) => push('success', m, o),
-    error: (m: string, o?: ToastOptions) => push('error', m, o),
-    warning: (m: string, o?: ToastOptions) => push('warning', m, o),
-    info: (m: string, o?: ToastOptions) => push('info', m, o),
-  };
+  // CRITICAL: Referentially stable `toast` object & context value so consumers putting `toast`
+  // in `useEffect`/`useCallback` deps NEVER re-trigger API refetches when toasts appear/dismiss!
+  const toast = useMemo(
+    () => ({
+      success: (m: string, o?: ToastOptions) => push('success', m, o),
+      error: (m: string, o?: ToastOptions) => push('error', m, o),
+      warning: (m: string, o?: ToastOptions) => push('warning', m, o),
+      info: (m: string, o?: ToastOptions) => push('info', m, o),
+    }),
+    [push]
+  );
+
+  const contextValue = useMemo<ToastContextValue>(() => ({ toast }), [toast]);
 
   return (
-    <ToastContext.Provider value={{ toast }}>
+    <ToastContext.Provider value={contextValue}>
       {children}
       <div
         aria-live="polite"

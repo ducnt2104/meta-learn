@@ -1034,3 +1034,171 @@ fn v5_exam_grading_50_question_a50_benchmark_under_5ms_and_compact_payload() {
         "In-memory 50-question A50 grading MUST finish in < 5ms, took {elapsed_ms:.3}ms"
     );
 }
+
+// =========================================================================
+// 7. P0 HOTFIX REGRESSION TESTS: DUAL MLG+MLD COEXISTENCE & COMPACT SUBMIT
+// =========================================================================
+
+#[test]
+fn p0_hotfix_coexisting_mlg_and_mld_keys_never_crash_serde_in_bson_or_json() {
+    use mongodb::bson::{doc, from_document};
+
+    // Real production Atlas state after v5.0 migration: BOTH `mlg_balance` AND `mld_balance` exist!
+    let dual_wallet_bson = doc! {
+        "id": "w-prod-1",
+        "user_id": "u-prod-1",
+        "balance": 30908_i32,
+        "total_earned": 50000_i64,
+        "mlg_balance": 1000_i64,
+        "mld_balance": 1000_i64,
+        "mlg_total_earned": 1200_i64,
+        "mld_total_earned": 1200_i64,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-12-27T00:00:00Z",
+    };
+    let w: UserWalletDoc = from_document(dual_wallet_bson)
+        .expect("coexisting mlg_balance + mld_balance MUST deserialize without duplicate field error");
+    assert_eq!(w.balance, 30908);
+    assert_eq!(w.mld_balance, 1000);
+    assert_eq!(w.mld_total_earned, 1200);
+
+    // Post-spend state: mld_balance legitimately 0 while stale mlg_balance still 50 -> MUST stay 0!
+    let spent_wallet: UserWalletDoc = from_document(doc! {
+        "id": "w-spent",
+        "user_id": "u-spent",
+        "balance": 100_i64,
+        "mlg_balance": 50_i64,
+        "mld_balance": 0_i64,
+    })
+    .expect("spent wallet with stale mlg_balance must deserialize");
+    assert_eq!(spent_wallet.mld_balance, 0);
+
+    // RewardLedgerDoc with BOTH delta_mlg and delta_mld + Int32 numbers
+    let dual_ledger: RewardLedgerDoc = from_document(doc! {
+        "id": "rl-dual",
+        "user_id": "u-prod-1",
+        "idempotency_key": "k-dual",
+        "currency": "MLG",
+        "delta_mlc": 50_i32,
+        "delta_mlg": 3_i32,
+        "delta_mld": 3_i64,
+        "balance_mlc_after": 30958_i64,
+        "balance_mlg_after": 1003_i64,
+        "balance_mld_after": 1003_i64,
+        "reason": "EXAM_TOP_RANK_MLD",
+        "created_at": "2026-12-27T00:00:00Z",
+        "created_at_ms": 1_766_800_000_000_i64,
+    })
+    .expect("coexisting delta_mlg + delta_mld MUST deserialize cleanly");
+    assert_eq!(dual_ledger.delta_mld, 3);
+    assert_eq!(dual_ledger.balance_mld_after, 1003);
+    assert_eq!(dual_ledger.currency, "MLD");
+
+    // RewardBundle with BOTH mlg and mld
+    let dual_bundle: RewardBundle = from_document(doc! {
+        "mlc": 200_i64,
+        "mlg": 5_i64,
+        "mld": 5_i64,
+    })
+    .expect("coexisting mlg + mld on RewardBundle MUST deserialize cleanly");
+    assert_eq!(dual_bundle.mlc, 200);
+    assert_eq!(dual_bundle.mld, 5);
+
+    // ProfileSnapshotDoc with BOTH wallet_balance_mlg and wallet_balance_mld
+    let dual_snap: ProfileSnapshotDoc = from_document(doc! {
+        "id": "snap-1",
+        "user_id": "u-1",
+        "wallet_balance_mlc": 100_i64,
+        "wallet_balance_mlg": 7_i64,
+        "wallet_balance_mld": 7_i64,
+    })
+    .expect("coexisting wallet_balance_mlg + wallet_balance_mld MUST deserialize cleanly");
+    assert_eq!(dual_snap.wallet_balance_mld, 7);
+
+    // ExamEquippedLoadout with BOTH canonical and alias keys
+    let dual_loadout: ExamEquippedLoadout = serde_json::from_value(json!({
+        "exam_theme": "exam_theme_galaxy",
+        "theme": "exam_theme_default",
+        "transition_effect": "trans_fx_smooth_slide",
+        "transition": "trans_fx_default"
+    }))
+    .expect("coexisting exam_theme + theme MUST deserialize cleanly");
+    assert_eq!(dual_loadout.exam_theme, "exam_theme_galaxy");
+    assert_eq!(dual_loadout.transition_effect, "trans_fx_smooth_slide");
+}
+
+#[test]
+fn p0_hotfix_submit_exam_request_accepts_both_object_map_and_tuple_array_compact_answers() {
+    use crate::routes::exams::{
+        expand_compact_answers_map, CompactAnswersInput, SubmitExamRequest,
+    };
+
+    // 1. Legacy/cached frontend payload sending compact_answers as JSON object map `{ "q1": 2 }`
+    let req_map: SubmitExamRequest = serde_json::from_value(json!({
+        "attempt_id": "att-map-1",
+        "student_name": "Nguyễn Tiến Đức",
+        "class_name": "12A1",
+        "answers": [{ "question_id": "q1", "selected_index": 2 }],
+        "compact_answers": { "q1": 2, "q2": { "a": true, "b": false } },
+        "question_timings": [{ "question_id": "q1", "time_ms": 1500 }],
+        "tab_switch_count": 1
+    }))
+    .expect("SubmitExamRequest MUST accept compact_answers as JSON object map");
+    assert!(matches!(
+        req_map.compact_answers,
+        Some(CompactAnswersInput::Map(_))
+    ));
+
+    // 2. Canonical v5.0 frontend payload sending compact_answers as tuple array `[[0, 2]]`
+    let req_tuples: SubmitExamRequest = serde_json::from_value(json!({
+        "attempt_id": "att-tup-1",
+        "answers": [],
+        "compact_answers": [[0, 2]]
+    }))
+    .expect("SubmitExamRequest MUST accept compact_answers as tuple array");
+    assert!(matches!(
+        req_tuples.compact_answers,
+        Some(CompactAnswersInput::Tuples(_))
+    ));
+
+    // 3. Expanding map compact answers produces accurate AnswerEntry items
+    let snap_q = QuestionSnapshot {
+        id: "q1".to_string(),
+        question_type: QuestionType::McqSingle,
+        section: ExamSection::PartI,
+        cognitive_level: CognitiveLevel::Remember,
+        topic_tag: "Tin học".to_string(),
+        chapter: String::new(),
+        difficulty: "easy".to_string(),
+        content: "1+1?".to_string(),
+        options: vec!["1".into(), "2".into(), "3".into(), "4".into()],
+        option_order: vec![0, 1, 2, 3],
+        correct_index: 1,
+        pinned_option_indices: vec![],
+        true_false_items: vec![],
+        sub_item_order: vec![],
+        accepted_answers: vec![],
+        numeric_tolerance: None,
+        unit: None,
+        sample_answer: None,
+        rubric_criteria: vec![],
+        rounding_step_centi: None,
+        allow_essay_images: false,
+        points_centi: 100,
+        scoring_rule: ScoringRule::default(),
+        explanation: String::new(),
+        hint: String::new(),
+        image_url: None,
+        media_urls: vec![],
+        passage_id: None,
+        mermaid_diagram: None,
+        interactive_graph: None,
+        media_blocks: vec![],
+        explanation_media_blocks: vec![],
+    };
+    let mut map = HashMap::new();
+    map.insert("q1".to_string(), json!(1));
+    let expanded = expand_compact_answers_map(&map, &[snap_q]);
+    assert_eq!(expanded.len(), 1);
+    assert_eq!(expanded[0].selected_index, Some(1));
+}
