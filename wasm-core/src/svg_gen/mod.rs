@@ -6,6 +6,7 @@
 
 pub mod avatar;
 pub mod badge_pet;
+pub mod vip_preview;
 
 use crate::shop::catalog_core::parse_core_catalog;
 use crate::shop::catalog_phase2::parse_phase2_catalog;
@@ -18,6 +19,7 @@ use std::sync::OnceLock;
 
 pub use avatar::svg_render_avatar_impl;
 pub use badge_pet::{svg_render_badge_impl, svg_render_pet_impl};
+pub use vip_preview::{resolve_vip_fx_preset, shop_vip_preview_svg_wasm_impl};
 
 /// Exact 32-bit FNV-1a parity with TypeScript `Math.abs(hashId(input))` over UTF-16 code units.
 pub fn fnv1a_abs(input: &str) -> usize {

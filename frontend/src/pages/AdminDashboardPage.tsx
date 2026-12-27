@@ -18,6 +18,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
   Trash2,
   Unlock,
   Upload,
@@ -38,7 +39,9 @@ import {
 } from '@/components/AdminV2Panels';
 import {
   AdminEconomyHealthPanel,
+  AdminLiveTelemetryPanel,
   AdminModerationPanel,
+  AdminShopCrudPanel,
   AdminSystemOpsPanel,
   AdminUserSecurityModal,
 } from '@/components/AdminV3Panels';
@@ -62,6 +65,7 @@ import {
 
 type AdminTab =
   | 'economy'
+  | 'shop_crud'
   | 'moderation'
   | 'users'
   | 'giftcodes'
@@ -543,6 +547,9 @@ export function AdminDashboardPage() {
           </div>
         )}
 
+        {/* Live Rust Telemetry Card Panel right on Admin Dashboard */}
+        <AdminLiveTelemetryPanel />
+
         {/* Tabs */}
         <div className="flex flex-wrap gap-1 border-b border-line">
           <button
@@ -554,6 +561,16 @@ export function AdminDashboardPage() {
           >
             <BarChart3 className="h-4 w-4" />
             Sức khỏe Kinh tế
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('shop_crud')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+              tab === 'shop_crud' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
+            }`}
+          >
+            <ShoppingBag className="h-4 w-4" />
+            Cửa hàng Live
           </button>
           <button
             type="button"
@@ -642,6 +659,9 @@ export function AdminDashboardPage() {
 
         {/* Tab: Economy Health & Rebase */}
         {tab === 'economy' && <AdminEconomyHealthPanel />}
+
+        {/* Tab: Live Shop CRUD */}
+        {tab === 'shop_crud' && <AdminShopCrudPanel />}
 
         {/* Tab: Chat & Community Moderation */}
         {tab === 'moderation' && <AdminModerationPanel users={users} />}
@@ -862,7 +882,7 @@ export function AdminDashboardPage() {
                               type="button"
                               onClick={() => setResourceUserTarget(u)}
                               className="btn-secondary min-h-[28px] px-2 py-1 text-[11px]"
-                              title="Điều chỉnh MLC/MLG, vật phẩm, vai trò & khóa/cấm chat"
+                              title="Điều chỉnh MLC/MLD, vật phẩm, vai trò & khóa/cấm chat"
                             >
                               <UserCog className="h-3.5 w-3.5 text-accent-600" />
                               Ví & Quyền

@@ -1,4 +1,5 @@
-//! Shared schemas for MetaLearn AI v4 Unified 1,101-Item Shop Catalog & Engine.
+//! Shared schemas for MetaLearn AI v5.0 Unified 4-Section Shop Catalog,
+//! Evolution Upgrade Engine (Tier 1→4), MLD (Kim Cương Tri Thức) Vault & Filter Engine.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,17 +82,63 @@ pub struct ExamShopItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MldVaultItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub rarity: String,
+    pub price_mlc: u32,
+    #[serde(default, alias = "mlg_cost", alias = "mlg")]
+    pub price_mld: u32,
+    pub style: String,
+    pub fx_preset: String,
+    pub max_tier: u8,
+    pub colors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vip_badge: Option<String>,
+    pub engine: String,
+    pub sort_order: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpgradeCostResult {
+    pub item_id: String,
+    pub rarity: String,
+    pub can_upgrade: bool,
+    pub current_tier: u8,
+    pub next_tier: u8,
+    pub max_tier: u8,
+    pub cost_mlc: u32,
+    #[serde(alias = "mlg_cost", alias = "mlg")]
+    pub cost_mld: u32,
+    pub tier_label: String,
+    pub current_tier_label: String,
+    pub next_tier_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stone_item_id: Option<String>,
+    pub perks_vi: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShopSummaryItem {
     pub index: u32,
     pub id: String,
     pub name: String,
     pub description: String,
     pub category: String,
+    pub shop_section: String,
     pub main_tab: String,
     pub mega_group: String,
     pub bundle: String,
     pub rarity: String,
     pub price: u32,
+    #[serde(default, alias = "mlg_cost", alias = "mlg")]
+    pub price_mld: u32,
+    pub max_tier: u8,
+    pub fx_preset: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vip_badge: Option<String>,
     pub style: String,
     pub styles: Vec<String>,
     pub engine: String,
@@ -139,12 +186,14 @@ pub struct WeeklyRotationItem {
     pub id: String,
     pub name: String,
     pub category: String,
+    pub shop_section: String,
     pub main_tab: String,
     pub rarity: String,
     pub original_price_mlc: u32,
     pub rotation_price_mlc: u32,
     pub discount_pct: u32,
-    pub mlg_cost: u32,
+    #[serde(alias = "mlg_cost", alias = "mlg")]
+    pub mld_cost: u32,
     pub limited_tag: String,
 }
 
@@ -166,12 +215,18 @@ pub struct ShopActionValidationRequest {
     pub item_id: String,
     #[serde(default)]
     pub balance_mlc: i64,
+    #[serde(default, alias = "mlg_balance", alias = "mlg")]
+    pub balance_mld: i64,
     #[serde(default)]
     pub owned_ids: Vec<String>,
     #[serde(default)]
     pub expected_price: Option<u32>,
+    #[serde(default, alias = "expected_mlg_price", alias = "mlg_cost")]
+    pub expected_price_mld: Option<u32>,
     #[serde(default)]
     pub discount_pct: Option<u32>,
+    #[serde(default)]
+    pub current_tier: Option<u8>,
     #[serde(default)]
     pub preset_name: Option<String>,
     #[serde(default)]
@@ -194,11 +249,17 @@ pub struct ShopActionValidationResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub shop_section: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub equip_slot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price_mlc: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_mld: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_balance_mlc: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_balance_mld: Option<i64>,
     pub already_owned: bool,
     pub insufficient_funds: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -241,6 +241,13 @@ class UnifiedCanvasEngine {
     else this.ensureLoopState();
   };
 
+  private handleFxPause = (ev: Event): void => {
+    const paused = Boolean((ev as CustomEvent<{ paused?: boolean }>).detail?.paused);
+    this.paused = paused || (typeof document !== 'undefined' && document.hidden);
+    if (this.paused) this.stopLoop();
+    else this.ensureLoopState();
+  };
+
   private handlePointerMove = (e: PointerEvent): void => {
     if (!this.config.enableCursorTrail || !this.config.cursorTrailId || !this.isEngineAllowed()) return;
     if (e.pointerType === 'touch') return;
@@ -275,6 +282,7 @@ class UnifiedCanvasEngine {
     this.boundListeners = true;
     window.addEventListener('resize', this.handleResize, { passive: true });
     document.addEventListener('visibilitychange', this.handleVisibility);
+    window.addEventListener('metalearn:fx-pause', this.handleFxPause);
     window.addEventListener('pointermove', this.handlePointerMove, { passive: true });
     window.addEventListener('pointerdown', this.handlePointerDown, { passive: true });
   }
@@ -284,6 +292,7 @@ class UnifiedCanvasEngine {
     this.boundListeners = false;
     window.removeEventListener('resize', this.handleResize);
     document.removeEventListener('visibilitychange', this.handleVisibility);
+    window.removeEventListener('metalearn:fx-pause', this.handleFxPause);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerdown', this.handlePointerDown);
   }

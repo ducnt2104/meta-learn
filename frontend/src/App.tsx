@@ -19,6 +19,7 @@ import { LoadingSpinner } from '@/components/EmptyState';
 import { Skeleton } from '@/components/Skeleton';
 import { OnboardingTour } from '@/components/OnboardingTour';
 import { HandbookCornerWidget } from '@/components/HandbookCornerWidget';
+import { MaintenanceGate } from '@/components/MaintenanceGate';
 
 // Route-level code splitting: every page chunk loads on demand for fast TTI
 const LandingPage = lazy(() =>
@@ -227,6 +228,7 @@ export function App() {
               <EconomyProvider>
                 <AudioProvider>
                   <BrowserRouter>
+                    <MaintenanceGate />
                     <ScrollToTop />
                     <Suspense fallback={<RoutePageSkeleton />}>
                       <Routes>

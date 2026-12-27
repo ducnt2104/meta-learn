@@ -3,13 +3,317 @@
 
 use crate::catalog_phase2_data::PHASE2_EXPANSION_ITEMS;
 use crate::matching::normalize_vn;
+use crate::models_v3::ShopItemOverrideDoc;
 use crate::pagination::compute_total_pages;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-pub const CATALOG_VERSION: &str = "3.1.0";
+pub const CATALOG_VERSION: &str = "5.0.0";
+
+#[allow(dead_code)]
+pub const VALID_SHOP_SECTIONS: &[&str] = &[
+    "profile_prestige",
+    "vip_fx_themes",
+    "audio_bgm",
+    "mld_vault",
+];
+
+#[derive(Debug, Clone, Copy)]
+pub struct MldVaultSpec {
+    pub item: CatalogItem,
+    pub price_mld: i64,
+    pub is_consumable: bool,
+    pub monthly_limit: Option<u32>,
+}
+
+/// Curated MetaLearn v5.0 MLD Vault items (13 signature items purchasable with MLC + MLD).
+pub const MLD_VAULT_SPECS: &[MldVaultSpec] = &[
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "vault_aurora_sovereign",
+            name: "Cực Quang Đế Vương",
+            category: "animated_themes",
+            rarity: "mythic",
+            price: 1200,
+            free: false,
+            mega_group: "effects_fx",
+            engine: "webgl2",
+            styles: &["galaxy", "crystal"],
+            description: "Chủ đề động Cực Quang Đế Vương độc quyền Kho MLD với dải ánh sáng bắc cực nhiều tầng.",
+            glb_path: None,
+        },
+        price_mld: 15,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "vault_phoenix_emperor",
+            name: "Phượng Hoàng Hoàng Đế",
+            category: "avatars",
+            rarity: "mythic",
+            price: 1000,
+            free: false,
+            mega_group: "profile_identity",
+            engine: "svg",
+            styles: &["fire", "classic"],
+            description: "Ảnh đại diện Phượng Hoàng Hoàng Đế rực cháy hào quang Kim Cương Tri Thức.",
+            glb_path: None,
+        },
+        price_mld: 12,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "vault_quantum_prism_frame",
+            name: "Khung Lăng Kính Lượng Tử",
+            category: "avatar_frames",
+            rarity: "mythic",
+            price: 900,
+            free: false,
+            mega_group: "profile_identity",
+            engine: "glb3d",
+            styles: &["cyberpunk", "crystal"],
+            description: "Khung đại diện đa diện phản quang lượng tử phát sáng trên hồ sơ và phòng chat.",
+            glb_path: None,
+        },
+        price_mld: 10,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "vault_diamond_crown_title",
+            name: "Vương Miện Kim Cương",
+            category: "titles",
+            rarity: "mythic",
+            price: 800,
+            free: false,
+            mega_group: "profile_identity",
+            engine: "svg",
+            styles: &["crystal", "classic"],
+            description: "Danh hiệu Vương Miện Kim Cương tôn vinh học giả dẫn đầu bảng xếp hạng.",
+            glb_path: None,
+        },
+        price_mld: 8,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "vault_nebula_soundscape",
+            name: "Không Gian Âm Thanh Tinh Vân",
+            category: "bgm_packs",
+            rarity: "mythic",
+            price: 700,
+            free: false,
+            mega_group: "audio_focus",
+            engine: "webaudio",
+            styles: &["galaxy", "minimal"],
+            description: "Bộ nhạc nền tập trung sâu sóng não không gian tinh vân dành riêng cho phiên học dài.",
+            glb_path: None,
+        },
+        price_mld: 8,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "vault_vip_diamond_sfx",
+            name: "Thanh Âm Kim Cương VIP",
+            category: "sound_packs",
+            rarity: "mythic",
+            price: 600,
+            free: false,
+            mega_group: "audio_focus",
+            engine: "webaudio",
+            styles: &["crystal", "cyberpunk"],
+            description: "Bộ hiệu ứng âm thanh phản hồi pha lê – kim cương trong trẻo cho mọi thao tác.",
+            glb_path: None,
+        },
+        price_mld: 6,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "stone_tier2_spark",
+            name: "Đá Tiến Hóa Bậc 2 — Tia Chớp",
+            category: "evolution_stones",
+            rarity: "rare",
+            price: 250,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "svg",
+            styles: &["cyberpunk", "crystal"],
+            description: "Tinh thể kích hoạt tiến hóa vật phẩm từ Bậc 1 lên Bậc 2 Tinh Anh.",
+            glb_path: None,
+        },
+        price_mld: 2,
+        is_consumable: true,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "stone_tier3_astral",
+            name: "Đá Tiến Hóa Bậc 3 — Tinh Tú",
+            category: "evolution_stones",
+            rarity: "epic",
+            price: 600,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "svg",
+            styles: &["galaxy", "crystal"],
+            description: "Tinh thể kích hoạt tiến hóa vật phẩm từ Bậc 2 lên Bậc 3 Huyền Thoại.",
+            glb_path: None,
+        },
+        price_mld: 5,
+        is_consumable: true,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "stone_tier4_sovereign",
+            name: "Đá Tiến Hóa Bậc 4 — Tối Thượng",
+            category: "evolution_stones",
+            rarity: "mythic",
+            price: 1400,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "svg",
+            styles: &["fire", "crystal"],
+            description: "Tinh thể tối thượng mở khóa hào quang Bậc 4 Tối Thượng cho vật phẩm hiếm.",
+            glb_path: None,
+        },
+        price_mld: 12,
+        is_consumable: true,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "perk_streak_shield",
+            name: "Khiên Bảo Vệ Chuỗi Kim Cương",
+            category: "mld_perks",
+            rarity: "epic",
+            price: 0,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "svg",
+            styles: &["crystal", "classic"],
+            description: "Tự động bảo vệ chuỗi ngày học liên tiếp khi lỡ quên điểm danh (tối đa 3 khiên/tháng).",
+            glb_path: None,
+        },
+        price_mld: 3,
+        is_consumable: true,
+        monthly_limit: Some(3),
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "perk_custom_title_fx",
+            name: "Đặc Quyền Hào Quang Danh Hiệu",
+            category: "mld_perks",
+            rarity: "legendary",
+            price: 400,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "canvas2d",
+            styles: &["galaxy", "crystal"],
+            description: "Mở khóa hiệu ứng chữ phát sáng chuyển sắc cho danh hiệu trên Hồ sơ & Bảng xếp hạng.",
+            glb_path: None,
+        },
+        price_mld: 6,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "perk_vip_costudy_room",
+            name: "Đặc Quyền Phòng Học Chung VIP",
+            category: "mld_perks",
+            rarity: "legendary",
+            price: 500,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "svg",
+            styles: &["classic", "nature"],
+            description: "Mở khóa quyền tạo phòng học nhóm Pomodoro VIP với giao diện và âm thanh nâng cao.",
+            glb_path: None,
+        },
+        price_mld: 8,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "perk_exam_room_custom",
+            name: "Đặc Quyền Tùy Biến Phòng Thi Cao Cấp",
+            category: "mld_perks",
+            rarity: "legendary",
+            price: 500,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "svg",
+            styles: &["cyberpunk", "classic"],
+            description: "Mở khóa bộ phối màu và hiệu ứng phòng thi cá nhân hóa nâng cao khi luyện đề.",
+            glb_path: None,
+        },
+        price_mld: 8,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+];
+
+pub fn lookup_mld_vault_spec(item_id: &str) -> Option<&'static MldVaultSpec> {
+    let trimmed = item_id.trim();
+    MLD_VAULT_SPECS
+        .iter()
+        .find(|s| s.item.id.eq_ignore_ascii_case(trimmed))
+}
+
+pub fn price_mld_for_item(item_id: &str) -> i64 {
+    lookup_mld_vault_spec(item_id)
+        .map(|s| s.price_mld)
+        .unwrap_or(0)
+}
+
+pub fn is_consumable_item(item_id: &str) -> bool {
+    lookup_mld_vault_spec(item_id)
+        .map(|s| s.is_consumable)
+        .unwrap_or(false)
+}
+
+pub fn monthly_limit_for_item(item_id: &str) -> Option<u32> {
+    lookup_mld_vault_spec(item_id).and_then(|s| s.monthly_limit)
+}
+
+/// Maps any catalog item strictly onto one of the 4 canonical v5.0 shop sections:
+/// `profile_prestige | vip_fx_themes | audio_bgm | mld_vault`.
+pub fn shop_section_for_item(it: &CatalogItem) -> &'static str {
+    if lookup_mld_vault_spec(it.id).is_some()
+        || matches!(it.category, "evolution_stones" | "mld_perks")
+    {
+        return "mld_vault";
+    }
+    match it.category {
+        "bgm_packs" | "sound_packs" => "audio_bgm",
+        "themes" | "animated_themes" | "backgrounds" | "ui_effects" | "cursor_trails"
+        | "click_effects" | "task_effects" => "vip_fx_themes",
+        _ => "profile_prestige",
+    }
+}
+
+pub fn normalize_shop_section(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "profile_prestige" | "profile" => "profile_prestige",
+        "vip_fx_themes" | "fx" | "themes" | "effects" => "vip_fx_themes",
+        "audio_bgm" | "audio" | "bgm" => "audio_bgm",
+        "mld_vault" | "vault" | "mld" => "mld_vault",
+        _ => "profile_prestige",
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct CatalogItem {
@@ -701,6 +1005,58 @@ const LEGACY_CATALOG_ITEMS: &[CatalogItem] = &[
     item("anim_theme_luong_tu_da_chieu", "Lượng Tử Đa Chiều", "animated_themes", "mythic", 2400),
 ];
 
+/// v5.0 Expanded 16-BGM + 8-SFX audio catalog items (registered server-side so purchase & equip pass authoritative validation).
+const V5_AUDIO_CATALOG_ITEMS: &[CatalogItem] = &[
+    // 16 v5 WASM Focus BGM soundscapes
+    item("bgm_lofi_midnight", "Lo-fi Đêm Khuya", "bgm_packs", "common", 0),
+    item("bgm_piano_rain", "Piano Mưa Rơi", "bgm_packs", "common", 120),
+    item("bgm_classic_library", "Thư Viện Cổ Điển", "bgm_packs", "common", 160),
+    item("bgm_nebula_space", "Không Gian Tinh Vân", "bgm_packs", "epic", 980),
+    item("bgm_synthwave_focus", "Synthwave Tập Trung", "bgm_packs", "rare", 480),
+    item("bgm_tropical_rainforest", "Rừng Mưa Nhiệt Đới", "bgm_packs", "common", 150),
+    item("bgm_warm_cafe", "Quán Cà Phê Ấm Áp", "bgm_packs", "common", 180),
+    item("bgm_sunrise_ocean", "Sóng Biển Bình Minh", "bgm_packs", "common", 140),
+    item("bgm_exam_epic_pulse", "Nhịp Tim Phòng Thi", "bgm_packs", "rare", 540),
+    item("bgm_alpha_theta_zen", "Thiền Sóng Alpha & Theta", "bgm_packs", "epic", 1050),
+    item("bgm_winter_fireplace", "Lò Sưởi Mùa Đông", "bgm_packs", "rare", 420),
+    item("bgm_victory_aura", "Hào Quang Chiến Thắng", "bgm_packs", "legendary", 1750),
+    item("bgm_cyber_pulse", "Mạch Xung Tương Lai", "bgm_packs", "epic", 1120),
+    item("bgm_bamboo_flute", "Sáo Trúc Thanh Tịnh", "bgm_packs", "rare", 460),
+    item("bgm_crystal_chimes", "Chuông Pha Lê Tinh Khiết", "bgm_packs", "legendary", 2100),
+    item("bgm_stellar_ambient", "Du Hành Ngân Hà", "bgm_packs", "mythic", 3200),
+    // Legacy/fallback BGM aliases
+    item("bgm_mua_dem_thu_vien", "Mưa Đêm Thư Viện", "bgm_packs", "common", 0),
+    item("bgm_piano_co_dien", "Piano Cổ Điển Tập Trung", "bgm_packs", "common", 0),
+    item("bgm_song_bien_binh_minh", "Sóng Biển Bình Minh", "bgm_packs", "common", 0),
+    item("bgm_lo_suoi_mua_dong", "Lò Sưởi Mùa Đông", "bgm_packs", "rare", 180),
+    item("bgm_rung_nhiet_doi", "Rừng Nhiệt Đới Sương Mai", "bgm_packs", "rare", 180),
+    item("bgm_cafe_sai_gon", "Góc Cà Phê Sài Gòn", "bgm_packs", "rare", 220),
+    item("bgm_thien_zen_chuong_gio", "Thiền Zen & Chuông Gió", "bgm_packs", "epic", 320),
+    item("bgm_song_alpha_tap_trung", "Sóng Alpha Tập Trung Sâu", "bgm_packs", "epic", 360),
+    item("bgm_song_theta_ghi_nho", "Sóng Theta Ghi Nhớ Nhanh", "bgm_packs", "epic", 380),
+    item("bgm_cuc_quang_bac_cuc", "Cực Quang Bắc Cực", "bgm_packs", "legendary", 550),
+    item("bgm_vu_tru_tinh_van", "Vũ Trụ Tinh Vân", "bgm_packs", "legendary", 620),
+    item("bgm_tieng_on_nau_tinh_lang", "Tiếng Ồn Nâu Tĩnh Lặng", "bgm_packs", "rare", 160),
+    item("bgm_giao_huong_thien_ha", "Giao Hưởng Thiên Hà", "bgm_packs", "mythic", 900),
+    // 8 v5 WASM Interactive SFX packs + frontend fallback IDs
+    item("sfx_classic_soft", "Cổ Điển Êm Ái", "sound_packs", "common", 0),
+    item("sfx_crystal_chime", "Chuông Pha Lê", "sound_packs", "rare", 420),
+    item("sfx_cyber_click", "Nhịp Xung Tương Lai", "sound_packs", "rare", 520),
+    item("sfx_piano_touch", "Phím Dương Cầm", "sound_packs", "epic", 920),
+    item("sfx_wooden_zen", "Gỗ Thiền Tĩnh Lặng", "sound_packs", "epic", 1080),
+    item("sfx_cosmic_spark", "Tia Sáng Vũ Trụ", "sound_packs", "legendary", 1750),
+    item("sfx_royal_fanfare", "Khải Hoàn Hoàng Gia", "sound_packs", "legendary", 2150),
+    item("sfx_vip_diamond", "Kim Cương VIP Độc Bản", "sound_packs", "mythic", 3100),
+    item("sound_phim_co_blue", "Phím Cơ Clicky Blue", "sound_packs", "common", 0),
+    item("sound_thuy_tinh_pha_le", "Thủy Tinh Pha Lê", "sound_packs", "common", 0),
+    item("sound_giot_nuoc_tinh_khiet", "Giọt Nước Tinh Khiết", "sound_packs", "rare", 160),
+    item("sound_piano_hoc_thuat", "Piano Học Thuật", "sound_packs", "rare", 220),
+    item("sound_chuong_gio_nhat", "Chuông Gió Nhật Bản", "sound_packs", "epic", 320),
+    item("sound_arcade_8bit", "Retro 8-Bit Arcade", "sound_packs", "epic", 340),
+    item("sound_scifi_holo", "Tương Lai Holo Sci-Fi", "sound_packs", "legendary", 520),
+    item("sound_vu_tru_thien_ha", "Vũ Trụ Thiên Hà VIP", "sound_packs", "mythic", 850),
+];
+
 struct CatalogIndex {
     all_items: Vec<CatalogItem>,
     by_key: HashMap<String, usize>,
@@ -711,9 +1067,17 @@ static CATALOG_INDEX: OnceLock<CatalogIndex> = OnceLock::new();
 
 fn index() -> &'static CatalogIndex {
     CATALOG_INDEX.get_or_init(|| {
-        let total = LEGACY_CATALOG_ITEMS.len() + PHASE2_EXPANSION_ITEMS.len();
+        let total = LEGACY_CATALOG_ITEMS.len()
+            + PHASE2_EXPANSION_ITEMS.len()
+            + MLD_VAULT_SPECS.len()
+            + V5_AUDIO_CATALOG_ITEMS.len();
         let mut all_items = Vec::with_capacity(total);
+        let mut seen_ids: HashSet<&'static str> = HashSet::with_capacity(total);
+
         for leg in LEGACY_CATALOG_ITEMS {
+            if !seen_ids.insert(leg.id) {
+                continue;
+            }
             all_items.push(CatalogItem {
                 id: leg.id,
                 name: leg.name,
@@ -728,7 +1092,42 @@ fn index() -> &'static CatalogIndex {
                 glb_path: None,
             });
         }
-        all_items.extend_from_slice(PHASE2_EXPANSION_ITEMS);
+        // Exclude legacy overlapping `"Không Gian ..."` (`bg_p2_*`) duplicates to prevent cross-shop leakage
+        for p2 in PHASE2_EXPANSION_ITEMS {
+            if p2.category == "backgrounds"
+                && (p2.id.starts_with("bg_p2_") || p2.name.starts_with("Không Gian "))
+            {
+                continue;
+            }
+            if !seen_ids.insert(p2.id) {
+                continue;
+            }
+            all_items.push(*p2);
+        }
+        for spec in MLD_VAULT_SPECS {
+            if !seen_ids.insert(spec.item.id) {
+                continue;
+            }
+            all_items.push(spec.item);
+        }
+        for aud in V5_AUDIO_CATALOG_ITEMS {
+            if !seen_ids.insert(aud.id) {
+                continue;
+            }
+            all_items.push(CatalogItem {
+                id: aud.id,
+                name: aud.name,
+                category: aud.category,
+                rarity: aud.rarity,
+                price: aud.price,
+                free: aud.free,
+                mega_group: mega_group_for_category(aud.category),
+                engine: default_engine_for_item(aud.category, aud.rarity),
+                styles: infer_legacy_styles(aud.id, aud.name),
+                description: "",
+                glb_path: None,
+            });
+        }
 
         let mut by_key = HashMap::with_capacity(all_items.len() + 128);
         let mut free_keys = HashSet::new();
@@ -858,6 +1257,7 @@ pub fn starter_free_item_ids() -> Vec<String> {
 #[derive(Debug, Clone, Default)]
 pub struct CatalogFilterOptions<'a> {
     pub tab: Option<&'a str>,
+    pub shop_section: Option<&'a str>,
     pub mega_group: Option<&'a str>,
     pub category: Option<&'a str>,
     pub rarity: Option<&'a str>,
@@ -871,6 +1271,164 @@ pub struct CatalogFilterOptions<'a> {
     pub equipped_ids: Option<&'a HashSet<String>>,
 }
 
+/// Owned, live-override-aware view of a catalog entry (merges static catalog + Admin live overrides).
+#[derive(Debug, Clone, Serialize)]
+pub struct MergedCatalogItem {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub rarity: String,
+    pub price: i64,
+    pub price_mlc: i64,
+    pub price_mld: i64,
+    pub free: bool,
+    pub mega_group: String,
+    pub shop_section: String,
+    pub engine: String,
+    pub styles: Vec<String>,
+    pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glb_path: Option<String>,
+    pub is_consumable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monthly_limit: Option<u32>,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default)]
+    pub preview_colors: Vec<String>,
+}
+
+/// Builds the full merged list of active catalog items after applying live Admin `ShopItemOverrideDoc`s.
+pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<MergedCatalogItem> {
+    let override_map: HashMap<&str, &ShopItemOverrideDoc> = overrides
+        .iter()
+        .map(|ov| (ov.id.as_str(), ov))
+        .collect();
+
+    let static_items = all_items();
+    let mut out = Vec::with_capacity(static_items.len() + overrides.len());
+    let mut seen_ids: HashSet<String> = HashSet::with_capacity(static_items.len() + overrides.len());
+
+    for it in static_items {
+        seen_ids.insert(it.id.to_string());
+        let base_mld = price_mld_for_item(it.id);
+        let base_section = shop_section_for_item(it);
+        let consumable = is_consumable_item(it.id);
+        let monthly_limit = monthly_limit_for_item(it.id);
+
+        if let Some(ov) = override_map.get(it.id) {
+            if !ov.is_active || ov.is_deleted {
+                continue;
+            }
+            let p_mlc = ov.price_mlc.max(0);
+            let p_mld = ov.price_mld.max(0);
+            let sec = if ov.shop_section.trim().is_empty() {
+                base_section.to_string()
+            } else {
+                normalize_shop_section(&ov.shop_section).to_string()
+            };
+            out.push(MergedCatalogItem {
+                id: it.id.to_string(),
+                name: if ov.name.trim().is_empty() {
+                    it.name.to_string()
+                } else {
+                    ov.name.clone()
+                },
+                category: if ov.category.trim().is_empty() {
+                    it.category.to_string()
+                } else {
+                    ov.category.clone()
+                },
+                rarity: if ov.rarity.trim().is_empty() {
+                    it.rarity.to_string()
+                } else {
+                    ov.rarity.clone()
+                },
+                price: p_mlc,
+                price_mlc: p_mlc,
+                price_mld: p_mld,
+                free: p_mlc == 0 && p_mld == 0,
+                mega_group: it.mega_group.to_string(),
+                shop_section: sec,
+                engine: it.engine.to_string(),
+                styles: it.styles.iter().map(|s| (*s).to_string()).collect(),
+                description: if ov.description.trim().is_empty() {
+                    it.description.to_string()
+                } else {
+                    ov.description.clone()
+                },
+                glb_path: it.glb_path.map(str::to_string),
+                is_consumable: consumable,
+                monthly_limit,
+                is_custom: false,
+                preview_colors: ov.preview_colors.clone(),
+            });
+        } else {
+            out.push(MergedCatalogItem {
+                id: it.id.to_string(),
+                name: it.name.to_string(),
+                category: it.category.to_string(),
+                rarity: it.rarity.to_string(),
+                price: it.price,
+                price_mlc: it.price,
+                price_mld: base_mld,
+                free: it.free && base_mld == 0,
+                mega_group: it.mega_group.to_string(),
+                shop_section: base_section.to_string(),
+                engine: it.engine.to_string(),
+                styles: it.styles.iter().map(|s| (*s).to_string()).collect(),
+                description: it.description.to_string(),
+                glb_path: it.glb_path.map(str::to_string),
+                is_consumable: consumable,
+                monthly_limit,
+                is_custom: false,
+                preview_colors: Vec::new(),
+            });
+        }
+    }
+
+    // Append active custom Admin-created items that are not in the static catalog
+    for ov in overrides {
+        if !ov.is_active || ov.is_deleted || seen_ids.contains(&ov.id) {
+            continue;
+        }
+        let p_mlc = ov.price_mlc.max(0);
+        let p_mld = ov.price_mld.max(0);
+        let cat = if ov.category.trim().is_empty() {
+            "titles".to_string()
+        } else {
+            ov.category.trim().to_ascii_lowercase()
+        };
+        let sec = normalize_shop_section(&ov.shop_section).to_string();
+        out.push(MergedCatalogItem {
+            id: ov.id.clone(),
+            name: ov.name.clone(),
+            category: cat.clone(),
+            rarity: if ov.rarity.trim().is_empty() {
+                "rare".to_string()
+            } else {
+                ov.rarity.clone()
+            },
+            price: p_mlc,
+            price_mlc: p_mlc,
+            price_mld: p_mld,
+            free: p_mlc == 0 && p_mld == 0,
+            mega_group: mega_group_for_category(&cat).to_string(),
+            shop_section: sec,
+            engine: default_engine_for_item(&cat, &ov.rarity).to_string(),
+            styles: vec!["crystal".to_string()],
+            description: ov.description.clone(),
+            glb_path: None,
+            is_consumable: false,
+            monthly_limit: None,
+            is_custom: true,
+            preview_colors: ov.preview_colors.clone(),
+        });
+    }
+
+    out
+}
+
 /// Maps a Shop `mega_group` to its unified MetaLearn Shop v4 top-level tab (`profile` vs `space_audio`).
 pub fn tab_for_mega_group(mega_group: &str) -> &'static str {
     match mega_group {
@@ -880,6 +1438,7 @@ pub fn tab_for_mega_group(mega_group: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 pub fn item_matches_tab(it: &CatalogItem, tab: &str, owned_items: Option<&[String]>) -> bool {
     match tab {
         "profile" => tab_for_mega_group(it.mega_group) == "profile",
@@ -953,16 +1512,6 @@ fn rarity_matches(item_rarity: &str, requested: &str) -> bool {
     }
 }
 
-fn is_equipped_id(equipped_ids: &HashSet<String>, it: &CatalogItem) -> bool {
-    if equipped_ids.contains(it.id) {
-        return true;
-    }
-    if let Some(bare) = it.id.strip_prefix("theme:") {
-        return equipped_ids.contains(bare);
-    }
-    false
-}
-
 /// Builds the JSON payload for `GET /api/economy/catalog` (backward-compatible unpaginated default).
 #[allow(dead_code)]
 pub fn build_catalog_payload(category_filter: Option<&str>) -> serde_json::Value {
@@ -972,13 +1521,25 @@ pub fn build_catalog_payload(category_filter: Option<&str>) -> serde_json::Value
     })
 }
 
-/// Builds the JSON payload for `GET /api/economy/catalog` with mega group, category, rarity,
+/// Builds the JSON payload for `GET /api/economy/catalog` with mega group, shop_section, category, rarity,
 /// style, ownership status, VN diacritic-insensitive search, sorting, facets, and pagination.
 /// Preserves legacy unpaginated behavior when `page` and `limit` are both omitted.
 pub fn build_catalog_payload_filtered(opts: &CatalogFilterOptions<'_>) -> serde_json::Value {
-    let items = all_items();
+    build_catalog_payload_with_overrides(opts, &[])
+}
+
+pub fn build_catalog_payload_with_overrides(
+    opts: &CatalogFilterOptions<'_>,
+    overrides: &[ShopItemOverrideDoc],
+) -> serde_json::Value {
+    let items = build_merged_catalog_items(overrides);
     let tab_norm = opts
         .tab
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+
+    let section_norm = opts
+        .shop_section
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty() && s != "all");
 
@@ -1012,12 +1573,40 @@ pub fn build_catalog_payload_filtered(opts: &CatalogFilterOptions<'_>) -> serde_
         .map(normalize_vn)
         .filter(|s| !s.is_empty());
 
-    let mut filtered: Vec<(usize, &CatalogItem)> = items
+    let is_owned_merged = |it: &MergedCatalogItem, owned: Option<&[String]>| -> bool {
+        if it.free {
+            return true;
+        }
+        owned
+            .map(|own| is_item_owned(own, &it.id))
+            .unwrap_or(false)
+    };
+    let is_eq_merged = |it: &MergedCatalogItem, eq: Option<&HashSet<String>>| -> bool {
+        eq.map(|set| {
+            set.contains(&it.id)
+                || it
+                    .id
+                    .strip_prefix("theme:")
+                    .is_some_and(|bare| set.contains(bare))
+        })
+        .unwrap_or(false)
+    };
+
+    let mut filtered: Vec<(usize, &MergedCatalogItem)> = items
         .iter()
         .enumerate()
         .filter(|(_, it)| match tab_norm.as_deref() {
             None => true,
-            Some(t) => item_matches_tab(it, t, opts.owned_items),
+            Some("profile") => tab_for_mega_group(&it.mega_group) == "profile",
+            Some("space_audio") => tab_for_mega_group(&it.mega_group) == "space_audio",
+            Some("mld_vault") => it.shop_section == "mld_vault",
+            Some("inventory") => is_owned_merged(it, opts.owned_items),
+            Some("exam_room") => false,
+            Some(_) => true,
+        })
+        .filter(|(_, it)| match section_norm.as_deref() {
+            None => true,
+            Some(sec) => it.shop_section.eq_ignore_ascii_case(sec),
         })
         .filter(|(_, it)| match mega_norm.as_deref() {
             None => true,
@@ -1025,11 +1614,17 @@ pub fn build_catalog_payload_filtered(opts: &CatalogFilterOptions<'_>) -> serde_
         })
         .filter(|(_, it)| match filter_norm.as_deref() {
             None => true,
-            Some(cat) => category_matches(it, cat),
+            Some(cat) => {
+                it.category.eq_ignore_ascii_case(cat)
+                    || matches!(
+                        (it.category.as_str(), cat),
+                        ("themes" | "animated_themes", "theme" | "themes" | "animated_themes")
+                    )
+            }
         })
         .filter(|(_, it)| match rarity_norm.as_deref() {
             None => true,
-            Some(r) => rarity_matches(it.rarity, r),
+            Some(r) => rarity_matches(&it.rarity, r),
         })
         .filter(|(_, it)| match style_norm.as_deref() {
             None => true,
@@ -1037,34 +1632,26 @@ pub fn build_catalog_payload_filtered(opts: &CatalogFilterOptions<'_>) -> serde_
         })
         .filter(|(_, it)| match status_norm.as_deref() {
             None => true,
-            Some("owned") => opts
-                .owned_items
-                .map(|own| is_item_owned(own, it.id))
-                .unwrap_or(it.free),
-            Some("unowned") => opts
-                .owned_items
-                .map(|own| !is_item_owned(own, it.id))
-                .unwrap_or(!it.free),
-            Some("equipped") => opts
-                .equipped_ids
-                .map(|eq| is_equipped_id(eq, it))
-                .unwrap_or(false),
+            Some("owned") => is_owned_merged(it, opts.owned_items),
+            Some("unowned") => !is_owned_merged(it, opts.owned_items),
+            Some("equipped") => is_eq_merged(it, opts.equipped_ids),
             _ => true,
         })
         .filter(|(_, it)| match query_norm.as_deref() {
             None => true,
             Some(q) => {
-                let name_norm = normalize_vn(it.name);
+                let name_norm = normalize_vn(&it.name);
                 let desc_norm = if it.description.is_empty() {
                     String::new()
                 } else {
-                    normalize_vn(it.description)
+                    normalize_vn(&it.description)
                 };
                 let id_norm = it.id.to_ascii_lowercase();
                 name_norm.contains(q)
                     || id_norm.contains(q)
                     || desc_norm.contains(q)
                     || it.category.contains(q)
+                    || it.shop_section.contains(q)
                     || it.rarity.contains(q)
                     || it.styles.iter().any(|s| s.contains(q))
             }
@@ -1073,58 +1660,77 @@ pub fn build_catalog_payload_filtered(opts: &CatalogFilterOptions<'_>) -> serde_
 
     if let Some(sort_mode) = opts.sort.map(|s| s.trim().to_ascii_lowercase()) {
         match sort_mode.as_str() {
-            "price_asc" => filtered.sort_by(|(_, a), (_, b)| a.price.cmp(&b.price).then_with(|| a.id.cmp(b.id))),
-            "price_desc" => filtered.sort_by(|(_, a), (_, b)| b.price.cmp(&a.price).then_with(|| a.id.cmp(b.id))),
+            "price_asc" => filtered.sort_by(|(_, a), (_, b)| {
+                a.price_mlc
+                    .cmp(&b.price_mlc)
+                    .then_with(|| a.price_mld.cmp(&b.price_mld))
+                    .then_with(|| a.id.cmp(&b.id))
+            }),
+            "price_desc" => filtered.sort_by(|(_, a), (_, b)| {
+                b.price_mlc
+                    .cmp(&a.price_mlc)
+                    .then_with(|| b.price_mld.cmp(&a.price_mld))
+                    .then_with(|| a.id.cmp(&b.id))
+            }),
             "rarity_desc" | "popular" => filtered.sort_by(|(_, a), (_, b)| {
-                rarity_rank(b.rarity)
-                    .cmp(&rarity_rank(a.rarity))
-                    .then_with(|| b.price.cmp(&a.price))
+                rarity_rank(&b.rarity)
+                    .cmp(&rarity_rank(&a.rarity))
+                    .then_with(|| b.price_mld.cmp(&a.price_mld))
+                    .then_with(|| b.price_mlc.cmp(&a.price_mlc))
             }),
             "rarity_asc" => filtered.sort_by(|(_, a), (_, b)| {
-                rarity_rank(a.rarity)
-                    .cmp(&rarity_rank(b.rarity))
-                    .then_with(|| a.price.cmp(&b.price))
+                rarity_rank(&a.rarity)
+                    .cmp(&rarity_rank(&b.rarity))
+                    .then_with(|| a.price_mlc.cmp(&b.price_mlc))
             }),
             "newest" => filtered.sort_by(|(ia, _), (ib, _)| ib.cmp(ia)),
-            "name_asc" | "name" => filtered.sort_by(|(_, a), (_, b)| a.name.cmp(b.name)),
+            "name_asc" | "name" => filtered.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name)),
             _ => {}
         }
     }
 
     let total = filtered.len() as u64;
     let is_paginated = opts.page.is_some() || opts.limit.is_some();
-    let (page, limit, total_pages, page_items): (u64, u64, u64, Vec<&CatalogItem>) = if is_paginated {
-        let p = opts.page.unwrap_or(1).max(1);
-        let l = opts.limit.unwrap_or(24).clamp(1, 100);
-        let tp = compute_total_pages(total, l);
-        let start = ((p - 1).saturating_mul(l)) as usize;
-        let slice = if start < filtered.len() {
-            filtered[start..(start + l as usize).min(filtered.len())]
-                .iter()
-                .map(|(_, it)| *it)
-                .collect()
+    let (page, limit, total_pages, page_items): (u64, u64, u64, Vec<&MergedCatalogItem>) =
+        if is_paginated {
+            let p = opts.page.unwrap_or(1).max(1);
+            let l = opts.limit.unwrap_or(24).clamp(1, 100);
+            let tp = compute_total_pages(total, l);
+            let start = ((p - 1).saturating_mul(l)) as usize;
+            let slice = if start < filtered.len() {
+                filtered[start..(start + l as usize).min(filtered.len())]
+                    .iter()
+                    .map(|(_, it)| *it)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (p, l, tp, slice)
         } else {
-            Vec::new()
+            let eff_limit = total.max(1);
+            let tp = if total == 0 { 0 } else { 1 };
+            (
+                1,
+                eff_limit,
+                tp,
+                filtered.into_iter().map(|(_, it)| it).collect(),
+            )
         };
-        (p, l, tp, slice)
-    } else {
-        let eff_limit = total.max(1);
-        let tp = if total == 0 { 0 } else { 1 };
-        (1, eff_limit, tp, filtered.into_iter().map(|(_, it)| it).collect())
-    };
     let has_more = page < total_pages;
 
-    let free_items: Vec<&'static str> = items
+    let free_items: Vec<&str> = items
         .iter()
         .filter(|it| it.free)
-        .map(|it| it.id)
+        .map(|it| it.id.as_str())
         .collect();
 
-    let mut category_counts: HashMap<&'static str, usize> = HashMap::new();
-    let mut mega_counts: HashMap<&'static str, usize> = HashMap::new();
-    for it in items {
-        *category_counts.entry(it.category).or_insert(0) += 1;
-        *mega_counts.entry(it.mega_group).or_insert(0) += 1;
+    let mut category_counts: HashMap<String, usize> = HashMap::new();
+    let mut mega_counts: HashMap<String, usize> = HashMap::new();
+    let mut section_counts: HashMap<String, usize> = HashMap::new();
+    for it in &items {
+        *category_counts.entry(it.category.clone()).or_insert(0) += 1;
+        *mega_counts.entry(it.mega_group.clone()).or_insert(0) += 1;
+        *section_counts.entry(it.shop_section.clone()).or_insert(0) += 1;
     }
 
     json!({
@@ -1142,6 +1748,7 @@ pub fn build_catalog_payload_filtered(opts: &CatalogFilterOptions<'_>) -> serde_
         "categories": category_counts,
         "category_counts": category_counts,
         "mega_counts": mega_counts,
+        "section_counts": section_counts,
         "free_items": free_items,
         "items": page_items,
     })
@@ -1158,7 +1765,8 @@ mod tests {
         for it in all {
             assert!(ids.insert(it.id), "duplicate catalog id: {}", it.id);
             assert!(it.price >= 0, "negative price for {}", it.id);
-            assert_eq!(it.free, it.price == 0);
+            let mld_price = price_mld_for_item(it.id);
+            assert_eq!(it.free, it.price == 0 && mld_price == 0);
             assert!(!it.mega_group.is_empty(), "missing mega_group: {}", it.id);
             assert!(!it.engine.is_empty(), "missing engine: {}", it.id);
         }

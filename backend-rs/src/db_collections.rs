@@ -13,7 +13,7 @@
 //! 7.  `shared_library`  — `library_asset`, `interactive_lesson`, `learning_path`, `mistake`,
 //!                         `mistake_deck`, `sm2_review`, `lab_progress`
 //! 8.  `economy_ledger`  — `coin_ledger`, `reward_ledger`, `mlc_ledger`, `mlc_tx`, `bounty_claim`,
-//!                         `exam_reward`, `exam_shop_item`, `giftcode`, `giftcode_redemption`, `user_quest`
+//!                         `exam_reward`, `exam_shop_item`, `shop_item_override`, `giftcode`, `giftcode_redemption`, `user_quest`
 //! 9.  `social_inbox`    — `notification` (60d TTL once read), `mail`, `mail_claim`, `membership_request`
 //! 10. `system_logs`     — `admin_audit`, `room_audit`, `cheat_log`, `focus_session`, `chat_report`,
 //!                         `feedback`, `profile_snapshot` (60d TTL on `ttl_at`)
@@ -117,6 +117,7 @@ pub const COLLECTION_MAPPINGS: &[CollectionMapping] = &[
     CollectionMapping { logical_name: "bounty_claims", physical_name: "economy_ledger", doc_kind: Some("bounty_claim"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "exam_reward_records", physical_name: "economy_ledger", doc_kind: Some("exam_reward"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "exam_shop_items", physical_name: "economy_ledger", doc_kind: Some("exam_shop_item"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "shop_item_overrides", physical_name: "economy_ledger", doc_kind: Some("shop_item_override"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "giftcodes", physical_name: "economy_ledger", doc_kind: Some("giftcode"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "giftcode_redemptions", physical_name: "economy_ledger", doc_kind: Some("giftcode_redemption"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "user_quests", physical_name: "economy_ledger", doc_kind: Some("user_quest"), ttl_policy: TtlStampPolicy::None },
@@ -522,7 +523,7 @@ mod tests {
 
     #[test]
     fn all_56_legacy_collections_consolidate_cleanly_into_12_core_collections() {
-        assert_eq!(COLLECTION_MAPPINGS.len(), 56);
+        assert_eq!(COLLECTION_MAPPINGS.len(), 57);
         assert_eq!(CONSOLIDATED_COLLECTIONS.len(), 12);
         let allowed: HashSet<&str> = CONSOLIDATED_COLLECTIONS.iter().copied().collect();
         let mut seen_logical = HashSet::new();

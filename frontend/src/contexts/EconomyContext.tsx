@@ -304,6 +304,8 @@ function createDefaultWallet(): UserWallet {
   return {
     balance: 0,
     total_earned: 0,
+    mld_balance: 0,
+    mld_total_earned: 0,
     mlg_balance: 0,
     mlg_total_earned: 0,
     exp: 0,
@@ -348,6 +350,28 @@ function createDefaultWallet(): UserWallet {
   };
 }
 
+function syncMldFields(w: UserWallet, incoming?: Partial<UserWallet> | null): UserWallet {
+  const mld =
+    incoming?.mld_balance ??
+    incoming?.mlg_balance ??
+    w.mld_balance ??
+    w.mlg_balance ??
+    0;
+  const mldTotal =
+    incoming?.mld_total_earned ??
+    incoming?.mlg_total_earned ??
+    w.mld_total_earned ??
+    w.mlg_total_earned ??
+    0;
+  return {
+    ...w,
+    mld_balance: mld,
+    mlg_balance: mld,
+    mld_total_earned: mldTotal,
+    mlg_total_earned: mldTotal,
+  };
+}
+
 export function mergeWalletPatch(
   prev: UserWallet,
   incoming: Partial<UserWallet> & {
@@ -367,27 +391,33 @@ export function mergeWalletPatch(
       const merged = JSON.parse(
         getWasmSync().merge_wallet_patch_json(JSON.stringify(prev), JSON.stringify(incoming))
       ) as UserWallet;
-      return {
-        ...merged,
-        updated_at_ms: Math.max(prev.updated_at_ms, merged.updated_at_ms || 0, Date.now()),
-      };
+      return syncMldFields(
+        {
+          ...merged,
+          updated_at_ms: Math.max(prev.updated_at_ms, merged.updated_at_ms || 0, Date.now()),
+        },
+        incoming
+      );
     } catch {
       // fall through
     }
   }
-  return {
-    ...prev,
-    ...incoming,
-    equipped: { ...prev.equipped, ...(incoming.equipped || {}) },
-    owned_items: Array.from(
-      new Set([
-        ...(prev.owned_items || []),
-        ...(incoming.owned_items || []),
-        ...(incoming.items_granted || []),
-      ])
-    ),
-    updated_at_ms: Math.max(prev.updated_at_ms, incoming.updated_at_ms || 0, Date.now()),
-  };
+  return syncMldFields(
+    {
+      ...prev,
+      ...incoming,
+      equipped: { ...prev.equipped, ...(incoming.equipped || {}) },
+      owned_items: Array.from(
+        new Set([
+          ...(prev.owned_items || []),
+          ...(incoming.owned_items || []),
+          ...(incoming.items_granted || []),
+        ])
+      ),
+      updated_at_ms: Math.max(prev.updated_at_ms, incoming.updated_at_ms || 0, Date.now()),
+    },
+    incoming
+  );
 }
 
 function normalizeWallet(raw: Partial<UserWallet> | null | undefined): UserWallet {
@@ -395,7 +425,7 @@ function normalizeWallet(raw: Partial<UserWallet> | null | undefined): UserWalle
   if (!raw) return base;
   if (isWasmMainReady()) {
     try {
-      return JSON.parse(
+      const parsed = JSON.parse(
         getWasmSync().normalize_full_wallet_json(
           JSON.stringify(raw),
           JSON.stringify(base.equipped),
@@ -403,17 +433,21 @@ function normalizeWallet(raw: Partial<UserWallet> | null | undefined): UserWalle
           Date.now()
         )
       ) as UserWallet;
+      return syncMldFields(parsed, raw);
     } catch {
       // fall through
     }
   }
-  return {
-    ...base,
-    ...raw,
-    equipped: { ...base.equipped, ...(raw.equipped || {}) },
-    owned_items: Array.from(new Set([...base.owned_items, ...(raw.owned_items || [])])),
-    updated_at_ms: raw.updated_at_ms || Date.now(),
-  };
+  return syncMldFields(
+    {
+      ...base,
+      ...raw,
+      equipped: { ...base.equipped, ...(raw.equipped || {}) },
+      owned_items: Array.from(new Set([...base.owned_items, ...(raw.owned_items || [])])),
+      updated_at_ms: raw.updated_at_ms || Date.now(),
+    },
+    raw
+  );
 }
 
 function defaultEffectsPrefs(): StoredEffectsPrefs {
@@ -818,7 +852,12 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
     const unsubWalletWs = realtimeWs.on<
       Partial<UserWallet> & { patch_only?: boolean; items_granted?: string[] }
     >('wallet:updated', (payload) => {
-      if (payload && (typeof payload.balance === 'number' || typeof payload.mlg_balance === 'number')) {
+      if (
+        payload &&
+        (typeof payload.balance === 'number' ||
+          typeof payload.mld_balance === 'number' ||
+          typeof payload.mlg_balance === 'number')
+      ) {
         // CRITICAL PILLAR 1 FIX: Partial merge ONLY! NEVER overwrite equipped/presets/streak with defaults!
         const merged = mergeWalletPatch(walletRef.current, payload);
         walletRef.current = merged;

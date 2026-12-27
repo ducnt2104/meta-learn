@@ -6,21 +6,27 @@
 
 use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{AuthUser, OptionalAuthUser};
+use crate::catalog_registry;
 use crate::economy_tx::{
     build_wallet_ws_patch, capture_profile_snapshot, run_mlc_transaction, MlcTxSpec,
 };
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
+use crate::maintenance::{
+    default_maintenance_grace_minutes, default_maintenance_reason, normalize_maintenance_scope,
+    MaintenanceConfig,
+};
 use crate::models::{now_iso, Exam, Role, SharedLabItem, User};
 use crate::models_v3::{
     ChatChannelDoc, ChatMessageDoc, ChatMuteDoc, ChatReportDoc, MailDoc, PrivateGroupDoc,
-    ProfileSnapshotDoc, RewardBundle, RewardLedgerDoc, SystemBroadcastDoc,
+    ProfileSnapshotDoc, RewardBundle, RewardLedgerDoc, ShopItemOverrideDoc, SystemBroadcastDoc,
     SystemRuntimeConfigDoc, UserWalletDoc,
 };
 use crate::realtime::RealtimeEvent;
 use crate::routes::admin_v2::{record_admin_audit, record_admin_audit_diff};
 use crate::routes::economy::{get_or_init_wallet, utc7_date_from_ms};
 use crate::state::AppState;
+use crate::telemetry::read_process_rss_mb;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -30,6 +36,7 @@ use mongodb::bson::{doc, to_bson, Document};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use uuid::Uuid;
 
 // =========================================================================
@@ -881,7 +888,7 @@ pub async fn restore_user_snapshot(
             doc! {
                 "$set": {
                     "balance": snap.wallet_balance_mlc,
-                    "mlg_balance": snap.wallet_balance_mlg,
+                    "mld_balance": snap.wallet_balance_mld,
                     "exp": snap.wallet_exp as i64,
                     "daily_streak": snap.daily_streak as i64,
                     "owned_items": &snap.owned_items,
@@ -928,7 +935,7 @@ pub async fn restore_user_snapshot(
 // 3. ECONOMY HEALTH DASHBOARD & SUPER ADMIN REBASE TOOL (PILLAR 3 + 4)
 // =========================================================================
 
-/// `GET /api/admin/economy/health` — Total supply MLC/MLG, 14-day Faucet vs Sink series, Top rich & inflation alerts.
+/// `GET /api/admin/economy/health` — Total supply MLC/MLD, 14-day Faucet vs Sink series, Top rich & inflation alerts.
 pub async fn get_economy_health(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -946,11 +953,11 @@ pub async fn get_economy_health(
         .await?;
 
     let mut total_mlc_supply: i64 = 0;
-    let mut total_mlg_supply: i64 = 0;
+    let mut total_mld_supply: i64 = 0;
     let mut alert_wallets: Vec<&UserWalletDoc> = Vec::new();
     for w in &all_wallets {
         total_mlc_supply = total_mlc_supply.saturating_add(w.balance);
-        total_mlg_supply = total_mlg_supply.saturating_add(w.mlg_balance);
+        total_mld_supply = total_mld_supply.saturating_add(w.mld_balance);
         if w.balance >= cfg.inflation_alert_threshold_mlc {
             alert_wallets.push(w);
         }
@@ -989,7 +996,7 @@ pub async fn get_economy_health(
                 "full_name": u.map(|x| x.full_name.as_str()).unwrap_or("Người dùng"),
                 "role": u.map(|x| x.role.as_str()).unwrap_or("STUDENT"),
                 "mlc_balance": w.balance,
-                "mlg_balance": w.mlg_balance,
+                "mld_balance": w.mld_balance,
                 "total_earned": w.total_earned,
                 "is_anomaly": w.balance >= cfg.inflation_alert_threshold_mlc,
             })
@@ -1022,20 +1029,20 @@ pub async fn get_economy_health(
             entry.1 += row.delta_mlc.abs();
             total_sink_14d += row.delta_mlc.abs();
         }
-        if row.delta_mlg > 0 {
-            entry.2 += row.delta_mlg;
+        if row.delta_mld > 0 {
+            entry.2 += row.delta_mld;
         }
     }
 
     let daily_series: Vec<serde_json::Value> = daily_map
         .into_iter()
-        .map(|(date, (faucet, sink, mlg_minted))| {
+        .map(|(date, (faucet, sink, mld_minted))| {
             json!({
                 "date": date,
                 "faucet_mlc": faucet,
                 "sink_mlc": sink,
                 "net_mlc": faucet - sink,
-                "mlg_minted": mlg_minted,
+                "mld_minted": mld_minted,
             })
         })
         .collect();
@@ -1043,7 +1050,7 @@ pub async fn get_economy_health(
     Ok(Json(json!({
         "wallet_count": all_wallets.len(),
         "total_mlc_supply": total_mlc_supply,
-        "total_mlg_supply": total_mlg_supply,
+        "total_mld_supply": total_mld_supply,
         "total_faucet_14d": total_faucet_14d,
         "total_sink_14d": total_sink_14d,
         "sink_to_faucet_ratio": if total_faucet_14d > 0 {
@@ -1246,7 +1253,6 @@ pub async fn get_public_system_status(
     state.cache.record_miss();
 
     let db = state.db.get().await?;
-    let cfg = load_runtime_config(&state, &db).await;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let broadcasts = db
         .col::<SystemBroadcastDoc>("system_broadcasts")
@@ -1264,9 +1270,11 @@ pub async fn get_public_system_status(
         .await
         .unwrap_or_default();
 
+    let maint = state.maintenance.snapshot();
     let payload = json!({
-        "maintenance_mode": cfg.maintenance_mode,
-        "maintenance_message": cfg.maintenance_message,
+        "maintenance_mode": maint.enabled,
+        "maintenance_message": maint.reason,
+        "maintenance": maint.to_public_json(),
         "broadcasts": broadcasts,
     });
     state
@@ -1298,11 +1306,12 @@ pub async fn list_admin_broadcasts(
         .await?
         .try_collect::<Vec<_>>()
         .await?;
-    let cfg = load_runtime_config(&state, &db).await;
+    let maint = state.maintenance.snapshot();
     Ok(Json(json!({
         "items": items,
-        "maintenance_mode": cfg.maintenance_mode,
-        "maintenance_message": cfg.maintenance_message,
+        "maintenance_mode": maint.enabled,
+        "maintenance_message": maint.reason,
+        "maintenance": maint.to_public_json(),
     })))
 }
 
@@ -1367,6 +1376,9 @@ pub async fn create_broadcast(
         .insert_one(&doc_item)
         .await?;
     state.cache.invalidate_system_ops().await;
+    state
+        .maintenance
+        .broadcast_notice(json!({ "broadcast": doc_item }));
     state.realtime.broadcast_global(RealtimeEvent::new(
         "system:broadcast",
         None,
@@ -1406,10 +1418,22 @@ pub async fn delete_broadcast(
 pub struct ToggleMaintenanceRequest {
     pub enabled: bool,
     #[serde(default)]
-    pub message: Option<String>,
+    pub scope: Option<String>,
+    #[serde(default, alias = "message")]
+    pub reason: Option<String>,
+    #[serde(default, alias = "estimatedEndAt")]
+    pub estimated_end_at: Option<String>,
+    #[serde(default)]
+    pub estimated_end_at_ms: Option<i64>,
+    #[serde(default, alias = "scheduledStartAt")]
+    pub scheduled_start_at: Option<String>,
+    #[serde(default)]
+    pub scheduled_start_at_ms: Option<i64>,
+    #[serde(default)]
+    pub allow_active_exam_grace_minutes: Option<u32>,
 }
 
-/// `PUT /api/admin/maintenance`
+/// `PUT /api/admin/maintenance` — Enables/disables Hard Maintenance Mode (DB -> RAM Hub + live SSE + Audit diff).
 pub async fn set_maintenance_mode(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1418,13 +1442,118 @@ pub async fn set_maintenance_mode(
     auth.require_admin()?;
     let db = state.db.get().await?;
     let mut cfg = load_runtime_config(&state, &db).await;
-    let before = cfg.maintenance_mode;
+    let before_maint = state.maintenance.snapshot();
+    let before_snapshot = before_maint.to_public_json();
+
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let scope = req
+        .scope
+        .as_deref()
+        .map(normalize_maintenance_scope)
+        .unwrap_or_else(|| normalize_maintenance_scope(&cfg.maintenance_scope));
+    let reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(300).collect::<String>())
+        .unwrap_or_else(|| {
+            if cfg.maintenance_message.trim().is_empty() {
+                default_maintenance_reason()
+            } else {
+                cfg.maintenance_message.clone()
+            }
+        });
+    let grace_minutes = req
+        .allow_active_exam_grace_minutes
+        .map(|m| m.min(180))
+        .unwrap_or_else(|| {
+            if cfg.maintenance_allow_active_exam_grace_minutes == 0 && !before_maint.enabled {
+                default_maintenance_grace_minutes()
+            } else {
+                cfg.maintenance_allow_active_exam_grace_minutes
+            }
+        });
+
+    let (started_at, started_at_ms) = if req.enabled {
+        if before_maint.enabled && before_maint.started_at_ms.is_some() {
+            (before_maint.started_at.clone(), before_maint.started_at_ms)
+        } else {
+            (Some(now.clone()), Some(now_ms))
+        }
+    } else {
+        (None, None)
+    };
+
+    let estimated_end_at = if req.enabled {
+        req.estimated_end_at
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                req.estimated_end_at_ms
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map(|dt| dt.to_rfc3339())
+            })
+    } else {
+        None
+    };
+    let estimated_end_at_ms = if req.enabled {
+        req.estimated_end_at_ms.or_else(|| {
+            estimated_end_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp_millis())
+        })
+    } else {
+        None
+    };
+
+    let scheduled_start_at = if req.enabled {
+        None
+    } else {
+        req.scheduled_start_at
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty())
+    };
+    let scheduled_start_at_ms = if req.enabled {
+        None
+    } else {
+        req.scheduled_start_at_ms.or_else(|| {
+            scheduled_start_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp_millis())
+        })
+    };
+
     cfg.maintenance_mode = req.enabled;
-    if let Some(m) = req.message.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        cfg.maintenance_message = m.chars().take(300).collect();
-    }
-    cfg.updated_at = now_iso();
-    cfg.updated_at_ms = chrono::Utc::now().timestamp_millis();
+    cfg.maintenance_scope = scope.clone();
+    cfg.maintenance_message = reason.clone();
+    cfg.maintenance_started_at = started_at.clone();
+    cfg.maintenance_started_at_ms = started_at_ms;
+    cfg.maintenance_estimated_end_at = estimated_end_at.clone();
+    cfg.maintenance_estimated_end_at_ms = estimated_end_at_ms;
+    cfg.maintenance_scheduled_start_at = scheduled_start_at.clone();
+    cfg.maintenance_scheduled_start_at_ms = scheduled_start_at_ms;
+    cfg.maintenance_allow_active_exam_grace_minutes = grace_minutes;
+    cfg.maintenance_updated_by = Some(auth.user.full_name.clone());
+    cfg.updated_at = now.clone();
+    cfg.updated_at_ms = now_ms;
+
+    let opt_str_bson = |v: &Option<String>| -> mongodb::bson::Bson {
+        match v {
+            Some(s) => mongodb::bson::Bson::String(s.clone()),
+            None => mongodb::bson::Bson::Null,
+        }
+    };
+    let opt_i64_bson = |v: Option<i64>| -> mongodb::bson::Bson {
+        match v {
+            Some(n) => mongodb::bson::Bson::Int64(n),
+            None => mongodb::bson::Bson::Null,
+        }
+    };
 
     db.col::<SystemRuntimeConfigDoc>("system_runtime_config")
         .update_one(
@@ -1432,7 +1561,16 @@ pub async fn set_maintenance_mode(
             doc! {
                 "$set": {
                     "maintenance_mode": cfg.maintenance_mode,
+                    "maintenance_scope": &cfg.maintenance_scope,
                     "maintenance_message": &cfg.maintenance_message,
+                    "maintenance_started_at": opt_str_bson(&cfg.maintenance_started_at),
+                    "maintenance_started_at_ms": opt_i64_bson(cfg.maintenance_started_at_ms),
+                    "maintenance_estimated_end_at": opt_str_bson(&cfg.maintenance_estimated_end_at),
+                    "maintenance_estimated_end_at_ms": opt_i64_bson(cfg.maintenance_estimated_end_at_ms),
+                    "maintenance_scheduled_start_at": opt_str_bson(&cfg.maintenance_scheduled_start_at),
+                    "maintenance_scheduled_start_at_ms": opt_i64_bson(cfg.maintenance_scheduled_start_at_ms),
+                    "maintenance_allow_active_exam_grace_minutes": cfg.maintenance_allow_active_exam_grace_minutes as i64,
+                    "maintenance_updated_by": opt_str_bson(&cfg.maintenance_updated_by),
                     "updated_at": &cfg.updated_at,
                     "updated_at_ms": cfg.updated_at_ms,
                 },
@@ -1449,11 +1587,23 @@ pub async fn set_maintenance_mode(
         )
         .upsert(true)
         .await?;
+
+    let next_maint = MaintenanceConfig::from_runtime_doc(&cfg);
+    let after_snapshot = next_maint.to_public_json();
+
+    // Update live RAM MaintenanceHub (pushes `system:maintenance_changed` SSE to all connected clients!)
+    state.maintenance.update(next_maint);
     state.cache.invalidate_system_ops().await;
+    state.cache.bootstrap_cache.invalidate_all();
+
     state.realtime.broadcast_global(RealtimeEvent::new(
         "system:maintenance",
         None,
-        json!({ "maintenance_mode": cfg.maintenance_mode, "message": cfg.maintenance_message }),
+        json!({
+            "maintenance_mode": cfg.maintenance_mode,
+            "message": cfg.maintenance_message,
+            "maintenance": after_snapshot,
+        }),
     ));
 
     record_admin_audit_diff(
@@ -1463,13 +1613,17 @@ pub async fn set_maintenance_mode(
         "system_config",
         Some("global".into()),
         if cfg.maintenance_mode {
-            "Bật chế độ bảo trì hệ thống"
+            "Bật chế độ bảo trì cứng hệ thống"
         } else {
             "Tắt chế độ bảo trì hệ thống"
         },
-        Some(json!({ "maintenance_mode": before })),
-        Some(json!({ "maintenance_mode": cfg.maintenance_mode })),
-        json!({ "message": cfg.maintenance_message }),
+        Some(before_snapshot),
+        Some(after_snapshot.clone()),
+        json!({
+            "scope": cfg.maintenance_scope,
+            "reason": cfg.maintenance_message,
+            "allow_active_exam_grace_minutes": cfg.maintenance_allow_active_exam_grace_minutes,
+        }),
     )
     .await;
 
@@ -1477,7 +1631,631 @@ pub async fn set_maintenance_mode(
         "ok": true,
         "maintenance_mode": cfg.maintenance_mode,
         "maintenance_message": cfg.maintenance_message,
+        "maintenance": after_snapshot,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct MaintenanceWarningRequest {
+    #[serde(default = "default_warning_minutes")]
+    pub minutes: u32,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default, alias = "message")]
+    pub reason: Option<String>,
+}
+
+fn default_warning_minutes() -> u32 {
+    5
+}
+
+/// `POST /api/admin/maintenance/warning` — Broadcasts a pre-maintenance countdown (default 5 min) over SSE & WS.
+pub async fn broadcast_maintenance_warning(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<MaintenanceWarningRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let minutes = req.minutes.clamp(1, 120);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let scheduled_ms = now_ms + (minutes as i64) * 60_000;
+    let scheduled_iso = chrono::DateTime::from_timestamp_millis(scheduled_ms)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_else(now_iso);
+
+    let current = state.maintenance.snapshot();
+    let scope = req
+        .scope
+        .as_deref()
+        .map(normalize_maintenance_scope)
+        .unwrap_or_else(|| current.scope.clone());
+    let reason = req
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(300).collect::<String>())
+        .unwrap_or_else(|| {
+            format!(
+                "Hệ thống sẽ bắt đầu bảo trì nâng cấp sau {minutes} phút. Vui lòng hoàn tất và lưu bài làm hiện tại."
+            )
+        });
+
+    let db = state.db.get().await?;
+    let now = now_iso();
+    let _ = db
+        .col::<SystemRuntimeConfigDoc>("system_runtime_config")
+        .update_one(
+            doc! { "id": "global" },
+            doc! {
+                "$set": {
+                    "maintenance_scope": &scope,
+                    "maintenance_scheduled_start_at": &scheduled_iso,
+                    "maintenance_scheduled_start_at_ms": scheduled_ms,
+                    "maintenance_updated_by": &auth.user.full_name,
+                    "updated_at": &now,
+                    "updated_at_ms": now_ms,
+                }
+            },
+        )
+        .upsert(true)
+        .await;
+
+    let mut next_cfg = current.clone();
+    next_cfg.scope = scope.clone();
+    next_cfg.scheduled_start_at = Some(scheduled_iso.clone());
+    next_cfg.scheduled_start_at_ms = Some(scheduled_ms);
+    next_cfg.updated_by = Some(auth.user.full_name.clone());
+    next_cfg.updated_at = now.clone();
+    state.maintenance.load_initial(next_cfg);
+    state.maintenance.broadcast_countdown(
+        minutes,
+        &scope,
+        &reason,
+        Some(scheduled_iso.clone()),
+        Some(scheduled_ms),
+    );
+    state.cache.invalidate_system_ops().await;
+
+    state.realtime.broadcast_global(RealtimeEvent::new(
+        "system:maintenance_countdown",
+        None,
+        json!({
+            "minutes_remaining": minutes,
+            "scope": scope,
+            "reason": reason,
+            "scheduled_start_at": scheduled_iso,
+            "scheduled_start_at_ms": scheduled_ms,
+        }),
+    ));
+
+    record_admin_audit_diff(
+        &db,
+        &auth.user,
+        "SYSTEM_MAINTENANCE_WARNING",
+        "system_config",
+        Some("global".into()),
+        &format!("Phát cảnh báo đếm ngược bảo trì {minutes} phút"),
+        Some(current.to_public_json()),
+        Some(json!({
+            "minutes_remaining": minutes,
+            "scope": scope,
+            "reason": reason,
+            "scheduled_start_at": scheduled_iso,
+        })),
+        json!({ "minutes": minutes, "scope": scope }),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "minutes_remaining": minutes,
+        "scope": scope,
+        "reason": reason,
+        "scheduled_start_at": scheduled_iso,
+        "scheduled_start_at_ms": scheduled_ms,
+    })))
+}
+
+// =========================================================================
+// 5. LIVE RUST TELEMETRY, FLUSH L1 CACHE & LIVE SHOP CRUD (v5.0)
+// =========================================================================
+
+/// `GET /api/admin/telemetry` — Real OS RSS MB, live P50/P95 latencies, AppCache hit-rate,
+/// online WS/SSE subscribers, and sanitized Gemini key pool health (zero raw keys).
+pub async fn get_admin_telemetry(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let rss_mb = read_process_rss_mb();
+    let cache_stats = state.cache.stats();
+    let api_latency = state.telemetry.api_latency_snapshot();
+    let exam_submit_latency = state.telemetry.exam_submit_latency_snapshot();
+    let counters = state.telemetry.counters();
+    let online_ws_users = state.realtime.online_user_ids().len();
+    let online_sse_clients = state.maintenance.online_sse_clients();
+    let gemini_pool = state.gemini.status_snapshot();
+    let maintenance = state.maintenance.snapshot().to_public_json();
+
+    Ok(Json(json!({
+        "rss_mb": rss_mb,
+        "uptime_seconds": state.uptime_seconds(),
+        "db_connected": state.db.is_connected_fast(),
+        "api_latency": api_latency,
+        "exam_submit_latency": exam_submit_latency,
+        "cache": cache_stats,
+        "online_ws_users": online_ws_users,
+        "online_sse_clients": online_sse_clients,
+        "counters": counters,
+        "gemini_pool": gemini_pool,
+        "maintenance": maintenance,
+        "timestamp_ms": chrono::Utc::now().timestamp_millis(),
+    })))
+}
+
+/// `POST /api/admin/cache/flush` — Flushes all L1 RAM Moka caches + shop overrides immediately.
+pub async fn flush_l1_cache(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let before_stats = state.cache.stats();
+    state.cache.invalidate_all().await;
+    let flushed_at = now_iso();
+
+    if let Ok(db) = state.db.get().await {
+        record_admin_audit_diff(
+            &db,
+            &auth.user,
+            "CACHE_FLUSH_L1",
+            "system_cache",
+            Some("app_cache".into()),
+            "Xóa toàn bộ bộ nhớ đệm L1 RAM (AppCache & Shop Overrides)",
+            Some(json!(before_stats)),
+            Some(json!({ "flushed_at": flushed_at })),
+            json!({ "flushed_at": flushed_at }),
+        )
+        .await;
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "flushed_at": flushed_at,
+        "message": "Đã làm mới toàn bộ bộ nhớ đệm L1 RAM thành công.",
+    })))
+}
+
+/// Loads live Admin `ShopItemOverrideDoc` records through L1 RAM `AppCache::shop_overrides`.
+pub async fn load_shop_overrides_cached(
+    state: &AppState,
+    db: &mongodb::Database,
+) -> Arc<Vec<ShopItemOverrideDoc>> {
+    if let Some(cached) = state.cache.shop_overrides.get("all").await {
+        state.cache.record_hit();
+        return cached;
+    }
+    state.cache.record_miss();
+    let list = db
+        .col::<ShopItemOverrideDoc>("shop_item_overrides")
+        .find(doc! {})
+        .await
+        .ok()
+        .map(|cur| cur)
+        .map(|cur| async move { cur.try_collect::<Vec<_>>().await.unwrap_or_default() });
+    let resolved = match list {
+        Some(fut) => fut.await,
+        None => Vec::new(),
+    };
+    let arc = Arc::new(resolved);
+    state
+        .cache
+        .shop_overrides
+        .insert("all".to_string(), arc.clone())
+        .await;
+    arc
+}
+
+#[derive(Deserialize, Default)]
+pub struct AdminShopItemsQuery {
+    pub shop_section: Option<String>,
+    pub category: Option<String>,
+    pub q: Option<String>,
+    pub page: Option<u64>,
+    pub limit: Option<u64>,
+}
+
+/// `GET /api/admin/shop/items` — Lists merged live shop items + raw Admin overrides.
+pub async fn list_admin_shop_items(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<AdminShopItemsQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let db = state.db.get().await?;
+    let overrides = load_shop_overrides_cached(&state, &db).await;
+    let payload = catalog_registry::build_catalog_payload_with_overrides(
+        &catalog_registry::CatalogFilterOptions {
+            shop_section: q.shop_section.as_deref(),
+            category: q.category.as_deref(),
+            query: q.q.as_deref(),
+            page: Some(q.page.unwrap_or(1).max(1)),
+            limit: Some(q.limit.unwrap_or(50).clamp(1, 200)),
+            ..Default::default()
+        },
+        &overrides,
+    );
+    Ok(Json(json!({
+        "catalog": payload,
+        "overrides": overrides.as_ref(),
+        "override_count": overrides.len(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminCreateShopItemRequest {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_custom_shop_category")]
+    pub category: String,
+    #[serde(default = "default_custom_shop_section")]
+    pub shop_section: String,
+    #[serde(default = "default_custom_shop_rarity")]
+    pub rarity: String,
+    #[serde(default)]
+    pub price_mlc: i64,
+    #[serde(default)]
+    pub price_mld: i64,
+    #[serde(default)]
+    pub preview_colors: Vec<String>,
+}
+
+fn default_custom_shop_category() -> String {
+    "titles".to_string()
+}
+fn default_custom_shop_section() -> String {
+    "mld_vault".to_string()
+}
+fn default_custom_shop_rarity() -> String {
+    "epic".to_string()
+}
+
+/// `POST /api/admin/shop/items` — Creates a new live Shop item in `economy_ledger` (`doc_kind: "shop_item_override"`).
+pub async fn create_admin_shop_item(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<AdminCreateShopItemRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return Err(AppError::validation(
+            "INVALID_ITEM_NAME",
+            "Tên vật phẩm phải từ 1 đến 120 ký tự.",
+        ));
+    }
+    if req.price_mlc < 0 || req.price_mlc > 1_000_000 || req.price_mld < 0 || req.price_mld > 10_000 {
+        return Err(AppError::validation(
+            "INVALID_PRICE",
+            "Giá MLC (0..1.000.000) hoặc MLD (0..10.000) không hợp lệ.",
+        ));
+    }
+
+    let raw_id = req
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                "custom_{}",
+                Uuid::new_v4().simple().to_string().chars().take(10).collect::<String>()
+            )
+        });
+    let item_id: String = raw_id
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+        .take(64)
+        .collect();
+    if item_id.len() < 3 {
+        return Err(AppError::validation(
+            "INVALID_ITEM_ID",
+            "Mã vật phẩm phải dài ít nhất 3 ký tự hợp lệ.",
+        ));
+    }
+
+    let db = state.db.get().await?;
+    let col = db.col::<ShopItemOverrideDoc>("shop_item_overrides");
+    if col.find_one(doc! { "id": &item_id }).await?.is_some()
+        || catalog_registry::lookup_item(&item_id).is_some()
+    {
+        return Err(AppError::conflict(format!(
+            "Mã vật phẩm '{item_id}' đã tồn tại trong cửa hàng."
+        )));
+    }
+
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let item_doc = ShopItemOverrideDoc {
+        id: item_id.clone(),
+        name: name.to_string(),
+        description: req.description.trim().chars().take(320).collect(),
+        category: req.category.trim().to_ascii_lowercase(),
+        shop_section: catalog_registry::normalize_shop_section(&req.shop_section).to_string(),
+        rarity: req.rarity.trim().to_ascii_lowercase(),
+        price_mlc: req.price_mlc,
+        price_mld: req.price_mld,
+        is_active: true,
+        is_custom: true,
+        is_deleted: false,
+        preview_colors: req.preview_colors.into_iter().take(6).collect(),
+        updated_by: auth.user.id.clone(),
+        created_at: now.clone(),
+        updated_at: now,
+        updated_at_ms: now_ms,
+    };
+
+    col.insert_one(&item_doc).await?;
+    state.cache.invalidate_shop_catalog().await;
+
+    record_admin_audit_diff(
+        &db,
+        &auth.user,
+        "SHOP_ITEM_CREATE",
+        "shop_item",
+        Some(item_doc.id.clone()),
+        &format!("Tạo vật phẩm cửa hàng mới: {}", item_doc.name),
+        None,
+        Some(json!(item_doc)),
+        json!({ "price_mlc": item_doc.price_mlc, "price_mld": item_doc.price_mld }),
+    )
+    .await;
+
+    Ok(Json(json!({ "ok": true, "item": item_doc })))
+}
+
+#[derive(Deserialize)]
+pub struct AdminPatchShopItemRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub shop_section: Option<String>,
+    #[serde(default)]
+    pub rarity: Option<String>,
+    #[serde(default)]
+    pub price_mlc: Option<i64>,
+    #[serde(default)]
+    pub price_mld: Option<i64>,
+    #[serde(default)]
+    pub is_active: Option<bool>,
+    #[serde(default)]
+    pub preview_colors: Option<Vec<String>>,
+}
+
+/// `PATCH /api/admin/shop/items/{id}` — Live-updates pricing/metadata/section for any built-in or custom item.
+pub async fn patch_admin_shop_item(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(item_id): Path<String>,
+    Json(req): Json<AdminPatchShopItemRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let id = item_id.trim();
+    if id.is_empty() || id.len() > 128 {
+        return Err(AppError::validation("INVALID_ITEM_ID", "Mã vật phẩm không hợp lệ."));
+    }
+    if let Some(p) = req.price_mlc {
+        if !(0..=1_000_000).contains(&p) {
+            return Err(AppError::validation("INVALID_PRICE", "Giá MLC phải từ 0 đến 1.000.000."));
+        }
+    }
+    if let Some(p) = req.price_mld {
+        if !(0..=10_000).contains(&p) {
+            return Err(AppError::validation("INVALID_PRICE", "Giá MLD phải từ 0 đến 10.000."));
+        }
+    }
+
+    let db = state.db.get().await?;
+    let col = db.col::<ShopItemOverrideDoc>("shop_item_overrides");
+    let existing_ov = col.find_one(doc! { "id": id }).await?;
+    let static_item = catalog_registry::lookup_item(id);
+
+    if existing_ov.is_none() && static_item.is_none() {
+        return Err(AppError::not_found("Không tìm thấy vật phẩm trong cửa hàng."));
+    }
+
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let before_snapshot = existing_ov
+        .as_ref()
+        .map(|ov| json!(ov))
+        .or_else(|| static_item.map(|it| json!({
+            "id": it.id,
+            "name": it.name,
+            "price_mlc": it.price,
+            "price_mld": catalog_registry::price_mld_for_item(it.id),
+            "shop_section": catalog_registry::shop_section_for_item(it),
+            "rarity": it.rarity,
+            "is_active": true,
+        })));
+
+    let mut next_doc = match existing_ov {
+        Some(ov) => ov,
+        None => {
+            let st = static_item.expect("checked above");
+            ShopItemOverrideDoc {
+                id: st.id.to_string(),
+                name: st.name.to_string(),
+                description: st.description.to_string(),
+                category: st.category.to_string(),
+                shop_section: catalog_registry::shop_section_for_item(st).to_string(),
+                rarity: st.rarity.to_string(),
+                price_mlc: st.price,
+                price_mld: catalog_registry::price_mld_for_item(st.id),
+                is_active: true,
+                is_custom: false,
+                is_deleted: false,
+                preview_colors: Vec::new(),
+                updated_by: auth.user.id.clone(),
+                created_at: now.clone(),
+                updated_at: now.clone(),
+                updated_at_ms: now_ms,
+            }
+        }
+    };
+
+    if let Some(n) = req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        next_doc.name = n.chars().take(120).collect();
+    }
+    if let Some(d) = req.description {
+        next_doc.description = d.trim().chars().take(320).collect();
+    }
+    if let Some(c) = req.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        next_doc.category = c.to_ascii_lowercase();
+    }
+    if let Some(sec) = req.shop_section.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        next_doc.shop_section = catalog_registry::normalize_shop_section(sec).to_string();
+    }
+    if let Some(r) = req.rarity.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        next_doc.rarity = r.to_ascii_lowercase();
+    }
+    if let Some(p) = req.price_mlc {
+        next_doc.price_mlc = p;
+    }
+    if let Some(p) = req.price_mld {
+        next_doc.price_mld = p;
+    }
+    if let Some(active) = req.is_active {
+        next_doc.is_active = active;
+        if active {
+            next_doc.is_deleted = false;
+        }
+    }
+    if let Some(colors) = req.preview_colors {
+        next_doc.preview_colors = colors.into_iter().take(6).collect();
+    }
+    next_doc.updated_by = auth.user.id.clone();
+    next_doc.updated_at = now;
+    next_doc.updated_at_ms = now_ms;
+
+    col.replace_one(doc! { "id": &next_doc.id }, &next_doc)
+        .upsert(true)
+        .await?;
+    state.cache.invalidate_shop_catalog().await;
+
+    record_admin_audit_diff(
+        &db,
+        &auth.user,
+        "SHOP_ITEM_UPDATE",
+        "shop_item",
+        Some(next_doc.id.clone()),
+        &format!("Cập nhật vật phẩm cửa hàng: {}", next_doc.name),
+        before_snapshot,
+        Some(json!(next_doc)),
+        json!({ "price_mlc": next_doc.price_mlc, "price_mld": next_doc.price_mld }),
+    )
+    .await;
+
+    Ok(Json(json!({ "ok": true, "item": next_doc })))
+}
+
+/// `DELETE /api/admin/shop/items/{id}` — Hides/soft-deletes a built-in item override or removes a custom shop item.
+pub async fn delete_admin_shop_item(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(item_id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let id = item_id.trim();
+    let db = state.db.get().await?;
+    let col = db.col::<ShopItemOverrideDoc>("shop_item_overrides");
+    let existing_ov = col.find_one(doc! { "id": id }).await?;
+    let static_item = catalog_registry::lookup_item(id);
+
+    if existing_ov.is_none() && static_item.is_none() {
+        return Err(AppError::not_found("Không tìm thấy vật phẩm trong cửa hàng."));
+    }
+
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    if let Some(ov) = existing_ov {
+        if ov.is_custom && static_item.is_none() {
+            col.delete_one(doc! { "id": &ov.id }).await?;
+        } else {
+            col.update_one(
+                doc! { "id": &ov.id },
+                doc! {
+                    "$set": {
+                        "is_active": false,
+                        "is_deleted": true,
+                        "updated_by": &auth.user.id,
+                        "updated_at": &now,
+                        "updated_at_ms": now_ms,
+                    }
+                },
+            )
+            .await?;
+        }
+        state.cache.invalidate_shop_catalog().await;
+        record_admin_audit_diff(
+            &db,
+            &auth.user,
+            "SHOP_ITEM_DELETE",
+            "shop_item",
+            Some(ov.id.clone()),
+            &format!("Ẩn/xóa vật phẩm cửa hàng: {}", ov.name),
+            Some(json!(ov)),
+            Some(json!({ "is_active": false, "is_deleted": true })),
+            json!({ "is_custom": ov.is_custom }),
+        )
+        .await;
+    } else if let Some(st) = static_item {
+        let tombstone = ShopItemOverrideDoc {
+            id: st.id.to_string(),
+            name: st.name.to_string(),
+            description: st.description.to_string(),
+            category: st.category.to_string(),
+            shop_section: catalog_registry::shop_section_for_item(st).to_string(),
+            rarity: st.rarity.to_string(),
+            price_mlc: st.price,
+            price_mld: catalog_registry::price_mld_for_item(st.id),
+            is_active: false,
+            is_custom: false,
+            is_deleted: true,
+            preview_colors: Vec::new(),
+            updated_by: auth.user.id.clone(),
+            created_at: now.clone(),
+            updated_at: now,
+            updated_at_ms: now_ms,
+        };
+        col.replace_one(doc! { "id": &tombstone.id }, &tombstone)
+            .upsert(true)
+            .await?;
+        state.cache.invalidate_shop_catalog().await;
+        record_admin_audit_diff(
+            &db,
+            &auth.user,
+            "SHOP_ITEM_DELETE",
+            "shop_item",
+            Some(tombstone.id.clone()),
+            &format!("Ẩn vật phẩm cửa hàng: {}", tombstone.name),
+            Some(json!({ "id": st.id, "is_active": true })),
+            Some(json!({ "id": st.id, "is_active": false, "is_deleted": true })),
+            json!({ "is_custom": false }),
+        )
+        .await;
+    }
+
+    Ok(Json(json!({ "ok": true, "id": id })))
 }
 
 #[derive(Deserialize, Default)]

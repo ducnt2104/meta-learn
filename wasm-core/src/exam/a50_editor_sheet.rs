@@ -845,6 +845,25 @@ pub fn shop_taxonomy_op_json_impl(op: &str, arg: &str) -> String {
             };
             json!({ "value": eng }).to_string()
         }
+        "engine_label_vi" => {
+            let label = match arg.trim().to_ascii_lowercase().as_str() {
+                "canvas2d" | "cursor_trails" | "click_effects" | "task_effects" => {
+                    "Hiệu ứng động"
+                }
+                "webgl2" | "shader" | "multi_layer" | "backgrounds" | "animated_themes" => {
+                    "Ánh sáng đa tầng"
+                }
+                "glb3d" | "3d" | "interactive_3d" => "Tương tác 3D",
+                "webaudio" | "sound_packs" | "sfx" => "Âm thanh mượt",
+                "audio_stream" | "bgm_packs" | "bgm" => "Nhạc nền tập trung",
+                _ => "Đồ họa sắc nét",
+            };
+            json!({ "value": label }).to_string()
+        }
+        "shop_section" => {
+            let sec = crate::shop::index_engine::resolve_shop_section(arg);
+            json!({ "value": sec }).to_string()
+        }
         "normalize_rarity" => {
             let r = match arg.trim().to_ascii_lowercase().as_str() {
                 "rare" => "rare",
@@ -877,28 +896,27 @@ pub fn shop_taxonomy_op_json_impl(op: &str, arg: &str) -> String {
     }
 }
 
-/// Renders a zero-GPU vector crystalline emblem SVG fallback for `Shop3DPreview.tsx`.
+/// Renders a rich procedural VIP vector preview SVG (delegating to `shop_vip_preview_svg_wasm_impl`).
 pub fn shop_3d_emblem_svg_wasm_impl(item_id: &str, c0: &str, c1: &str, c2: &str) -> String {
-    let mut hash: u32 = 2166136261;
-    for b in item_id.bytes() {
-        hash ^= b as u32;
-        hash = hash.wrapping_mul(16777619);
-    }
-    let gid = format!("ml3d{:06x}", hash & 0xFF_FFFF);
-    let safe = |s: &str, fb: &str| -> String {
-        let t = s.trim();
-        if t.starts_with('#') && (t.len() == 4 || t.len() == 7 || t.len() == 9) {
-            t.to_string()
+    let colors_json = json!([c0, c1, c2]).to_string();
+    let (category, style, rarity) = crate::shop::with_shop_index(|idx| {
+        if let Some(it) = idx.lookup(item_id) {
+            (it.category.clone(), it.style.clone(), it.rarity.clone())
         } else {
-            fb.to_string()
+            (
+                "themes".to_string(),
+                infer_style_tag(&item_id.replace('_', " ")).to_string(),
+                "rare".to_string(),
+            )
         }
-    };
-    let k0 = safe(c0, "#6366f1");
-    let k1 = safe(c1, "#a855f7");
-    let k2 = safe(c2, "#38bdf8");
-
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="84" height="84" role="img" aria-label="Biểu tượng vật phẩm"><defs><linearGradient id="{gid}" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="{k0}"/><stop offset="55%" stop-color="{k1}"/><stop offset="100%" stop-color="{k2}"/></linearGradient></defs><ellipse cx="60" cy="60" rx="46" ry="18" fill="none" stroke="{k2}" stroke-opacity="0.7" stroke-width="2.2" transform="rotate(-24 60 60)"/><ellipse cx="60" cy="60" rx="46" ry="18" fill="none" stroke="{k1}" stroke-opacity="0.45" stroke-width="1.6" transform="rotate(28 60 60)"/><polygon points="60,16 96,42 84,96 36,96 24,42" fill="url(#{gid})" stroke="#ffffff" stroke-opacity="0.5" stroke-width="1.5"/><polygon points="60,16 78,48 60,100 42,48" fill="#ffffff" fill-opacity="0.18"/></svg>"##
+    });
+    crate::svg_gen::vip_preview::shop_vip_preview_svg_wasm_impl(
+        item_id,
+        &category,
+        &style,
+        &rarity,
+        1,
+        &colors_json,
     )
 }
 
@@ -1060,7 +1078,15 @@ mod tests {
         assert_eq!(escape_html_wasm_impl("<a&'\"b>"), "&lt;a&amp;&#39;&quot;b&gt;");
 
         let emblem = shop_3d_emblem_svg_wasm_impl("item_1", "#6366f1", "#ec4899", "#06b6d4");
-        assert!(emblem.starts_with("<svg") && emblem.contains("polygon"));
+        assert!(emblem.starts_with("<svg") && emblem.ends_with("</svg>"));
+        assert!(!emblem.contains("Canvas 2D") && !emblem.contains("Mô hình 3D"));
+
+        let lbl: Value = serde_json::from_str(&shop_taxonomy_op_json_impl(
+            "engine_label_vi",
+            "webgl2",
+        ))
+        .unwrap();
+        assert_eq!(lbl["value"], "Ánh sáng đa tầng");
 
         let route: Value = serde_json::from_str(&local_ai_hardware_and_route_json_impl(
             "resolve_route",

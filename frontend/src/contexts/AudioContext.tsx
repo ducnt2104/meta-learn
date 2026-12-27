@@ -8,7 +8,11 @@ import React, {
   useState,
 } from 'react';
 import { BGM_PACKS_CATALOG, getBgmPackById } from '@/catalog';
-import { focusBgmEngine } from '@/effects/bgmEngine';
+import {
+  focusBgmEngine,
+  getFocusBgmCatalog16,
+  type AmbientDspMode,
+} from '@/effects/bgmEngine';
 import {
   ensureAudioUnlocked,
   playSfx as triggerSoundEngineSfx,
@@ -46,10 +50,13 @@ export interface AudioPlaylist {
 export interface AudioPrefsSnapshot {
   bgmVolume: number;
   sfxVolume: number;
+  ambientVolume: number;
   voiceVolume: number;
   bgmMuted: boolean;
   sfxMuted: boolean;
+  ambientMuted: boolean;
   voiceMuted: boolean;
+  ambientMode: AmbientDspMode;
   activeBgmPackId: string;
   sourceMode: AudioSourceMode;
   repeatMode: RepeatMode;
@@ -71,19 +78,25 @@ export interface ResolvedAudioUriResult {
 }
 
 export interface AudioContextValue {
-  // Independent 3-channel volume & mute controls
+  // Independent multi-channel volume & mute controls (BGM, SFX, Ambient DSP, Voice/IPA)
   bgmVolume: number;
   sfxVolume: number;
+  ambientVolume: number;
   voiceVolume: number;
   bgmMuted: boolean;
   sfxMuted: boolean;
+  ambientMuted: boolean;
   voiceMuted: boolean;
+  ambientMode: AmbientDspMode;
   setBgmVolume: (vol: number) => void;
   setSfxVolume: (vol: number) => void;
+  setAmbientVolume: (vol: number) => void;
   setVoiceVolume: (vol: number) => void;
   setBgmMuted: (muted: boolean) => void;
   setSfxMuted: (muted: boolean) => void;
+  setAmbientMuted: (muted: boolean) => void;
   setVoiceMuted: (muted: boolean) => void;
+  setAmbientMode: (mode: AmbientDspMode) => void;
 
   // Global transport & active source
   sourceMode: AudioSourceMode;
@@ -160,10 +173,13 @@ function createDefaultPrefs(): AudioPrefsSnapshot {
   return {
     bgmVolume: 0.35,
     sfxVolume: 0.45,
+    ambientVolume: 0.3,
     voiceVolume: 0.85,
     bgmMuted: false,
     sfxMuted: false,
+    ambientMuted: false,
     voiceMuted: false,
+    ambientMode: 'off',
     activeBgmPackId: BGM_PACKS_CATALOG[2]?.id ?? BGM_PACKS_CATALOG[0]?.id ?? 'bgm_lofi_hoc_tap',
     sourceMode: 'bgm',
     repeatMode: 'all',
@@ -173,6 +189,12 @@ function createDefaultPrefs(): AudioPrefsSnapshot {
     activePlaylistId: defaultPlaylist.id,
     activeTrackId: null,
   };
+}
+
+function isKnownBgmId(id?: string): boolean {
+  if (!id) return false;
+  if (getBgmPackById(id)) return true;
+  return getFocusBgmCatalog16().some((b) => b.id === id);
 }
 
 function loadSavedPrefs(): AudioPrefsSnapshot {
@@ -192,12 +214,15 @@ function loadSavedPrefs(): AudioPrefsSnapshot {
     return {
       bgmVolume: clamp01(parsed.bgmVolume, fallback.bgmVolume),
       sfxVolume: clamp01(parsed.sfxVolume, fallback.sfxVolume),
+      ambientVolume: clamp01(parsed.ambientVolume, fallback.ambientVolume),
       voiceVolume: clamp01(parsed.voiceVolume, fallback.voiceVolume),
       bgmMuted: Boolean(parsed.bgmMuted),
       sfxMuted: Boolean(parsed.sfxMuted),
+      ambientMuted: Boolean(parsed.ambientMuted),
       voiceMuted: Boolean(parsed.voiceMuted),
+      ambientMode: (parsed.ambientMode as AmbientDspMode) || 'off',
       activeBgmPackId:
-        parsed.activeBgmPackId && getBgmPackById(parsed.activeBgmPackId)
+        parsed.activeBgmPackId && isKnownBgmId(parsed.activeBgmPackId)
           ? parsed.activeBgmPackId
           : fallback.activeBgmPackId,
       sourceMode: parsed.sourceMode === 'custom_uri' ? 'custom_uri' : 'bgm',
@@ -272,6 +297,12 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [prefs.bgmVolume, prefs.bgmMuted]);
 
+  // Sync Ambient DSP channel (off-main-thread AudioWorklet)
+  useEffect(() => {
+    focusBgmEngine.setAmbientVolume(prefs.ambientVolume);
+    focusBgmEngine.setAmbientMuted(prefs.ambientMuted);
+  }, [prefs.ambientVolume, prefs.ambientMuted]);
+
   // Persist locally + debounced sync to backend when authenticated
   useEffect(() => {
     try {
@@ -343,7 +374,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const playBgm = useCallback(
     (packId?: string) => {
-      const targetId = packId && getBgmPackById(packId) ? packId : prefsRef.current.activeBgmPackId;
+      const targetId = packId && isKnownBgmId(packId) ? packId : prefsRef.current.activeBgmPackId;
       stopHtmlAudio();
       setErrorMessage(null);
       setIsLoadingStream(false);
@@ -352,11 +383,16 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         activeBgmPackId: targetId,
         sourceMode: 'bgm',
       }));
-      const started = focusBgmEngine.start(targetId);
+      const started = focusBgmEngine.start(targetId, 1.5);
       setIsPlaying(started);
     },
-    [stopHtmlAudio],
+    [stopHtmlAudio]
   );
+
+  const setAmbientMode = useCallback((mode: AmbientDspMode) => {
+    setPrefs((prev) => ({ ...prev, ambientMode: mode }));
+    focusBgmEngine.setAmbientMode(mode);
+  }, []);
 
   const pauseAudio = useCallback(() => {
     focusBgmEngine.stop(0.25);
@@ -778,19 +814,26 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     () => ({
       bgmVolume: prefs.bgmVolume,
       sfxVolume: prefs.sfxVolume,
+      ambientVolume: prefs.ambientVolume,
       voiceVolume: prefs.voiceVolume,
       bgmMuted: prefs.bgmMuted,
       sfxMuted: prefs.sfxMuted,
+      ambientMuted: prefs.ambientMuted,
       voiceMuted: prefs.voiceMuted,
+      ambientMode: prefs.ambientMode,
       setBgmVolume: (vol) => setPrefs((p) => ({ ...p, bgmVolume: clamp01(vol, p.bgmVolume) })),
       setSfxVolume: (vol) => setPrefs((p) => ({ ...p, sfxVolume: clamp01(vol, p.sfxVolume) })),
+      setAmbientVolume: (vol) =>
+        setPrefs((p) => ({ ...p, ambientVolume: clamp01(vol, p.ambientVolume) })),
       setVoiceVolume: (vol) => setPrefs((p) => ({ ...p, voiceVolume: clamp01(vol, p.voiceVolume) })),
       setBgmMuted: (muted) => setPrefs((p) => ({ ...p, bgmMuted: Boolean(muted) })),
       setSfxMuted: (muted) => setPrefs((p) => ({ ...p, sfxMuted: Boolean(muted) })),
+      setAmbientMuted: (muted) => setPrefs((p) => ({ ...p, ambientMuted: Boolean(muted) })),
       setVoiceMuted: (muted) => {
         if (muted) stopVoice();
         setPrefs((p) => ({ ...p, voiceMuted: Boolean(muted) }));
       },
+      setAmbientMode,
       sourceMode: prefs.sourceMode,
       isPlaying,
       isLoadingStream,
@@ -837,6 +880,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       currentTimeSec,
       durationSec,
       errorMessage,
+      setAmbientMode,
       playBgm,
       pauseAudio,
       togglePlay,

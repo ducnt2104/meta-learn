@@ -57,6 +57,7 @@ import { awardMetaLearnCoin, useEconomy } from '@/contexts/EconomyContext';
 import { useGraphics } from '@/contexts/GraphicsContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
+import { playSfx } from '@/effects/soundEngine';
 import {
   api,
   ApiError,
@@ -271,9 +272,11 @@ const ExamTimerDisplay = memo(function ExamTimerDisplay({
     isUnlimitedTime ? initialElapsedSec : initialRemainingSec
   );
   const expiredFiredRef = useRef(false);
+  const fiveMinWarnedRef = useRef(initialRemainingSec <= 300);
 
   useEffect(() => {
     setDisplaySec(isUnlimitedTime ? initialElapsedSec : initialRemainingSec);
+    fiveMinWarnedRef.current = initialRemainingSec <= 300;
   }, [isUnlimitedTime, initialElapsedSec, initialRemainingSec, expiresAtClientMs]);
 
   useEffect(() => {
@@ -314,6 +317,10 @@ const ExamTimerDisplay = memo(function ExamTimerDisplay({
       }
       remainingSecRef.current = left;
       setDisplaySec(left);
+      if (left <= 300 && left > 0 && !fiveMinWarnedRef.current) {
+        fiveMinWarnedRef.current = true;
+        playSfx('exam_5min_warning');
+      }
       const bucket = Math.floor(left / HEARTBEAT_INTERVAL_SEC);
       if (bucket !== lastHeartbeatBucket) {
         lastHeartbeatBucket = bucket;
@@ -1233,6 +1240,7 @@ export function ExamRoomPage() {
         if (dispIdx >= (currentQ.options?.length || 0)) return;
         e.preventDefault();
         const origIdx = currentQ.option_order?.[dispIdx] ?? dispIdx;
+        playSfx('answer_select');
         setAnswerState((prev) => {
           const next = { ...prev, mcq: { ...prev.mcq, [currentQ.id]: origIdx } };
           scheduleAutosave(next);
@@ -1274,12 +1282,31 @@ export function ExamRoomPage() {
       setConfirmSubmitOpen(false);
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
 
+      // Pause ambient & particle FX momentarily during submit for peak main-thread responsiveness
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('metalearn:fx-pause', { detail: { paused: true } }));
+      }
+
       const elapsed = Math.max(1, Math.round((Date.now() - startedAtClientRef.current) / 1000));
+      const fullAnswers = buildAnswerPayload(answerState, questions);
+      const compactAnswers: Record<string, unknown> = {};
+      for (const a of fullAnswers) {
+        if (typeof a.selected_index === 'number') {
+          compactAnswers[a.question_id] = a.selected_index;
+        } else if (a.tf_answers && Object.keys(a.tf_answers).length > 0) {
+          compactAnswers[a.question_id] = a.tf_answers;
+        } else if (a.short_answer) {
+          compactAnswers[a.question_id] = a.short_answer;
+        } else if (a.essay_text) {
+          compactAnswers[a.question_id] = a.essay_text;
+        }
+      }
       const payload = {
         attempt_id: attemptId,
         student_name: studentName.trim(),
         class_name: className.trim(),
-        answers: buildAnswerPayload(answerState, questions),
+        answers: fullAnswers,
+        compact_answers: compactAnswers,
         question_timings: Object.entries(timingsMs).map(([question_id, time_ms]) => ({
           question_id,
           time_ms,
@@ -1310,6 +1337,14 @@ export function ExamRoomPage() {
         setGuestInviteDismissed(false);
         setQueuedOfflineMeta(null);
         setPhase('submitted');
+        if (
+          (typeof res.score === 'number' && res.score >= 8.0) ||
+          res.mlc_reward?.reached_rank === 1
+        ) {
+          playSfx('high_score_top1');
+        } else {
+          playSfx('exam_submit');
+        }
         if (isAuthenticated && (res.mlc_reward?.total_awarded_mlc || 0) > 0) {
           void syncNow();
         }
@@ -1360,11 +1395,15 @@ export function ExamRoomPage() {
             review_access: 'DISABLED',
           });
           setPhase('submitted');
+          playSfx('exam_submit');
           toast.warning('Mất kết nối — bài làm đã được lưu trên thiết bị và sẽ tự nộp khi có mạng.');
         } else {
           toast.error(err instanceof Error ? err.message : 'Lỗi nộp bài — bản nháp vẫn được giữ an toàn.');
         }
       } finally {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('metalearn:fx-pause', { detail: { paused: false } }));
+        }
         setSubmitting(false);
       }
     },
@@ -3301,6 +3340,7 @@ export function ExamRoomPage() {
                                   key={`${q.id}-${dispIdx}`}
                                   type="button"
                                   onClick={() => {
+                                    playSfx('answer_select');
                                     setAnswerState((prev) => {
                                       const next = {
                                         ...prev,
@@ -3365,6 +3405,7 @@ export function ExamRoomPage() {
                                         key={String(opt.v)}
                                         type="button"
                                         onClick={() => {
+                                          playSfx('answer_select');
                                           setAnswerState((prev) => {
                                             const next: AttemptAnswerState = {
                                               ...prev,

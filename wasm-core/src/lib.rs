@@ -1750,6 +1750,64 @@ pub fn exam_generate_markdown_template_wasm(subject: &str, duration_minutes: u32
     )
 }
 
+// ============================================================================
+// MetaLearn AI v5.0 Exports — Shop v5 4-Section Vault & Tier 1→4 Evolution,
+// Procedural VIP Preview SVGs, Tier-Aware Particle Physics & 16-Track BGM / 8-Pack SFX
+// ============================================================================
+
+#[wasm_bindgen]
+pub fn shop_compute_upgrade_cost_json(item_id: &str, current_tier: u8, rarity: &str) -> String {
+    shop::shop_compute_upgrade_cost_json_impl(item_id, current_tier, rarity)
+}
+
+#[wasm_bindgen]
+pub fn shop_v5_sections_json() -> String {
+    shop::shop_v5_sections_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn shop_vip_preview_svg_wasm(
+    item_id: &str,
+    category: &str,
+    style: &str,
+    rarity: &str,
+    tier: u8,
+    colors_json: &str,
+) -> String {
+    svg_gen::shop_vip_preview_svg_wasm_impl(item_id, category, style, rarity, tier, colors_json)
+}
+
+#[wasm_bindgen]
+pub fn audio_bgm_catalog_json() -> String {
+    audio_synth::audio_bgm_catalog_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn audio_sfx_event_json(pack_id: &str, event_name: &str, tier: u8) -> String {
+    audio_synth::audio_sfx_event_json_impl(pack_id, event_name, tier)
+}
+
+#[wasm_bindgen]
+pub fn vip_fx_step_particles_f32(
+    preset: &str,
+    tier: u8,
+    count: u32,
+    time_sec: f32,
+    pointer_x: f32,
+    pointer_y: f32,
+    quality_scale: f32,
+) -> Vec<f32> {
+    canvas_fx::vip_fx_step_particles_f32_impl(
+        preset,
+        tier,
+        count,
+        time_sec,
+        pointer_x,
+        pointer_y,
+        quality_scale,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1990,7 +2048,8 @@ mod tests {
         let summary_str = shop_get_catalog_summary_json();
         assert!(!summary_str.contains("FPS"), "Shop UI copy must not contain FPS");
         let summary: Vec<serde_json::Value> = serde_json::from_str(&summary_str).unwrap();
-        assert_eq!(summary.len(), 1101);
+        // v5 deduplicated catalog: 520 core + 62 v3 + 20 themes + 446 phase2 (32 Không Gian dups removed) + 21 exam + 24 v5 audio + 15 mld_vault = 1108
+        assert_eq!(summary.len(), 1108);
 
         // Verify trans_fx_smooth_slide description
         let smooth = summary
@@ -2005,12 +2064,13 @@ mod tests {
         // Verify full bundles export counts
         let bundles: serde_json::Value =
             serde_json::from_str(&shop_export_full_bundles_json()).unwrap();
-        assert_eq!(bundles["total"], 1101);
+        assert_eq!(bundles["total"], 1108);
         assert_eq!(bundles["core"].as_array().unwrap().len(), 520);
         assert_eq!(bundles["v3"].as_array().unwrap().len(), 62);
         assert_eq!(bundles["themes"].as_array().unwrap().len(), 20);
-        assert_eq!(bundles["phase2"].as_array().unwrap().len(), 478);
+        assert_eq!(bundles["phase2"].as_array().unwrap().len(), 446);
         assert_eq!(bundles["exam"].as_array().unwrap().len(), 21);
+        assert_eq!(bundles["mld_vault"].as_array().unwrap().len(), 15);
 
         // Warm up thread_local! index then benchmark hot filter
         let _ = shop_filter_indices_u32("all", "all", "all", "all", "all", "popular", "", "", "");
@@ -2039,7 +2099,7 @@ mod tests {
         );
         let filter_us = t0.elapsed().as_micros();
         println!(
-            "[BENCH] shop_filter_indices_u32 (2 calls over 1,101 items): {} us (avg {:.1} us/call)",
+            "[BENCH] shop_filter_indices_u32 (2 calls over 1,108 items): {} us (avg {:.1} us/call)",
             filter_us,
             filter_us as f64 / 2.0
         );
@@ -2052,7 +2112,7 @@ mod tests {
             filter_us / 2
         );
 
-        // Weekly rotation determinism (BLAKE3, 15% off)
+        // Weekly rotation determinism (BLAKE3, 15% off, MLD cost)
         let rot1: serde_json::Value =
             serde_json::from_str(&shop_weekly_rotation_json(2026, 18)).unwrap();
         let rot2: serde_json::Value =
@@ -2064,29 +2124,47 @@ mod tests {
             let orig = it["original_price_mlc"].as_u64().unwrap();
             let disc = it["rotation_price_mlc"].as_u64().unwrap();
             assert_eq!(disc, ((orig as f64) * 0.85).round() as u64);
+            assert!(it["mld_cost"].as_u64().unwrap() >= 1);
+            assert!(it.get("mlg_cost").is_none());
         }
 
-        // Action validation: buy OK, duplicate prevented, insufficient balance, equip
+        // Action validation: buy OK (MLC + MLD for mythic exam_theme_galaxy = 3000 MLC + 6 MLD),
+        // duplicate prevented, insufficient MLC, insufficient MLD, legacy mlg_balance alias accepted
         let buy_ok: serde_json::Value = serde_json::from_str(&shop_validate_action_json(
-            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":2000,"owned_ids":[]}"#,
+            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":3500,"balance_mld":10,"owned_ids":[]}"#,
         ))
         .unwrap();
         assert_eq!(buy_ok["valid"], true);
         assert_eq!(buy_ok["remaining_balance_mlc"], 500);
+        assert_eq!(buy_ok["remaining_balance_mld"], 4);
+
+        let buy_legacy_alias: serde_json::Value = serde_json::from_str(&shop_validate_action_json(
+            r#"{"action":"buy","item_id":"perk_streak_shield","balance_mlc":0,"mlg_balance":5,"owned_ids":[]}"#,
+        ))
+        .unwrap();
+        assert_eq!(buy_legacy_alias["valid"], true);
+        assert_eq!(buy_legacy_alias["remaining_balance_mld"], 2);
 
         let buy_dup: serde_json::Value = serde_json::from_str(&shop_validate_action_json(
-            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":2000,"owned_ids":["exam_theme_galaxy"]}"#,
+            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":4000,"balance_mld":10,"owned_ids":["exam_theme_galaxy"]}"#,
         ))
         .unwrap();
         assert_eq!(buy_dup["valid"], false);
         assert_eq!(buy_dup["already_owned"], true);
 
         let buy_poor: serde_json::Value = serde_json::from_str(&shop_validate_action_json(
-            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":100,"owned_ids":[]}"#,
+            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":100,"balance_mld":10,"owned_ids":[]}"#,
         ))
         .unwrap();
         assert_eq!(buy_poor["valid"], false);
         assert_eq!(buy_poor["insufficient_funds"], true);
+
+        let buy_poor_mld: serde_json::Value = serde_json::from_str(&shop_validate_action_json(
+            r#"{"action":"buy","item_id":"vault_aurora_sovereign","balance_mlc":5000,"balance_mld":2,"owned_ids":[]}"#,
+        ))
+        .unwrap();
+        assert_eq!(buy_poor_mld["valid"], false);
+        assert_eq!(buy_poor_mld["code"], "INSUFFICIENT_MLD");
 
         // Pet buffs 1:1 parity across rarities & 4 evolution stages
         let p_common: serde_json::Value =
@@ -2105,6 +2183,198 @@ mod tests {
         assert_eq!(p_mythic["exp_bonus_pct"], 47);
         assert_eq!(p_mythic["streak_shield"], true);
         assert_eq!(p_mythic["wrong_review_reminder"], true);
+    }
+
+    #[test]
+    fn v5_shop_strict_4_sections_upgrade_vault_svg_particles_and_audio_suite() {
+        use std::collections::{HashMap, HashSet};
+
+        // 1. Strict zero cross-shop category leakage & unique IDs across all items
+        let summary: Vec<serde_json::Value> =
+            serde_json::from_str(&shop_get_catalog_summary_json()).unwrap();
+        let mut seen_ids = HashSet::new();
+        let mut cat_to_sec: HashMap<String, String> = HashMap::new();
+
+        for item in &summary {
+            let id = item["id"].as_str().unwrap().to_string();
+            let cat = item["category"].as_str().unwrap().to_string();
+            let sec = item["shop_section"].as_str().unwrap().to_string();
+            let name = item["name"].as_str().unwrap();
+
+            assert!(seen_ids.insert(id.clone()), "Duplicate shop item id: {id}");
+            assert!(
+                matches!(
+                    sec.as_str(),
+                    "profile_prestige" | "vip_fx_themes" | "audio_bgm" | "mld_vault"
+                ),
+                "Invalid shop_section '{sec}' for {id}"
+            );
+            if let Some(prev_sec) = cat_to_sec.get(&cat) {
+                assert_eq!(
+                    prev_sec, &sec,
+                    "Cross-shop leakage: category '{cat}' mapped to both '{prev_sec}' and '{sec}'"
+                );
+            } else {
+                cat_to_sec.insert(cat.clone(), sec.clone());
+            }
+
+            // Verify zero overlapping "Không Gian ..." phase2 background duplicates remain
+            if cat == "backgrounds" {
+                assert!(!id.starts_with("bg_p2_"), "Leaked bg_p2 duplicate: {id}");
+                assert!(!name.starts_with("Không Gian "), "Leaked Không Gian duplicate: {name}");
+            }
+
+            // Verify rebalanced pricing bands on non-vault paid items
+            let price = item["price"].as_u64().unwrap();
+            let price_mld = item["price_mld"].as_u64().unwrap();
+            let rarity = item["rarity"].as_str().unwrap();
+            if sec != "mld_vault" && price > 0 {
+                match rarity {
+                    "common" => assert!((50..=250).contains(&price) && price_mld == 0, "{id}: {price}/{price_mld}"),
+                    "rare" => assert!((300..=750).contains(&price) && price_mld == 0, "{id}: {price}/{price_mld}"),
+                    "epic" => assert!((800..=1500).contains(&price) && price_mld <= 2, "{id}: {price}/{price_mld}"),
+                    "legendary" => assert!((1600..=2500).contains(&price) && (3..=5).contains(&price_mld), "{id}: {price}/{price_mld}"),
+                    "mythic" => assert!(price >= 3000 && price_mld >= 6, "{id}: {price}/{price_mld}"),
+                    _ => {}
+                }
+            }
+        }
+
+        // Verify all 4 sections partition 100% of items with zero overlap
+        let sec_p = shop_filter_indices_u32("profile_prestige", "all", "all", "all", "all", "popular", "", "", "");
+        let sec_v = shop_filter_indices_u32("vip_fx_themes", "all", "all", "all", "all", "popular", "", "", "");
+        let sec_a = shop_filter_indices_u32("audio_bgm", "all", "all", "all", "all", "popular", "", "", "");
+        let sec_m = shop_filter_indices_u32("mld_vault", "all", "all", "all", "all", "popular", "", "", "");
+        assert!(!sec_p.is_empty() && !sec_v.is_empty() && !sec_a.is_empty() && sec_m.len() >= 13);
+        assert_eq!(sec_p.len() + sec_v.len() + sec_a.len() + sec_m.len(), summary.len());
+
+        // Verify shop_v5_sections_json metadata
+        let sections_meta: serde_json::Value = serde_json::from_str(&shop_v5_sections_json()).unwrap();
+        assert_eq!(sections_meta["sections"].as_array().unwrap().len(), 4);
+        assert_eq!(sections_meta["total_items"], summary.len());
+
+        // 2. Evolution Tier 1 -> 4 progression in MLC + MLD
+        let u1: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 1, "mythic")).unwrap();
+        assert_eq!(u1["can_upgrade"], true);
+        assert_eq!(u1["next_tier"], 2);
+        assert_eq!(u1["cost_mlc"], 350);
+        assert_eq!(u1["cost_mld"], 2);
+
+        let u2: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 2, "mythic")).unwrap();
+        assert_eq!(u2["next_tier"], 3);
+        assert_eq!(u2["cost_mlc"], 800);
+        assert_eq!(u2["cost_mld"], 5);
+
+        let u3: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 3, "mythic")).unwrap();
+        assert_eq!(u3["next_tier"], 4);
+        assert_eq!(u3["cost_mlc"], 1800);
+        assert_eq!(u3["cost_mld"], 12);
+
+        let u4: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 4, "mythic")).unwrap();
+        assert_eq!(u4["can_upgrade"], false);
+        assert_eq!(u4["max_tier"], 4);
+
+        // 3. MLD Vault items present
+        for vid in [
+            "vault_aurora_sovereign",
+            "vault_phoenix_emperor",
+            "vault_quantum_prism_frame",
+            "vault_diamond_crown_title",
+            "vault_nebula_soundscape",
+            "vault_vip_diamond_sfx",
+            "stone_tier2_spark",
+            "stone_tier3_astral",
+            "stone_tier4_sovereign",
+            "perk_streak_shield",
+            "perk_custom_title_fx",
+            "perk_vip_costudy_room",
+            "perk_exam_room_custom",
+        ] {
+            assert!(seen_ids.contains(vid), "Missing MLD Vault item: {vid}");
+        }
+
+        // 4. 16 BGM Tracks, 8 SFX Packs & All 15 Lifecycle SFX Cues
+        let audio_cat: serde_json::Value = serde_json::from_str(&audio_bgm_catalog_json()).unwrap();
+        let tracks = audio_cat["tracks"].as_array().unwrap();
+        let sfx_packs = audio_cat["sfx_packs"].as_array().unwrap();
+        assert_eq!(tracks.len(), 16);
+        assert_eq!(sfx_packs.len(), 8);
+
+        for tr in tracks {
+            let tid = tr["id"].as_str().unwrap();
+            let step: serde_json::Value = serde_json::from_str(&audio_compile_bgm_step_json(tid, 1, 44100)).unwrap();
+            assert_eq!(step["pack_id"], tid);
+            let bed_mode = tr["noise_bed_mode"].as_str().unwrap();
+            let pcm = audio_generate_noise_bed_f32(bed_mode, 256, 44100, 77);
+            assert_eq!(pcm.len(), 256);
+            assert!(pcm.iter().all(|v| v.is_finite()));
+        }
+
+        for pack in sfx_packs {
+            let pid = pack["id"].as_str().unwrap();
+            for ev in [
+                "hover",
+                "click",
+                "tab_switch",
+                "purchase_mlc",
+                "purchase_mld",
+                "upgrade_t2",
+                "upgrade_t3",
+                "upgrade_t4",
+                "answer_select",
+                "exam_5min_warning",
+                "exam_submit",
+                "high_score_top1",
+                "achievement_unlock",
+                "pomodoro_start",
+                "pomodoro_end",
+            ] {
+                let sfx: serde_json::Value = serde_json::from_str(&audio_sfx_event_json(pid, ev, 3)).unwrap();
+                assert!(
+                    !sfx["tones"].as_array().unwrap().is_empty(),
+                    "Expected tones for {pid}/{ev}"
+                );
+            }
+        }
+
+        // 5. 10 Procedural VIP SVG Presets + Zero Forbidden Technical Jargon + Tier-Aware Particle Physics
+        let mut svg_set = HashSet::new();
+        for (i, preset) in [
+            "aurora",
+            "solar_eclipse",
+            "phoenix",
+            "neural_constellation",
+            "crystal_prism",
+            "sakura_moon",
+            "cyber_horizon",
+            "biolum_ocean",
+            "parchment_seal",
+            "zen_balance",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let svg = shop_vip_preview_svg_wasm(
+                &format!("vip_{preset}_{i}"),
+                "themes",
+                preset,
+                "mythic",
+                4,
+                r##"["#1E1B4B","#7C3AED","#22D3EE"]"##,
+            );
+            assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
+            for forbidden in ["Canvas 2D", "Mô hình 3D", "WebGL2", "WASM"] {
+                assert!(!svg.contains(forbidden), "SVG leaked forbidden text '{forbidden}'");
+            }
+            svg_set.insert(svg);
+        }
+        assert_eq!(svg_set.len(), 10);
+
+        for fx_preset in ["aurora", "solar_corona", "phoenix_embers", "neural_mesh", "crystal_burst"] {
+            let buf = vip_fx_step_particles_f32(fx_preset, 4, 80, 2.5, 0.4, 0.6, 0.85);
+            assert!(!buf.is_empty() && buf.len() % 8 == 0);
+            assert!(buf.iter().all(|f| f.is_finite()));
+        }
     }
 
     #[test]

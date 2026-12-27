@@ -70,12 +70,14 @@ pub async fn get_app_bootstrap(
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let maint = state.maintenance.snapshot();
     let Ok(db) = state.db.get().await else {
         let fallback = json!({
             "authenticated": false,
             "server_time_ms": now_ms,
-            "maintenance_mode": false,
-            "maintenance_message": "",
+            "maintenance_mode": maint.enabled,
+            "maintenance_message": maint.reason,
+            "maintenance": maint.to_public_json(),
             "broadcasts": [],
             "user": null,
             "wallet": null,
@@ -97,13 +99,19 @@ pub async fn get_app_bootstrap(
         load_runtime_config(&state, &db),
         load_active_broadcasts_cached(&state, &db),
     );
+    let effective_maint = if maint.enabled || !runtime_cfg.maintenance_mode {
+        maint
+    } else {
+        crate::maintenance::MaintenanceConfig::from_runtime_doc(&runtime_cfg)
+    };
 
     let Some(user) = opt_auth.0 else {
         let payload = json!({
             "authenticated": false,
             "server_time_ms": now_ms,
-            "maintenance_mode": runtime_cfg.maintenance_mode,
-            "maintenance_message": runtime_cfg.maintenance_message,
+            "maintenance_mode": effective_maint.enabled,
+            "maintenance_message": effective_maint.reason,
+            "maintenance": effective_maint.to_public_json(),
             "broadcasts": broadcasts,
             "user": null,
             "wallet": null,
@@ -238,7 +246,7 @@ pub async fn get_app_bootstrap(
                     unread += 1;
                 }
                 let has_rew = m.rewards.mlc > 0
-                    || m.rewards.mlg > 0
+                    || m.rewards.mld > 0
                     || m.rewards.exp > 0
                     || !m.rewards.items.is_empty();
                 if has_rew && !cl.is_some_and(|c| c.claimed_at.is_some()) {
@@ -343,8 +351,9 @@ pub async fn get_app_bootstrap(
     let payload = json!({
         "authenticated": true,
         "server_time_ms": now_ms,
-        "maintenance_mode": runtime_cfg.maintenance_mode,
-        "maintenance_message": runtime_cfg.maintenance_message,
+        "maintenance_mode": effective_maint.enabled,
+        "maintenance_message": effective_maint.reason,
+        "maintenance": effective_maint.to_public_json(),
         "broadcasts": broadcasts,
         "user": user_val,
         "wallet": wallet_val,

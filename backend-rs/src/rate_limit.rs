@@ -1,3 +1,4 @@
+use crate::auth::{decode_token, extract_bearer_from_headers};
 use crate::error::AppError;
 use axum::extract::Request;
 use axum::middleware::Next;
@@ -12,23 +13,34 @@ struct Bucket {
     last_refill: Instant,
 }
 
-/// Lock-free sharded token-bucket rate limiter backed by `DashMap`.
+/// Lock-free sharded per-(IP + User ID) token-bucket rate limiter backed by `DashMap`.
 #[derive(Clone)]
 pub struct RateLimiter {
     buckets: Arc<DashMap<String, Bucket>>,
     max_entries: usize,
+    jwt_secret: Arc<String>,
 }
 
 impl RateLimiter {
     pub fn new() -> Self {
+        Self::with_jwt_secret(String::new())
+    }
+
+    pub fn with_jwt_secret(jwt_secret: String) -> Self {
         Self {
             buckets: Arc::new(DashMap::new()),
             max_entries: 8192,
+            jwt_secret: Arc::new(jwt_secret),
         }
     }
 
-    /// Returns true if allowed, false if rate-limited.
-    pub fn check(&self, key: &str, capacity: f64, refill_per_sec: f64) -> bool {
+    /// Returns `Ok(())` if allowed, or `Err(retry_after_secs)` if rate-limited.
+    pub fn check_with_retry_after(
+        &self,
+        key: &str,
+        capacity: f64,
+        refill_per_sec: f64,
+    ) -> Result<(), u64> {
         let now = Instant::now();
 
         if self.buckets.len() > self.max_entries {
@@ -51,9 +63,30 @@ impl RateLimiter {
 
         if bucket.tokens >= 1.0 {
             bucket.tokens -= 1.0;
-            true
+            Ok(())
         } else {
-            false
+            let deficit = (1.0 - bucket.tokens).max(0.01);
+            let wait_secs = if refill_per_sec > 0.0 {
+                (deficit / refill_per_sec).ceil().max(1.0) as u64
+            } else {
+                60
+            };
+            Err(wait_secs)
+        }
+    }
+
+    /// Returns true if allowed, false if rate-limited.
+    #[allow(dead_code)]
+    pub fn check(&self, key: &str, capacity: f64, refill_per_sec: f64) -> bool {
+        self.check_with_retry_after(key, capacity, refill_per_sec)
+            .is_ok()
+    }
+
+    /// Builds a composite per-(IP + User ID) rate limit key (uses verified JWT subject when present).
+    pub fn build_actor_key(&self, bucket_name: &str, ip: &str, user_id: Option<&str>) -> String {
+        match user_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(uid) => format!("{bucket_name}:{ip}:u:{uid}"),
+            None => format!("{bucket_name}:{ip}:anon"),
         }
     }
 }
@@ -179,8 +212,26 @@ fn client_ip(req: &Request) -> String {
 /// Pure route-to-bucket classifier for middleware and unit tests.
 /// Returns `Some((bucket_name, capacity, refill_per_sec))`.
 pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static str, f64, f64)> {
-    if method == "POST" && path.starts_with("/api/auth/") {
+    // Explicit tight per-(IP + User ID) Token-Bucket limits on high-sensitivity endpoints
+    if method == "POST" && path == "/api/auth/login" {
+        Some(("auth_login", 8.0, 0.2))
+    } else if method == "POST" && path.starts_with("/api/auth/") {
         Some(("auth", 20.0, 0.5))
+    } else if method == "POST"
+        && ((path.starts_with("/api/public/exams/") && path.ends_with("/submit"))
+            || (path.starts_with("/api/exams/") && path.ends_with("/submit")))
+    {
+        Some(("exam_submit", 6.0, 0.25))
+    } else if method == "POST" && path == "/api/giftcodes/redeem" {
+        Some(("giftcode_redeem", 5.0, 0.1))
+    } else if method == "POST" && path == "/api/economy/upgrade-cosmetic" {
+        Some(("cosmetic_upgrade", 8.0, 0.333))
+    } else if method == "POST"
+        && (path == "/api/shop/purchase"
+            || path == "/api/economy/purchase"
+            || path == "/api/economy/exam-shop/purchase")
+    {
+        Some(("shop_purchase", 10.0, 0.5))
     } else if method == "POST"
         && (path.starts_with("/api/ai/")
             || path == "/api/exams/generate-ai"
@@ -229,14 +280,12 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
     {
         Some(("admin_write", 30.0, 2.0))
     } else if matches!(method, "POST" | "PUT")
-        && (path == "/api/economy/purchase"
-            || path.starts_with("/api/economy/mystery-box")
+        && (path.starts_with("/api/economy/mystery-box")
             || path.starts_with("/api/economy/utility")
             || path.starts_with("/api/economy/utilities/")
             || path.starts_with("/api/economy/gift")
             || path == "/api/economy/earn"
             || path == "/api/economy/sync-outbox"
-            || path == "/api/giftcodes/redeem"
             || path.starts_with("/api/quests/")
             || (path.starts_with("/api/inbox/") && path.contains("/claim")))
     {
@@ -263,11 +312,6 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
             || (path.starts_with("/api/mistakes/") && path.ends_with("/review")))
     {
         Some(("exam_write", 20.0, 1.0))
-    } else if method == "POST"
-        && path.starts_with("/api/public/exams/")
-        && path.ends_with("/submit")
-    {
-        Some(("exam_submit", 10.0, 0.333))
     } else if method == "POST" && path == "/api/feedback" {
         Some(("feedback", 6.0, 0.1))
     } else if method == "GET"
@@ -285,7 +329,15 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
     }
 }
 
-/// Middleware protecting auth, AI, chat, class invites, shop, discovery/search, exams, learning, and feedback routes.
+fn extract_actor_user_id(req: &Request, jwt_secret: &str) -> Option<String> {
+    if jwt_secret.is_empty() {
+        return None;
+    }
+    let token = extract_bearer_from_headers(req.headers())?;
+    decode_token(&token, jwt_secret).ok().map(|c| c.sub)
+}
+
+/// Middleware protecting sensitive endpoints with per-(IP + User ID) Token-Bucket limits & `Retry-After`.
 pub async fn rate_limit_middleware(
     axum::extract::State(limiter): axum::extract::State<RateLimiter>,
     req: Request,
@@ -296,10 +348,12 @@ pub async fn rate_limit_middleware(
 
     if let Some((bucket_name, capacity, refill)) = classify_rate_limit_rule(method, &path) {
         let ip = client_ip(&req);
-        let key = format!("{bucket_name}:{ip}");
-        if !limiter.check(&key, capacity, refill) {
-            return AppError::rate_limited(
-                "Bạn thao tác quá nhanh. Vui lòng chờ vài giây rồi thử lại.",
+        let user_id = extract_actor_user_id(&req, &limiter.jwt_secret);
+        let key = limiter.build_actor_key(bucket_name, &ip, user_id.as_deref());
+        if let Err(retry_after) = limiter.check_with_retry_after(&key, capacity, refill) {
+            return AppError::rate_limited_with_retry(
+                retry_after,
+                format!("Bạn thao tác quá nhanh. Vui lòng chờ {retry_after} giây rồi thử lại."),
             )
             .into_response();
         }
@@ -352,7 +406,23 @@ mod tests {
         );
         assert_eq!(
             classify_rate_limit_rule("POST", "/api/economy/purchase").map(|r| r.0),
-            Some("shop_action")
+            Some("shop_purchase")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/shop/purchase").map(|r| r.0),
+            Some("shop_purchase")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/economy/upgrade-cosmetic").map(|r| r.0),
+            Some("cosmetic_upgrade")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/giftcodes/redeem").map(|r| r.0),
+            Some("giftcode_redeem")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/auth/login").map(|r| r.0),
+            Some("auth_login")
         );
         assert_eq!(
             classify_rate_limit_rule("POST", "/api/exams").map(|r| r.0),

@@ -249,15 +249,325 @@ pub struct SubmitMlcOutcome {
     pub score_awarded_mlc: i64,
     pub top1_bounty_mlc: i64,
     pub total_awarded_mlc: i64,
+    #[serde(default)]
+    pub awarded_mld: i64,
     pub is_personal_best: bool,
     pub reached_rank: Option<usize>,
     pub daily_cap: i64,
     pub daily_remaining: i64,
     pub reason: String,
     pub wallet_balance: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet_mld_balance: Option<i64>,
+}
+
+/// Transparent Kim Cương Tri Thức (MLD) award for verified Top 1–3 exam rankings.
+pub fn mld_reward_for_verified_exam_rank(rank: usize) -> i64 {
+    match rank {
+        1 => 3,
+        2 => 2,
+        3 => 1,
+        _ => 0,
+    }
+}
+
+/// Ultra-fast Critical-Path Exam Score MLC/MLD Reward (`<= 2` DB RTTs).
+/// Performs ONLY wallet + personal-best lookup (concurrent via `tokio::try_join!`) and the
+/// authoritative idempotent reward transaction — NO full leaderboard scan or bounty scan on hot path!
+#[allow(clippy::too_many_arguments)]
+pub async fn award_exam_score_reward_fast(
+    state: &AppState,
+    db: &Database,
+    exam: &Exam,
+    user_id: &str,
+    submission_id: &str,
+    total_score_centi: i64,
+    max_score_centi: i64,
+    duration_sec: u64,
+    question_count: usize,
+) -> AppResult<SubmitMlcOutcome> {
+    let min_dur = effective_min_submit_duration_sec(&state.config, question_count);
+    let today = today_utc7();
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let rec_col = db.col::<ExamRewardRecordDoc>("exam_reward_records");
+    let (mut wallet, existing_rec) = tokio::try_join!(
+        get_or_init_wallet(db, user_id),
+        async {
+            rec_col
+                .find_one(doc! { "exam_id": &exam.id, "user_id": user_id })
+                .await
+                .map_err(AppError::from)
+        }
+    )?;
+
+    if wallet.daily_caps_date != today {
+        wallet.daily_caps_date = today.clone();
+        wallet.daily_mlc_earned = 0;
+        let db_bg = db.clone();
+        let uid_bg = user_id.to_string();
+        let today_bg = today.clone();
+        tokio::spawn(async move {
+            let _ = db_bg
+                .col::<UserWalletDoc>("user_wallets")
+                .update_one(
+                    doc! { "user_id": uid_bg, "daily_caps_date": { "$ne": &today_bg } },
+                    doc! {
+                        "$set": {
+                            "daily_caps_date": &today_bg,
+                            "daily_mlc_earned": 0_i64,
+                            "daily_caps_used": {},
+                            "daily_target_counts": {},
+                        }
+                    },
+                )
+                .await;
+        });
+    }
+
+    let prev_best_mlc = existing_rec
+        .as_ref()
+        .map(|r| r.best_mlc_unlocked)
+        .unwrap_or(0);
+
+    let eval = evaluate_exam_score_reward(
+        true,
+        total_score_centi,
+        max_score_centi,
+        duration_sec,
+        min_dur,
+        prev_best_mlc,
+        wallet.daily_mlc_earned,
+        state.config.mlc_daily_cap,
+    );
+
+    let mut final_wallet_balance = wallet.balance;
+    let mut final_mld_balance = wallet.mld_balance;
+    let mut score_awarded = 0_i64;
+
+    if eval.awarded_mlc > 0 {
+        let idemp = format!("exam_score:{}:{}:{}", exam.id, user_id, submission_id);
+        let title_vi = if prev_best_mlc == 0 {
+            format!("Thưởng điểm bài thi \"{}\"", exam.title)
+        } else {
+            format!("Phá kỷ lục cá nhân bài thi \"{}\"", exam.title)
+        };
+        let tx = run_mlc_transaction(
+            db,
+            MlcTxSpec {
+                user_id: user_id.to_string(),
+                idempotency_key: idemp,
+                kind: "EXAM_SCORE_REWARD".to_string(),
+                delta_mlc: eval.awarded_mlc,
+                flow_type: Some("faucet".to_string()),
+                metadata: json!({
+                    "exam_id": exam.id,
+                    "submission_id": submission_id,
+                    "title_vi": title_vi,
+                    "score_mlc": eval.score_mlc,
+                    "prev_best_mlc": prev_best_mlc,
+                    "delta_mlc": eval.delta_mlc,
+                }),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        if !tx.duplicate {
+            score_awarded = eval.awarded_mlc;
+            final_wallet_balance = tx.wallet.balance;
+            final_mld_balance = tx.wallet.mld_balance;
+
+            let ws_patch = build_wallet_ws_patch(&tx.wallet, "exam_score_reward", &[]);
+            state
+                .realtime
+                .push_user(user_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
+
+            // Non-blocking bookkeeping for `daily_mlc_earned` and per-exam personal best record
+            let db_bg = db.clone();
+            let uid_bg = user_id.to_string();
+            let exam_id_bg = exam.id.clone();
+            let next_unlocked = prev_best_mlc + score_awarded;
+            tokio::spawn(async move {
+                let _ = db_bg
+                    .col::<UserWalletDoc>("user_wallets")
+                    .update_one(
+                        doc! { "user_id": &uid_bg },
+                        doc! { "$inc": { "daily_mlc_earned": score_awarded } },
+                    )
+                    .await;
+                let rec_col_bg = db_bg.col::<ExamRewardRecordDoc>("exam_reward_records");
+                if let Some(prev) = existing_rec {
+                    let _ = rec_col_bg
+                        .update_one(
+                            doc! { "id": &prev.id },
+                            doc! {
+                                "$set": {
+                                    "best_score_centi": prev.best_score_centi.max(total_score_centi),
+                                    "best_mlc_unlocked": next_unlocked,
+                                    "updated_at": &now,
+                                    "updated_at_ms": now_ms,
+                                },
+                                "$inc": { "attempts_rewarded": 1_i32 }
+                            },
+                        )
+                        .await;
+                } else {
+                    let _ = rec_col_bg
+                        .insert_one(ExamRewardRecordDoc {
+                            id: Uuid::new_v4().to_string(),
+                            exam_id: exam_id_bg,
+                            user_id: uid_bg,
+                            best_score_centi: total_score_centi,
+                            best_mlc_unlocked: next_unlocked,
+                            attempts_rewarded: 1,
+                            updated_at: now,
+                            updated_at_ms: now_ms,
+                        })
+                        .await;
+                }
+            });
+        }
+    }
+
+    Ok(SubmitMlcOutcome {
+        score_awarded_mlc: score_awarded,
+        top1_bounty_mlc: 0,
+        total_awarded_mlc: score_awarded,
+        awarded_mld: 0,
+        is_personal_best: eval.is_personal_best,
+        reached_rank: None,
+        daily_cap: eval.daily_cap,
+        daily_remaining: eval.daily_remaining_after,
+        reason: eval.reason,
+        wallet_balance: Some(final_wallet_balance),
+        wallet_mld_balance: Some(final_mld_balance),
+    })
+}
+
+/// Deferred post-submit leaderboard scan: awards verified Top 1–3 MLD (`+3 / +2 / +1 MLD`)
+/// and Top-1 Milestone Bounty + pushes realtime notifications AFTER HTTP 200 has returned!
+#[allow(clippy::too_many_arguments)]
+pub async fn process_post_submit_top_rank_rewards(
+    state: AppState,
+    db: Database,
+    exam: Exam,
+    user_id: String,
+    display_name: String,
+    submission_id: String,
+    total_score_centi: i64,
+    max_score_centi: i64,
+    duration_sec: u64,
+    question_count: usize,
+) {
+    let min_dur = effective_min_submit_duration_sec(&state.config, question_count);
+    if duration_sec < min_dur {
+        return;
+    }
+
+    let Ok(cur) = db
+        .col::<Submission>("submissions")
+        .find(doc! { "exam_id": &exam.id })
+        .projection(doc! {
+            "answers": 0,
+            "question_results": 0,
+            "question_timings": 0,
+            "cheat_logs": 0,
+        })
+        .await
+    else {
+        return;
+    };
+    let subs: Vec<Submission> = cur.try_collect().await.unwrap_or_default();
+    let lb = build_azota_leaderboard_v2(
+        &subs,
+        &exam.effective_leaderboard_config(),
+        None,
+        None,
+        Some(&user_id),
+    );
+    let Some(reached_rank) = lb
+        .entries
+        .iter()
+        .find(|e| e.student_id.as_deref() == Some(user_id.as_str()))
+        .map(|e| e.rank)
+    else {
+        return;
+    };
+
+    // 1. Verified Top 1-3 MLD reward (requires >= 50% score, idempotent per exam + user + rank tier)
+    let score_passed = max_score_centi > 0 && total_score_centi * 2 >= max_score_centi;
+    let mld_bonus = if score_passed {
+        mld_reward_for_verified_exam_rank(reached_rank)
+    } else {
+        0
+    };
+    if mld_bonus > 0 {
+        let idemp = format!("exam_top_mld:{}:{}:rank_{}", exam.id, user_id, reached_rank);
+        if let Ok(tx) = run_mlc_transaction(
+            &db,
+            MlcTxSpec {
+                user_id: user_id.clone(),
+                idempotency_key: idemp,
+                kind: "EXAM_TOP_RANK_MLD".to_string(),
+                delta_mld: mld_bonus,
+                flow_type: Some("faucet".to_string()),
+                metadata: json!({
+                    "exam_id": exam.id,
+                    "submission_id": submission_id,
+                    "rank": reached_rank,
+                    "title_vi": format!(
+                        "Thưởng Top {reached_rank} đề thi \"{}\" (+{mld_bonus} Kim Cương Tri Thức MLD)",
+                        exam.title
+                    ),
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        {
+            if !tx.duplicate {
+                let ws_patch = build_wallet_ws_patch(&tx.wallet, "exam_top_rank_mld", &[]);
+                state
+                    .realtime
+                    .push_user(&user_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
+                let _ = db
+                    .col::<crate::models::NotificationItem>("notifications")
+                    .insert_one(crate::models::NotificationItem {
+                        id: Uuid::new_v4().to_string(),
+                        user_id: user_id.clone(),
+                        kind: crate::models::NotificationKind::Announcement,
+                        title: format!("Chúc mừng Top {reached_rank} — +{mld_bonus} MLD!"),
+                        body: format!(
+                            "Bạn đạt hạng {reached_rank} đề thi \"{}\" và nhận +{mld_bonus} Kim Cương Tri Thức (MLD).",
+                            exam.title
+                        ),
+                        link: Some(format!("/exam/{}", exam.share_code)),
+                        is_read: false,
+                        created_at: now_iso(),
+                    })
+                    .await;
+            }
+        }
+    }
+
+    // 2. Top 1 Milestone Bounty Pool payout
+    if reached_rank == 1 {
+        let _ = try_award_top1_milestone_bounty(
+            &state,
+            &db,
+            &exam,
+            &user_id,
+            &display_name,
+            &submission_id,
+        )
+        .await;
+    }
 }
 
 /// Authoritative server-side Exam Score MLC + Instant Top-1 Milestone Bounty processor.
+#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub async fn process_exam_submission_rewards(
     state: &AppState,
@@ -450,12 +760,14 @@ pub async fn process_exam_submission_rewards(
         score_awarded_mlc: score_awarded,
         top1_bounty_mlc,
         total_awarded_mlc: score_awarded + top1_bounty_mlc,
+        awarded_mld: 0,
         is_personal_best: eval.is_personal_best,
         reached_rank,
         daily_cap: eval.daily_cap,
         daily_remaining: eval.daily_remaining_after,
         reason: eval.reason,
         wallet_balance: Some(final_wallet_balance),
+        wallet_mld_balance: Some(wallet.mld_balance),
     })
 }
 

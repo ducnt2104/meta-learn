@@ -1,5 +1,4 @@
 const SHELL_CACHE = 'metalearn-shell-v3';
-const LIB_CACHE = 'metalearn-library-v2';
 const SHELL_URLS = ['/', '/index.html', '/icon.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -16,7 +15,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== SHELL_CACHE && k !== LIB_CACHE)
+            .filter((k) => k !== SHELL_CACHE)
             .map((k) => caches.delete(k))
         )
       )
@@ -31,31 +30,32 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Library API items: stale-while-revalidate for offline interactive labs
-  if (url.pathname.startsWith('/api/library')) {
-    event.respondWith(
-      caches.open(LIB_CACHE).then(async (cache) => {
-        try {
-          const networkRes = await fetch(req);
-          if (networkRes && networkRes.ok) {
-            cache.put(req, networkRes.clone());
-          }
-          return networkRes;
-        } catch {
-          const cached = await cache.match(req);
-          if (cached) return cached;
-          return new Response(JSON.stringify({ error: 'Ngoại tuyến và chưa có dữ liệu cache' }), {
-            status: 503,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-      })
-    );
+  // ALL /api/* requests (including /api/system/status, /api/system/events SSE,
+  // /api/bootstrap, /api/admin/*, /api/public/*) ALWAYS bypass Service Worker cache (network-only)
+  if (
+    url.pathname === '/api' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/api/system/status' ||
+    url.pathname === '/api/system/events'
+  ) {
     return;
   }
 
-  // Other API requests: network only (caller handles offline queue/fallback)
-  if (url.pathname.startsWith('/api/')) return;
+  // Never cache AudioWorklet script stale across upgrades — network-first with cache fallback
+  if (url.pathname === '/audio-dsp.worklet.js') {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
 
   // Static assets (.wasm, .js, .css, fonts, icons): cache-first, NEVER cache HTML fallbacks!
   if (/\.(?:js|mjs|css|wasm|woff2?|ttf|svg|png|jpg|webp|webmanifest)$/i.test(url.pathname)) {

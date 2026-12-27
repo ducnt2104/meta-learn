@@ -29,6 +29,7 @@ mod gemini;
 mod http_cache;
 mod labs;
 mod leaderboard;
+mod maintenance;
 mod matching;
 mod matrix;
 mod media;
@@ -50,22 +51,26 @@ mod seed;
 mod seed_labs;
 mod singleflight;
 mod state;
+mod telemetry;
 #[cfg(test)]
 mod v4_verification_tests;
+#[cfg(test)]
+mod v5_verification_tests;
 mod worker;
 
 use crate::cache::AppCache;
 use crate::chat_engine::ChatHotBuffer;
 use crate::config::AppConfig;
-use crate::cpu_guard::{format_server_timing, with_db_timing};
 use crate::db::DbManager;
 use crate::email::EmailService;
 use crate::error::AppError;
 use crate::gemini::GeminiPool;
+use crate::maintenance::{maintenance_guard_middleware, system_events_sse, MaintenanceConfig, MaintenanceHub};
 use crate::rate_limit::{rate_limit_middleware, OtpRateLimiter, RateLimiter};
 use crate::realtime::{ChatPersistHandle, RealtimeHub};
 use crate::singleflight::Singleflight;
 use crate::state::{AppState, ProctorHub};
+use crate::telemetry::{telemetry_middleware, TelemetryTracker};
 use crate::worker::BgWorkerHandle;
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{header, HeaderValue, Method};
@@ -145,6 +150,8 @@ async fn async_main() {
     let singleflight_text = Arc::new(Singleflight::<String>::new());
     let singleflight_lab = Arc::new(Singleflight::<(String, String)>::new());
     let (worker, worker_join) = BgWorkerHandle::spawn(db.clone(), cache.clone(), gemini.clone());
+    let maintenance = Arc::new(MaintenanceHub::new());
+    let telemetry = Arc::new(TelemetryTracker::new());
 
     let state = AppState {
         config: cfg.clone(),
@@ -160,12 +167,29 @@ async fn async_main() {
         singleflight_text,
         singleflight_lab,
         worker,
+        maintenance,
+        telemetry,
         started_at: Instant::now(),
     };
+
+    // Hydrate Hard Maintenance state from MongoDB -> RAM MaintenanceHub on startup
+    if let Ok(database) = state.db.get().await {
+        let runtime_cfg = routes::admin_v3::load_runtime_config(&state, &database).await;
+        state
+            .maintenance
+            .load_initial(MaintenanceConfig::from_runtime_doc(&runtime_cfg));
+        if runtime_cfg.maintenance_mode {
+            tracing::warn!(
+                scope = %runtime_cfg.maintenance_scope,
+                "Loaded active Hard Maintenance Mode from MongoDB"
+            );
+        }
+    }
+
     bounty::spawn_bounty_settlement_sweeper(state.clone());
 
     let cors = build_cors(&cfg.cors_origin);
-    let limiter = RateLimiter::new();
+    let limiter = RateLimiter::with_jwt_secret(cfg.jwt_secret.clone());
 
     let api_router = Router::new()
         // Health & Single-Request Startup Bootstrap
@@ -224,8 +248,25 @@ async fn async_main() {
         .route("/api/admin/mail/send", post(routes::admin_v2::send_admin_mail))
         .route("/api/admin/mail/sent", get(routes::admin_v2::list_sent_mails))
         .route("/api/admin/audit-logs", get(routes::admin_v2::list_audit_logs))
-        // Admin Center v3 Ultra (Moderation, Reports Queue, Security/Snapshots, Economy Health & Rebase, Broadcasts & Maintenance)
+        .route(
+            "/api/admin/audit-logs/export.csv",
+            get(routes::admin_v2::export_audit_logs_csv),
+        )
+        // Admin Center v3/v5 Ultra (Telemetry, Cache Flush, Live Shop CRUD, Moderation, Security, Economy, Hard Maintenance & SSE)
         .route("/api/system/status", get(routes::admin_v3::get_public_system_status))
+        .route("/api/system/events", get(system_events_sse))
+        .route("/api/admin/telemetry", get(routes::admin_v3::get_admin_telemetry))
+        .route("/api/admin/cache/flush", post(routes::admin_v3::flush_l1_cache))
+        .route(
+            "/api/admin/shop/items",
+            get(routes::admin_v3::list_admin_shop_items)
+                .post(routes::admin_v3::create_admin_shop_item),
+        )
+        .route(
+            "/api/admin/shop/items/{id}",
+            patch(routes::admin_v3::patch_admin_shop_item)
+                .delete(routes::admin_v3::delete_admin_shop_item),
+        )
         .route(
             "/api/admin/moderation/messages/{id}/delete",
             post(routes::admin_v3::mod_delete_message),
@@ -288,6 +329,10 @@ async fn async_main() {
         .route(
             "/api/admin/maintenance",
             put(routes::admin_v3::set_maintenance_mode),
+        )
+        .route(
+            "/api/admin/maintenance/warning",
+            post(routes::admin_v3::broadcast_maintenance_warning),
         )
         .route("/api/admin/content", get(routes::admin_v3::list_admin_content))
         .route(
@@ -1023,7 +1068,14 @@ async fn async_main() {
                 .quality(CompressionLevel::Fastest)
                 .compress_when(SizeAbove::new(1024)),
         )
-        .layer(middleware::from_fn(server_timing_middleware))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            maintenance_guard_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            telemetry_middleware,
+        ))
         .layer(middleware::from_fn_with_state(limiter, rate_limit_middleware));
 
     let static_dir = cfg.static_dir.clone();
@@ -1079,16 +1131,6 @@ async fn async_main() {
 
 async fn api_not_found() -> AppError {
     AppError::not_found("Không tìm thấy endpoint API yêu cầu.")
-}
-
-async fn server_timing_middleware(req: Request, next: Next) -> Response {
-    let (mut resp, db_ms, total_ms) = with_db_timing(next.run(req)).await;
-    let val = format_server_timing(db_ms, total_ms);
-    if let Ok(hv) = HeaderValue::from_str(&val) {
-        resp.headers_mut()
-            .insert(header::HeaderName::from_static("server-timing"), hv);
-    }
-    resp
 }
 
 pub const STATIC_IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";

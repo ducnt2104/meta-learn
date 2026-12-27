@@ -463,12 +463,24 @@ fn normalize_full_wallet(
         json!(finite_nonneg_i64(raw_map.get("total_earned"), 0)),
     );
     out.insert(
-        "mlg_balance".to_string(),
-        json!(finite_nonneg_i64(raw_map.get("mlg_balance"), 0)),
+        "mld_balance".to_string(),
+        json!(finite_nonneg_i64(
+            raw_map
+                .get("mld_balance")
+                .or_else(|| raw_map.get("mlg_balance"))
+                .or_else(|| raw_map.get("mld"))
+                .or_else(|| raw_map.get("mlg")),
+            0
+        )),
     );
     out.insert(
-        "mlg_total_earned".to_string(),
-        json!(finite_nonneg_i64(raw_map.get("mlg_total_earned"), 0)),
+        "mld_total_earned".to_string(),
+        json!(finite_nonneg_i64(
+            raw_map
+                .get("mld_total_earned")
+                .or_else(|| raw_map.get("mlg_total_earned")),
+            0
+        )),
     );
     out.insert(
         "exp".to_string(),
@@ -610,9 +622,21 @@ pub fn merge_wallet_patch_json_impl(prev_json: &str, incoming_json: &str) -> Str
         }
 
         let prev_balance = finite_nonneg_i64(prev_map.get("balance"), 0);
-        let prev_mlg_balance = finite_nonneg_i64(prev_map.get("mlg_balance"), 0);
+        let prev_mld_balance = finite_nonneg_i64(
+            prev_map
+                .get("mld_balance")
+                .or_else(|| prev_map.get("mlg_balance"))
+                .or_else(|| prev_map.get("mld"))
+                .or_else(|| prev_map.get("mlg")),
+            0,
+        );
         let prev_total_earned = finite_nonneg_i64(prev_map.get("total_earned"), 0);
-        let prev_mlg_total = finite_nonneg_i64(prev_map.get("mlg_total_earned"), 0);
+        let prev_mld_total = finite_nonneg_i64(
+            prev_map
+                .get("mld_total_earned")
+                .or_else(|| prev_map.get("mlg_total_earned")),
+            0,
+        );
         let prev_exp = finite_nonneg_i64(prev_map.get("exp"), 0);
         let prev_streak = finite_nonneg_i64(prev_map.get("daily_streak"), 0);
         let prev_freezes = finite_nonneg_i64(prev_map.get("streak_freezes"), 0);
@@ -622,15 +646,21 @@ pub fn merge_wallet_patch_json_impl(prev_json: &str, incoming_json: &str) -> Str
         let prev_version = finite_nonneg_i64(prev_map.get("version"), 1).max(1);
         let prev_updated = finite_nonneg_i64(prev_map.get("updated_at_ms"), 0);
 
+        out.remove("mlg_balance");
+        out.remove("mlg_total_earned");
         out.insert(
             "balance".to_string(),
             json!(finite_nonneg_i64(inc_map.get("balance"), prev_balance)),
         );
         out.insert(
-            "mlg_balance".to_string(),
+            "mld_balance".to_string(),
             json!(finite_nonneg_i64(
-                inc_map.get("mlg_balance"),
-                prev_mlg_balance
+                inc_map
+                    .get("mld_balance")
+                    .or_else(|| inc_map.get("mlg_balance"))
+                    .or_else(|| inc_map.get("mld"))
+                    .or_else(|| inc_map.get("mlg")),
+                prev_mld_balance
             )),
         );
         out.insert(
@@ -641,10 +671,12 @@ pub fn merge_wallet_patch_json_impl(prev_json: &str, incoming_json: &str) -> Str
             ))),
         );
         out.insert(
-            "mlg_total_earned".to_string(),
-            json!(prev_mlg_total.max(finite_nonneg_i64(
-                inc_map.get("mlg_total_earned"),
-                prev_mlg_total
+            "mld_total_earned".to_string(),
+            json!(prev_mld_total.max(finite_nonneg_i64(
+                inc_map
+                    .get("mld_total_earned")
+                    .or_else(|| inc_map.get("mlg_total_earned")),
+                prev_mld_total
             ))),
         );
         out.insert(
@@ -996,6 +1028,8 @@ mod tests {
         let merged: Value = serde_json::from_str(&merged_str).unwrap();
 
         assert_eq!(merged["balance"], 580);
+        assert_eq!(merged["mld_balance"], 10);
+        assert!(merged.get("mlg_balance").is_none());
         assert_eq!(merged["total_earned"], 1280);
         assert_eq!(merged["exp"], 2500);
         assert_eq!(merged["daily_streak"], 12);

@@ -86,6 +86,7 @@ export const AnimatedThemeCanvas: React.FC<AnimatedThemeCanvasProps> = ({
     let height = window.innerHeight;
     let rafId = 0;
     let time = 0;
+    let fxPaused = false;
 
     const resize = () => {
       width = window.innerWidth;
@@ -97,7 +98,7 @@ export const AnimatedThemeCanvas: React.FC<AnimatedThemeCanvasProps> = ({
     resize();
 
     const draw = () => {
-      if (document.hidden) {
+      if (document.hidden || fxPaused) {
         rafId = 0;
         return;
       }
@@ -121,7 +122,7 @@ export const AnimatedThemeCanvas: React.FC<AnimatedThemeCanvasProps> = ({
     };
 
     const onVisibility = () => {
-      if (document.hidden) {
+      if (document.hidden || fxPaused) {
         if (rafId) {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
@@ -131,9 +132,15 @@ export const AnimatedThemeCanvas: React.FC<AnimatedThemeCanvasProps> = ({
       }
     };
 
+    const onFxPause = (ev: Event) => {
+      fxPaused = Boolean((ev as CustomEvent<{ paused?: boolean }>).detail?.paused);
+      onVisibility();
+    };
+
     window.addEventListener('resize', resize);
     document.addEventListener('visibilitychange', onVisibility);
-    if (!document.hidden) {
+    window.addEventListener('metalearn:fx-pause', onFxPause);
+    if (!document.hidden && !fxPaused) {
       rafId = window.requestAnimationFrame(draw);
     }
 
@@ -141,6 +148,7 @@ export const AnimatedThemeCanvas: React.FC<AnimatedThemeCanvasProps> = ({
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('metalearn:fx-pause', onFxPause);
     };
   }, [config, staticOnly, intensity]);
 

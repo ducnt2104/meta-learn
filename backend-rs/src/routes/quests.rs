@@ -34,6 +34,7 @@ pub struct QuestDefinition {
     pub action_key: &'static str,
     pub target: u32,
     pub reward_mlc: i64,
+    pub reward_mld: i64,
     pub reward_exp: u64,
     pub link: &'static str,
 }
@@ -48,6 +49,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "checkin",
         target: 1,
         reward_mlc: 20,
+        reward_mld: 0,
         reward_exp: 25,
         link: "/shop",
     },
@@ -59,6 +61,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "exam_submit",
         target: 1,
         reward_mlc: 40,
+        reward_mld: 0,
         reward_exp: 60,
         link: "/join",
     },
@@ -70,6 +73,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "mistake_review",
         target: 3,
         reward_mlc: 45,
+        reward_mld: 0,
         reward_exp: 70,
         link: "/mistakes",
     },
@@ -81,6 +85,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "lab_run",
         target: 1,
         reward_mlc: 35,
+        reward_mld: 0,
         reward_exp: 50,
         link: "/library",
     },
@@ -92,6 +97,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "pomodoro_complete",
         target: 1,
         reward_mlc: 35,
+        reward_mld: 0,
         reward_exp: 50,
         link: "/learn",
     },
@@ -103,10 +109,11 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "social_interact",
         target: 1,
         reward_mlc: 25,
+        reward_mld: 0,
         reward_exp: 35,
         link: "/chat",
     },
-    // Weekly quests (4)
+    // Weekly quests (4) — Transparent MLD rewards for sustained weekly effort!
     QuestDefinition {
         id: "weekly_exams_5",
         cadence: "weekly",
@@ -115,6 +122,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "exam_submit",
         target: 5,
         reward_mlc: 150,
+        reward_mld: 2,
         reward_exp: 220,
         link: "/join",
     },
@@ -126,6 +134,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "mistake_review",
         target: 15,
         reward_mlc: 160,
+        reward_mld: 2,
         reward_exp: 240,
         link: "/mistakes",
     },
@@ -137,6 +146,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "lab_run",
         target: 5,
         reward_mlc: 140,
+        reward_mld: 1,
         reward_exp: 200,
         link: "/library",
     },
@@ -148,6 +158,7 @@ pub const QUEST_DEFINITIONS: &[QuestDefinition] = &[
         action_key: "pomodoro_complete",
         target: 5,
         reward_mlc: 140,
+        reward_mld: 1,
         reward_exp: 200,
         link: "/learn",
     },
@@ -299,6 +310,7 @@ fn build_quest_view(
         "claimed": claimed,
         "claimable": completed && !claimed,
         "reward_mlc": def.reward_mlc,
+        "reward_mld": def.reward_mld,
         "reward_exp": def.reward_exp,
         "action_link": def.link,
         "link": def.link,
@@ -351,9 +363,11 @@ pub async fn get_quests(
         .map(|&(pct, mlc, exp)| {
             let claimed = daily_doc.claimed_milestones.contains(&pct);
             let unlocked = daily_percent >= pct;
+            let reward_mld = if pct == 100 { 2_i64 } else { 0_i64 };
             json!({
                 "percent": pct,
                 "reward_mlc": mlc,
+                "reward_mld": reward_mld,
                 "reward_exp": exp,
                 "unlocked": unlocked,
                 "claimed": claimed,
@@ -482,6 +496,7 @@ pub async fn claim_quest(
             idempotency_key: format!("quest:{}:{}:{}", auth.user.id, period_key, def.id),
             kind: "quest_reward".to_string(),
             delta_mlc: boosted_mlc,
+            delta_mld: def.reward_mld,
             delta_exp: boosted_exp,
             metadata: json!({
                 "quest_id": def.id,
@@ -507,7 +522,9 @@ pub async fn claim_quest(
         "ok": true,
         "quest_id": def.id,
         "awarded_mlc": boosted_mlc,
+        "awarded_mld": def.reward_mld,
         "reward_mlc": boosted_mlc,
+        "reward_mld": def.reward_mld,
         "reward_exp": boosted_exp,
         "pet_mlc_bonus_pct": buffs.mlc_bonus_pct,
         "pet_exp_bonus_pct": buffs.exp_bonus_pct,
@@ -538,6 +555,7 @@ pub async fn claim_all_quests(
     let buffs = compute_pet_buffs_for_wallet(w_opt.as_ref());
 
     let mut total_mlc = 0i64;
+    let mut total_mld = 0i64;
     let mut total_exp = 0u64;
     let mut claimed_ids = Vec::new();
     let mut latest_wallet = None;
@@ -576,6 +594,7 @@ pub async fn claim_all_quests(
                     idempotency_key: format!("quest:{}:{}:{}", auth.user.id, pkey, def.id),
                     kind: "quest_reward".to_string(),
                     delta_mlc: boosted_mlc,
+                    delta_mld: def.reward_mld,
                     delta_exp: boosted_exp,
                     metadata: json!({
                         "quest_id": def.id,
@@ -588,6 +607,7 @@ pub async fn claim_all_quests(
             )
             .await?;
             total_mlc += boosted_mlc;
+            total_mld += def.reward_mld;
             total_exp += boosted_exp;
             claimed_ids.push(def.id);
             latest_wallet = Some(outcome.wallet);
@@ -610,6 +630,7 @@ pub async fn claim_all_quests(
         "claimed_count": claimed_ids.len(),
         "claimed_ids": claimed_ids,
         "total_mlc": total_mlc,
+        "total_mld": total_mld,
         "total_exp": total_exp,
         "pet_mlc_bonus_pct": buffs.mlc_bonus_pct,
         "pet_exp_bonus_pct": buffs.exp_bonus_pct,
@@ -669,7 +690,7 @@ pub async fn claim_daily_milestone(
     let boosted_mlc = apply_bonus_pct_i64(reward_mlc, buffs.mlc_bonus_pct);
     let boosted_exp = apply_bonus_pct_u64(reward_exp, buffs.exp_bonus_pct);
 
-    let reward_mlg = if milestone_pct == 100 { 2_i64 } else { 0_i64 };
+    let reward_mld = if milestone_pct == 100 { 2_i64 } else { 0_i64 };
     let outcome = run_mlc_transaction(
         &db,
         MlcTxSpec {
@@ -680,7 +701,7 @@ pub async fn claim_daily_milestone(
             ),
             kind: "quest_milestone".to_string(),
             delta_mlc: boosted_mlc,
-            delta_mlg: reward_mlg,
+            delta_mld: reward_mld,
             delta_exp: boosted_exp,
             metadata: json!({
                 "period_key": daily_key,
@@ -706,9 +727,9 @@ pub async fn claim_daily_milestone(
         "ok": true,
         "percent": milestone_pct,
         "awarded_mlc": boosted_mlc,
-        "awarded_mlg": reward_mlg,
+        "awarded_mld": reward_mld,
         "reward_mlc": boosted_mlc,
-        "reward_mlg": reward_mlg,
+        "reward_mld": reward_mld,
         "reward_exp": boosted_exp,
         "pet_mlc_bonus_pct": buffs.mlc_bonus_pct,
         "pet_exp_bonus_pct": buffs.exp_bonus_pct,

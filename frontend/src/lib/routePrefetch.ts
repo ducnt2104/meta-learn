@@ -6,6 +6,7 @@
 type RouteLoader = () => Promise<unknown>;
 
 const ROUTE_LOADERS: Record<string, RouteLoader> = {
+  '/': () => import('@/pages/LandingPage'),
   '/dashboard': () => import('@/pages/StudentDashboardPage'),
   '/teacher': () => import('@/pages/TeacherDashboardPage'),
   '/exams': () => import('@/pages/JoinExamPage'),

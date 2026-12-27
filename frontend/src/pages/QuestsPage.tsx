@@ -7,6 +7,7 @@ import {
   Clock,
   Coins,
   Flame,
+  Gem,
   Gift,
   RefreshCw,
   ShoppingBag,
@@ -179,7 +180,7 @@ export function QuestsPage() {
               Nhiệm vụ & Phần thưởng
             </h1>
             <p className="mt-1 text-sm text-ink-muted">
-              Hoàn thành mục tiêu học tập hằng ngày, mở rương mốc điểm và tích lũy MetaLearn Coin.
+              Hoàn thành mục tiêu học tập hằng ngày, mở rương mốc điểm để tích lũy Xu Học tập (MLC) và Kim Cương Tri Thức (MLD).
             </p>
           </div>
 
@@ -217,7 +218,7 @@ export function QuestsPage() {
                 Tiến độ nhiệm vụ ngày: <span className="font-mono text-accent-600">{dailyPct}%</span>
               </h2>
               <p className="text-xs text-ink-muted">
-                Đạt mốc 25%, 50%, 75% và 100% để mở rương thưởng thêm mỗi ngày (được cộng thêm Pet Buff MLC).
+                Đạt mốc 25%, 50%, 75% và 100% để mở rương thưởng thêm mỗi ngày (mốc 100% thưởng thêm +2 Kim Cương Tri Thức MLD).
               </p>
             </div>
             <div className="flex flex-wrap gap-2 text-[11px]">
@@ -284,9 +285,18 @@ export function QuestsPage() {
                     {chest.claimed
                       ? 'Đã mở'
                       : canClaim
-                      ? `Mở +${chest.reward_mlc} MLC`
+                      ? chest.percent >= 100
+                        ? `Mở +${chest.reward_mlc} MLC · +2 MLD`
+                        : `Mở +${chest.reward_mlc} MLC`
+                      : chest.percent >= 100
+                      ? `+${chest.reward_mlc} MLC · +2 MLD`
                       : `+${chest.reward_mlc} MLC`}
                   </span>
+                  {chest.percent >= 100 && !chest.claimed && (
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-600 dark:text-cyan-300">
+                      <Gem className="h-2.5 w-2.5" /> Thưởng MLD
+                    </span>
+                  )}
                 </button>
               );
             })}

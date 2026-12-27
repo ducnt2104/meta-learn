@@ -1,6 +1,8 @@
-//! High-speed `< 0.5ms` Unified 1,101-Item Shop Filter, Prefix/Subsequence Search,
-//! Deterministic Weekly Rotation (BLAKE3, 15% discount), Action Validation, and Pet Buffs.
+//! High-speed `< 0.5ms` MetaLearn AI v5.0 Unified 4-Section Shop Filter,
+//! Strict Zero Cross-Shop Leakage Engine, Rebalanced Rarity Pricing,
+//! Deterministic Weekly Rotation (BLAKE3, 15% discount), MLC+MLD Action Validation, and Pet Buffs.
 
+use crate::audio_synth::v5_catalog::{v5_bgm_tracks, v5_sfx_packs};
 use crate::codec::fold_vietnamese;
 use crate::shop::catalog_core::{parse_core_catalog, CORE_CATALOG_JSON};
 use crate::shop::catalog_exam::default_exam_shop_items;
@@ -13,6 +15,8 @@ use crate::shop::schema::{
     PetBuffsResult, ShopActionValidationRequest, ShopActionValidationResult, ShopSummaryItem,
     WeeklyRotationItem, WeeklyRotationResult,
 };
+use crate::shop::upgrade::{compute_upgrade_cost, default_mld_vault_items};
+use crate::svg_gen::vip_preview::resolve_vip_fx_preset;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +24,12 @@ use std::collections::{HashMap, HashSet};
 const TAB_EXAM_ROOM: u8 = 1 << 0;
 const TAB_PROFILE: u8 = 1 << 1;
 const TAB_SPACE_AUDIO: u8 = 1 << 2;
+const TAB_MLD_VAULT: u8 = 1 << 3;
+
+const SEC_PROFILE_PRESTIGE: u8 = 1 << 0;
+const SEC_VIP_FX_THEMES: u8 = 1 << 1;
+const SEC_AUDIO_BGM: u8 = 1 << 2;
+const SEC_MLD_VAULT: u8 = 1 << 3;
 
 const RARITY_COMMON: u8 = 1 << 0;
 const RARITY_RARE: u8 = 1 << 1;
@@ -175,6 +185,32 @@ fn infer_engine(category: &str) -> &'static str {
     }
 }
 
+/// Strict 1:1 canonical category -> `shop_section` mapping (zero cross-shop leakage).
+pub fn resolve_shop_section(category: &str) -> &'static str {
+    match category.trim().to_ascii_lowercase().as_str() {
+        "avatars" | "avatar_frames" | "banners" | "titles" | "badges" | "chat_bubbles"
+        | "stickers" | "pets" => "profile_prestige",
+        "themes" | "backgrounds" | "animated_themes" | "ui_effects" | "cursor_trails"
+        | "click_effects" | "task_effects" | "exam_theme" | "answer_effect"
+        | "transition_effect" | "timer_skin" | "timer_style" | "celebration_effect" => {
+            "vip_fx_themes"
+        }
+        "bgm_packs" | "sound_packs" | "audio_studio" => "audio_bgm",
+        "mld_vault_exclusive" | "upgrade_stones" | "study_perks" => "mld_vault",
+        _ => "vip_fx_themes",
+    }
+}
+
+fn shop_section_bit(section: &str) -> u8 {
+    match section {
+        "profile_prestige" => SEC_PROFILE_PRESTIGE,
+        "vip_fx_themes" => SEC_VIP_FX_THEMES,
+        "audio_bgm" => SEC_AUDIO_BGM,
+        "mld_vault" => SEC_MLD_VAULT,
+        _ => 0,
+    }
+}
+
 fn resolve_mega_group(category: &str) -> &'static str {
     match category {
         "avatars" | "avatar_frames" | "banners" | "titles" | "badges" | "pets" => {
@@ -188,6 +224,7 @@ fn resolve_mega_group(category: &str) -> &'static str {
         "chat_bubbles" | "stickers" => "social_chat",
         "exam_theme" | "answer_effect" | "transition_effect" | "timer_skin" | "timer_style"
         | "celebration_effect" => "exam_room",
+        "mld_vault_exclusive" | "upgrade_stones" | "study_perks" => "mld_vault",
         _ => "effects_fx",
     }
 }
@@ -198,6 +235,7 @@ fn resolve_main_tab(category: &str) -> (&'static str, u8) {
         | "celebration_effect" => ("exam_room", TAB_EXAM_ROOM),
         "avatars" | "avatar_frames" | "banners" | "titles" | "badges" | "pets" | "chat_bubbles"
         | "stickers" => ("profile", TAB_PROFILE),
+        "mld_vault_exclusive" | "upgrade_stones" | "study_perks" => ("mld_vault", TAB_MLD_VAULT),
         _ => ("space_audio", TAB_SPACE_AUDIO),
     }
 }
@@ -226,7 +264,120 @@ pub fn category_to_equip_slot(category: &str) -> &'static str {
         "transition_effect" => "transition_effect",
         "timer_skin" | "timer_style" => "timer_style",
         "celebration_effect" => "celebration_effect",
+        "mld_vault_exclusive" => "vault_exclusive",
+        "upgrade_stones" => "upgrade_stone",
+        "study_perks" => "study_perk",
         _ => "unknown",
+    }
+}
+
+fn category_label_vi(cat: &str) -> &'static str {
+    match cat {
+        "avatars" => "Ảnh đại diện",
+        "avatar_frames" => "Khung đại diện",
+        "banners" => "Ảnh bìa hồ sơ",
+        "titles" => "Danh hiệu học giả",
+        "badges" => "Huy hiệu thành tích",
+        "chat_bubbles" => "Khung tin nhắn",
+        "stickers" => "Bộ nhãn dán",
+        "pets" => "Linh thú đồng hành",
+        "themes" => "Chủ đề giao diện",
+        "backgrounds" => "Không gian nền",
+        "animated_themes" => "Nền chuyển động",
+        "ui_effects" => "Hiệu ứng giao diện",
+        "cursor_trails" => "Vệt con trỏ",
+        "click_effects" => "Hiệu ứng nhấn",
+        "task_effects" => "Hiệu ứng hoàn thành",
+        "exam_theme" => "Chủ đề phòng thi",
+        "answer_effect" => "Phản hồi chọn đáp án",
+        "transition_effect" => "Chuyển câu hỏi",
+        "timer_skin" => "Đồng hồ phòng thi",
+        "celebration_effect" => "Chúc mừng nộp bài",
+        "bgm_packs" => "Nhạc nền tập trung",
+        "sound_packs" => "Âm thanh tương tác",
+        "mld_vault_exclusive" => "Tuyệt tác độc bản",
+        "upgrade_stones" => "Đá tiến hóa bậc",
+        "study_perks" => "Đặc quyền học tập",
+        _ => "Vật phẩm khác",
+    }
+}
+
+#[inline]
+fn round_to_10(v: f64) -> u32 {
+    ((v / 10.0).round() as u32) * 10
+}
+
+#[inline]
+fn lerp_band(val: u32, in_lo: u32, in_hi: u32, out_lo: u32, out_hi: u32) -> u32 {
+    if in_hi <= in_lo {
+        return out_lo;
+    }
+    let ratio = ((val.clamp(in_lo, in_hi) - in_lo) as f64) / ((in_hi - in_lo) as f64);
+    let mapped = (out_lo as f64) + ratio * ((out_hi - out_lo) as f64);
+    round_to_10(mapped).clamp(out_lo, out_hi)
+}
+
+/// Rebalances non-vault pricing cleanly into v5 rarity tiers while keeping free starters free:
+/// - Common:    50 – 250 MLC, 0 MLD
+/// - Rare:      300 – 750 MLC, 0 MLD
+/// - Epic:      800 – 1500 MLC, 0 – 2 MLD
+/// - Legendary: 1600 – 2500 MLC, 3 – 5 MLD
+/// - Mythic:    3000 – 3800 MLC, 6 – 8 MLD
+fn rebalance_rarity_pricing(rarity: &str, raw_price: u32) -> (u32, u32) {
+    if raw_price == 0 {
+        return (0, 0);
+    }
+    match rarity.trim().to_ascii_lowercase().as_str() {
+        "common" => {
+            let mlc = round_to_10(raw_price as f64).clamp(50, 250);
+            (mlc, 0)
+        }
+        "rare" => {
+            let mlc = lerp_band(raw_price, 180, 650, 300, 750);
+            (mlc, 0)
+        }
+        "epic" => {
+            let mlc = lerp_band(raw_price, 250, 1200, 800, 1500);
+            let mld = if mlc >= 1350 {
+                2
+            } else if mlc >= 1150 {
+                1
+            } else {
+                0
+            };
+            (mlc, mld)
+        }
+        "legendary" => {
+            let mlc = lerp_band(raw_price, 300, 2100, 1600, 2500);
+            let mld = if mlc >= 2200 {
+                5
+            } else if mlc >= 1900 {
+                4
+            } else {
+                3
+            };
+            (mlc, mld)
+        }
+        "mythic" | "unique" => {
+            let mlc = lerp_band(raw_price, 1500, 2800, 3000, 3800);
+            let mld = if mlc >= 3550 {
+                8
+            } else if mlc >= 3250 {
+                7
+            } else {
+                6
+            };
+            (mlc, mld)
+        }
+        _ => (round_to_10(raw_price as f64).clamp(50, 250), 0),
+    }
+}
+
+fn default_vip_badge(rarity: &str) -> Option<String> {
+    match rarity.trim().to_ascii_lowercase().as_str() {
+        "mythic" | "unique" => Some("VIP Pro Độc Bản".to_string()),
+        "legendary" => Some("Huyền Thoại VIP".to_string()),
+        _ => None,
     }
 }
 
@@ -263,7 +414,15 @@ fn extract_colors_from_config(cfg: &Value) -> Vec<String> {
             out.push(bc.to_string());
         }
     } else {
-        for key in ["primary", "primaryColor", "secondary", "secondaryColor", "accent", "accentColor", "themeColor"] {
+        for key in [
+            "primary",
+            "primaryColor",
+            "secondary",
+            "secondaryColor",
+            "accent",
+            "accentColor",
+            "themeColor",
+        ] {
             if out.len() >= 3 {
                 break;
             }
@@ -332,12 +491,15 @@ struct IndexedShopRow {
     id: String,
     theme_alias: Option<String>,
     category: String,
+    shop_section: String,
+    section_mask: u8,
     mega_group: String,
     main_tab_mask: u8,
     rarity_bit: u8,
     rarity_rank: u8,
     style_mask: u16,
     price: u32,
+    price_mld: u32,
     is_free: bool,
     sort_order: u32,
     norm_name: String,
@@ -361,20 +523,38 @@ impl ShopIndex {
         let themes = parse_themes_catalog();
         let phase2 = parse_phase2_catalog();
         let exam = default_exam_shop_items();
+        let mld_vault = default_mld_vault_items();
+        let v5_bgm = v5_bgm_tracks();
+        let v5_sfx = v5_sfx_packs();
 
-        let total_cap = core.len() + v3.len() + themes.len() + phase2.len() + exam.len();
+        let total_cap = core.len()
+            + v3.len()
+            + themes.len()
+            + phase2.len()
+            + exam.len()
+            + mld_vault.len()
+            + v5_bgm.len()
+            + v5_sfx.len();
         let mut summaries = Vec::with_capacity(total_cap);
         let mut rows = Vec::with_capacity(total_cap);
         let mut id_to_idx = HashMap::with_capacity(total_cap + 32);
+        let mut seen_ids = HashSet::with_capacity(total_cap + 32);
         let mut prefix2: HashMap<u16, Vec<u32>> = HashMap::with_capacity(1024);
         let mut prefix3: HashMap<u32, Vec<u32>> = HashMap::with_capacity(4096);
 
         let mut push_item = |summary: ShopSummaryItem| {
+            // Structural uniqueness & anti-leakage guard
+            if !seen_ids.insert(summary.id.clone()) {
+                return;
+            }
             let idx = summaries.len() as u32;
             let mut s = summary;
             s.index = idx;
+            let canonical_section = resolve_shop_section(&s.category);
+            s.shop_section = canonical_section.to_string();
 
             let (_, main_tab_mask) = resolve_main_tab(&s.category);
+            let section_mask = shop_section_bit(canonical_section);
             let r_bit = rarity_bit(&s.rarity);
             let r_rank = rarity_rank(&s.rarity);
             let mut s_mask = style_bit(&s.style);
@@ -387,8 +567,8 @@ impl ShopIndex {
 
             let norm_name = fold_compact_words(&s.name);
             let norm_hay = fold_compact_words(&format!(
-                "{} {} {} {} {}",
-                s.name, s.id, s.category, s.style, s.description
+                "{} {} {} {} {} {}",
+                s.name, s.id, s.category, s.shop_section, s.style, s.description
             ));
             let compact_name: Vec<u8> = norm_name
                 .bytes()
@@ -428,12 +608,15 @@ impl ShopIndex {
                 id: s.id.clone(),
                 theme_alias,
                 category: s.category.clone(),
+                shop_section: s.shop_section.clone(),
+                section_mask,
                 mega_group: s.mega_group.clone(),
                 main_tab_mask,
                 rarity_bit: r_bit,
                 rarity_rank: r_rank,
                 style_mask: s_mask,
                 price: s.price,
+                price_mld: s.price_mld,
                 is_free: s.is_free,
                 sort_order: s.sort_order,
                 norm_name,
@@ -451,22 +634,30 @@ impl ShopIndex {
             let (main_tab, _) = resolve_main_tab(&item.category);
             let style = infer_style_tag(&format!("{} {}", item.name, item.description)).to_string();
             let colors = extract_colors_from_config(&item.config);
+            let (price, price_mld) = rebalance_rarity_pricing(&item.rarity, item.price);
+            let fx_preset = resolve_vip_fx_preset(&item.id, &item.category, &style).to_string();
+            let vip_badge = default_vip_badge(&item.rarity);
             push_item(ShopSummaryItem {
                 index: 0,
                 id: item.id,
                 name: item.name,
                 description: item.description,
                 category: item.category.clone(),
+                shop_section: resolve_shop_section(&item.category).to_string(),
                 main_tab: main_tab.to_string(),
                 mega_group: resolve_mega_group(&item.category).to_string(),
                 bundle: "core".to_string(),
                 rarity: item.rarity,
-                price: item.price,
+                price,
+                price_mld,
+                max_tier: 4,
+                fx_preset,
+                vip_badge,
                 style: style.clone(),
                 styles: vec![style],
                 engine: infer_engine(&item.category).to_string(),
                 colors,
-                is_free: item.price == 0,
+                is_free: price == 0 && price_mld == 0,
                 skin_key: None,
                 is_dark: None,
                 sort_order: seq,
@@ -479,22 +670,30 @@ impl ShopIndex {
             let (main_tab, _) = resolve_main_tab(&item.category);
             let style = infer_style_tag(&format!("{} {}", item.name, item.description)).to_string();
             let colors = extract_colors_from_config(&item.config);
+            let (price, price_mld) = rebalance_rarity_pricing(&item.rarity, item.price);
+            let fx_preset = resolve_vip_fx_preset(&item.id, &item.category, &style).to_string();
+            let vip_badge = default_vip_badge(&item.rarity);
             push_item(ShopSummaryItem {
                 index: 0,
                 id: item.id,
                 name: item.name,
                 description: item.description,
                 category: item.category.clone(),
+                shop_section: resolve_shop_section(&item.category).to_string(),
                 main_tab: main_tab.to_string(),
                 mega_group: resolve_mega_group(&item.category).to_string(),
                 bundle: "v3".to_string(),
                 rarity: item.rarity,
-                price: item.price,
+                price,
+                price_mld,
+                max_tier: 4,
+                fx_preset,
+                vip_badge,
                 style: style.clone(),
                 styles: vec![style],
                 engine: infer_engine(&item.category).to_string(),
                 colors,
-                is_free: item.price == 0,
+                is_free: price == 0 && price_mld == 0,
                 skin_key: None,
                 is_dark: None,
                 sort_order: seq,
@@ -514,30 +713,48 @@ impl ShopIndex {
                 "rare"
             };
             let style = infer_style_tag(&format!("{} {}", t.label, t.description)).to_string();
+            let (price, price_mld) = if t.free || t.coin_price == 0 {
+                (0, 0)
+            } else {
+                rebalance_rarity_pricing(rarity, t.coin_price)
+            };
+            let fx_preset = resolve_vip_fx_preset(&t.id, "themes", &style).to_string();
+            let vip_badge = default_vip_badge(rarity);
             push_item(ShopSummaryItem {
                 index: 0,
                 id: t.id,
                 name: t.label,
                 description: t.description,
                 category: "themes".to_string(),
+                shop_section: "vip_fx_themes".to_string(),
                 main_tab: "space_audio".to_string(),
                 mega_group: "spaces_bg".to_string(),
                 bundle: "theme".to_string(),
                 rarity: rarity.to_string(),
-                price: t.coin_price,
+                price,
+                price_mld,
+                max_tier: 4,
+                fx_preset,
+                vip_badge,
                 style: style.clone(),
                 styles: vec![style],
                 engine: "svg".to_string(),
                 colors: t.swatches.to_vec(),
-                is_free: t.free || t.coin_price == 0,
+                is_free: t.free || (price == 0 && price_mld == 0),
                 skin_key: None,
                 is_dark: Some(t.is_dark),
                 sort_order: seq,
             });
         }
 
-        // 4. Phase 2 Expansion (478)
+        // 4. Phase 2 Expansion (446 deduplicated — zero "Không Gian..." background overlap!)
         for item in phase2 {
+            // Defense-in-depth against any overlapping "Không Gian..." phase2 background duplicates
+            if item.category == "backgrounds"
+                && (item.id.starts_with("bg_p2_") || item.name.starts_with("Không Gian "))
+            {
+                continue;
+            }
             seq += 1;
             let (main_tab, _) = resolve_main_tab(&item.category);
             let styles = if item.styles.is_empty() {
@@ -545,22 +762,31 @@ impl ShopIndex {
             } else {
                 item.styles
             };
+            let (price, price_mld) = rebalance_rarity_pricing(&item.rarity, item.price);
+            let fx_preset =
+                resolve_vip_fx_preset(&item.id, &item.category, &item.style).to_string();
+            let vip_badge = default_vip_badge(&item.rarity);
             push_item(ShopSummaryItem {
                 index: 0,
                 id: item.id,
                 name: item.name,
                 description: item.description,
                 category: item.category.clone(),
+                shop_section: resolve_shop_section(&item.category).to_string(),
                 main_tab: main_tab.to_string(),
                 mega_group: item.mega_group,
                 bundle: "phase2".to_string(),
                 rarity: item.rarity,
-                price: item.price,
+                price,
+                price_mld,
+                max_tier: 4,
+                fx_preset,
+                vip_badge,
                 style: item.style,
                 styles,
                 engine: item.engine,
                 colors: item.colors.to_vec(),
-                is_free: item.price == 0,
+                is_free: price == 0 && price_mld == 0,
                 skin_key: None,
                 is_dark: None,
                 sort_order: seq,
@@ -570,25 +796,126 @@ impl ShopIndex {
         // 5. Exam Room Shop (21)
         for item in exam {
             let style = infer_style_tag(&format!("{} {}", item.name, item.description)).to_string();
+            let (price, price_mld) = rebalance_rarity_pricing(&item.rarity, item.price_mlc);
+            let fx_preset = resolve_vip_fx_preset(&item.id, &item.category, &style).to_string();
+            let vip_badge = default_vip_badge(&item.rarity);
             push_item(ShopSummaryItem {
                 index: 0,
                 id: item.id,
                 name: item.name,
                 description: item.description,
-                category: item.category,
+                category: item.category.clone(),
+                shop_section: resolve_shop_section(&item.category).to_string(),
                 main_tab: "exam_room".to_string(),
                 mega_group: "exam_room".to_string(),
                 bundle: "exam".to_string(),
                 rarity: item.rarity,
-                price: item.price_mlc,
+                price,
+                price_mld,
+                max_tier: 4,
+                fx_preset,
+                vip_badge,
                 style: style.clone(),
                 styles: vec![style],
                 engine: "svg".to_string(),
                 colors: item.preview_colors,
-                is_free: item.price_mlc == 0,
+                is_free: price == 0 && price_mld == 0,
                 skin_key: Some(item.skin_key),
                 is_dark: None,
                 sort_order: item.sort_order,
+            });
+        }
+
+        // 6. Curated v5.0 16-Track Focus BGM & 8-Pack Lifecycle SFX (`shop_section = "audio_bgm"`)
+        for track in v5_bgm {
+            seq += 1;
+            let fx_preset = resolve_vip_fx_preset(&track.id, "bgm_packs", &track.style).to_string();
+            let vip_badge = default_vip_badge(&track.rarity);
+            push_item(ShopSummaryItem {
+                index: 0,
+                id: track.id,
+                name: track.name_vi,
+                description: track.description_vi,
+                category: "bgm_packs".to_string(),
+                shop_section: "audio_bgm".to_string(),
+                main_tab: "space_audio".to_string(),
+                mega_group: "audio_focus".to_string(),
+                bundle: "v5_audio".to_string(),
+                rarity: track.rarity,
+                price: track.price_mlc,
+                price_mld: track.price_mld,
+                max_tier: 4,
+                fx_preset,
+                vip_badge,
+                style: track.style.clone(),
+                styles: vec![track.style],
+                engine: "audio_stream".to_string(),
+                colors: track.accent_colors.to_vec(),
+                is_free: track.price_mlc == 0 && track.price_mld == 0,
+                skin_key: None,
+                is_dark: None,
+                sort_order: seq,
+            });
+        }
+
+        for pack in v5_sfx {
+            seq += 1;
+            let mapped_style = infer_style_tag(&format!("{} {}", pack.name_vi, pack.style)).to_string();
+            let fx_preset = resolve_vip_fx_preset(&pack.id, "sound_packs", &mapped_style).to_string();
+            let vip_badge = default_vip_badge(&pack.rarity);
+            push_item(ShopSummaryItem {
+                index: 0,
+                id: pack.id,
+                name: pack.name_vi,
+                description: pack.description_vi,
+                category: "sound_packs".to_string(),
+                shop_section: "audio_bgm".to_string(),
+                main_tab: "space_audio".to_string(),
+                mega_group: "audio_focus".to_string(),
+                bundle: "v5_audio".to_string(),
+                rarity: pack.rarity,
+                price: pack.price_mlc,
+                price_mld: pack.price_mld,
+                max_tier: 4,
+                fx_preset,
+                vip_badge,
+                style: mapped_style.clone(),
+                styles: vec![mapped_style],
+                engine: "webaudio".to_string(),
+                colors: pack.accent_colors.to_vec(),
+                is_free: pack.price_mlc == 0 && pack.price_mld == 0,
+                skin_key: None,
+                is_dark: None,
+                sort_order: seq,
+            });
+        }
+
+        // 7. Curated MLD Vault (`shop_section = "mld_vault"`)
+        for v in mld_vault {
+            push_item(ShopSummaryItem {
+                index: 0,
+                id: v.id,
+                name: v.name,
+                description: v.description,
+                category: v.category.clone(),
+                shop_section: "mld_vault".to_string(),
+                main_tab: "mld_vault".to_string(),
+                mega_group: "mld_vault".to_string(),
+                bundle: "mld_vault".to_string(),
+                rarity: v.rarity,
+                price: v.price_mlc,
+                price_mld: v.price_mld,
+                max_tier: v.max_tier,
+                fx_preset: v.fx_preset,
+                vip_badge: v.vip_badge,
+                style: v.style.clone(),
+                styles: vec![v.style],
+                engine: v.engine,
+                colors: v.colors,
+                is_free: v.price_mlc == 0 && v.price_mld == 0,
+                skin_key: None,
+                is_dark: None,
+                sort_order: v.sort_order,
             });
         }
 
@@ -631,13 +958,19 @@ impl ShopIndex {
         equipped_csv: &str,
     ) -> Vec<u32> {
         let tab_norm = main_tab.trim().to_ascii_lowercase();
-        let inventory_mode = tab_norm == "inventory";
-        let tab_mask: u8 = match tab_norm.as_str() {
-            "" | "all" | "inventory" => 0xFF,
-            "exam_room" | "exam" => TAB_EXAM_ROOM,
-            "profile" | "profile_identity" | "social_chat" => TAB_PROFILE,
-            "space_audio" | "spaces_bg" | "effects_fx" | "audio_focus" => TAB_SPACE_AUDIO,
-            _ => 0xFF,
+        let inventory_mode = matches!(tab_norm.as_str(), "inventory" | "owned");
+        let (tab_mask, section_mask): (u8, u8) = match tab_norm.as_str() {
+            "" | "all" | "inventory" | "owned" => (0xFF, 0xFF),
+            // New v5.0 4-section strict filters
+            "profile_prestige" => (0xFF, SEC_PROFILE_PRESTIGE),
+            "vip_fx_themes" => (0xFF, SEC_VIP_FX_THEMES),
+            "audio_bgm" => (0xFF, SEC_AUDIO_BGM),
+            "mld_vault" => (0xFF, SEC_MLD_VAULT),
+            // Legacy v4 main_tab compatibility
+            "exam_room" | "exam" => (TAB_EXAM_ROOM, 0xFF),
+            "profile" | "profile_identity" | "social_chat" => (TAB_PROFILE, 0xFF),
+            "space_audio" | "spaces_bg" | "effects_fx" | "audio_focus" => (TAB_SPACE_AUDIO, 0xFF),
+            _ => (0xFF, 0xFF),
         };
 
         let sub_norm = sub_cat.trim().to_ascii_lowercase();
@@ -674,8 +1007,8 @@ impl ShopIndex {
         };
 
         let status_norm = status.trim().to_ascii_lowercase();
-        let need_owned_set = inventory_mode
-            || matches!(status_norm.as_str(), "owned" | "unowned");
+        let need_owned_set =
+            inventory_mode || matches!(status_norm.as_str(), "owned" | "unowned");
         let need_equipped_set = status_norm == "equipped";
 
         let owned_set: HashSet<&str> = if need_owned_set && !owned_csv.trim().is_empty() {
@@ -702,7 +1035,10 @@ impl ShopIndex {
             if !sub_filter_active {
                 return true;
             }
-            if row.category == sub_norm || row.mega_group == sub_norm {
+            if row.category == sub_norm
+                || row.shop_section == sub_norm
+                || row.mega_group == sub_norm
+            {
                 return true;
             }
             if (sub_norm == "timer_style" && row.category == "timer_skin")
@@ -745,6 +1081,9 @@ impl ShopIndex {
             if (row.main_tab_mask & tab_mask) == 0 {
                 return false;
             }
+            if (row.section_mask & section_mask) == 0 {
+                return false;
+            }
             if (row.rarity_bit & rarity_mask) == 0 {
                 return false;
             }
@@ -775,6 +1114,11 @@ impl ShopIndex {
                 }
                 "free" => {
                     if !row.is_free {
+                        return false;
+                    }
+                }
+                "mld_only" => {
+                    if row.price_mld == 0 {
                         return false;
                     }
                 }
@@ -838,14 +1182,13 @@ impl ShopIndex {
 
             if matched_tokens == tokens.len() {
                 score += 30;
-            } else if score == 0 && compact_q.len() >= 3 && is_subsequence(&compact_q, &row.compact_name)
+            } else if score == 0
+                && compact_q.len() >= 3
+                && is_subsequence(&compact_q, &row.compact_name)
             {
                 score += 25;
-            } else if matched_tokens < tokens.len() {
-                // Multi-token query requires all tokens unless subsequence hit
-                if tokens.len() > 1 && matched_tokens * 2 < tokens.len() {
-                    return 0;
-                }
+            } else if matched_tokens < tokens.len() && tokens.len() > 1 && matched_tokens * 2 < tokens.len() {
+                return 0;
             }
             score
         };
@@ -864,7 +1207,6 @@ impl ShopIndex {
             }
         }
 
-        // If prefix lookup returned nothing (e.g. mid-word substring or subsequence query), scan all rows
         if scored.is_empty() {
             for row in &self.rows {
                 if !passes_filters(row) {
@@ -881,17 +1223,28 @@ impl ShopIndex {
             "price_asc" => scored.sort_unstable_by(|a, b| {
                 let ra = &self.rows[a.1 as usize];
                 let rb = &self.rows[b.1 as usize];
-                ra.price.cmp(&rb.price).then_with(|| b.0.cmp(&a.0)).then_with(|| a.1.cmp(&b.1))
+                ra.price
+                    .cmp(&rb.price)
+                    .then_with(|| ra.price_mld.cmp(&rb.price_mld))
+                    .then_with(|| b.0.cmp(&a.0))
+                    .then_with(|| a.1.cmp(&b.1))
             }),
             "price_desc" => scored.sort_unstable_by(|a, b| {
                 let ra = &self.rows[a.1 as usize];
                 let rb = &self.rows[b.1 as usize];
-                rb.price.cmp(&ra.price).then_with(|| b.0.cmp(&a.0)).then_with(|| a.1.cmp(&b.1))
+                rb.price
+                    .cmp(&ra.price)
+                    .then_with(|| rb.price_mld.cmp(&ra.price_mld))
+                    .then_with(|| b.0.cmp(&a.0))
+                    .then_with(|| a.1.cmp(&b.1))
             }),
             "rarity_desc" => scored.sort_unstable_by(|a, b| {
                 let ra = &self.rows[a.1 as usize];
                 let rb = &self.rows[b.1 as usize];
-                rb.rarity_rank.cmp(&ra.rarity_rank).then_with(|| b.0.cmp(&a.0)).then_with(|| a.1.cmp(&b.1))
+                rb.rarity_rank
+                    .cmp(&ra.rarity_rank)
+                    .then_with(|| b.0.cmp(&a.0))
+                    .then_with(|| a.1.cmp(&b.1))
             }),
             "newest" => scored.sort_unstable_by(|a, b| b.1.cmp(&a.1)),
             _ => scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))),
@@ -905,12 +1258,18 @@ impl ShopIndex {
             "price_asc" => indices.sort_unstable_by(|&a, &b| {
                 let ra = &self.rows[a as usize];
                 let rb = &self.rows[b as usize];
-                ra.price.cmp(&rb.price).then_with(|| a.cmp(&b))
+                ra.price
+                    .cmp(&rb.price)
+                    .then_with(|| ra.price_mld.cmp(&rb.price_mld))
+                    .then_with(|| a.cmp(&b))
             }),
             "price_desc" => indices.sort_unstable_by(|&a, &b| {
                 let ra = &self.rows[a as usize];
                 let rb = &self.rows[b as usize];
-                rb.price.cmp(&ra.price).then_with(|| a.cmp(&b))
+                rb.price
+                    .cmp(&ra.price)
+                    .then_with(|| rb.price_mld.cmp(&ra.price_mld))
+                    .then_with(|| a.cmp(&b))
             }),
             "rarity_desc" => indices.sort_unstable_by(|&a, &b| {
                 let ra = &self.rows[a as usize];
@@ -935,7 +1294,6 @@ impl ShopIndex {
                 ra.norm_name.cmp(&rb.norm_name).then_with(|| a.cmp(&b))
             }),
             _ => {
-                // "popular" / default: exam items first by sort_order if filtered to exam, otherwise preserve canonical order
                 indices.sort_unstable_by(|&a, &b| {
                     let ra = &self.rows[a as usize];
                     let rb = &self.rows[b as usize];
@@ -991,12 +1349,116 @@ pub fn shop_get_catalog_summary_json_impl() -> String {
     with_shop_index(|idx| idx.summary_json.clone())
 }
 
+/// Returns the canonical 4-section Shop v5.0 taxonomy with exact category lists & live item counts.
+pub fn shop_v5_sections_json_impl() -> String {
+    with_shop_index(|idx| {
+        let mut cat_counts: HashMap<&str, usize> = HashMap::new();
+        let mut sec_counts: HashMap<&str, usize> = HashMap::new();
+        for it in &idx.summaries {
+            *cat_counts.entry(it.category.as_str()).or_insert(0) += 1;
+            *sec_counts.entry(it.shop_section.as_str()).or_insert(0) += 1;
+        }
+
+        let sections_meta: [(&str, &str, &str, &[&str], &[&str]); 4] = [
+            (
+                "profile_prestige",
+                "Hồ Sơ & Uy Tín",
+                "Tạo dấu ấn cá nhân với chân dung, khung viền, danh hiệu, huy hiệu và linh thú đồng hành.",
+                &[
+                    "avatars",
+                    "avatar_frames",
+                    "banners",
+                    "titles",
+                    "badges",
+                    "chat_bubbles",
+                    "stickers",
+                    "pets",
+                ],
+                &["MLC", "MLD"],
+            ),
+            (
+                "vip_fx_themes",
+                "Chủ Đề & Hiệu Ứng VIP",
+                "Tùy biến giao diện học tập, không gian phòng thi, nền chuyển động và hiệu ứng tương tác.",
+                &[
+                    "themes",
+                    "backgrounds",
+                    "animated_themes",
+                    "ui_effects",
+                    "cursor_trails",
+                    "click_effects",
+                    "task_effects",
+                    "exam_theme",
+                    "answer_effect",
+                    "transition_effect",
+                    "timer_skin",
+                    "celebration_effect",
+                ],
+                &["MLC", "MLD"],
+            ),
+            (
+                "audio_bgm",
+                "Âm Thanh & Nhạc Tập Trung",
+                "Bộ nhạc nền tập trung sâu và gói âm thanh phản hồi êm ái cho mọi phiên ôn luyện.",
+                &["bgm_packs", "sound_packs"],
+                &["MLC", "MLD"],
+            ),
+            (
+                "mld_vault",
+                "Kho Kim Cương Tri Thức (MLD)",
+                "Tuyệt tác độc bản, đá tiến hóa bậc 2–4 và đặc quyền học tập đổi bằng Kim Cương Tri Thức (MLD).",
+                &["mld_vault_exclusive", "upgrade_stones", "study_perks"],
+                &["MLD", "MLC"],
+            ),
+        ];
+
+        let sections: Vec<Value> = sections_meta
+            .iter()
+            .map(|(sec_id, label_vi, subtitle_vi, cats, currencies)| {
+                let cat_list: Vec<Value> = cats
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c,
+                            "label_vi": category_label_vi(c),
+                            "count": cat_counts.get(c).copied().unwrap_or(0),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": sec_id,
+                    "label_vi": label_vi,
+                    "subtitle_vi": subtitle_vi,
+                    "total_items": sec_counts.get(sec_id).copied().unwrap_or(0),
+                    "currencies": currencies,
+                    "categories": cat_list,
+                })
+            })
+            .collect();
+
+        json!({
+            "version": "5.0",
+            "total_items": idx.summaries.len(),
+            "sections": sections,
+        })
+        .to_string()
+    })
+}
+
 pub fn shop_export_full_bundles_json_impl() -> String {
     let exam_items = default_exam_shop_items();
     let exam_json = serde_json::to_string(&exam_items).unwrap_or_else(|_| "[]".to_string());
-    // Splice verified JSON strings directly for zero re-serialization overhead on 1,101 items
+    let vault_items = default_mld_vault_items();
+    let vault_json = serde_json::to_string(&vault_items).unwrap_or_else(|_| "[]".to_string());
+    let v5_bgm = v5_bgm_tracks();
+    let v5_sfx = v5_sfx_packs();
+    let v5_audio_count = v5_bgm.len() + v5_sfx.len();
+    let phase2_count = crate::shop::catalog_phase2::PHASE2_ITEM_COUNT;
+    let total = 520 + 62 + 20 + phase2_count + exam_items.len() + vault_items.len() + v5_audio_count;
     format!(
-        r#"{{"total":1101,"counts":{{"core":520,"v3":62,"themes":20,"phase2":478,"exam":21}},"core":{CORE_CATALOG_JSON},"v3":{V3_CATALOG_JSON},"themes":{THEMES_CATALOG_JSON},"phase2":{PHASE2_CATALOG_JSON},"exam":{exam_json},"canonical_theme_backdrop_presets":{CANONICAL_THEME_BACKDROP_PRESETS_JSON}}}"#
+        r#"{{"total":{total},"counts":{{"core":520,"v3":62,"themes":20,"phase2":{phase2_count},"exam":{},"mld_vault":{},"v5_audio":{v5_audio_count}}},"core":{CORE_CATALOG_JSON},"v3":{V3_CATALOG_JSON},"themes":{THEMES_CATALOG_JSON},"phase2":{PHASE2_CATALOG_JSON},"exam":{exam_json},"mld_vault":{vault_json},"canonical_theme_backdrop_presets":{CANONICAL_THEME_BACKDROP_PRESETS_JSON}}}"#,
+        exam_items.len(),
+        vault_items.len(),
     )
 }
 
@@ -1004,7 +1466,7 @@ pub fn shop_export_full_bundles_json_impl() -> String {
 pub fn shop_weekly_rotation_json_impl(iso_year: i32, iso_week: u32) -> String {
     let week = iso_week.clamp(1, 53);
     let week_key = format!("{iso_year:04}-W{week:02}");
-    let seed_input = format!("metalearn-v4-weekly-rotation:{week_key}");
+    let seed_input = format!("metalearn-v5-weekly-rotation:{week_key}");
     let hash = blake3::hash(seed_input.as_bytes());
     let seed_bytes = hash.as_bytes();
     let seed_hex: String = seed_bytes[..8].iter().map(|b| format!("{b:02x}")).collect();
@@ -1013,7 +1475,11 @@ pub fn shop_weekly_rotation_json_impl(iso_year: i32, iso_week: u32) -> String {
         let pool: Vec<&ShopSummaryItem> = idx
             .summaries
             .iter()
-            .filter(|it| !it.is_free && matches!(it.rarity.as_str(), "epic" | "legendary" | "mythic"))
+            .filter(|it| {
+                !it.is_free
+                    && it.shop_section != "mld_vault"
+                    && matches!(it.rarity.as_str(), "epic" | "legendary" | "mythic")
+            })
             .collect();
 
         let mut picked = Vec::with_capacity(6);
@@ -1035,7 +1501,7 @@ pub fn shop_weekly_rotation_json_impl(iso_year: i32, iso_week: u32) -> String {
                 }
                 let it = pool[pick_idx];
                 let rotation_price_mlc = ((it.price as f64) * 0.85).round() as u32;
-                let mlg_cost = match it.rarity.as_str() {
+                let mld_cost = match it.rarity.as_str() {
                     "mythic" => 5,
                     "legendary" => 3,
                     _ => 1,
@@ -1044,12 +1510,13 @@ pub fn shop_weekly_rotation_json_impl(iso_year: i32, iso_week: u32) -> String {
                     id: it.id.clone(),
                     name: it.name.clone(),
                     category: it.category.clone(),
+                    shop_section: it.shop_section.clone(),
                     main_tab: it.main_tab.clone(),
                     rarity: it.rarity.clone(),
                     original_price_mlc: it.price,
                     rotation_price_mlc,
                     discount_pct: 15,
-                    mlg_cost,
+                    mld_cost,
                     limited_tag: format!("Xoay vòng tuần {week_key}"),
                 });
             }
@@ -1080,9 +1547,12 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                 message: format!("Dữ liệu yêu cầu không hợp lệ: {e}"),
                 item_id: None,
                 category: None,
+                shop_section: None,
                 equip_slot: None,
                 price_mlc: None,
+                price_mld: None,
                 remaining_balance_mlc: None,
+                remaining_balance_mld: None,
                 already_owned: false,
                 insufficient_funds: false,
                 unowned_loadout_ids: Vec::new(),
@@ -1124,16 +1594,21 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                     message: "Không tìm thấy vật phẩm trong kho cửa hàng.".into(),
                     item_id: Some(req.item_id.clone()),
                     category: None,
+                    shop_section: None,
                     equip_slot: None,
                     price_mlc: None,
+                    price_mld: None,
                     remaining_balance_mlc: Some(req.balance_mlc),
+                    remaining_balance_mld: Some(req.balance_mld),
                     already_owned: false,
                     insufficient_funds: false,
                     unowned_loadout_ids: Vec::new(),
                 };
             };
 
-            if is_owned_id(&item.id, item.is_free) {
+            let is_consumable =
+                matches!(item.category.as_str(), "upgrade_stones" | "study_perks");
+            if !is_consumable && is_owned_id(&item.id, item.is_free) {
                 return ShopActionValidationResult {
                     valid: false,
                     ok: false,
@@ -1142,9 +1617,12 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                     message: format!("Bạn đã sở hữu \"{}\", không thể mua trùng.", item.name),
                     item_id: Some(item.id.clone()),
                     category: Some(item.category.clone()),
+                    shop_section: Some(item.shop_section.clone()),
                     equip_slot: Some(category_to_equip_slot(&item.category).into()),
                     price_mlc: Some(item.price),
+                    price_mld: Some(item.price_mld),
                     remaining_balance_mlc: Some(req.balance_mlc),
+                    remaining_balance_mld: Some(req.balance_mld),
                     already_owned: true,
                     insufficient_funds: false,
                     unowned_loadout_ids: Vec::new(),
@@ -1157,6 +1635,7 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
             } else {
                 item.price
             };
+            let effective_mld = item.price_mld;
 
             if let Some(exp) = req.expected_price {
                 if exp != effective_price && exp != item.price {
@@ -1171,11 +1650,42 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                         ),
                         item_id: Some(item.id.clone()),
                         category: Some(item.category.clone()),
+                        shop_section: Some(item.shop_section.clone()),
                         equip_slot: Some(category_to_equip_slot(&item.category).into()),
                         price_mlc: Some(effective_price),
+                        price_mld: Some(effective_mld),
                         remaining_balance_mlc: Some(req.balance_mlc),
+                        remaining_balance_mld: Some(req.balance_mld),
                         already_owned: false,
-                        insufficient_funds: req.balance_mlc < effective_price as i64,
+                        insufficient_funds: req.balance_mlc < effective_price as i64
+                            || req.balance_mld < effective_mld as i64,
+                        unowned_loadout_ids: Vec::new(),
+                    };
+                }
+            }
+
+            if let Some(exp_mld) = req.expected_price_mld {
+                if exp_mld != effective_mld {
+                    return ShopActionValidationResult {
+                        valid: false,
+                        ok: false,
+                        action: "buy".into(),
+                        code: "PRICE_MISMATCH".into(),
+                        message: format!(
+                            "Giá Kim Cương Tri Thức (MLD) không khớp (yêu cầu {} MLD, thực tế {} MLD).",
+                            exp_mld, effective_mld
+                        ),
+                        item_id: Some(item.id.clone()),
+                        category: Some(item.category.clone()),
+                        shop_section: Some(item.shop_section.clone()),
+                        equip_slot: Some(category_to_equip_slot(&item.category).into()),
+                        price_mlc: Some(effective_price),
+                        price_mld: Some(effective_mld),
+                        remaining_balance_mlc: Some(req.balance_mlc),
+                        remaining_balance_mld: Some(req.balance_mld),
+                        already_owned: false,
+                        insufficient_funds: req.balance_mlc < effective_price as i64
+                            || req.balance_mld < effective_mld as i64,
                         unowned_loadout_ids: Vec::new(),
                     };
                 }
@@ -1193,9 +1703,36 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                     ),
                     item_id: Some(item.id.clone()),
                     category: Some(item.category.clone()),
+                    shop_section: Some(item.shop_section.clone()),
                     equip_slot: Some(category_to_equip_slot(&item.category).into()),
                     price_mlc: Some(effective_price),
+                    price_mld: Some(effective_mld),
                     remaining_balance_mlc: Some(req.balance_mlc),
+                    remaining_balance_mld: Some(req.balance_mld),
+                    already_owned: false,
+                    insufficient_funds: true,
+                    unowned_loadout_ids: Vec::new(),
+                };
+            }
+
+            if req.balance_mld < effective_mld as i64 {
+                return ShopActionValidationResult {
+                    valid: false,
+                    ok: false,
+                    action: "buy".into(),
+                    code: "INSUFFICIENT_MLD".into(),
+                    message: format!(
+                        "Số dư Kim Cương Tri Thức (MLD) không đủ (cần {} MLD, hiện có {} MLD).",
+                        effective_mld, req.balance_mld
+                    ),
+                    item_id: Some(item.id.clone()),
+                    category: Some(item.category.clone()),
+                    shop_section: Some(item.shop_section.clone()),
+                    equip_slot: Some(category_to_equip_slot(&item.category).into()),
+                    price_mlc: Some(effective_price),
+                    price_mld: Some(effective_mld),
+                    remaining_balance_mlc: Some(req.balance_mlc),
+                    remaining_balance_mld: Some(req.balance_mld),
                     already_owned: false,
                     insufficient_funds: true,
                     unowned_loadout_ids: Vec::new(),
@@ -1210,10 +1747,127 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                 message: format!("Hợp lệ để mua \"{}\".", item.name),
                 item_id: Some(item.id.clone()),
                 category: Some(item.category.clone()),
+                shop_section: Some(item.shop_section.clone()),
                 equip_slot: Some(category_to_equip_slot(&item.category).into()),
                 price_mlc: Some(effective_price),
+                price_mld: Some(effective_mld),
                 remaining_balance_mlc: Some(req.balance_mlc - effective_price as i64),
+                remaining_balance_mld: Some(req.balance_mld - effective_mld as i64),
                 already_owned: false,
+                insufficient_funds: false,
+                unowned_loadout_ids: Vec::new(),
+            }
+        }
+        "upgrade" => {
+            let Some(item) = idx.lookup(&req.item_id) else {
+                return ShopActionValidationResult {
+                    valid: false,
+                    ok: false,
+                    action: "upgrade".into(),
+                    code: "ITEM_NOT_FOUND".into(),
+                    message: "Không tìm thấy vật phẩm cần tiến hóa.".into(),
+                    item_id: Some(req.item_id.clone()),
+                    category: None,
+                    shop_section: None,
+                    equip_slot: None,
+                    price_mlc: None,
+                    price_mld: None,
+                    remaining_balance_mlc: Some(req.balance_mlc),
+                    remaining_balance_mld: Some(req.balance_mld),
+                    already_owned: false,
+                    insufficient_funds: false,
+                    unowned_loadout_ids: Vec::new(),
+                };
+            };
+
+            if !is_owned_id(&item.id, item.is_free) {
+                return ShopActionValidationResult {
+                    valid: false,
+                    ok: false,
+                    action: "upgrade".into(),
+                    code: "NOT_OWNED".into(),
+                    message: format!("Bạn cần sở hữu \"{}\" trước khi tiến hóa.", item.name),
+                    item_id: Some(item.id.clone()),
+                    category: Some(item.category.clone()),
+                    shop_section: Some(item.shop_section.clone()),
+                    equip_slot: Some(category_to_equip_slot(&item.category).into()),
+                    price_mlc: None,
+                    price_mld: None,
+                    remaining_balance_mlc: Some(req.balance_mlc),
+                    remaining_balance_mld: Some(req.balance_mld),
+                    already_owned: false,
+                    insufficient_funds: false,
+                    unowned_loadout_ids: vec![item.id.clone()],
+                };
+            }
+
+            let cur_tier = req.current_tier.unwrap_or(1);
+            let up = compute_upgrade_cost(&item.id, cur_tier, &item.rarity);
+            if !up.can_upgrade {
+                return ShopActionValidationResult {
+                    valid: false,
+                    ok: false,
+                    action: "upgrade".into(),
+                    code: "MAX_TIER_REACHED".into(),
+                    message: format!("\"{}\" đã đạt bậc tối đa ({}).", item.name, up.tier_label),
+                    item_id: Some(item.id.clone()),
+                    category: Some(item.category.clone()),
+                    shop_section: Some(item.shop_section.clone()),
+                    equip_slot: Some(category_to_equip_slot(&item.category).into()),
+                    price_mlc: Some(0),
+                    price_mld: Some(0),
+                    remaining_balance_mlc: Some(req.balance_mlc),
+                    remaining_balance_mld: Some(req.balance_mld),
+                    already_owned: true,
+                    insufficient_funds: false,
+                    unowned_loadout_ids: Vec::new(),
+                };
+            }
+
+            if req.balance_mlc < up.cost_mlc as i64 || req.balance_mld < up.cost_mld as i64 {
+                let code = if req.balance_mlc < up.cost_mlc as i64 {
+                    "INSUFFICIENT_MLC"
+                } else {
+                    "INSUFFICIENT_MLD"
+                };
+                return ShopActionValidationResult {
+                    valid: false,
+                    ok: false,
+                    action: "upgrade".into(),
+                    code: code.into(),
+                    message: format!(
+                        "Cần {} MLC và {} Kim Cương Tri Thức (MLD) để tiến hóa lên {}.",
+                        up.cost_mlc, up.cost_mld, up.tier_label
+                    ),
+                    item_id: Some(item.id.clone()),
+                    category: Some(item.category.clone()),
+                    shop_section: Some(item.shop_section.clone()),
+                    equip_slot: Some(category_to_equip_slot(&item.category).into()),
+                    price_mlc: Some(up.cost_mlc),
+                    price_mld: Some(up.cost_mld),
+                    remaining_balance_mlc: Some(req.balance_mlc),
+                    remaining_balance_mld: Some(req.balance_mld),
+                    already_owned: true,
+                    insufficient_funds: true,
+                    unowned_loadout_ids: Vec::new(),
+                };
+            }
+
+            ShopActionValidationResult {
+                valid: true,
+                ok: true,
+                action: "upgrade".into(),
+                code: "OK".into(),
+                message: format!("Hợp lệ để tiến hóa \"{}\" lên {}.", item.name, up.tier_label),
+                item_id: Some(item.id.clone()),
+                category: Some(item.category.clone()),
+                shop_section: Some(item.shop_section.clone()),
+                equip_slot: Some(category_to_equip_slot(&item.category).into()),
+                price_mlc: Some(up.cost_mlc),
+                price_mld: Some(up.cost_mld),
+                remaining_balance_mlc: Some(req.balance_mlc - up.cost_mlc as i64),
+                remaining_balance_mld: Some(req.balance_mld - up.cost_mld as i64),
+                already_owned: true,
                 insufficient_funds: false,
                 unowned_loadout_ids: Vec::new(),
             }
@@ -1228,9 +1882,12 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                     message: "Không tìm thấy vật phẩm cần trang bị.".into(),
                     item_id: Some(req.item_id.clone()),
                     category: None,
+                    shop_section: None,
                     equip_slot: None,
                     price_mlc: None,
+                    price_mld: None,
                     remaining_balance_mlc: None,
+                    remaining_balance_mld: None,
                     already_owned: false,
                     insufficient_funds: false,
                     unowned_loadout_ids: Vec::new(),
@@ -1246,9 +1903,12 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                     message: format!("Bạn cần sở hữu \"{}\" trước khi trang bị.", item.name),
                     item_id: Some(item.id.clone()),
                     category: Some(item.category.clone()),
+                    shop_section: Some(item.shop_section.clone()),
                     equip_slot: Some(category_to_equip_slot(&item.category).into()),
                     price_mlc: Some(item.price),
+                    price_mld: Some(item.price_mld),
                     remaining_balance_mlc: None,
+                    remaining_balance_mld: None,
                     already_owned: false,
                     insufficient_funds: false,
                     unowned_loadout_ids: vec![item.id.clone()],
@@ -1263,9 +1923,12 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                 message: format!("Hợp lệ để trang bị \"{}\".", item.name),
                 item_id: Some(item.id.clone()),
                 category: Some(item.category.clone()),
+                shop_section: Some(item.shop_section.clone()),
                 equip_slot: Some(category_to_equip_slot(&item.category).into()),
                 price_mlc: Some(item.price),
+                price_mld: Some(item.price_mld),
                 remaining_balance_mlc: None,
+                remaining_balance_mld: None,
                 already_owned: true,
                 insufficient_funds: false,
                 unowned_loadout_ids: Vec::new(),
@@ -1284,9 +1947,12 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                         message: "Tên bộ trang bị phải dài từ 1 đến 48 ký tự.".into(),
                         item_id: None,
                         category: None,
+                        shop_section: None,
                         equip_slot: None,
                         price_mlc: None,
+                        price_mld: None,
                         remaining_balance_mlc: None,
+                        remaining_balance_mld: None,
                         already_owned: false,
                         insufficient_funds: false,
                         unowned_loadout_ids: Vec::new(),
@@ -1301,9 +1967,12 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                         message: format!("Đã đạt giới hạn tối đa {} bộ trang bị.", max_presets),
                         item_id: None,
                         category: None,
+                        shop_section: None,
                         equip_slot: None,
                         price_mlc: None,
+                        price_mld: None,
                         remaining_balance_mlc: None,
+                        remaining_balance_mld: None,
                         already_owned: false,
                         insufficient_funds: false,
                         unowned_loadout_ids: Vec::new(),
@@ -1350,15 +2019,15 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                     ok: false,
                     action,
                     code: "PRESET_CONTAINS_UNOWNED".into(),
-                    message: format!(
-                        "Bộ trang bị chứa {} vật phẩm chưa sở hữu.",
-                        unowned.len()
-                    ),
+                    message: format!("Bộ trang bị chứa {} vật phẩm chưa sở hữu.", unowned.len()),
                     item_id: None,
                     category: None,
+                    shop_section: None,
                     equip_slot: None,
                     price_mlc: None,
+                    price_mld: None,
                     remaining_balance_mlc: None,
+                    remaining_balance_mld: None,
                     already_owned: false,
                     insufficient_funds: false,
                     unowned_loadout_ids: unowned,
@@ -1373,9 +2042,12 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
                 message: "Bộ trang bị hợp lệ.".into(),
                 item_id: None,
                 category: None,
+                shop_section: None,
                 equip_slot: None,
                 price_mlc: None,
+                price_mld: None,
                 remaining_balance_mlc: None,
+                remaining_balance_mld: None,
                 already_owned: false,
                 insufficient_funds: false,
                 unowned_loadout_ids: Vec::new(),
@@ -1386,12 +2058,15 @@ pub fn shop_validate_action_json_impl(req_json: &str) -> String {
             ok: false,
             action,
             code: "UNSUPPORTED_ACTION".into(),
-            message: "Hành động không được hỗ trợ (dùng buy, equip, save_preset hoặc apply_preset).".into(),
+            message: "Hành động không được hỗ trợ (dùng buy, equip, upgrade, save_preset hoặc apply_preset).".into(),
             item_id: None,
             category: None,
+            shop_section: None,
             equip_slot: None,
             price_mlc: None,
+            price_mld: None,
             remaining_balance_mlc: None,
+            remaining_balance_mld: None,
             already_owned: false,
             insufficient_funds: false,
             unowned_loadout_ids: Vec::new(),

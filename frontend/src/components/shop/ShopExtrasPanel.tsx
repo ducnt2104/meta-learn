@@ -88,7 +88,7 @@ export const UTILITY_OFFERS: UtilityOffer[] = [
   {
     id: 'arena_ticket',
     name: 'Vé Đấu Trường Học Thuật Tuần',
-    description: 'Ghi danh giải đấu xếp hạng cuối tuần để tranh top nhận Ngọc Tri Thức (MLG) hiếm và danh hiệu mùa.',
+    description: 'Ghi danh giải đấu xếp hạng cuối tuần để tranh top nhận Kim Cương Tri Thức (MLD) hiếm và danh hiệu mùa.',
     price: 150,
     badge: '1 vé giải đấu',
     icon: Swords,
@@ -229,7 +229,7 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
       if (offer.id === 'extra_playlist_slots') {
         audio?.expandPlaylistSlots(3);
       }
-      audio?.playSfx('unlock');
+      audio?.playSfx('purchase_mlc');
       await refreshWallet();
       toast.success(`Đã kích hoạt "${offer.name}" thành công!`);
     } catch (err) {

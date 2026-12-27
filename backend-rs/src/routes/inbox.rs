@@ -315,7 +315,7 @@ async fn claim_single_mail_inner(
             idempotency_key: format!("mail_claim:{}:{}", user_id, mail.id),
             kind: "mail_reward".to_string(),
             delta_mlc: mail.rewards.mlc,
-            delta_mlg: mail.rewards.mlg,
+            delta_mld: mail.rewards.mld,
             delta_exp: mail.rewards.exp,
             delta_ai_credits: mail.rewards.ai_boost,
             grant_items: grant_items.clone(),
@@ -606,7 +606,7 @@ pub async fn redeem_giftcode(
         return Err(AppError::from(err));
     }
 
-    // 3. Apply ACID MLC + MLG + items + exp + ai_boost credit
+    // 3. Apply ACID MLC + MLD + items + exp + ai_boost credit
     let grant_items = gc.rewards.all_grant_items();
     let outcome = run_mlc_transaction(
         &db,
@@ -615,7 +615,7 @@ pub async fn redeem_giftcode(
             idempotency_key: format!("giftcode:{}:{}", gc.code, auth.user.id),
             kind: "giftcode_redeem".to_string(),
             delta_mlc: gc.rewards.mlc,
-            delta_mlg: gc.rewards.mlg,
+            delta_mld: gc.rewards.mld,
             delta_exp: gc.rewards.exp,
             delta_ai_credits: gc.rewards.ai_boost,
             grant_items: grant_items.clone(),
@@ -642,7 +642,7 @@ pub async fn redeem_giftcode(
         "code": gc.code,
         "rewards": gc.rewards,
         "coins_awarded": gc.rewards.mlc,
-        "mlg_awarded": gc.rewards.mlg,
+        "mld_awarded": gc.rewards.mld,
         "items_awarded": grant_items,
         "wallet": outcome.wallet,
         "message": format!("Đổi mã {} thành công!", gc.code),

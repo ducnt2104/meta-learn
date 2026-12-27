@@ -1074,7 +1074,10 @@ export interface UserWallet {
   user_id?: string;
   balance: number;
   total_earned: number;
-  /** Ngọc Tri Thức (MLG — rare non-farmable achievement crystal) */
+  /** Kim Cương Tri Thức (MLD — rare non-farmable achievement diamond) */
+  mld_balance?: number;
+  mld_total_earned?: number;
+  /** Legacy alias kept for backward compatibility (always mirrored to mld_balance) */
   mlg_balance?: number;
   mlg_total_earned?: number;
   exp?: number;
@@ -1115,11 +1118,13 @@ export interface RewardLedgerEntry {
   id: string;
   user_id: string;
   idempotency_key: string;
-  currency: 'MLC' | 'MLG' | 'DUAL' | string;
+  currency: 'MLC' | 'MLD' | 'MLG' | 'DUAL' | string;
   delta_mlc: number;
+  delta_mld?: number;
   delta_mlg: number;
   delta_exp: number;
   balance_mlc_after: number;
+  balance_mld_after?: number;
   balance_mlg_after: number;
   reason: string;
   flow_type: 'faucet' | 'sink' | 'transfer' | 'admin' | 'rebase' | string;
@@ -1132,7 +1137,7 @@ export interface RewardLedgerEntry {
 export interface EconomyInfoResponse {
   benchmark: string;
   currencies: Array<{
-    code: 'MLC' | 'MLG' | string;
+    code: 'MLC' | 'MLD' | 'MLG' | string;
     name: string;
     description: string;
     daily_cap: number | null;
@@ -1145,8 +1150,10 @@ export interface EconomyInfoResponse {
   };
   user_status?: {
     mlc_balance: number;
+    mld_balance?: number;
     mlg_balance: number;
     total_earned_mlc: number;
+    total_earned_mld?: number;
     total_earned_mlg: number;
     daily_mlc_earned: number;
     daily_mlc_cap: number;
@@ -1167,6 +1174,7 @@ export interface ProfileSnapshotItem {
   full_name: string;
   role: string;
   wallet_balance_mlc: number;
+  wallet_balance_mld?: number;
   wallet_balance_mlg: number;
   wallet_exp: number;
   daily_streak: number;
@@ -1920,6 +1928,7 @@ export interface FsrsBatchPrioritizeResult {
 
 export interface MailRewards {
   mlc?: number;
+  mld?: number;
   mlg?: number;
   items?: string[];
   title?: string | null;
@@ -2007,6 +2016,8 @@ export interface GiftcodeRedemptionRecord {
 export interface AdminUserResourcePayload {
   mlc_mode?: 'add' | 'sub' | 'set';
   mlc_amount?: number;
+  mld_mode?: 'add' | 'sub' | 'set';
+  mld_amount?: number;
   mlg_mode?: 'add' | 'sub' | 'set';
   mlg_amount?: number;
   grant_items?: string[];
@@ -2025,6 +2036,69 @@ export interface AdminUserResourcePayload {
   locked?: boolean;
   muted_until_ms?: number | null;
   reason: string;
+}
+
+export type MaintenanceScope = 'all' | 'global' | 'exams' | 'shop' | 'community';
+
+export interface MaintenanceStatusState {
+  enabled: boolean;
+  scope?: MaintenanceScope | string;
+  reason?: string;
+  message?: string;
+  estimated_end_at?: string | null;
+  allow_active_exam_grace_minutes?: number;
+  countdown_warning_minutes?: number | null;
+  updated_at?: string | null;
+}
+
+export interface AdminTelemetryGeminiKey {
+  id: string;
+  masked_key: string;
+  status: 'HEALTHY' | 'COOLDOWN' | 'DEAD' | string;
+  avg_latency_ms?: number;
+  error_count?: number;
+  success_count?: number;
+}
+
+export interface AdminTelemetryResponse {
+  rss_mb: number | null;
+  memory_limit_mb: number;
+  uptime_seconds: number;
+  api_p50_ms: number | null;
+  api_p95_ms: number | null;
+  exam_submit_p50_ms: number | null;
+  exam_submit_p95_ms: number | null;
+  l1_cache_hit_rate_pct: number | null;
+  l1_cache_entries: number | null;
+  l1_cache_hits?: number;
+  l1_cache_misses?: number;
+  online_users: number | null;
+  sse_connections: number | null;
+  ws_connections: number | null;
+  gemini_pool: {
+    total: number;
+    healthy: number;
+    cooldown: number;
+    dead: number;
+  };
+  gemini_keys?: AdminTelemetryGeminiKey[];
+  db_connected?: boolean;
+  timestamp_ms?: number;
+}
+
+export interface AdminShopItemRecord {
+  id: string;
+  name: string;
+  description?: string;
+  category: string;
+  shop_section: 'profile_prestige' | 'vip_fx_themes' | 'audio_bgm' | 'mld_vault' | string;
+  rarity: ItemRarity | string;
+  price_mlc: number;
+  price_mld: number;
+  max_tier: number;
+  is_active: boolean;
+  preview_colors?: string[];
+  updated_at?: string;
 }
 
 export interface AdminSendMailPayload {
