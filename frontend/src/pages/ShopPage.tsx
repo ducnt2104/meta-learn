@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowUpCircle,
   Backpack,
@@ -90,7 +89,6 @@ import {
   type SfxPackMeta,
 } from '@/effects/soundEngine';
 import { dispatchTaskEffect } from '@/effects/canvasEngine';
-import { AnimatedThemeCanvas } from '@/effects/AnimatedThemeCanvas';
 import { useInViewport } from '@/hooks/useInViewport';
 import { formatExactNumber } from '@/lib/format';
 import { shopFilterIndicesWorker } from '@/lib/wasm';
@@ -115,6 +113,7 @@ type ShopRotationData = Awaited<ReturnType<typeof getWeeklyShopRotation>>;
 type ExtrasDrawerTab = 'mystery' | 'utilities' | 'giftcode';
 
 const MAX_SHOP_PRESETS = MAX_NEW_LOADOUT_PRESETS;
+const SHOP_PAGE_SIZE = 24;
 
 const RARITY_VI_LABEL: Record<Rarity, string> = {
   common: 'Phổ thông',
@@ -1110,16 +1109,129 @@ export function ShopPage() {
   const [extrasDrawerOpen, setExtrasDrawerOpen] = useState(false);
   const [extrasTab, setExtrasTab] = useState<ExtrasDrawerTab>('mystery');
 
-  // Filter Bar + Mobile Filter Bottom Sheet
+  // Filter Bar + Mobile Filter Bottom Sheet + 250ms Debounced Search + True Server Pagination (limit=24)
   const [searchQuery, setSearchQuery] = useState(() => urlQueryParam);
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(() => urlQueryParam);
   const [rarityFilter, setRarityFilter] = useState<'all' | Rarity>('all');
   const [ownershipFilter, setOwnershipFilter] = useState<ShopOwnershipFilter>('all');
   const [sortBy, setSortBy] = useState<ShopSortOption>('popular');
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [serverPageIds, setServerPageIds] = useState<string[] | null>(null);
+  const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
+  const [serverHasMore, setServerHasMore] = useState<boolean>(false);
+  const [loadingPage, setLoadingPage] = useState<boolean>(false);
+  const [buyingStreakFreeze, setBuyingStreakFreeze] = useState<boolean>(false);
+
+  // 250ms debounce for Vietnamese diacritic-insensitive search
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
+
+  // Reset pagination to page 1 whenever section, tab, filter, or debounced search changes
+  useEffect(() => {
+    setCurrentPage(1);
+    setServerPageIds(null);
+  }, [activeSection, subChip, inventoryOnly, rarityFilter, ownershipFilter, sortBy, debouncedSearchQuery]);
+
+  // Server-Side Pagination fetch (`limit=24` per page) for non-inventory catalog browsing
+  useEffect(() => {
+    if (
+      inventoryOnly ||
+      subChip === 'audio_studio' ||
+      subChip === 'mystery' ||
+      subChip === 'giftcode'
+    ) {
+      setServerPageIds(null);
+      setServerTotalCount(null);
+      setServerHasMore(false);
+      return;
+    }
+
+    let alive = true;
+    const params = new URLSearchParams();
+    params.set('shop_section', activeSection);
+    if (subChip !== 'all' && subChip !== 'exam_room_all') {
+      params.set('category', subChip);
+    } else if (subChip === 'exam_room_all') {
+      params.set('tab', 'exam_room');
+    }
+    if (rarityFilter !== 'all') params.set('rarity', rarityFilter);
+    if (ownershipFilter !== 'all') params.set('status', ownershipFilter);
+    if (debouncedSearchQuery.trim()) params.set('q', debouncedSearchQuery.trim());
+    if (sortBy !== 'popular') params.set('sort', sortBy);
+    params.set('page', String(currentPage));
+    params.set('limit', String(SHOP_PAGE_SIZE));
+
+    setLoadingPage(true);
+    void api
+      .get<{
+        items?: Array<{ id?: string }>;
+        exam_items?: Array<{ id?: string }>;
+        filtered_count?: number;
+        total?: number;
+        has_more?: boolean;
+      }>(`/api/shop/catalog?${params.toString()}`)
+      .then((res) => {
+        if (!alive || !res) return;
+        const pageIds: string[] = [];
+        if (subChip === 'exam_room_all' || EXAM_CATEGORIES_SET.has(subChip)) {
+          for (const ex of res.exam_items || []) {
+            if (ex?.id) pageIds.push(ex.id);
+          }
+        } else {
+          for (const it of res.items || []) {
+            if (it?.id) pageIds.push(it.id);
+          }
+        }
+        if (pageIds.length > 0) {
+          setServerPageIds((prev) =>
+            currentPage <= 1 ? pageIds : Array.from(new Set([...(prev || []), ...pageIds]))
+          );
+          const totalSrv =
+            typeof res.filtered_count === 'number'
+              ? res.filtered_count
+              : typeof res.total === 'number'
+              ? res.total
+              : pageIds.length;
+          setServerTotalCount(totalSrv);
+          setServerHasMore(
+            typeof res.has_more === 'boolean'
+              ? res.has_more
+              : currentPage * SHOP_PAGE_SIZE < totalSrv
+          );
+        } else {
+          if (currentPage <= 1) setServerPageIds(null);
+          setServerHasMore(false);
+        }
+      })
+      .catch(() => {
+        if (alive && currentPage <= 1) setServerPageIds(null);
+      })
+      .finally(() => {
+        if (alive) setLoadingPage(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [
+    activeSection,
+    subChip,
+    inventoryOnly,
+    rarityFilter,
+    ownershipFilter,
+    sortBy,
+    debouncedSearchQuery,
+    currentPage,
+  ]);
 
   // Warm off-main-thread Rust WASM search worker in background when searching
   useEffect(() => {
-    const q = searchQuery.trim();
+    const q = debouncedSearchQuery.trim();
     if (!q) return;
     void shopFilterIndicesWorker({
       mainTab: activeSection,
@@ -1129,7 +1241,7 @@ export function ShopPage() {
       sort: sortBy,
       query: q,
     }).catch(() => {});
-  }, [activeSection, subChip, rarityFilter, ownershipFilter, sortBy, searchQuery]);
+  }, [activeSection, subChip, rarityFilter, ownershipFilter, sortBy, debouncedSearchQuery]);
 
   // Horizontal Sub-Chip Scroll Arrows (zero ugly native scrollbar!)
   const chipStripRef = useRef<HTMLDivElement | null>(null);
@@ -1266,6 +1378,10 @@ export function ShopPage() {
     setInventoryOnly(false);
     setActiveSection(next);
     setSubChip('all');
+    setCurrentPage(1);
+    if (typeof window !== 'undefined' && window.scrollY > 240) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
     setSearchParams(
       (prev) => {
         const params = new URLSearchParams(prev);
@@ -1297,6 +1413,10 @@ export function ShopPage() {
   const handleSelectSubChip = (chipId: string) => {
     playSfx('tab_switch');
     setSubChip(chipId);
+    setCurrentPage(1);
+    if (typeof window !== 'undefined' && window.scrollY > 240) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
     setSearchParams(
       (prev) => {
         const params = new URLSearchParams(prev);
@@ -1593,12 +1713,12 @@ export function ShopPage() {
     [checkExamEquipped, persistedCustomThemeId, persistedTheme, isEquipped, wallet.equipped]
   );
 
-  // Strict 4-section filtering + Vietnamese diacritic-insensitive search + sort
+  // Strict 4-section filtering + 250ms debounced Vietnamese diacritic-insensitive search + sort
   const filteredItems = useMemo<UnifiedEntry[]>(() => {
     if (!inventoryOnly && (subChip === 'audio_studio' || subChip === 'mystery' || subChip === 'giftcode')) {
       return [];
     }
-    const qNorm = normalizeVnSearch(searchQuery);
+    const qNorm = normalizeVnSearch(debouncedSearchQuery);
 
     const matched = allUnifiedEntries.filter((entry) => {
       const owned = checkEntryOwned(entry);
@@ -1637,7 +1757,6 @@ export function ShopPage() {
       if (sortBy === 'price_asc') return aPrice - bPrice;
       if (sortBy === 'price_desc') return bPrice - aPrice;
       if (sortBy === 'newest') return RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity];
-      // Default popular: equipped first in inventory, otherwise high-impact canonical items first
       if (inventoryOnly) {
         const ae = checkEntryEquipped(a) ? 1 : 0;
         const be = checkEntryEquipped(b) ? 1 : 0;
@@ -1655,64 +1774,64 @@ export function ShopPage() {
     rarityFilter,
     ownershipFilter,
     sortBy,
-    searchQuery,
+    debouncedSearchQuery,
     checkEntryOwned,
     checkEntryEquipped,
   ]);
 
-  // Responsive Virtual Grid + Reactive `gridOffsetTop` so sticky filter NEVER slices card tops!
-  const gridContainerRef = useRef<HTMLDivElement | null>(null);
-  const [gridOffsetTop, setGridOffsetTop] = useState<number>(0);
-  const [cols, setCols] = useState<number>(() => {
-    if (typeof window === 'undefined') return 3;
-    if (window.innerWidth < 520) return 1;
-    if (window.innerWidth < 960) return 2;
-    if (window.innerWidth < 1240) return 3;
-    return 4;
-  });
-
-  const measureGridGeometry = useCallback(() => {
-    const el = gridContainerRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const docTop = rect.top + (typeof window !== 'undefined' ? window.scrollY : 0);
-    setGridOffsetTop((prev) => (Math.abs(prev - docTop) > 1 ? Math.round(docTop) : prev));
-    const w = el.clientWidth;
-    if (w > 0) {
-      if (w < 520) setCols(1);
-      else if (w < 780) setCols(2);
-      else if (w < 1040) setCols(3);
-      else setCols(4);
+  // Strict Paginated Slice (`limit=24` per page): NEVER mounts 482–1,052 cards into the DOM!
+  const visiblePaginatedItems = useMemo<UnifiedEntry[]>(() => {
+    const cap = currentPage * SHOP_PAGE_SIZE;
+    if (serverPageIds && serverPageIds.length > 0 && !inventoryOnly) {
+      const byId = new Map<string, UnifiedEntry>();
+      for (const e of filteredItems) byId.set(e.id, e);
+      const ordered: UnifiedEntry[] = [];
+      for (const id of serverPageIds) {
+        const hit = byId.get(id);
+        if (hit) ordered.push(hit);
+      }
+      if (ordered.length > 0) {
+        return ordered.slice(0, cap);
+      }
     }
-  }, []);
+    return filteredItems.slice(0, cap);
+  }, [filteredItems, serverPageIds, currentPage, inventoryOnly]);
 
-  useLayoutEffect(() => {
-    measureGridGeometry();
-    const el = gridContainerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measureGridGeometry());
-    ro.observe(el);
-    window.addEventListener('resize', measureGridGeometry, { passive: true });
-    return () => {
-      ro.disconnect();
-      window.removeEventListener('resize', measureGridGeometry);
-    };
-  }, [measureGridGeometry, rotationCollapsed, activeSection, subChip, inventoryOnly, filteredItems.length]);
+  const totalMatchingCount =
+    !inventoryOnly && serverTotalCount !== null && serverPageIds && serverPageIds.length > 0
+      ? Math.max(serverTotalCount, visiblePaginatedItems.length)
+      : filteredItems.length;
 
-  const virtualRows = useMemo(() => {
-    const rows: UnifiedEntry[][] = [];
-    for (let i = 0; i < filteredItems.length; i += cols) {
-      rows.push(filteredItems.slice(i, i + cols));
+  const hasMoreItems =
+    visiblePaginatedItems.length < filteredItems.length ||
+    (!inventoryOnly && serverHasMore);
+
+  const handleBuyStreakFreezeMlc = useCallback(async () => {
+    if (!isAuthenticated) {
+      toast.info('Vui lòng đăng nhập để mua Khiên Bảo Vệ Streak.');
+      return;
     }
-    return rows;
-  }, [filteredItems, cols]);
-
-  const rowVirtualizer = useWindowVirtualizer({
-    count: virtualRows.length,
-    estimateSize: () => 356,
-    overscan: 3,
-    scrollMargin: gridOffsetTop,
-  });
+    if (wallet.balance < 180) {
+      toast.warning(
+        `Bạn cần thêm ${(180 - wallet.balance).toLocaleString('vi-VN')} MLC để mua Khiên Bảo Vệ Streak.`
+      );
+      return;
+    }
+    setBuyingStreakFreeze(true);
+    try {
+      await api.post('/api/economy/utility', {
+        utility_id: 'streak_freeze',
+        idempotency_key: `streak_freeze_${Date.now()}`,
+      });
+      playSfx('purchase_mlc');
+      await refreshWallet();
+      toast.success('Đã mua 1 Khiên Bảo Vệ Streak (tự động giữ chuỗi học khi bận)!');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể mua Khiên Bảo Vệ Streak lúc này.');
+    } finally {
+      setBuyingStreakFreeze(false);
+    }
+  }, [isAuthenticated, wallet.balance, refreshWallet, toast]);
 
   // Buy & Equip Handlers for Exam Room Items
   const handleBuyExamItem = useCallback(
@@ -2699,8 +2818,8 @@ export function ShopPage() {
           </button>
         </div>
 
-        {/* Sticky Solid Filter Bar — NEVER slices top of virtual cards */}
-        <section className="ml-shop-sticky-bar sticky top-14 z-30 -mx-2 mb-5 space-y-2.5 px-3 py-2.5">
+        {/* Sticky Solid Filter Bar — strictly below Header (top-[var(--header-height)] z-20) */}
+        <section className="ml-shop-sticky-bar sticky top-[var(--header-height)] z-20 -mx-2 mb-5 space-y-2.5 px-3 py-2.5">
           <div className="flex items-center gap-2">
             {/* Search Input */}
             <div className="relative min-w-0 flex-1">
@@ -2852,7 +2971,7 @@ export function ShopPage() {
               )}
 
               <span className="hidden shrink-0 pl-1 text-[11px] font-medium text-ink-muted sm:inline">
-                {filteredItems.length} mục
+                {visiblePaginatedItems.length}/{totalMatchingCount} mục
               </span>
             </div>
           )}
@@ -3020,7 +3139,39 @@ export function ShopPage() {
               </div>
             )}
 
-            {filteredItems.length === 0 ? (
+            {/* Prominent Streak Freeze Utility Card (MLC Sink: 180 MLC) */}
+            {!inventoryOnly && (activeSection === 'profile_prestige' || activeSection === 'mld_vault') && subChip === 'all' && (
+              <div className="card flex flex-wrap items-center justify-between gap-3 border-emerald-500/35 bg-emerald-500/5 p-3.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                    <ShieldCheck className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-ink">
+                      Khiên Bảo Vệ Streak · Hiện có{' '}
+                      <span className="font-mono text-emerald-600 dark:text-emerald-400">
+                        {wallet.streak_freezes ?? 0}
+                      </span>{' '}
+                      khiên
+                    </p>
+                    <p className="text-[11px] text-ink-muted">
+                      Tự động giữ chuỗi ngày học liên tiếp khi bạn bận 1 ngày không kịp điểm danh.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={buyingStreakFreeze}
+                  onClick={() => void handleBuyStreakFreezeMlc()}
+                  className="btn-accent min-h-[38px] shrink-0 px-3.5 text-xs font-semibold"
+                >
+                  <Coins className="h-3.5 w-3.5" />
+                  {buyingStreakFreeze ? 'Đang mua...' : 'Mua ngay · 180 MLC'}
+                </button>
+              </div>
+            )}
+
+            {visiblePaginatedItems.length === 0 ? (
               <div className="card space-y-2 p-10 text-center">
                 <ShoppingBag className="mx-auto h-10 w-10 text-ink-muted" />
                 <p className="text-sm font-semibold text-ink">
@@ -3035,35 +3186,38 @@ export function ShopPage() {
                 </button>
               </div>
             ) : (
-              <div ref={gridContainerRef} className="w-full pt-1">
-                <div
-                  style={{
-                    height: `${rowVirtualizer.getTotalSize()}px`,
-                    width: '100%',
-                    position: 'relative',
-                  }}
-                >
-                  {rowVirtualizer.getVirtualItems().map((vRow) => {
-                    const rowEntries = virtualRows[vRow.index] || [];
-                    return (
-                      <div
-                        key={vRow.key}
-                        data-index={vRow.index}
-                        ref={rowVirtualizer.measureElement}
-                        style={{
-                          position: 'absolute',
-                          top: 0,
-                          left: 0,
-                          width: '100%',
-                          transform: `translateY(${vRow.start - rowVirtualizer.options.scrollMargin}px)`,
-                          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                        }}
-                        className="grid gap-4 pb-4"
-                      >
-                        {rowEntries.map((entry) => renderUnifiedCard(entry))}
-                      </div>
-                    );
-                  })}
+              <div className="w-full space-y-5 pt-1">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {visiblePaginatedItems.map((entry) => (
+                    <div key={entry.id} className="ml-virtual-card">
+                      {renderUnifiedCard(entry)}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Server-Side Pagination / Load More Controls (24 items/page) */}
+                <div className="flex flex-col items-center justify-center gap-2 pt-2">
+                  <p className="text-xs text-ink-muted">
+                    Đang hiển thị{' '}
+                    <strong className="font-mono text-ink">{visiblePaginatedItems.length}</strong> /{' '}
+                    <strong className="font-mono text-ink">{totalMatchingCount}</strong> vật phẩm
+                    {loadingPage ? ' · Đang tải...' : ''}
+                  </p>
+                  {hasMoreItems && (
+                    <button
+                      type="button"
+                      disabled={loadingPage}
+                      onClick={() => setCurrentPage((p) => p + 1)}
+                      className="btn-secondary min-h-[44px] px-6 text-xs font-bold"
+                    >
+                      {loadingPage ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4" />
+                      )}
+                      Tải thêm {Math.min(SHOP_PAGE_SIZE, Math.max(1, totalMatchingCount - visiblePaginatedItems.length))} vật phẩm
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -3076,7 +3230,7 @@ export function ShopPage() {
         <div
           role="region"
           aria-label="Thanh xem thử trực tiếp"
-          className="fixed inset-x-3 bottom-20 z-[75] mx-auto flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-accent-500/60 bg-surface/95 px-4 py-2.5 shadow-2xl md:bottom-5"
+          className="fixed inset-x-3 bottom-20 z-40 mx-auto flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-accent-500/60 bg-surface px-4 py-2.5 shadow-2xl md:bottom-5"
         >
           <p className="truncate text-xs font-semibold text-ink">
             Đang xem thử trực tiếp (không tốn MLC)
@@ -3090,15 +3244,6 @@ export function ShopPage() {
             Dừng xem thử
           </button>
         </div>
-      )}
-
-      {previewAnimatedId && (
-        <AnimatedThemeCanvas
-          animatedThemeId={previewAnimatedId}
-          reduceMotion={effectiveReducedMotion}
-          lowSpecMode={effectiveReducedMotion}
-          intensity={effectIntensity}
-        />
       )}
 
       {/* 5-Second Full-Screen Interactive Live Preview Overlay */}
@@ -3148,7 +3293,7 @@ export function ShopPage() {
       {/* Slide-Over Drawer: Sổ cái MLC */}
       {ledgerOpen && (
         <div
-          className="no-print fixed inset-0 z-[90] flex justify-end bg-zinc-950/50"
+          className="no-print fixed inset-0 z-40 flex justify-end bg-zinc-950/50"
           role="dialog"
           aria-modal="true"
           aria-label="Sổ cái MLC"
@@ -3284,7 +3429,7 @@ export function ShopPage() {
       {/* Slide-Over Drawer: Rương & Mã quà tặng */}
       {extrasDrawerOpen && (
         <div
-          className="no-print fixed inset-0 z-[90] flex justify-end bg-zinc-950/50"
+          className="no-print fixed inset-0 z-40 flex justify-end bg-zinc-950/50"
           role="dialog"
           aria-modal="true"
           aria-label="Rương và Mã quà tặng"

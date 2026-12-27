@@ -12,33 +12,47 @@ import './effects.css';
 
 export interface EffectsStageProps {
   backgroundId?: string | null;
+  animatedThemeId?: string | null;
   cursorTrailId?: string | null;
   clickEffectId?: string | null;
   uiEffectId?: string | null;
   taskEffectId?: string | null;
   soundPackId?: string | null;
+  cosmeticTiers?: Record<string, number>;
+  graphicsTier?: number;
   toggles?: Partial<EffectToggles>;
   intensity?: EffectIntensity;
   lowSpecMode?: boolean;
-  /** Pauses the rAF particle loop and hides the canvas (e.g. inside active `/exam/*` routes). */
+  /** Pauses the rAF particle loop and hides canvases (e.g. inside active `/exam/*` routes). */
   paused?: boolean;
   previewOverride?: EffectsPreviewOverride | null;
 }
 
+/**
+ * Single Unified Effects Stage:
+ * - Mounts a dedicated `z-0` background canvas (strictly opacity <= 0.30, never covers text)
+ * - Mounts a dedicated `z-[45]` foreground canvas for Cursor Trails & Click Ripples
+ * - Both layers are driven by ONE single `requestAnimationFrame` loop in `canvasEngine`
+ * - Graphics Tier 1 disables all canvas rendering; Tier 2 (Auto Mobile-Lite) disables heavy background canvas
+ */
 export const EffectsStage: React.FC<EffectsStageProps> = ({
   backgroundId,
+  animatedThemeId,
   cursorTrailId,
   clickEffectId,
   uiEffectId,
   taskEffectId,
   soundPackId,
+  cosmeticTiers,
+  graphicsTier = 3,
   toggles,
   intensity = 'normal',
   lowSpecMode = false,
   paused = false,
   previewOverride,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const mergedToggles = useMemo<EffectToggles>(
     () => ({
@@ -58,6 +72,9 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
     previewOverride?.uiEffectId !== undefined ? previewOverride.uiEffectId : uiEffectId;
   const effectiveTaskEffectId =
     previewOverride?.taskEffectId !== undefined ? previewOverride.taskEffectId : taskEffectId;
+
+  const isDisabled = paused || lowSpecMode || intensity === 'off' || graphicsTier <= 1;
+  const allowBgCanvas = !isDisabled && graphicsTier >= 3 && mergedToggles.backgrounds;
 
   // Bind audio engine unlock + active sound pack / mute state
   useEffect(() => {
@@ -79,7 +96,7 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
     const activeUi =
-      mergedToggles.uiEffects && !lowSpecMode && intensity !== 'off'
+      mergedToggles.uiEffects && !lowSpecMode && graphicsTier >= 3 && intensity !== 'off'
         ? getUiEffectById(effectiveUiEffectId)
         : undefined;
 
@@ -110,58 +127,73 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
     return () => {
       root.removeAttribute('data-ui-effect');
     };
-  }, [effectiveUiEffectId, mergedToggles.uiEffects, lowSpecMode, intensity]);
+  }, [effectiveUiEffectId, mergedToggles.uiEffects, lowSpecMode, graphicsTier, intensity]);
 
-  // Attach single unified pooled canvas loop
+  // Attach single unified pooled rAF engine across both z-0 background & z-[45] cursor/click canvases
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || paused || lowSpecMode || intensity === 'off') return;
-    canvasEngine.attach(canvas);
+    if (isDisabled) return;
+    canvasEngine.attachLayers(allowBgCanvas ? bgCanvasRef.current : null, fxCanvasRef.current);
     return () => {
       canvasEngine.detach();
     };
-  }, [paused, lowSpecMode, intensity]);
+  }, [isDisabled, allowBgCanvas]);
 
   // Push config updates cleanly without recreating the rAF loop
   useEffect(() => {
     canvasEngine.updateConfig({
       backgroundId: effectiveBackgroundId,
+      animatedThemeId,
       cursorTrailId: effectiveCursorTrailId,
       clickEffectId: effectiveClickEffectId,
       taskEffectId: effectiveTaskEffectId,
-      enableBackground: mergedToggles.backgrounds && !paused,
-      enableCursorTrail: mergedToggles.cursorTrails && !paused,
-      enableClickEffect: mergedToggles.clickEffects && !paused,
-      enableTaskEffect: mergedToggles.taskEffects && !paused,
-      intensity: paused ? 'off' : intensity,
-      lowSpecMode,
-      paused,
+      cosmeticTiers,
+      graphicsTier,
+      enableBackground: allowBgCanvas,
+      enableCursorTrail: mergedToggles.cursorTrails && !isDisabled,
+      enableClickEffect: mergedToggles.clickEffects && !isDisabled,
+      enableTaskEffect: mergedToggles.taskEffects && !isDisabled,
+      intensity: isDisabled ? 'off' : intensity,
+      lowSpecMode: lowSpecMode || graphicsTier <= 1,
+      paused: isDisabled,
     });
   }, [
     effectiveBackgroundId,
+    animatedThemeId,
     effectiveCursorTrailId,
     effectiveClickEffectId,
     effectiveTaskEffectId,
-    mergedToggles.backgrounds,
+    cosmeticTiers,
+    graphicsTier,
+    allowBgCanvas,
     mergedToggles.cursorTrails,
     mergedToggles.clickEffects,
     mergedToggles.taskEffects,
     intensity,
     lowSpecMode,
-    paused,
+    isDisabled,
   ]);
 
-  if (paused || lowSpecMode || intensity === 'off') {
+  if (isDisabled) {
     return null;
   }
 
   return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      data-no-print="true"
-      className="ml-effects-canvas pointer-events-none fixed inset-0 z-40 h-full w-full select-none"
-    />
+    <>
+      {allowBgCanvas && (
+        <canvas
+          ref={bgCanvasRef}
+          aria-hidden="true"
+          data-no-print="true"
+          className="ml-bg-effects-canvas pointer-events-none fixed inset-0 z-0 h-full w-full select-none opacity-30"
+        />
+      )}
+      <canvas
+        ref={fxCanvasRef}
+        aria-hidden="true"
+        data-no-print="true"
+        className="ml-effects-canvas pointer-events-none fixed inset-0 z-[45] h-full w-full select-none"
+      />
+    </>
   );
 };
 

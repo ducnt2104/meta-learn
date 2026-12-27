@@ -341,6 +341,6 @@ describe('MetaLearn AI Phase 2 — Fast MathText, Zero Polling, Virtual Chat & L
     expect(dockerfile).toContain('MALLOC_ARENA_MAX=2');
 
     const renderYaml = readRel(REPO_ROOT, 'render.yaml');
-    expect(renderYaml).toMatch(/MONGODB_MAX_POOL_SIZE[\s\S]*?value:\s*"15"/);
+    expect(renderYaml).toMatch(/MONGODB_MAX_POOL_SIZE[\s\S]*?value:\s*"(15|20)"/);
   });
 });

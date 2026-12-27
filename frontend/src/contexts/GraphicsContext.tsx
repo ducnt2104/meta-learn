@@ -99,6 +99,8 @@ export interface HardwareProbeInput {
   hardwareConcurrency: number;
   deviceMemoryGb: number | null;
   webglRenderer: string | null;
+  isCoarsePointer?: boolean;
+  viewportWidth?: number;
 }
 
 export interface HardwareProbeResult {
@@ -143,18 +145,22 @@ export function evaluateHardwareGraphicsTier(input: HardwareProbeInput): {
     typeof input.deviceMemoryGb === 'number' && Number.isFinite(input.deviceMemoryGb)
       ? input.deviceMemoryGb
       : null;
+  const isMobileViewport =
+    Boolean(input.isCoarsePointer) ||
+    (typeof input.viewportWidth === 'number' && input.viewportWidth > 0 && input.viewportWidth < 768);
 
   if (cores <= 2 || (mem !== null && mem <= 2)) {
     return {
-      recommendedTier: 2,
-      reason: 'Thiết bị cấu hình gọn nhẹ — tự động chọn Mức 2 (Nhẹ) để phản hồi tức thì.',
+      recommendedTier: 1,
+      reason: 'Thiết bị cấu hình gọn nhẹ — tự động chọn Mức 1 (Siêu nhẹ) để giữ mượt 60FPS.',
     };
   }
 
-  if (cores <= 4) {
+  if (isMobileViewport || cores <= 4 || (mem !== null && mem <= 4)) {
     return {
-      recommendedTier: 3,
-      reason: 'Cấu hình cân bằng — đề xuất Mức 3 để duy trì độ mượt ổn định.',
+      recommendedTier: 2,
+      reason:
+        'Chế độ Mobile-Lite tự động (Mức 2): tắt kính mờ & hạt nền để điện thoại lướt mượt 60FPS và mát máy.',
     };
   }
 
@@ -219,13 +225,24 @@ export function runDeviceHardwareProbe(): HardwareProbeResult {
       ? Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory)
       : null;
   const memoryGb = navMem !== null && Number.isFinite(navMem) ? navMem : null;
-  const webglRenderer = prefersReducedMotion ? null : detectWebglRendererQuick();
+  const isCoarsePointer = Boolean(
+    typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(pointer: coarse)').matches
+  );
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const webglRenderer =
+    prefersReducedMotion || isCoarsePointer || viewportWidth < 768
+      ? null
+      : detectWebglRendererQuick();
 
   const evaluated = evaluateHardwareGraphicsTier({
     prefersReducedMotion,
     hardwareConcurrency: cores,
     deviceMemoryGb: memoryGb,
     webglRenderer,
+    isCoarsePointer,
+    viewportWidth,
   });
 
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -261,7 +278,22 @@ function readStoredTier(): { tier: GraphicsTier; isManual: boolean } {
       window.matchMedia &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
-  return { tier: prefersReduce ? 1 : 3, isManual: false };
+  const isMobileOrCoarse = Boolean(
+    typeof window !== 'undefined' &&
+      ((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+        window.innerWidth < 768)
+  );
+  const cores =
+    typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+      ? navigator.hardwareConcurrency
+      : 4;
+  if (prefersReduce || cores <= 2) {
+    return { tier: 1, isManual: false };
+  }
+  if (isMobileOrCoarse || cores <= 4) {
+    return { tier: 2, isManual: false };
+  }
+  return { tier: 3, isManual: false };
 }
 
 function readStoredUltraSmooth(): boolean {

@@ -24,6 +24,7 @@ import {
   type ShopCategoryId,
 } from '@/catalog/types';
 import { useAuth } from '@/contexts/AuthContext';
+import { useGraphics } from '@/contexts/GraphicsContext';
 import {
   FREE_THEME_IDS,
   isPhase2ThemeId,
@@ -33,7 +34,6 @@ import {
   type ThemeId,
 } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
-import { AnimatedThemeCanvas } from '@/effects/AnimatedThemeCanvas';
 import { EffectsStage } from '@/effects/EffectsStage';
 import { detectDeviceTier, dispatchCoinFly, dispatchTaskEffect } from '@/effects/canvasEngine';
 import {
@@ -2103,6 +2103,7 @@ function GlobalEffectsOverlayInner({ isExamRoute }: { isExamRoute: boolean }): R
     previewOverride,
   } = useEconomy();
   const { settings, effectiveReducedMotion } = useTheme();
+  const { tier: graphicsTier } = useGraphics();
 
   const stageToggles = useMemo<EffectToggles>(
     () => ({
@@ -2117,30 +2118,24 @@ function GlobalEffectsOverlayInner({ isExamRoute }: { isExamRoute: boolean }): R
     [effectToggles, soundMuted, isExamRoute]
   );
 
+  // Strictly ONE unified EffectsStage (single rAF loop: z-0 bg <=0.30 opacity + z-[45] cursor/click)
   return (
-    <>
-      {!isExamRoute && wallet.equipped.animated_theme && effectToggles.backgrounds && (
-        <AnimatedThemeCanvas
-          animatedThemeId={wallet.equipped.animated_theme}
-          reduceMotion={effectiveReducedMotion}
-          lowSpecMode={settings.lowSpecMode}
-          intensity={effectIntensity}
-        />
-      )}
-      <EffectsStage
-        backgroundId={wallet.equipped.background ?? null}
-        cursorTrailId={wallet.equipped.cursor_trail ?? null}
-        clickEffectId={wallet.equipped.click_effect ?? null}
-        uiEffectId={wallet.equipped.ui_effect ?? null}
-        taskEffectId={wallet.equipped.task_effect ?? null}
-        soundPackId={wallet.equipped.sound_pack ?? null}
-        toggles={stageToggles}
-        intensity={effectIntensity}
-        lowSpecMode={settings.lowSpecMode}
-        paused={isExamRoute}
-        previewOverride={previewOverride}
-      />
-    </>
+    <EffectsStage
+      backgroundId={wallet.equipped.background ?? null}
+      animatedThemeId={wallet.equipped.animated_theme ?? null}
+      cursorTrailId={wallet.equipped.cursor_trail ?? null}
+      clickEffectId={wallet.equipped.click_effect ?? null}
+      uiEffectId={wallet.equipped.ui_effect ?? null}
+      taskEffectId={wallet.equipped.task_effect ?? null}
+      soundPackId={wallet.equipped.sound_pack ?? null}
+      cosmeticTiers={wallet.cosmetic_tiers}
+      graphicsTier={effectiveReducedMotion ? 1 : graphicsTier}
+      toggles={stageToggles}
+      intensity={effectIntensity}
+      lowSpecMode={settings.lowSpecMode || effectiveReducedMotion}
+      paused={isExamRoute}
+      previewOverride={previewOverride}
+    />
   );
 }
 

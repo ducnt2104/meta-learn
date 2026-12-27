@@ -949,6 +949,14 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                 IndexModel::builder()
                     .keys(doc! { "channel_id": 1, "id": 1 })
                     .build(),
+                IndexModel::builder()
+                    .keys(doc! { "channel_id": 1, "sender_id": 1, "client_msg_id": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .partial_filter_expression(doc! { "client_msg_id": { "$gt": "" } })
+                            .build(),
+                    )
+                    .build(),
             ],
         ),
         // 7. shared_library (`library_asset`, `interactive_lesson`, `learning_path`, `mistake`, `mistake_deck`, `sm2_review`, `lab_progress`)
@@ -1083,6 +1091,32 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "user_id": 1, "mail_id": 1 })
+                    .build(),
+                // Friendships unique pair key & lookup indexes
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "pair_key": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! { "doc_kind": "friendship", "pair_key": { "$gt": "" } })
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "requester_id": 1, "addressee_id": 1, "status": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "addressee_id": 1, "status": 1 })
+                    .build(),
+                // 1v1 Live Quiz Duel room code unique index
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "room_code": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! { "doc_kind": "quiz_duel", "room_code": { "$gt": "" } })
+                            .build(),
+                    )
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "ttl_expires_at": 1 })

@@ -5,6 +5,7 @@ import {
   Check,
   Coins,
   Gem,
+  MousePointerClick,
   Music2,
   Pause,
   Play,
@@ -16,10 +17,10 @@ import {
 import { RARITY_META } from '@/catalog';
 import { computeUpgradeTierCost } from '@/catalog/shopTaxonomy';
 import type { Rarity } from '@/catalog/types';
-import { VipArtworkPreview, detectVipArtworkKind } from '@/effects/Shop3DPreview';
+import { VipArtworkPreview } from '@/effects/Shop3DPreview';
+import { resolveItemVisualStyle, type VisualShapeKind } from '@/effects/canvasEngine';
 import { playSfx, previewSoundPack } from '@/effects/soundEngine';
 import { focusBgmEngine } from '@/effects/bgmEngine';
-import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 
 export interface LivePreviewItemSpec {
   id: string;
@@ -47,17 +48,62 @@ export interface LivePreviewOverlayProps {
   onUpgradeTier?: (targetTier: number) => void;
 }
 
-const PREVIEW_DURATION_SEC = 5;
+const PREVIEW_DURATION_SEC = 10;
 
-interface SimpleParticle {
+interface StageParticle {
+  active: boolean;
   x: number;
   y: number;
   vx: number;
   vy: number;
   size: number;
-  alpha: number;
+  life: number;
+  maxLife: number;
+  rot: number;
+  vRot: number;
   color: string;
-  phase: number;
+  shape: VisualShapeKind;
+}
+
+interface StageRipple {
+  active: boolean;
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+  color: string;
+  secondary: string;
+  shape: VisualShapeKind;
+}
+
+function drawPreviewStar4(ctx: CanvasRenderingContext2D, r: number): void {
+  const inner = r * 0.34;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i += 1) {
+    const rad = i % 2 === 0 ? r : inner;
+    const a = (Math.PI / 4) * i;
+    const x = Math.cos(a) * rad;
+    const y = Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawPreviewHex(ctx: CanvasRenderingContext2D, r: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < 6; i += 1) {
+    const a = (Math.PI / 3) * i - Math.PI / 6;
+    const x = Math.cos(a) * r;
+    const y = Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.stroke();
 }
 
 export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
@@ -71,15 +117,31 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
   const [secondsLeft, setSecondsLeft] = useState<number>(PREVIEW_DURATION_SEC);
   const [paused, setPaused] = useState(false);
   const [selectedTier, setSelectedTier] = useState<number>(1);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pointerStateRef = useRef<{
+    active: boolean;
+    x: number;
+    y: number;
+    lastEmitMs: number;
+    pendingClicks: Array<{ x: number; y: number }>;
+  }>({ active: false, x: 0, y: 0, lastEmitMs: 0, pendingClicks: [] });
+
+  const isInteractiveCanvasCat = Boolean(
+    item &&
+      (item.category === 'cursor_trails' ||
+        item.category === 'click_effects' ||
+        item.category === 'task_effects' ||
+        item.category === 'backgrounds' ||
+        item.category === 'animated_themes')
+  );
 
   useEffect(() => {
     if (!open || !item) return;
     setSecondsLeft(PREVIEW_DURATION_SEC);
     setPaused(false);
     setSelectedTier(Math.max(1, Math.min(4, item.currentTier || 1)));
+    pointerStateRef.current = { active: false, x: 0, y: 0, lastEmitMs: 0, pendingClicks: [] };
 
-    // Live Audio Preview when inspecting BGM / SFX items
     let startedBgmPreview = false;
     const prevBgmId = focusBgmEngine.getActivePackId();
     const wasRunning = focusBgmEngine.isRunning();
@@ -108,7 +170,6 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
     };
   }, [open, item, onClose]);
 
-  // 5-second countdown timer
   useEffect(() => {
     if (!open || paused) return;
     const interval = window.setInterval(() => {
@@ -123,116 +184,274 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
     return () => window.clearInterval(interval);
   }, [open, paused, onClose]);
 
-  // Single-instance 60fps VIP Particle Canvas (WASM `vip_fx_step_particles_f32` guarded + clean JS fallback)
+  // Interactive Stage Simulation Canvas (inside preview box — tracks mouse/touch + auto demo)
   useEffect(() => {
     if (!open || !item) return;
-    const canvas = canvasRef.current;
+    const canvas = stageCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const visual = resolveItemVisualStyle(item.id, selectedTier, item.colors);
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    let w = window.innerWidth;
-    let h = window.innerHeight;
+    let w = canvas.clientWidth || 540;
+    let h = canvas.clientHeight || 220;
+
     const resize = () => {
-      w = window.innerWidth;
-      h = window.innerHeight;
-      canvas.width = Math.max(1, Math.floor(w * dpr));
-      canvas.height = Math.max(1, Math.floor(h * dpr));
+      w = Math.max(240, canvas.clientWidth || 540);
+      h = Math.max(180, canvas.clientHeight || 220);
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
-    window.addEventListener('resize', resize);
 
-    const palette = [
-      item.colors[0] || '#6366F1',
-      item.colors[1] || '#38BDF8',
-      item.colors[2] || '#F59E0B',
-      '#FFFFFF',
-    ];
-    const kind = detectVipArtworkKind(item.id, item.name);
-    const count = 28 + selectedTier * 18;
-    const particles: SimpleParticle[] = Array.from({ length: count }, (_, idx) => ({
-      x: Math.random() * w,
-      y: Math.random() * h,
-      vx: (Math.random() - 0.5) * (0.4 + selectedTier * 0.35),
-      vy:
-        kind === 'phoenix'
-          ? -(0.6 + Math.random() * 1.4)
-          : kind === 'sakura'
-          ? 0.4 + Math.random() * 1.0
-          : (Math.random() - 0.5) * (0.5 + selectedTier * 0.3),
-      size: 1.8 + Math.random() * (2.6 + selectedTier * 0.9),
-      alpha: 0.35 + Math.random() * 0.55,
-      color: palette[idx % palette.length],
-      phase: Math.random() * Math.PI * 2,
+    const POOL_N = 56;
+    const RIPPLE_N = 8;
+    const particles: StageParticle[] = Array.from({ length: POOL_N }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      size: 4,
+      life: 0,
+      maxLife: 0.6,
+      rot: 0,
+      vRot: 0,
+      color: visual.palette[0],
+      shape: visual.shape,
     }));
+    const ripples: StageRipple[] = Array.from({ length: RIPPLE_N }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      radius: 4,
+      maxRadius: 48,
+      life: 0,
+      maxLife: 0.5,
+      color: visual.palette[0],
+      secondary: visual.palette[1],
+      shape: visual.shape,
+    }));
+
+    let pCur = 0;
+    let rCur = 0;
+    const spawnTrail = (x: number, y: number, vx = 0, vy = 0) => {
+      const count = selectedTier >= 3 ? 2 : 1;
+      for (let i = 0; i < count; i += 1) {
+        const p = particles[pCur];
+        pCur = (pCur + 1) % POOL_N;
+        p.active = true;
+        p.x = x + (Math.random() - 0.5) * 6;
+        p.y = y + (Math.random() - 0.5) * 6;
+        p.vx = vx * 0.25 + (Math.random() - 0.5) * (20 + selectedTier * 8);
+        p.vy = vy * 0.25 + (Math.random() - 0.5) * (20 + selectedTier * 8);
+        p.size = visual.size * (0.85 + Math.random() * 0.4);
+        p.life = 0;
+        p.maxLife = 0.52 + selectedTier * 0.1;
+        p.rot = Math.random() * Math.PI * 2;
+        p.vRot = (Math.random() - 0.5) * 5;
+        p.color = visual.palette[(pCur + i) % visual.palette.length];
+        p.shape = visual.shape;
+      }
+    };
+
+    const spawnBurst = (x: number, y: number, strong = false) => {
+      const r = ripples[rCur];
+      rCur = (rCur + 1) % RIPPLE_N;
+      r.active = true;
+      r.x = x;
+      r.y = y;
+      r.radius = 6;
+      r.maxRadius = (strong ? 56 : 38) + selectedTier * 14;
+      r.life = 0;
+      r.maxLife = strong ? 0.6 : 0.48;
+      r.color = visual.palette[0];
+      r.secondary = visual.palette[1];
+      r.shape = visual.shape === 'hex' ? 'hex' : 'ring';
+
+      const n = strong ? 14 + selectedTier * 3 : 8 + selectedTier * 2;
+      for (let i = 0; i < n; i += 1) {
+        const p = particles[pCur];
+        pCur = (pCur + 1) % POOL_N;
+        const angle = (Math.PI * 2 * i) / n + (Math.random() - 0.5) * 0.3;
+        const spd = (strong ? 85 : 58) + Math.random() * (45 + selectedTier * 16);
+        p.active = true;
+        p.x = x;
+        p.y = y;
+        p.vx = Math.cos(angle) * spd;
+        p.vy = Math.sin(angle) * spd;
+        p.size = visual.size * (0.75 + Math.random() * 0.45);
+        p.life = 0;
+        p.maxLife = 0.55 + Math.random() * 0.2;
+        p.rot = angle;
+        p.vRot = (Math.random() - 0.5) * 6;
+        p.color = visual.palette[i % visual.palette.length];
+        p.shape = visual.shape === 'ring' ? 'sparkle' : visual.shape;
+      }
+    };
 
     let rafId = 0;
     let lastTs = performance.now();
+    let tElapsed = 0;
+    let lastAutoEmit = 0;
+    let lastAutoClick = 0;
 
     const frame = (ts: number) => {
-      const dtMs = Math.min(50, Math.max(4, ts - lastTs));
+      const dt = Math.min(0.05, Math.max(0.004, (ts - lastTs) / 1000));
       lastTs = ts;
+      tElapsed += dt;
+
       ctx.clearRect(0, 0, w, h);
 
-      let drewFromWasm = false;
-      if (isWasmMainReady()) {
-        try {
-          const wasm = getWasmSync() as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
-          const stepped = wasm.vip_fx_step_particles_f32?.(dtMs, w, h, selectedTier);
-          if (stepped instanceof Float32Array && stepped.length >= 6) {
-            for (let i = 0; i + 5 < stepped.length; i += 6) {
-              const px = stepped[i];
-              const py = stepped[i + 1];
-              const pr = Math.max(1, stepped[i + 2]);
-              const pa = Math.max(0.05, Math.min(1, stepped[i + 3]));
-              const colorIdx = Math.abs(Math.floor(stepped[i + 4])) % palette.length;
-              ctx.save();
-              ctx.globalAlpha = pa;
-              ctx.fillStyle = palette[colorIdx];
-              ctx.beginPath();
-              ctx.arc(px, py, pr, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.restore();
-            }
-            drewFromWasm = true;
-          }
-        } catch {
-          // fall through cleanly to JS particles
+      // Process real user clicks inside preview stage
+      const ptr = pointerStateRef.current;
+      while (ptr.pendingClicks.length > 0) {
+        const click = ptr.pendingClicks.shift();
+        if (click) spawnBurst(click.x, click.y, item.category === 'task_effects');
+      }
+
+      // Live pointer or smooth figure-8 auto-demo so users see effects immediately
+      const demoX = w * 0.5 + Math.cos(tElapsed * 1.9) * (w * 0.31);
+      const demoY = h * 0.5 + Math.sin(tElapsed * 3.8) * (h * 0.26);
+      const curX = ptr.active ? ptr.x : demoX;
+      const curY = ptr.active ? ptr.y : demoY;
+
+      if (item.category === 'cursor_trails' || item.category === 'backgrounds' || item.category === 'animated_themes') {
+        if (ts - lastAutoEmit >= (ptr.active ? 18 : 26)) {
+          lastAutoEmit = ts;
+          spawnTrail(
+            item.category === 'cursor_trails' ? curX : Math.random() * w,
+            item.category === 'cursor_trails' ? curY : Math.random() * h,
+            ptr.active ? 0 : -Math.sin(tElapsed * 1.9) * 35,
+            ptr.active ? 0 : Math.cos(tElapsed * 3.8) * 28,
+          );
         }
       }
 
-      if (!drewFromWasm) {
-        const dtScale = dtMs / 16.67;
-        for (const p of particles) {
-          p.phase += 0.03 * dtScale;
-          p.x += (p.vx + Math.sin(p.phase) * 0.25) * dtScale;
-          p.y += p.vy * dtScale;
-          if (p.x < -12) p.x = w + 12;
-          if (p.x > w + 12) p.x = -12;
-          if (p.y < -12) p.y = h + 12;
-          if (p.y > h + 12) p.y = -12;
-
-          ctx.save();
-          ctx.globalAlpha = p.alpha * (0.65 + 0.35 * Math.sin(p.phase * 1.4));
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+      if (item.category === 'click_effects' || item.category === 'task_effects') {
+        if (!ptr.active && ts - lastAutoClick >= (item.category === 'task_effects' ? 1300 : 950)) {
+          lastAutoClick = ts;
+          spawnBurst(demoX, demoY, item.category === 'task_effects');
         }
+      } else if (!isInteractiveCanvasCat && ts - lastAutoEmit >= 85) {
+        lastAutoEmit = ts;
+        spawnTrail(Math.random() * w, Math.random() * h, 0, -18);
+      }
+
+      // Draw expanding ripples
+      for (const r of ripples) {
+        if (!r.active) continue;
+        r.life += dt;
+        if (r.life >= r.maxLife) {
+          r.active = false;
+          continue;
+        }
+        const prog = r.life / r.maxLife;
+        r.radius = 6 + (r.maxRadius - 6) * (1 - Math.pow(1 - prog, 3));
+        ctx.save();
+        ctx.translate(r.x, r.y);
+        ctx.globalAlpha = Math.max(0, (1 - prog) * 0.9);
+        ctx.strokeStyle = r.color;
+        ctx.lineWidth = Math.max(1.2, (2.2 + selectedTier * 0.4) * (1 - prog * 0.5));
+        if (r.shape === 'hex') {
+          drawPreviewHex(ctx, r.radius);
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, r.radius, 0, Math.PI * 2);
+          ctx.stroke();
+          if (r.radius > 12) {
+            ctx.globalAlpha = Math.max(0, (1 - prog) * 0.45);
+            ctx.strokeStyle = r.secondary;
+            ctx.beginPath();
+            ctx.arc(0, 0, r.radius * 0.62, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Draw pooled particles
+      for (const p of particles) {
+        if (!p.active) continue;
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          p.active = false;
+          continue;
+        }
+        const prog = p.life / p.maxLife;
+        p.vx *= 0.94;
+        p.vy *= 0.94;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vRot * dt;
+        const alpha = Math.max(0, 1 - prog);
+        const radius = Math.max(1, p.size * (p.shape === 'jelly' ? 1 + prog * 0.25 : 1 - prog * 0.4));
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.strokeStyle = p.color;
+
+        if (p.shape === 'jelly') {
+          ctx.globalAlpha = alpha * 0.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, radius * 1.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = alpha * 0.92;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        } else if (p.shape === 'sparkle') {
+          drawPreviewStar4(ctx, radius * 1.35);
+        } else if (p.shape === 'petal') {
+          ctx.beginPath();
+          ctx.ellipse(0, 0, radius * 1.5, radius * 0.65, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.shape === 'shard') {
+          ctx.beginPath();
+          ctx.moveTo(0, -radius * 1.35);
+          ctx.lineTo(radius * 0.8, 0);
+          ctx.lineTo(0, radius * 1.35);
+          ctx.lineTo(-radius * 0.8, 0);
+          ctx.closePath();
+          ctx.fill();
+        } else if (p.shape === 'hex') {
+          ctx.lineWidth = 1.5;
+          drawPreviewHex(ctx, radius * 1.3);
+        } else {
+          ctx.beginPath();
+          ctx.arc(0, 0, radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Draw crisp cursor indicator dot when previewing cursor_trails in auto mode
+      if (item.category === 'cursor_trails' && !ptr.active) {
+        ctx.save();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = visual.palette[0];
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(curX, curY, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
       }
 
       rafId = window.requestAnimationFrame(frame);
     };
 
     rafId = window.requestAnimationFrame(frame);
+    window.addEventListener('resize', resize, { passive: true });
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
     };
-  }, [open, item, selectedTier]);
+  }, [open, item, selectedTier, isInteractiveCanvasCat]);
 
   if (!open || !item || typeof document === 'undefined') return null;
 
@@ -257,18 +476,11 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Xem thử trực tiếp: ${item.name}`}
-      className="no-print fixed inset-0 z-[120] flex items-center justify-center bg-zinc-950/85 p-4 backdrop-blur-md"
+      className="no-print fixed inset-0 z-40 flex items-center justify-center bg-zinc-950/80 p-4"
       onClick={onClose}
     >
-      {/* Single Active VIP Particle Canvas */}
-      <canvas
-        ref={canvasRef}
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 h-full w-full"
-      />
-
       <div
-        className={`relative z-10 flex w-full max-w-2xl flex-col overflow-hidden rounded-3xl border bg-surface/95 text-ink shadow-2xl ${
+        className={`relative z-10 flex w-full max-w-2xl flex-col overflow-hidden rounded-3xl border bg-surface text-ink shadow-2xl ${
           selectedTier >= 4
             ? 'ml-tier-card-4 border-amber-400/70'
             : selectedTier === 3
@@ -279,7 +491,7 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
         }`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Bar with 5-Second Countdown Ring */}
+        {/* Top Bar with Countdown Ring */}
         <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="relative flex h-11 w-11 shrink-0 items-center justify-center">
@@ -355,7 +567,7 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
                 if (item.isSfx) previewSoundPack(item.id, 0.85);
               }}
               className="btn-secondary h-9 px-2.5 text-xs"
-              title="Xem lại 5 giây"
+              title="Xem lại"
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </button>
@@ -370,28 +582,82 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
           </div>
         </div>
 
-        {/* Center Visual / Audio Preview Stage */}
+        {/* Center Interactive Simulation Stage */}
         <div className="space-y-4 p-5">
-          <div className="relative h-52 w-full overflow-hidden rounded-2xl border border-white/20 shadow-inner">
-            <VipArtworkPreview
-              itemId={item.id}
-              name={item.name}
-              colors={item.colors}
-              rarity={item.rarity}
-              tier={selectedTier}
-              active
-              badgeText={
-                item.isBgm
-                  ? 'Đang phát thử nhạc nền'
-                  : item.isSfx
-                  ? 'Gói âm thanh tương tác'
-                  : selectedTier >= 4
-                  ? 'Hào quang Tối Thượng'
-                  : 'Xem thử trực tiếp'
-              }
+          <div
+            className="relative h-56 w-full cursor-crosshair select-none overflow-hidden rounded-2xl border border-line bg-zinc-950 shadow-inner"
+            onPointerMove={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              pointerStateRef.current.active = true;
+              pointerStateRef.current.x = e.clientX - rect.left;
+              pointerStateRef.current.y = e.clientY - rect.top;
+            }}
+            onPointerLeave={() => {
+              pointerStateRef.current.active = false;
+            }}
+            onPointerDown={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const x = e.clientX - rect.left;
+              const y = e.clientY - rect.top;
+              pointerStateRef.current.active = true;
+              pointerStateRef.current.x = x;
+              pointerStateRef.current.y = y;
+              pointerStateRef.current.pendingClicks.push({ x, y });
+              setSecondsLeft(PREVIEW_DURATION_SEC);
+            }}
+          >
+            {!isInteractiveCanvasCat && (
+              <VipArtworkPreview
+                itemId={item.id}
+                name={item.name}
+                colors={item.colors}
+                rarity={item.rarity}
+                tier={selectedTier}
+                active
+                badgeText={
+                  item.isBgm
+                    ? 'Đang phát thử nhạc nền'
+                    : item.isSfx
+                    ? 'Gói âm thanh tương tác'
+                    : selectedTier >= 4
+                    ? 'Hào quang Tối Thượng'
+                    : 'Xem thử trực tiếp'
+                }
+              />
+            )}
+
+            {isInteractiveCanvasCat && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-0"
+                style={{
+                  background: `radial-gradient(circle at 25% 25%, ${item.colors[0]}33, transparent 58%), radial-gradient(circle at 78% 72%, ${item.colors[1]}28, transparent 58%), #090d1a`,
+                }}
+              />
+            )}
+
+            {/* Live Interactive Canvas Simulation Layer */}
+            <canvas
+              ref={stageCanvasRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full"
             />
+
+            {isInteractiveCanvasCat && (
+              <div className="pointer-events-none absolute bottom-2.5 left-3 inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3 py-1 text-[11px] font-medium text-white/90">
+                <MousePointerClick className="h-3.5 w-3.5 text-cyan-300" />
+                <span>
+                  {item.category === 'cursor_trails'
+                    ? 'Di chuột hoặc chạm lướt trong khung để thử vệt con trỏ'
+                    : item.category === 'click_effects'
+                    ? 'Chạm / bấm bất kỳ điểm nào trong khung để thử sóng chạm'
+                    : 'Chạm vào khung để kích hoạt hiệu ứng trực tiếp'}
+                </span>
+              </div>
+            )}
+
             {(item.isBgm || item.isSfx) && (
-              <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3 py-1 text-xs font-semibold text-white">
+              <div className="pointer-events-none absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3 py-1 text-xs font-semibold text-white">
                 {item.isBgm ? (
                   <Music2 className="h-3.5 w-3.5 text-cyan-300" />
                 ) : (
