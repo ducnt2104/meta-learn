@@ -3,20 +3,24 @@
 //! and a bounded non-blocking async MongoDB persistence channel for chat messages.
 
 use crate::db::DbManager;
+use crate::db_collections::ConsolidatedDbExt;
 use crate::models_v3::{ChatChannelDoc, ChatMessageDoc};
 use dashmap::DashMap;
 use mongodb::bson::doc;
+use mongodb::options::{Acknowledgment, WriteConcern};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 const USER_CHANNEL_CAPACITY: usize = 128;
 const ROOM_CHANNEL_CAPACITY: usize = 256;
 pub const CHAT_PERSIST_QUEUE_CAPACITY: usize = 2048;
+const CHANNEL_PREVIEW_FLUSH_SECS: u64 = 3;
 
 #[derive(Debug, Clone)]
 pub enum ChatPersistJob {
@@ -28,28 +32,49 @@ pub enum ChatPersistJob {
 }
 
 /// Bounded async MongoDB persistence handle so WS/REST chat broadcasts never block on Atlas latency.
+/// Uses `WriteConcern::w(1)` for fast fire-and-forget message inserts and debounces `chat_channels`
+/// `last_message_preview` updates in 3-second batches to slash MongoDB Atlas M0 write IOPS.
 #[derive(Clone)]
 pub struct ChatPersistHandle {
     tx: mpsc::Sender<ChatPersistJob>,
+    pending_previews: Arc<DashMap<String, (String, i64)>>,
 }
 
 impl ChatPersistHandle {
     pub fn spawn(db: DbManager, realtime: Arc<RealtimeHub>) -> (Self, JoinHandle<()>) {
         let (tx, mut rx) = mpsc::channel::<ChatPersistJob>(CHAT_PERSIST_QUEUE_CAPACITY);
+        let pending_previews: Arc<DashMap<String, (String, i64)>> = Arc::new(DashMap::new());
+        let previews_task = pending_previews.clone();
+        let db_flush = db.clone();
+
         let join = tokio::spawn(async move {
-            while let Some(job) = rx.recv().await {
-                match job {
-                    ChatPersistJob::SaveMessage {
-                        msg,
-                        preview,
-                        quest_user_id,
-                    } => {
-                        persist_chat_message(&db, &realtime, msg, preview, quest_user_id).await;
+            let mut flush_tick = tokio::time::interval(Duration::from_secs(CHANNEL_PREVIEW_FLUSH_SECS));
+            flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = flush_tick.tick() => {
+                        flush_debounced_channel_previews(&db_flush, &previews_task).await;
+                    }
+                    maybe_job = rx.recv() => {
+                        let Some(job) = maybe_job else {
+                            break;
+                        };
+                        match job {
+                            ChatPersistJob::SaveMessage {
+                                msg,
+                                preview,
+                                quest_user_id,
+                            } => {
+                                persist_chat_message(&db, &realtime, &previews_task, msg, preview, quest_user_id).await;
+                            }
+                        }
                     }
                 }
             }
+            // Final flush before graceful shutdown
+            flush_debounced_channel_previews(&db_flush, &previews_task).await;
         });
-        (Self { tx }, join)
+        (Self { tx, pending_previews }, join)
     }
 
     /// Enqueues a chat message for non-blocking persistence; falls back to spawning a task if queue is saturated
@@ -58,6 +83,7 @@ impl ChatPersistHandle {
         if let Err(err) = self.tx.try_send(job) {
             tracing::warn!("Chat persist queue saturated; spilling to fallback async task");
             let spilled = err.into_inner();
+            let previews = self.pending_previews.clone();
             tokio::spawn(async move {
                 match spilled {
                     ChatPersistJob::SaveMessage {
@@ -65,7 +91,7 @@ impl ChatPersistHandle {
                         preview,
                         quest_user_id,
                     } => {
-                        persist_chat_message(&db, &realtime, msg, preview, quest_user_id).await;
+                        persist_chat_message(&db, &realtime, &previews, msg, preview, quest_user_id).await;
                     }
                 }
             });
@@ -73,9 +99,43 @@ impl ChatPersistHandle {
     }
 }
 
+async fn flush_debounced_channel_previews(
+    db_mgr: &DbManager,
+    pending: &DashMap<String, (String, i64)>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let Ok(database) = db_mgr.get().await else {
+        return;
+    };
+    let keys: Vec<String> = pending.iter().map(|e| e.key().clone()).collect();
+    let wc = WriteConcern::builder()
+        .w(Acknowledgment::Nodes(1))
+        .build();
+    let col = database.col::<ChatChannelDoc>("chat_channels");
+    for channel_id in keys {
+        if let Some((_, (preview, ts_ms))) = pending.remove(&channel_id) {
+            let _ = col
+                .update_one(
+                    doc! { "id": &channel_id },
+                    doc! {
+                        "$set": {
+                            "last_message_preview": &preview,
+                            "last_message_at_ms": ts_ms,
+                        }
+                    },
+                )
+                .write_concern(wc.clone())
+                .await;
+        }
+    }
+}
+
 async fn persist_chat_message(
     db_mgr: &DbManager,
     realtime: &Arc<RealtimeHub>,
+    pending_previews: &DashMap<String, (String, i64)>,
     msg: ChatMessageDoc,
     preview: String,
     quest_user_id: String,
@@ -84,26 +144,20 @@ async fn persist_chat_message(
         tracing::warn!(msg_id = %msg.id, "Skipping chat persist: MongoDB unavailable");
         return;
     };
+    let wc = WriteConcern::builder()
+        .w(Acknowledgment::Nodes(1))
+        .build();
     if let Err(err) = database
-        .collection::<ChatMessageDoc>("chat_messages")
+        .col::<ChatMessageDoc>("chat_messages")
         .insert_one(&msg)
+        .write_concern(wc)
         .await
     {
         tracing::error!(error = %err, msg_id = %msg.id, "Failed to persist chat message");
         return;
     }
-    let _ = database
-        .collection::<ChatChannelDoc>("chat_channels")
-        .update_one(
-            doc! { "id": &msg.channel_id },
-            doc! {
-                "$set": {
-                    "last_message_preview": &preview,
-                    "last_message_at_ms": msg.created_at_ms,
-                }
-            },
-        )
-        .await;
+    // Coalesce/debounce channel preview updates (flushed every 3s in batch)
+    pending_previews.insert(msg.channel_id.clone(), (preview, msg.created_at_ms));
     let _ = crate::routes::quests::record_quest_action(
         &database,
         realtime,

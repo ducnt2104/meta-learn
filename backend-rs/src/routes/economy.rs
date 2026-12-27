@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::bounty;
 use crate::catalog_registry::{self, CatalogFilterOptions};
@@ -927,7 +928,7 @@ pub struct SyncOutboxResponse {
 /// Lightweight read-only lookup of a user's `ExamEquippedLoadout` (no wallet creation write side-effects).
 /// Safely returns `ExamEquippedLoadout::default()` if the user does not have a wallet document yet.
 pub async fn load_user_exam_loadout_readonly(db: &Database, user_id: &str) -> ExamEquippedLoadout {
-    db.collection::<UserWalletDoc>("user_wallets")
+    db.col::<UserWalletDoc>("user_wallets")
         .find_one(doc! { "user_id": user_id })
         .await
         .ok()
@@ -937,7 +938,7 @@ pub async fn load_user_exam_loadout_readonly(db: &Database, user_id: &str) -> Ex
 }
 
 pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserWalletDoc> {
-    let col = db.collection::<UserWalletDoc>("user_wallets");
+    let col = db.col::<UserWalletDoc>("user_wallets");
     let today = today_utc7();
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1048,7 +1049,7 @@ async fn process_earn(
         let checkin = process_checkin(db, user_id).await?;
         let wallet = get_or_init_wallet(db, user_id).await?;
         let ledger_entry = db
-            .collection::<CoinLedgerEntry>("coin_ledger")
+            .col::<CoinLedgerEntry>("coin_ledger")
             .find_one(doc! {
                 "user_id": user_id,
                 "idempotency_key": format!("checkin:{}", checkin.checkin_date),
@@ -1070,9 +1071,9 @@ async fn process_earn(
     }
 
     let wallet = get_or_init_wallet(db, user_id).await?;
-    let ledger_col = db.collection::<CoinLedgerEntry>("coin_ledger");
-    let reward_ledger_col = db.collection::<RewardLedgerDoc>("reward_ledger");
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
+    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
+    let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
 
     // 1. Idempotency check
     if let Some(existing) = ledger_col
@@ -1479,9 +1480,9 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    let ledger_col = db.collection::<CoinLedgerEntry>("coin_ledger");
-    let reward_ledger_col = db.collection::<RewardLedgerDoc>("reward_ledger");
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
+    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
+    let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
 
     let mut entry = CoinLedgerEntry {
         id: Uuid::new_v4().to_string(),
@@ -1623,8 +1624,8 @@ async fn process_purchase(
 ) -> AppResult<PurchaseResponse> {
     let idempotency_key = validate_idempotency_key(&req.idempotency_key)?;
     let wallet = get_or_init_wallet(db, user_id).await?;
-    let ledger_col = db.collection::<CoinLedgerEntry>("coin_ledger");
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
+    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
 
     // 1. Idempotency check
     if let Some(existing) = ledger_col
@@ -1784,7 +1785,7 @@ async fn process_purchase(
     }
 
     let _ = db
-        .collection::<RewardLedgerDoc>("reward_ledger")
+        .col::<RewardLedgerDoc>("reward_ledger")
         .insert_one(RewardLedgerDoc {
             id: Uuid::new_v4().to_string(),
             user_id: user_id.to_string(),
@@ -1820,7 +1821,7 @@ async fn process_equip(
     req: EquipRequest,
 ) -> AppResult<EquipResponse> {
     let wallet = get_or_init_wallet(db, user_id).await?;
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
 
     // Validate custom_avatar_url override up front so bad payloads are always rejected
     let custom_avatar_override = match req.custom_avatar_url {
@@ -2184,7 +2185,7 @@ pub async fn create_preset(
         .map_err(|_| AppError::internal("Không thể mã hóa bộ phối."))?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let updated = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one_and_update(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -2235,7 +2236,7 @@ pub async fn update_preset(
     let saved = wallet.presets[pos].clone();
     let bson_presets = to_bson(&wallet.presets)
         .map_err(|_| AppError::internal("Không thể mã hóa danh sách bộ phối."))?;
-    db.collection::<UserWalletDoc>("user_wallets")
+    db.col::<UserWalletDoc>("user_wallets")
         .update_one(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -2265,7 +2266,7 @@ pub async fn delete_preset(
     let db = state.db.get().await?;
     let pid = preset_id.trim();
     let updated = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one_and_update(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -2305,7 +2306,7 @@ pub async fn equip_preset_by_id(
     let bson_eq = to_bson(&preset.equipped)
         .map_err(|_| AppError::internal("Không thể mã hóa cấu hình trang bị."))?;
     let updated = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one_and_update(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -2404,6 +2405,7 @@ pub async fn purchase_item(
 ) -> AppResult<Json<PurchaseResponse>> {
     let db = state.db.get().await?;
     let resp = process_purchase(&db, &auth.user.id, &req).await?;
+    state.cache.invalidate_user(&auth.user.id).await;
     Ok(Json(resp))
 }
 
@@ -2415,6 +2417,7 @@ pub async fn equip_loadout(
 ) -> AppResult<Json<EquipResponse>> {
     let db = state.db.get().await?;
     let resp = process_equip(&db, &auth.user.id, req).await?;
+    state.cache.invalidate_user(&auth.user.id).await;
     Ok(Json(resp))
 }
 
@@ -2425,7 +2428,7 @@ pub async fn list_ledger(
     Query(q): Query<LedgerQuery>,
 ) -> AppResult<Json<LedgerListResponse>> {
     let db = state.db.get().await?;
-    let col = db.collection::<CoinLedgerEntry>("coin_ledger");
+    let col = db.col::<CoinLedgerEntry>("coin_ledger");
 
     let page = q.page.unwrap_or(1).max(1);
     let limit = q.limit.unwrap_or(25).clamp(1, 100);
@@ -2674,7 +2677,7 @@ pub async fn get_economy_info(
             "cosmetic_tiers": wallet.cosmetic_tiers,
         });
         if let Ok(cur) = db
-            .collection::<RewardLedgerDoc>("reward_ledger")
+            .col::<RewardLedgerDoc>("reward_ledger")
             .find(doc! { "user_id": &user.id })
             .sort(doc! { "created_at_ms": -1 })
             .limit(40)
@@ -3373,6 +3376,7 @@ pub async fn unified_shop_purchase(
     .await?;
 
     if !outcome.duplicate {
+        state.cache.invalidate_user(&auth.user.id).await;
         let ws_patch = build_wallet_ws_patch(&outcome.wallet, "shop_purchase", &item_keys);
         state.realtime.push_user(
             &auth.user.id,
@@ -3639,6 +3643,7 @@ pub async fn unified_shop_equip(
     };
 
     let resp = process_equip(&db, &auth.user.id, equip_req).await?;
+    state.cache.invalidate_user(&auth.user.id).await;
     Ok(Json(json!({
         "ok": resp.ok,
         "applied": resp.applied,
@@ -3715,7 +3720,7 @@ pub async fn upgrade_cosmetic_tier(
     .await?;
 
     let updated = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one_and_update(
             doc! { "user_id": &auth.user.id },
             doc! {

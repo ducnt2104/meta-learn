@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::{
     can_manage_exam, evaluate_review_access, is_duplicate_key_error, parse_iso_ms,
     ReviewAccessLevel,
@@ -451,7 +452,7 @@ pub async fn validate_managed_class_ids(
         return Ok(());
     }
     let classes = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find(doc! { "id": { "$in": &unique_ids } })
         .await?
         .try_collect::<Vec<Classroom>>()
@@ -586,7 +587,7 @@ async fn find_exam_by_id_or_code(db: &mongodb::Database, raw: &str) -> AppResult
     }
     let norm = normalize_custom_code(trimmed).unwrap_or_else(|_| trimmed.to_ascii_lowercase());
     let upper = trimmed.to_ascii_uppercase();
-    db.collection::<Exam>("exams")
+    db.col::<Exam>("exams")
         .find_one(doc! {
             "$or": [
                 { "id": trimmed },
@@ -624,7 +625,7 @@ async fn can_interact_with_exam(
             if cids.is_empty() {
                 return false;
             }
-            db.collection::<Document>("classes")
+            db.col::<Document>("classes")
                 .find_one(doc! {
                     "id": { "$in": &cids },
                     "is_disbanded": { "$ne": true },
@@ -740,7 +741,7 @@ pub async fn list_public_exams(
             ));
         };
         let bdocs = db
-            .collection::<Document>("exam_bookmarks")
+            .col::<Document>("exam_bookmarks")
             .find(doc! { "user_id": &user.id })
             .projection(doc! { "exam_id": 1, "_id": 0 })
             .await?
@@ -824,7 +825,7 @@ pub async fn list_public_exams(
         }
     }
 
-    let exams_col = db.collection::<Document>("exams");
+    let exams_col = db.col::<Document>("exams");
     let total = exams_col.count_documents(filter.clone()).await?;
 
     // Optional cursor-based pagination (created_at|id) for newest/default feed
@@ -936,7 +937,7 @@ pub async fn list_public_exams(
             doc! { "$match": { "exam_id": { "$in": &page_exam_ids } } },
             doc! { "$group": { "_id": "$exam_id", "cnt": { "$sum": 1 } } },
         ];
-        if let Ok(cur) = db.collection::<Document>("submissions").aggregate(sub_pipe).await {
+        if let Ok(cur) = db.col::<Document>("submissions").aggregate(sub_pipe).await {
             if let Ok(rows) = cur.try_collect::<Vec<Document>>().await {
                 for r in rows {
                     if let Ok(eid) = r.get_str("_id") {
@@ -952,7 +953,7 @@ pub async fn list_public_exams(
     if let Some(ref user) = opt_auth.0 {
         if !page_exam_ids.is_empty() {
             if let Ok(cur) = db
-                .collection::<Document>("exam_bookmarks")
+                .col::<Document>("exam_bookmarks")
                 .find(doc! {
                     "user_id": &user.id,
                     "exam_id": { "$in": &page_exam_ids },
@@ -1098,7 +1099,7 @@ pub async fn get_public_exam_preview(
     }
 
     let attempts_count = db
-        .collection::<Document>("submissions")
+        .col::<Document>("submissions")
         .count_documents(doc! { "exam_id": &exam.id })
         .await
         .unwrap_or(0);
@@ -1106,8 +1107,8 @@ pub async fn get_public_exam_preview(
     let mut is_bookmarked = false;
     let mut my_rating: Option<u8> = None;
     if let Some(ref user) = opt_auth.0 {
-        let bm_col = db.collection::<Document>("exam_bookmarks");
-        let rt_col = db.collection::<ExamRatingDoc>("exam_ratings");
+        let bm_col = db.col::<Document>("exam_bookmarks");
+        let rt_col = db.col::<ExamRatingDoc>("exam_ratings");
         let (bm, rt) = tokio::join!(
             bm_col.find_one(doc! { "user_id": &user.id, "exam_id": &exam.id }),
             rt_col.find_one(doc! { "user_id": &user.id, "exam_id": &exam.id })
@@ -1182,7 +1183,7 @@ pub async fn toggle_exam_bookmark(
         ));
     }
 
-    let bm_col = db.collection::<ExamBookmarkDoc>("exam_bookmarks");
+    let bm_col = db.col::<ExamBookmarkDoc>("exam_bookmarks");
     let currently_bookmarked = bm_col
         .find_one(doc! { "user_id": &auth.user.id, "exam_id": &exam.id })
         .await?
@@ -1213,7 +1214,7 @@ pub async fn toggle_exam_bookmark(
         .await
         .unwrap_or(0);
     let _ = db
-        .collection::<Document>("exams")
+        .col::<Document>("exams")
         .update_one(
             doc! { "id": &exam.id },
             doc! { "$set": { "bookmark_count": exact_count as i64 } },
@@ -1261,7 +1262,7 @@ pub async fn rate_exam(
 
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let rt_col = db.collection::<Document>("exam_ratings");
+    let rt_col = db.col::<Document>("exam_ratings");
     rt_col
         .update_one(
             doc! { "user_id": &auth.user.id, "exam_id": &exam.id },
@@ -1302,7 +1303,7 @@ pub async fn rate_exam(
         .unwrap_or((req.rating as u64, 1));
     let rating_avg = compute_rating_avg(rating_sum, rating_count);
 
-    db.collection::<Document>("exams")
+    db.col::<Document>("exams")
         .update_one(
             doc! { "id": &exam.id },
             doc! {
@@ -1425,7 +1426,7 @@ pub async fn list_my_exams_studio(
         }
     }
 
-    let exams_col = db.collection::<Document>("exams");
+    let exams_col = db.col::<Document>("exams");
     let total = exams_col.count_documents(filter.clone()).await?;
 
     let mut pipeline = vec![
@@ -1504,7 +1505,7 @@ pub async fn list_my_exams_studio(
                 }
             },
         ];
-        if let Ok(cur) = db.collection::<Document>("submissions").aggregate(sub_pipe).await {
+        if let Ok(cur) = db.col::<Document>("submissions").aggregate(sub_pipe).await {
             if let Ok(rows) = cur.try_collect::<Vec<Document>>().await {
                 for r in rows {
                     if let Ok(eid) = r.get_str("_id") {
@@ -1668,7 +1669,7 @@ pub async fn update_exam_visibility(
         set_doc.insert("is_published", pub_flag);
     }
 
-    db.collection::<Document>("exams")
+    db.col::<Document>("exams")
         .update_one(doc! { "id": &existing.id }, doc! { "$set": set_doc })
         .await?;
 
@@ -1704,7 +1705,7 @@ pub async fn restore_exam(
     }
 
     let now = now_iso();
-    db.collection::<Document>("exams")
+    db.col::<Document>("exams")
         .update_one(
             doc! { "id": &existing.id },
             doc! {
@@ -1756,7 +1757,7 @@ pub async fn list_assigned_exams(
     let uid = &auth.user.id;
 
     let my_classes = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find(doc! {
             "is_disbanded": { "$ne": true },
             "$or": [
@@ -1787,7 +1788,7 @@ pub async fn list_assigned_exams(
 
     // 1. Fetch classroom exam assignments targeting this user (empty target_student_ids = whole class)
     let raw_assignments = db
-        .collection::<ClassAssignment>("class_assignments")
+        .col::<ClassAssignment>("class_assignments")
         .find(doc! {
             "class_id": { "$in": &class_ids },
             "exam_id": { "$ne": null },
@@ -1846,7 +1847,7 @@ pub async fn list_assigned_exams(
         doc! { "$project": { "questions": 0, "access_password_hash": 0 } },
     ];
     let exam_docs = db
-        .collection::<Document>("exams")
+        .col::<Document>("exams")
         .aggregate(exam_pipe)
         .await?
         .try_collect::<Vec<Document>>()
@@ -1884,7 +1885,7 @@ pub async fn list_assigned_exams(
             }
         },
     ];
-    if let Ok(cur) = db.collection::<Document>("submissions").aggregate(sub_pipe).await {
+    if let Ok(cur) = db.col::<Document>("submissions").aggregate(sub_pipe).await {
         if let Ok(rows) = cur.try_collect::<Vec<Document>>().await {
             for r in rows {
                 if let Ok(eid) = r.get_str("_id") {
@@ -2128,7 +2129,7 @@ pub async fn sync_submission_mistakes(
 
     let db = state.db.get().await?;
     let sub = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find_one(doc! { "id": submission_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bài nộp."))?;
@@ -2142,11 +2143,11 @@ pub async fn sync_submission_mistakes(
     }
 
     let exam_opt = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &sub.exam_id })
         .await?;
     let snap_opt = if let Some(ref sid) = sub.snapshot_id.as_ref().or(sub.attempt_id.as_ref()) {
-        db.collection::<AttemptSnapshot>("attempt_snapshots")
+        db.col::<AttemptSnapshot>("attempt_snapshots")
             .find_one(doc! { "attempt_id": sid })
             .await
             .ok()
@@ -2194,8 +2195,8 @@ pub async fn sync_submission_mistakes(
             .collect(),
     };
 
-    let mistake_col = db.collection::<MistakeNotebookEntry>("mistake_notebook");
-    let sm2_col = db.collection::<Sm2ReviewItem>("sm2_reviews");
+    let mistake_col = db.col::<MistakeNotebookEntry>("mistake_notebook");
+    let sm2_col = db.col::<Sm2ReviewItem>("sm2_reviews");
     let now_str = now_iso();
 
     let mut added_count = 0usize;
@@ -2346,7 +2347,7 @@ pub async fn get_mistakes_spaced_session(
 ) -> AppResult<Response> {
     let limit = q.limit.unwrap_or(15).clamp(1, 50) as usize;
     let db = state.db.get().await?;
-    let col = db.collection::<Document>("mistake_notebook");
+    let col = db.col::<Document>("mistake_notebook");
     let now_ms = chrono::Utc::now().timestamp_millis();
 
     let mut base_filter = doc! { "user_id": &auth.user.id };

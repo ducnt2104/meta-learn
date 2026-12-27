@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Megaphone, Sparkles, X } from 'lucide-react';
 import { getPublicSystemStatus } from '@/lib/api';
+import { fetchAppBootstrap } from '@/lib/bootstrap';
 import { realtimeWs } from '@/lib/ws';
 import type { SystemBroadcastItem } from '@/types';
 
@@ -14,14 +15,25 @@ export const SystemBroadcastBanner: React.FC = () => {
 
   useEffect(() => {
     let alive = true;
-    void getPublicSystemStatus()
-      .then((res) => {
+    void fetchAppBootstrap()
+      .then((boot) => {
         if (!alive) return;
-        setMaintenance({
-          enabled: Boolean(res.maintenance_mode),
-          message: res.maintenance_message || '',
+        if (boot) {
+          setMaintenance({
+            enabled: Boolean(boot.maintenance_mode),
+            message: boot.maintenance_message || '',
+          });
+          setBroadcasts(Array.isArray(boot.broadcasts) ? boot.broadcasts : []);
+          return;
+        }
+        return getPublicSystemStatus().then((res) => {
+          if (!alive) return;
+          setMaintenance({
+            enabled: Boolean(res.maintenance_mode),
+            message: res.maintenance_message || '',
+          });
+          setBroadcasts(Array.isArray(res.broadcasts) ? res.broadcasts : []);
         });
-        setBroadcasts(Array.isArray(res.broadcasts) ? res.broadcasts : []);
       })
       .catch(() => {});
 

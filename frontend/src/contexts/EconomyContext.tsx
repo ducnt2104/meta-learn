@@ -52,6 +52,7 @@ import {
   getEconomyWallet,
   updateEconomyPreset,
 } from '@/lib/api';
+import { fetchAppBootstrap } from '@/lib/bootstrap';
 import { realtimeWs } from '@/lib/ws';
 import {
   getLocalCoinLedger,
@@ -731,6 +732,7 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
 
   // Reconcile wallet when user logs in or switches account + listen to realtime WS wallet pushes
   useEffect(() => {
+    let alive = true;
     const nextUserId = user?.id ?? null;
     if (isAuthenticated && nextUserId) {
       if (prevUserIdRef.current && prevUserIdRef.current !== nextUserId) {
@@ -738,7 +740,23 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
         setServerHydrated(false);
       }
       prevUserIdRef.current = nextUserId;
-      void refreshWallet();
+
+      if (getOutboxSnapshot().pendingCount > 0) {
+        void refreshWallet();
+      } else {
+        void fetchAppBootstrap().then(async (boot) => {
+          if (!alive) return;
+          if (boot && boot.authenticated && boot.wallet) {
+            const merged = mergeWalletPatch(walletRef.current, boot.wallet);
+            walletRef.current = merged;
+            setWallet(merged);
+            setServerHydrated(true);
+            await saveLocalWalletState(merged, 'current');
+            return;
+          }
+          await refreshWallet();
+        });
+      }
     } else if (!isAuthenticated && prevUserIdRef.current) {
       prevUserIdRef.current = null;
       setServerHydrated(true);
@@ -761,6 +779,7 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return () => {
+      alive = false;
       unsubWalletWs();
     };
   }, [isAuthenticated, user?.id, refreshWallet]);

@@ -94,7 +94,7 @@ export function AdminDashboardPage() {
   const toast = useToast();
   const [tab, setTab] = useState<AdminTab>('keys');
   const [loading, setLoading] = useState(true);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(false);
 
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [keys, setKeys] = useState<ApiKeyInfo[]>([]);
@@ -170,15 +170,71 @@ export function AdminDashboardPage() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const t = setInterval(() => fetchAll(true), 12000);
-    return () => clearInterval(t);
+    let timer: ReturnType<typeof setInterval> | null = null;
+
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const start = () => {
+      if (timer !== null || (typeof document !== 'undefined' && document.hidden)) return;
+      timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        void fetchAll(true);
+      }, 12000);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        void fetchAll(true);
+        start();
+      }
+    };
+
+    start();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [autoRefresh, fetchAll]);
 
+  const hasActiveCooldownKey = keys.some(
+    (k) =>
+      k.status === 'COOLDOWN' &&
+      ((k.cooldown_until && k.cooldown_until > Date.now() / 1000) ||
+        (k.cooldown_remaining_seconds && k.cooldown_remaining_seconds > 0))
+  );
   const [, setTick] = useState(0);
   useEffect(() => {
-    const t = setInterval(() => setTick((x) => x + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
+    if (tab !== 'keys' || !hasActiveCooldownKey) return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const start = () => {
+      if (timer !== null || (typeof document !== 'undefined' && document.hidden)) return;
+      timer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        setTick((x) => x + 1);
+      }, 1000);
+    };
+    const onVis = () => (document.hidden ? stop() : start());
+    start();
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [tab, hasActiveCooldownKey]);
 
   const handleAddKey = async (e: React.FormEvent) => {
     e.preventDefault();

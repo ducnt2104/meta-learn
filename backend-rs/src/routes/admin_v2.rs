@@ -1,6 +1,7 @@
 //! Admin Panel v2: Giftcode Engine (single + batch), User Resource Adjustment (ACID MLC/items/role/mute/lock),
 //! Admin Mail & Global Broadcast Composer, and persistent MongoDB `admin_audit_logs`.
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{generate_share_code_8_12, AuthUser};
 use crate::economy_tx::{
     build_wallet_ws_patch, capture_profile_snapshot, run_mlc_transaction, MlcTxSpec,
@@ -68,7 +69,7 @@ pub async fn record_admin_audit_diff(
     let db_bg = db.clone();
     tokio::spawn(async move {
         let _ = db_bg
-            .collection::<AdminAuditLogDoc>("admin_audit_logs")
+            .col::<AdminAuditLogDoc>("admin_audit_logs")
             .insert_one(doc_item)
             .await;
     });
@@ -186,7 +187,7 @@ pub async fn list_giftcodes(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<GiftcodeDoc>("giftcodes");
+    let col = db.col::<GiftcodeDoc>("giftcodes");
 
     let mut filter = doc! {};
     if let Some(active) = q.is_active {
@@ -271,7 +272,7 @@ pub async fn create_giftcodes(
     let batch_count = req.batch_count.unwrap_or(1).clamp(1, 100);
 
     let db = state.db.get().await?;
-    let col = db.collection::<GiftcodeDoc>("giftcodes");
+    let col = db.col::<GiftcodeDoc>("giftcodes");
     let now = now_iso();
 
     let mut created = Vec::with_capacity(batch_count);
@@ -386,7 +387,7 @@ pub async fn update_giftcode(
 ) -> AppResult<Json<GiftcodeDoc>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<GiftcodeDoc>("giftcodes");
+    let col = db.col::<GiftcodeDoc>("giftcodes");
     let key = id.trim();
     let existing = col
         .find_one(doc! {
@@ -453,7 +454,7 @@ pub async fn delete_giftcode(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<GiftcodeDoc>("giftcodes");
+    let col = db.col::<GiftcodeDoc>("giftcodes");
     let key = id.trim();
     let existing = col
         .find_one(doc! {
@@ -490,7 +491,7 @@ pub async fn list_giftcode_redemptions(
     let db = state.db.get().await?;
     let key = id.trim();
     let raw_items = db
-        .collection::<GiftcodeRedemptionDoc>("giftcode_redemptions")
+        .col::<GiftcodeRedemptionDoc>("giftcode_redemptions")
         .find(doc! {
             "$or": [
                 { "giftcode_id": key },
@@ -507,7 +508,7 @@ pub async fn list_giftcode_redemptions(
     let user_map: std::collections::HashMap<String, User> = if uids.is_empty() {
         std::collections::HashMap::new()
     } else {
-        db.collection::<User>("users")
+        db.col::<User>("users")
             .find(doc! { "id": { "$in": &uids } })
             .await?
             .try_collect::<Vec<_>>()
@@ -588,7 +589,7 @@ pub async fn adjust_user_resources(
     }
 
     let db = state.db.get().await?;
-    let users_col = db.collection::<User>("users");
+    let users_col = db.col::<User>("users");
     let target = users_col
         .find_one(doc! { "id": target_id.trim() })
         .await?
@@ -858,7 +859,7 @@ pub async fn send_admin_mail(
                     AppError::validation("MISSING_CLASSROOM_ID", "Vui lòng chọn lớp học nhận thư.")
                 })?;
             let class_doc = db
-                .collection::<Classroom>("classes")
+                .col::<Classroom>("classes")
                 .find_one(doc! { "id": cid })
                 .await?
                 .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -895,7 +896,7 @@ pub async fn send_admin_mail(
         created_at_ms: now_ms,
     };
 
-    db.collection::<MailDoc>("mails").insert_one(&mail).await?;
+    db.col::<MailDoc>("mails").insert_one(&mail).await?;
 
     // Invalidate cached active global mails & push real-time `mail:new` event!
     let ev = RealtimeEvent::new(
@@ -932,7 +933,7 @@ pub async fn send_admin_mail(
     .await;
 
     let sent_count = if scope == "global" {
-        db.collection::<User>("users")
+        db.col::<User>("users")
             .count_documents(doc! { "is_active": true })
             .await
             .unwrap_or(1)
@@ -989,7 +990,7 @@ pub async fn list_sent_mails(
     auth.require_admin()?;
     let db = state.db.get().await?;
     let raw = db
-        .collection::<MailDoc>("mails")
+        .col::<MailDoc>("mails")
         .find(doc! {})
         .sort(doc! { "created_at_ms": -1 })
         .limit(100)
@@ -1024,7 +1025,7 @@ pub async fn list_audit_logs(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<AdminAuditLogDoc>("admin_audit_logs");
+    let col = db.col::<AdminAuditLogDoc>("admin_audit_logs");
 
     let mut filter: Document = doc! {};
     if let Some(act) = q.action.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

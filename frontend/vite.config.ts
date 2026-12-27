@@ -1,6 +1,73 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
+
+const PRECOMPRESS_EXT_RE = /\.(js|mjs|css|wasm|svg|html|json|webmanifest|txt)$/i;
+const PRECOMPRESS_MIN_BYTES = 512;
+
+/**
+ * Build-time static asset pre-compressor (.br quality 11 + .gz level 9).
+ * Uses Node built-in `node:zlib` and `node:fs` with zero extra npm dependencies
+ * so the Rust Axum static file server can serve pre-compressed assets directly.
+ */
+function precompressStaticPlugin(): Plugin {
+  let outDir = path.resolve(__dirname, 'dist');
+  return {
+    name: 'metalearn-precompress-static',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      if (!fs.existsSync(outDir)) return;
+      let scanned = 0;
+      let brCount = 0;
+      let gzCount = 0;
+
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const fullPath = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(fullPath);
+            continue;
+          }
+          if (!entry.isFile() || !PRECOMPRESS_EXT_RE.test(entry.name)) {
+            continue;
+          }
+          const stat = fs.statSync(fullPath);
+          if (stat.size < PRECOMPRESS_MIN_BYTES) {
+            continue;
+          }
+          scanned += 1;
+          const raw = fs.readFileSync(fullPath);
+
+          const br = zlib.brotliCompressSync(raw, {
+            params: {
+              [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+            },
+          });
+          if (br.length < raw.length) {
+            fs.writeFileSync(`${fullPath}.br`, br);
+            brCount += 1;
+          }
+
+          const gz = zlib.gzipSync(raw, { level: 9 });
+          if (gz.length < raw.length) {
+            fs.writeFileSync(`${fullPath}.gz`, gz);
+            gzCount += 1;
+          }
+        }
+      };
+
+      walk(outDir);
+      console.log(
+        `[precompress] Processed ${scanned} assets -> ${brCount} .br (q=11), ${gzCount} .gz (level=9)`
+      );
+    },
+  };
+}
 
 /**
  * Injects `<link rel="preload" as="fetch" type="application/wasm" crossorigin>`
@@ -40,7 +107,7 @@ function wasmPreloadPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), wasmPreloadPlugin()],
+  plugins: [react(), wasmPreloadPlugin(), precompressStaticPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
@@ -92,13 +159,6 @@ export default defineConfig({
           if (normalized.includes('node_modules/jsxgraph/')) return 'jsxgraph';
           if (normalized.includes('node_modules/mathlive/')) return 'mathlive';
           if (normalized.includes('node_modules/mermaid/')) return 'mermaid';
-          if (
-            normalized.includes('node_modules/recharts/') ||
-            normalized.includes('node_modules/d3-') ||
-            normalized.includes('node_modules/victory-vendor/')
-          ) {
-            return 'charts';
-          }
           if (normalized.includes('node_modules/katex/')) return 'math';
           if (normalized.includes('node_modules/xlsx/')) return 'xlsx';
           if (normalized.includes('node_modules/pdfjs-dist/')) return 'pdfjs';

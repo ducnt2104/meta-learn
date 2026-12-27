@@ -1,5 +1,4 @@
-import React, { useMemo } from 'react';
-import katex from 'katex';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 
 interface MathTextProps {
   text?: string | null;
@@ -10,6 +9,39 @@ interface MathTextProps {
 interface Token {
   type: 'text' | 'inline' | 'display';
   value: string;
+}
+
+type KatexApi = typeof import('katex')['default'];
+
+let katexMod: KatexApi | null = null;
+let katexLoadPromise: Promise<KatexApi | null> | null = null;
+
+/**
+ * Fast O(N) delimiter guard so plain Vietnamese chat/UI text bypasses both
+ * math regex tokenization and the KaTeX chunk completely.
+ */
+export function hasMathDelimiters(text: string): boolean {
+  return text.includes('$') || text.includes('\\(') || text.includes('\\[');
+}
+
+/**
+ * Lazily imports KaTeX once on demand and caches it in module scope so all
+ * subsequent math renders are synchronous with zero flicker.
+ */
+export function loadKatex(): Promise<KatexApi | null> {
+  if (katexMod) return Promise.resolve(katexMod);
+  if (!katexLoadPromise) {
+    katexLoadPromise = import('katex')
+      .then((mod) => {
+        katexMod = mod.default ?? (mod as unknown as KatexApi);
+        return katexMod;
+      })
+      .catch(() => {
+        katexLoadPromise = null;
+        return null;
+      });
+  }
+  return katexLoadPromise;
 }
 
 function tokenizeMath(input: string): Token[] {
@@ -73,12 +105,40 @@ function renderBoldAndBreaks(text: string, keyPrefix: string): React.ReactNode {
   });
 }
 
-export function MathText({ text, className = '', block = false }: MathTextProps) {
-  const tokens = useMemo(() => tokenizeMath(text ?? ''), [text]);
+export const MathText = memo(function MathText({
+  text,
+  className = '',
+  block = false,
+}: MathTextProps) {
+  const raw = text ?? '';
+  const maybeMath = raw.length > 0 && hasMathDelimiters(raw);
+  const tokens = useMemo(() => (maybeMath ? tokenizeMath(raw) : null), [raw, maybeMath]);
+  const needsKatex = Boolean(tokens && tokens.some((tok) => tok.type !== 'text'));
+  const [katexReady, setKatexReady] = useState<boolean>(() => katexMod !== null);
 
-  if (!text) return null;
+  useEffect(() => {
+    if (!needsKatex || katexMod !== null) return;
+    let alive = true;
+    void loadKatex().then((loaded) => {
+      if (alive && loaded) {
+        setKatexReady(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [needsKatex]);
+
+  if (!raw) return null;
 
   const Tag = block ? 'div' : 'span';
+
+  // Fast path: plain / markdown-only text never touches regex math tokenizer or KaTeX
+  if (!maybeMath || !tokens || !needsKatex) {
+    return <Tag className={`break-words ${className}`}>{renderBoldAndBreaks(raw, 'p')}</Tag>;
+  }
+
+  const renderer = katexReady ? katexMod : katexMod;
 
   return (
     <Tag className={`break-words ${className}`}>
@@ -86,8 +146,18 @@ export function MathText({ text, className = '', block = false }: MathTextProps)
         if (tok.type === 'text') {
           return <React.Fragment key={i}>{renderBoldAndBreaks(tok.value, `t-${i}`)}</React.Fragment>;
         }
+        if (!renderer) {
+          return (
+            <code
+              key={i}
+              className="rounded bg-surface-muted px-1 py-0.5 font-mono text-[0.9em] text-ink-secondary"
+            >
+              {tok.value.trim()}
+            </code>
+          );
+        }
         try {
-          const html = katex.renderToString(tok.value.trim(), {
+          const html = renderer.renderToString(tok.value.trim(), {
             displayMode: tok.type === 'display',
             throwOnError: false,
             strict: false,
@@ -105,7 +175,10 @@ export function MathText({ text, className = '', block = false }: MathTextProps)
           return <span key={i} dangerouslySetInnerHTML={{ __html: html }} />;
         } catch {
           return (
-            <code key={i} className="rounded bg-amber-50 px-1 font-mono text-xs text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+            <code
+              key={i}
+              className="rounded bg-amber-50 px-1 font-mono text-xs text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+            >
               {tok.value}
             </code>
           );
@@ -113,4 +186,4 @@ export function MathText({ text, className = '', block = false }: MathTextProps)
       })}
     </Tag>
   );
-}
+});

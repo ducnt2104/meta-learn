@@ -5,6 +5,7 @@
 //! - Student Study Group: Invite code / approval, Realtime Chat (KaTeX + Simulation/Mistake card attachments),
 //!   Co-Study Pomodoro Room, Group Mini-Quiz, Weekly Effort Leaderboard & Group Space Upgrade MLC Hard Sink.
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{generate_short_code, AuthUser};
 use crate::economy_tx::{build_wallet_ws_patch, run_mlc_transaction, MlcTxSpec};
 use crate::error::{AppError, AppResult};
@@ -122,7 +123,7 @@ pub fn can_transition_draft_status(
 }
 
 async fn load_group(db: &mongodb::Database, group_id: &str) -> AppResult<PrivateGroupDoc> {
-    db.collection::<PrivateGroupDoc>("private_groups")
+    db.col::<PrivateGroupDoc>("private_groups")
         .find_one(doc! { "id": group_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy nhóm kín."))
@@ -163,7 +164,7 @@ pub async fn list_my_groups(
     }
 
     let groups = db
-        .collection::<PrivateGroupDoc>("private_groups")
+        .col::<PrivateGroupDoc>("private_groups")
         .find(filter)
         .sort(doc! { "created_at_ms": -1 })
         .limit(50)
@@ -215,7 +216,7 @@ pub async fn create_group(
     let now_ms = chrono::Utc::now().timestamp_millis();
 
     let db = state.db.get().await?;
-    let col = db.collection::<PrivateGroupDoc>("private_groups");
+    let col = db.col::<PrivateGroupDoc>("private_groups");
 
     let mut invite_code = generate_short_code(7);
     for _ in 0..8 {
@@ -293,7 +294,7 @@ pub async fn join_group_by_code(
     }
 
     let db = state.db.get().await?;
-    let col = db.collection::<PrivateGroupDoc>("private_groups");
+    let col = db.col::<PrivateGroupDoc>("private_groups");
     let group = col
         .find_one(doc! { "invite_code": &code, "is_disbanded": { "$ne": true } })
         .await?
@@ -445,7 +446,7 @@ pub async fn update_group_settings(
         set_doc.insert("invite_code", generate_short_code(7));
     }
 
-    db.collection::<PrivateGroupDoc>("private_groups")
+    db.col::<PrivateGroupDoc>("private_groups")
         .update_one(doc! { "id": &group.id }, doc! { "$set": set_doc })
         .await?;
     Ok(Json(load_group(&db, &group.id).await?))
@@ -467,7 +468,7 @@ pub async fn manage_group_member(
     let db = state.db.get().await?;
     let group = load_group(&db, &group_id).await?;
     let actor_role = check_group_access(&group, &auth.user, true)?;
-    let col = db.collection::<PrivateGroupDoc>("private_groups");
+    let col = db.col::<PrivateGroupDoc>("private_groups");
     let uid = target_uid.trim();
     let act = req.action.trim().to_ascii_lowercase();
     let now = now_iso();
@@ -570,7 +571,7 @@ pub async fn list_group_exam_drafts(
     ensure_teacher_studio(&group)?;
 
     let items = db
-        .collection::<GroupExamDraftDoc>("group_exam_drafts")
+        .col::<GroupExamDraftDoc>("group_exam_drafts")
         .find(doc! { "group_id": &group.id })
         .sort(doc! { "updated_at_ms": -1 })
         .limit(50)
@@ -665,7 +666,7 @@ pub async fn create_group_exam_draft(
         updated_at_ms: now_ms,
     };
 
-    db.collection::<GroupExamDraftDoc>("group_exam_drafts")
+    db.col::<GroupExamDraftDoc>("group_exam_drafts")
         .insert_one(&draft)
         .await?;
     Ok(Json(draft))
@@ -693,7 +694,7 @@ pub async fn update_group_exam_draft(
     check_group_access(&group, &auth.user, false)?;
     ensure_teacher_studio(&group)?;
 
-    let col = db.collection::<GroupExamDraftDoc>("group_exam_drafts");
+    let col = db.col::<GroupExamDraftDoc>("group_exam_drafts");
     let mut draft = col
         .find_one(doc! { "id": draft_id.trim(), "group_id": &group.id })
         .await?
@@ -796,7 +797,7 @@ pub async fn add_group_draft_comment(
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
     let bson_c = to_bson(&comment).map_err(|_| AppError::internal("Lỗi mã hóa bình luận."))?;
-    db.collection::<GroupExamDraftDoc>("group_exam_drafts")
+    db.col::<GroupExamDraftDoc>("group_exam_drafts")
         .update_one(
             doc! { "id": draft_id.trim(), "group_id": &group.id },
             doc! { "$push": { "comments": bson_c }, "$set": { "updated_at": now_iso(), "updated_at_ms": chrono::Utc::now().timestamp_millis() } },
@@ -823,7 +824,7 @@ pub async fn transition_group_draft_status(
     let my_role = check_group_access(&group, &auth.user, false)?;
     ensure_teacher_studio(&group)?;
 
-    let col = db.collection::<GroupExamDraftDoc>("group_exam_drafts");
+    let col = db.col::<GroupExamDraftDoc>("group_exam_drafts");
     let draft = col
         .find_one(doc! { "id": draft_id.trim(), "group_id": &group.id })
         .await?
@@ -909,7 +910,7 @@ pub async fn transition_group_draft_status(
             created_at: now.clone(),
             updated_at: now.clone(),
         };
-        db.collection::<Exam>("exams").insert_one(&exam).await?;
+        db.col::<Exam>("exams").insert_one(&exam).await?;
         state.cache.invalidate_public_exams().await;
         published_exam_id = Some(exam_id);
         published_share_code = Some(share_code);
@@ -957,7 +958,7 @@ pub async fn list_group_messages(
     check_group_access(&group, &auth.user, false)?;
 
     let mut items = db
-        .collection::<GroupMessageDoc>("group_messages")
+        .col::<GroupMessageDoc>("group_messages")
         .find(doc! { "group_id": &group.id })
         .sort(doc! { "created_at_ms": -1 })
         .limit(80)
@@ -1011,7 +1012,7 @@ pub async fn post_group_message(
     }
 
     let cosmetics = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one(doc! { "user_id": &auth.user.id })
         .await
         .ok()
@@ -1042,13 +1043,13 @@ pub async fn post_group_message(
         created_at_ms: now_ms,
     };
 
-    db.collection::<GroupMessageDoc>("group_messages")
+    db.col::<GroupMessageDoc>("group_messages")
         .insert_one(&msg)
         .await?;
 
     // Award +2 weekly effort points for active discussion
     let _ = db
-        .collection::<PrivateGroupDoc>("private_groups")
+        .col::<PrivateGroupDoc>("private_groups")
         .update_one(
             doc! { "id": &group.id, "members.user_id": &auth.user.id },
             doc! { "$inc": { "members.$.weekly_points": 2_i64 } },
@@ -1073,13 +1074,13 @@ pub async fn pin_group_message(
     let group = load_group(&db, &group_id).await?;
     check_group_access(&group, &auth.user, true)?;
 
-    db.collection::<GroupMessageDoc>("group_messages")
+    db.col::<GroupMessageDoc>("group_messages")
         .update_many(doc! { "group_id": &group.id, "is_pinned": true }, doc! { "$set": { "is_pinned": false } })
         .await?;
-    db.collection::<GroupMessageDoc>("group_messages")
+    db.col::<GroupMessageDoc>("group_messages")
         .update_one(doc! { "id": msg_id.trim(), "group_id": &group.id }, doc! { "$set": { "is_pinned": true } })
         .await?;
-    db.collection::<PrivateGroupDoc>("private_groups")
+    db.col::<PrivateGroupDoc>("private_groups")
         .update_one(doc! { "id": &group.id }, doc! { "$set": { "pinned_message_id": msg_id.trim() } })
         .await?;
 
@@ -1144,7 +1145,7 @@ pub async fn group_pomodoro_action(
             // Award +25 weekly effort points to all participating members
             for pid in &pomo.participant_ids {
                 let _ = db
-                    .collection::<PrivateGroupDoc>("private_groups")
+                    .col::<PrivateGroupDoc>("private_groups")
                     .update_one(
                         doc! { "id": &group.id, "members.user_id": pid },
                         doc! { "$inc": { "members.$.weekly_points": 25_i64 } },
@@ -1160,7 +1161,7 @@ pub async fn group_pomodoro_action(
     }
 
     let bson_p = to_bson(&pomo).map_err(|_| AppError::internal("Lỗi mã hóa Pomodoro."))?;
-    db.collection::<PrivateGroupDoc>("private_groups")
+    db.col::<PrivateGroupDoc>("private_groups")
         .update_one(
             doc! { "id": &group.id },
             doc! { "$set": { "pomodoro": bson_p, "updated_at": now_iso() } },
@@ -1186,7 +1187,7 @@ pub async fn list_group_mini_quizzes(
     check_group_access(&group, &auth.user, false)?;
 
     let items = db
-        .collection::<GroupMiniQuizDoc>("group_mini_quizzes")
+        .col::<GroupMiniQuizDoc>("group_mini_quizzes")
         .find(doc! { "group_id": &group.id })
         .sort(doc! { "created_at_ms": -1 })
         .limit(20)
@@ -1240,7 +1241,7 @@ pub async fn create_group_mini_quiz(
         created_at: now_iso(),
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
-    db.collection::<GroupMiniQuizDoc>("group_mini_quizzes")
+    db.col::<GroupMiniQuizDoc>("group_mini_quizzes")
         .insert_one(&quiz)
         .await?;
     Ok(Json(quiz))
@@ -1265,7 +1266,7 @@ pub async fn submit_group_mini_quiz(
     let group = load_group(&db, &group_id).await?;
     check_group_access(&group, &auth.user, false)?;
 
-    let col = db.collection::<GroupMiniQuizDoc>("group_mini_quizzes");
+    let col = db.col::<GroupMiniQuizDoc>("group_mini_quizzes");
     let quiz = col
         .find_one(doc! { "id": quiz_id.trim(), "group_id": &group.id })
         .await?
@@ -1296,7 +1297,7 @@ pub async fn submit_group_mini_quiz(
 
     let earned_pts = (score as i64) * 10 + 5;
     let _ = db
-        .collection::<PrivateGroupDoc>("private_groups")
+        .col::<PrivateGroupDoc>("private_groups")
         .update_one(
             doc! { "id": &group.id, "members.user_id": &auth.user.id },
             doc! { "$inc": { "members.$.weekly_points": earned_pts } },
@@ -1374,7 +1375,7 @@ pub async fn contribute_group_space(
 
     let new_pool = group.space_mlc_pool + req.amount_mlc;
     let new_level = (1 + (new_pool / 500) as u32).clamp(1, 20);
-    db.collection::<PrivateGroupDoc>("private_groups")
+    db.col::<PrivateGroupDoc>("private_groups")
         .update_one(
             doc! { "id": &group.id, "members.user_id": &auth.user.id },
             doc! {

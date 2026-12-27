@@ -5,6 +5,7 @@
 //! - Study Pet switching & feeding (`PUT /api/economy/pet`, `POST /api/economy/pet/feed`)
 //! - Personal Audio & Custom URI Playlist preferences (`PUT /api/economy/audio-prefs`)
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
 use crate::catalog_registry::{self, CatalogItem};
 use crate::economy_tx::{build_wallet_ws_patch, run_mlc_transaction, MlcTxSpec};
@@ -214,7 +215,7 @@ pub async fn open_mystery_box(
 
     // Persist updated pity counter on wallet
     let _ = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .update_one(
             doc! { "user_id": &auth.user.id },
             doc! { "$set": { format!("mystery_pity.{}", tier.id): next_pity as i64 } },
@@ -390,7 +391,7 @@ pub async fn gift_mlc(
 
     let db = state.db.get().await?;
     let recipient = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": recipient_id, "is_active": true })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người nhận."))?;
@@ -454,7 +455,7 @@ pub async fn gift_mlc(
     .await?;
 
     let _ = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .update_one(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -556,7 +557,7 @@ pub async fn update_pet(
 
     let bson_pet = to_bson(&pet).map_err(|_| AppError::internal("Không thể mã hóa thú cưng."))?;
     let updated = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one_and_update(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -637,7 +638,7 @@ pub async fn feed_pet(
 
     let bson_pet = to_bson(&pet).map_err(|_| AppError::internal("Không thể mã hóa thú cưng."))?;
     let updated = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one_and_update(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -725,7 +726,7 @@ pub async fn save_audio_prefs(
 
     let bson_prefs =
         to_bson(&clean).map_err(|_| AppError::internal("Không thể mã hóa cấu hình âm thanh."))?;
-    db.collection::<UserWalletDoc>("user_wallets")
+    db.col::<UserWalletDoc>("user_wallets")
         .update_one(
             doc! { "user_id": &auth.user.id },
             doc! {

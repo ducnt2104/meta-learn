@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::gemini::{
@@ -133,7 +134,7 @@ pub async fn warmup_learning(
     }
     if let Ok(db) = state.db.get().await {
         if let Ok(Some(_)) = db
-            .collection::<AiContentCacheEntry>("ai_content_cache")
+            .col::<AiContentCacheEntry>("ai_content_cache")
             .find_one(doc! { "cache_key": &key })
             .await
         {
@@ -206,7 +207,7 @@ pub async fn onboarding_diagnostic_stream(
             }
             if cached_questions.is_none() {
                 if let Ok(db) = state.db.get().await {
-                    let col = db.collection::<AiContentCacheEntry>("ai_content_cache");
+                    let col = db.col::<AiContentCacheEntry>("ai_content_cache");
                     if let Ok(Some(entry)) = col.find_one(doc! { "cache_key": &cache_key }).await {
                         if let Ok(qs) = serde_json::from_str::<Vec<DiagnosticQuestion>>(&entry.payload_json) {
                             if !qs.is_empty() {
@@ -376,7 +377,7 @@ pub async fn onboarding_diagnostic_stream(
 
         if let Ok(db) = state.db.get().await {
             let _ = db
-                .collection::<LearningPath>("learning_paths")
+                .col::<LearningPath>("learning_paths")
                 .insert_one(&path_doc)
                 .await;
 
@@ -400,7 +401,7 @@ pub async fn onboarding_diagnostic_stream(
                         created_at: BsonDateTime::now(),
                     };
                     let _ = db
-                        .collection::<AiContentCacheEntry>("ai_content_cache")
+                        .col::<AiContentCacheEntry>("ai_content_cache")
                         .replace_one(doc! { "cache_key": &cache_key }, entry)
                         .upsert(true)
                         .await;
@@ -484,7 +485,7 @@ pub async fn explain_diagnostic_batch(
     Path(path_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<LearningPath>("learning_paths");
+    let col = db.col::<LearningPath>("learning_paths");
     let mut path = col
         .find_one(doc! { "id": path_id.trim() })
         .await?
@@ -592,7 +593,7 @@ pub async fn prefetch_module(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let path = db
-        .collection::<LearningPath>("learning_paths")
+        .col::<LearningPath>("learning_paths")
         .find_one(doc! { "id": path_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lộ trình học."))?;
@@ -641,7 +642,7 @@ pub async fn prefetch_module(
         let Ok(db_conn) = state_bg.db.get().await else {
             return;
         };
-        let col = db_conn.collection::<LearningPath>("learning_paths");
+        let col = db_conn.col::<LearningPath>("learning_paths");
         let mut new_mindmap = None;
         type PrefetchedLab = (String, String, Option<(String, f64)>);
         let mut new_lab: Option<PrefetchedLab> = None;
@@ -868,7 +869,7 @@ pub async fn save_focus_session(
     };
 
     let db = state.db.get().await?;
-    db.collection::<FocusSession>("focus_sessions")
+    db.col::<FocusSession>("focus_sessions")
         .insert_one(&session)
         .await?;
     if session.completed && !session.broken_focus {
@@ -926,7 +927,7 @@ pub async fn list_my_focus_sessions(
     let filter = doc! { "user_id": &auth.user.id };
 
     let sessions = db
-        .collection::<FocusSession>("focus_sessions")
+        .col::<FocusSession>("focus_sessions")
         .find(filter)
         .sort(doc! { "started_at": -1 })
         .limit(100)
@@ -964,7 +965,7 @@ pub async fn get_analytics_overview(
     let uid = auth.user.id.clone();
 
     let focus_fut = async {
-        db.collection::<FocusSession>("focus_sessions")
+        db.col::<FocusSession>("focus_sessions")
             .find(doc! { "user_id": &uid })
             .sort(doc! { "started_at": -1 })
             .limit(120)
@@ -973,14 +974,14 @@ pub async fn get_analytics_overview(
             .await
     };
     let classes_fut = async {
-        db.collection::<Classroom>("classes")
+        db.col::<Classroom>("classes")
             .find(doc! { "$or": [{ "student_ids": &uid }, { "teacher_id": &uid }, { "co_teacher_ids": &uid }] })
             .await?
             .try_collect::<Vec<_>>()
             .await
     };
     let subs_fut = async {
-        db.collection::<Submission>("submissions")
+        db.col::<Submission>("submissions")
             .find(doc! { "student_id": &uid })
             .sort(doc! { "submitted_at": -1 })
             .limit(100)
@@ -989,7 +990,7 @@ pub async fn get_analytics_overview(
             .await
     };
     let sm2_fut = async {
-        db.collection::<Sm2ReviewItem>("sm2_reviews")
+        db.col::<Sm2ReviewItem>("sm2_reviews")
             .find(doc! { "user_id": &uid })
             .sort(doc! { "next_review_at_ms": 1 })
             .limit(40)
@@ -1005,7 +1006,7 @@ pub async fn get_analytics_overview(
     let mut upcoming_deadlines = Vec::new();
     if !class_ids.is_empty() {
         let assignments = db
-            .collection::<ClassAssignment>("class_assignments")
+            .col::<ClassAssignment>("class_assignments")
             .find(doc! { "class_id": { "$in": &class_ids } })
             .sort(doc! { "due_at": 1 })
             .limit(50)
@@ -1014,7 +1015,7 @@ pub async fn get_analytics_overview(
             .await
             .unwrap_or_default();
         let my_csubs = db
-            .collection::<ClassSubmission>("class_submissions")
+            .col::<ClassSubmission>("class_submissions")
             .find(doc! { "student_id": &uid, "class_id": { "$in": &class_ids } })
             .await?
             .try_collect::<Vec<_>>()
@@ -1108,7 +1109,7 @@ pub async fn review_sm2_item(
     Json(req): Json<Sm2ReviewRequest>,
 ) -> AppResult<Json<Sm2ReviewItem>> {
     let db = state.db.get().await?;
-    let col = db.collection::<Sm2ReviewItem>("sm2_reviews");
+    let col = db.col::<Sm2ReviewItem>("sm2_reviews");
     let item = col
         .find_one(doc! { "id": id.trim(), "user_id": &auth.user.id })
         .await?

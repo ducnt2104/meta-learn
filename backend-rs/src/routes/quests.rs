@@ -1,6 +1,7 @@
 //! Daily & Weekly Quest Engine with exact UTC+7 (Vietnam) reset boundaries
 //! (`00:00 GMT+7` daily, Monday `00:00 GMT+7` weekly) and Daily Milestone Chests (25%/50%/75%/100%).
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
 use crate::catalog_registry;
 use crate::economy_tx::{build_wallet_ws_patch, run_mlc_transaction, MlcTxSpec};
@@ -199,7 +200,7 @@ async fn get_or_init_period_doc(
     period_key: &str,
     cadence: &str,
 ) -> AppResult<UserQuestProgressDoc> {
-    let col = db.collection::<UserQuestProgressDoc>("user_quests");
+    let col = db.col::<UserQuestProgressDoc>("user_quests");
     if let Some(doc_item) = col
         .find_one(doc! { "user_id": user_id, "period_key": period_key })
         .await?
@@ -237,7 +238,7 @@ pub async fn record_quest_action(
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
     let (daily_key, weekly_key, _, _) = current_utc7_periods(now_ms);
-    let col = db.collection::<UserQuestProgressDoc>("user_quests");
+    let col = db.col::<UserQuestProgressDoc>("user_quests");
     let now = now_iso();
 
     for (pkey, cadence) in [(&daily_key, "daily"), (&weekly_key, "weekly")] {
@@ -446,7 +447,7 @@ pub async fn claim_quest(
     }
 
     let res = db
-        .collection::<UserQuestProgressDoc>("user_quests")
+        .col::<UserQuestProgressDoc>("user_quests")
         .update_one(
             doc! {
                 "user_id": &auth.user.id,
@@ -465,7 +466,7 @@ pub async fn claim_quest(
     }
 
     let w_opt = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one(doc! { "user_id": &auth.user.id })
         .await
         .ok()
@@ -529,7 +530,7 @@ pub async fn claim_all_quests(
     )?;
 
     let w_opt = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one(doc! { "user_id": &auth.user.id })
         .await
         .ok()
@@ -552,7 +553,7 @@ pub async fn claim_all_quests(
             continue;
         }
         let upd = db
-            .collection::<UserQuestProgressDoc>("user_quests")
+            .col::<UserQuestProgressDoc>("user_quests")
             .update_one(
                 doc! {
                     "user_id": &auth.user.id,
@@ -640,7 +641,7 @@ pub async fn claim_daily_milestone(
     }
 
     let upd = db
-        .collection::<UserQuestProgressDoc>("user_quests")
+        .col::<UserQuestProgressDoc>("user_quests")
         .update_one(
             doc! {
                 "user_id": &auth.user.id,
@@ -659,7 +660,7 @@ pub async fn claim_daily_milestone(
     }
 
     let w_opt = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one(doc! { "user_id": &auth.user.id })
         .await
         .ok()
@@ -816,11 +817,11 @@ pub async fn get_motivation_summary(
     let now_ms = chrono::Utc::now().timestamp_millis();
     let (daily_key, weekly_key, _, _) = current_utc7_periods(now_ms);
 
-    let wallet_col = db.collection::<UserWalletDoc>("user_wallets");
-    let lab_col = db.collection::<Document>("lab_progress");
-    let sub_col = db.collection::<Document>("submissions");
-    let mistake_col = db.collection::<Document>("mistake_notebook");
-    let class_col = db.collection::<Document>("classes");
+    let wallet_col = db.col::<UserWalletDoc>("user_wallets");
+    let lab_col = db.col::<Document>("lab_progress");
+    let sub_col = db.col::<Document>("submissions");
+    let mistake_col = db.col::<Document>("mistake_notebook");
+    let class_col = db.col::<Document>("classes");
 
     let (
         wallet_res,

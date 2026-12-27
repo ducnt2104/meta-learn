@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::{
     can_manage_exam, check_exam_schedule, check_max_attempts, evaluate_review_access,
     extract_room_token, hash_exam_password, is_duplicate_key_error, parse_iso_ms,
@@ -699,7 +700,7 @@ pub async fn list_exams(
         );
     }
 
-    let exams_col = db.collection::<mongodb::bson::Document>("exams");
+    let exams_col = db.col::<mongodb::bson::Document>("exams");
     let total = exams_col.count_documents(base_filter.clone()).await.unwrap_or(0);
 
     let mut page_filter = base_filter;
@@ -773,7 +774,7 @@ pub async fn list_exams(
             doc! { "$group": { "_id": "$exam_id", "count": { "$sum": 1_i64 } } },
         ];
         if let Ok(cursor) = db
-            .collection::<mongodb::bson::Document>("submissions")
+            .col::<mongodb::bson::Document>("submissions")
             .aggregate(count_pipeline)
             .await
         {
@@ -980,7 +981,7 @@ pub async fn create_exam(
     });
 
     let db = state.db.get().await?;
-    let col = db.collection::<Exam>("exams");
+    let col = db.col::<Exam>("exams");
 
     // Resolve optional custom_slug (URL-safe slug) OR custom share_code (6–12 uppercase A-Z0-9)
     // OR auto-generate a clean 8-char uppercase alphanumeric share code.
@@ -1155,8 +1156,12 @@ pub async fn parse_exam_file(
                 let data = field
                     .bytes()
                     .await
-                    .map_err(|e| AppError::bad_request(format!("Lỗi đọc nội dung tệp: {e}")))?;
-                let extracted = extract_document(&file_name, &data)?;
+                    .map_err(|e| AppError::bad_request(format!("Lỗi đọc nội dung tệp: {e}")))?
+                    .to_vec();
+                let extracted =
+                    crate::cpu_guard::run_cpu_heavy(move || extract_document(&file_name, &data))
+                        .await
+                        .map_err(|_| AppError::internal("Lỗi tiến trình trích xuất đề thi."))??;
                 text = extracted.text;
             } else if name == "use_ai" {
                 let v = field.text().await.unwrap_or_default();
@@ -1345,7 +1350,7 @@ pub async fn update_exam(
             "Không thể chỉnh sửa đề thi đã chuyển vào Thùng rác. Vui lòng khôi phục trước.",
         ));
     }
-    let col = db.collection::<Exam>("exams");
+    let col = db.col::<Exam>("exams");
 
     let mut set_doc = doc! { "updated_at": now_iso() };
     if let Some(v) = req.title {
@@ -1704,7 +1709,7 @@ pub async fn redraw_fixed_sub_exam(
 
     let bson_cfg = mongodb::bson::to_bson(&sub_cfg)
         .map_err(|_| AppError::internal("Không thể mã hóa cấu hình đề con."))?;
-    db.collection::<Exam>("exams")
+    db.col::<Exam>("exams")
         .update_one(
             doc! { "id": &exam.id },
             doc! { "$set": { "sub_exam_config": bson_cfg, "updated_at": now_iso() } },
@@ -1772,7 +1777,7 @@ pub async fn delete_exam(
         ExamDeleteAction::SoftDelete => {
             let refunded_mlc = handle_bounty_on_exam_delete(&state, &db, &existing).await?;
             let now = now_iso();
-            db.collection::<Exam>("exams")
+            db.col::<Exam>("exams")
                 .update_one(
                     doc! { "id": &id },
                     doc! {
@@ -1802,21 +1807,21 @@ pub async fn delete_exam(
         }))),
         ExamDeleteAction::HardDelete => {
             let refunded_mlc = handle_bounty_on_exam_delete(&state, &db, &existing).await?;
-            db.collection::<Exam>("exams")
+            db.col::<Exam>("exams")
                 .delete_one(doc! { "id": &id })
                 .await?;
-            db.collection::<Submission>("submissions")
+            db.col::<Submission>("submissions")
                 .delete_many(doc! { "exam_id": &id })
                 .await?;
-            db.collection::<ExamAttempt>("exam_attempts")
+            db.col::<ExamAttempt>("exam_attempts")
                 .delete_many(doc! { "exam_id": &id })
                 .await?;
             let _ = db
-                .collection::<mongodb::bson::Document>("exam_bookmarks")
+                .col::<mongodb::bson::Document>("exam_bookmarks")
                 .delete_many(doc! { "exam_id": &id })
                 .await;
             let _ = db
-                .collection::<mongodb::bson::Document>("exam_ratings")
+                .col::<mongodb::bson::Document>("exam_ratings")
                 .delete_many(doc! { "exam_id": &id })
                 .await;
             state
@@ -1846,7 +1851,7 @@ pub async fn duplicate_exam(
             "Không thể nhân bản đề thi đang ở trong Thùng rác. Vui lòng khôi phục trước.",
         ));
     }
-    let col = db.collection::<Exam>("exams");
+    let col = db.col::<Exam>("exams");
     let share_code = unique_share_code(&col).await?;
     let now = now_iso();
 
@@ -1901,7 +1906,7 @@ pub async fn featured_exams(
     state.cache.record_miss();
 
     let db = state.db.get().await?;
-    let col = db.collection::<mongodb::bson::Document>("exams");
+    let col = db.col::<mongodb::bson::Document>("exams");
     // Return lightweight projected public exam cards (omits full `questions[]` array!).
     let pipeline = vec![
         doc! {
@@ -2173,7 +2178,7 @@ pub async fn load_exam_by_code_cached(state: &AppState, db: &mongodb::Database, 
     state.cache.record_miss();
 
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! {
             "$or": [
                 { "share_code_normalized": &normalized },
@@ -2418,7 +2423,7 @@ pub async fn start_exam_inner(
         };
 
     // Enforce max_attempts (0 = Unlimited!) for both logged-in users and guests
-    let subs_col = db.collection::<Submission>("submissions");
+    let subs_col = db.col::<Submission>("submissions");
     let prior_attempts = if let Some(ref uid) = student_id {
         subs_col
             .count_documents(doc! { "exam_id": &exam.id, "student_id": uid })
@@ -2441,14 +2446,14 @@ pub async fn start_exam_inner(
     let pool_questions: Vec<Question> = if exam.dynamic_matrix_enabled {
         if let Some(ref matrix_id) = exam.matrix_id {
             if let Some(matrix) = db
-                .collection::<ExamMatrix>("exam_matrices")
+                .col::<ExamMatrix>("exam_matrices")
                 .find_one(doc! { "id": matrix_id })
                 .await?
             {
                 let mut bank_pool: Vec<Question> = exam.questions.clone();
                 if !matrix.bank_ids.is_empty() {
                     let bank_items = db
-                        .collection::<QuestionBankItem>("question_bank")
+                        .col::<QuestionBankItem>("question_bank")
                         .find(doc! { "bank_id": { "$in": &matrix.bank_ids } })
                         .await?
                         .try_collect::<Vec<_>>()
@@ -2469,7 +2474,7 @@ pub async fn start_exam_inner(
         if let Some(new_ids) = newly_fixed_ids {
             // Atomically persist newly drawn fixed IDs only if still empty
             let _ = db
-                .collection::<Exam>("exams")
+                .col::<Exam>("exams")
                 .update_one(
                     doc! { "id": &exam.id, "sub_exam_config.fixed_question_ids": [] },
                     doc! { "$set": { "sub_exam_config.fixed_question_ids": &new_ids, "updated_at": now_iso() } },
@@ -2495,11 +2500,6 @@ pub async fn start_exam_inner(
         now_ms,
         &attempt_seed,
     );
-
-    // Persist non-expiring immutable snapshot FIRST
-    db.collection::<AttemptSnapshot>("attempt_snapshots")
-        .insert_one(&snapshot)
-        .await?;
 
     let started_questions: Vec<StartedQuestion> = snapshot
         .questions
@@ -2540,6 +2540,7 @@ pub async fn start_exam_inner(
         draft_timings: Vec::new(),
         draft_updated_at_ms: None,
         cheat_violation_count: 0,
+        snapshot: Some(snapshot.clone()),
         created_at: BsonDateTime::now(),
     };
 
@@ -2562,7 +2563,7 @@ pub async fn start_exam_inner(
         student_equipped_theme.as_deref(),
     );
 
-    db.collection::<ExamAttempt>("exam_attempts")
+    db.col::<ExamAttempt>("exam_attempts")
         .insert_one(attempt)
         .await?;
 
@@ -2695,7 +2696,7 @@ pub async fn submit_public_exam(
     let exam = load_exam_by_code_cached(&state, &db, share_code.trim()).await?;
 
     // Verify ownership BEFORE locking attempt (supports BOTH authenticated users and HMAC-verified guests!)
-    let attempts_col = db.collection::<ExamAttempt>("exam_attempts");
+    let attempts_col = db.col::<ExamAttempt>("exam_attempts");
     let pre_attempt = attempts_col
         .find_one(doc! {
             "attempt_id": req.attempt_id.trim(),
@@ -2770,11 +2771,14 @@ pub async fn submit_public_exam(
     };
     let time_spent_seconds = duration_ms / 1000;
 
-    // Grade against immutable AttemptSnapshot (never mutated parent exam!)
-    let snapshot_opt = db
-        .collection::<AttemptSnapshot>("attempt_snapshots")
-        .find_one(doc! { "attempt_id": &attempt.attempt_id })
-        .await?;
+    // Grade against embedded AttemptSnapshot (falling back to legacy snapshot doc if pre-migration)
+    let snapshot_opt = match attempt.snapshot.clone() {
+        Some(s) => Some(s),
+        None => db
+            .col::<AttemptSnapshot>("attempt_snapshots")
+            .find_one(doc! { "attempt_id": &attempt.attempt_id })
+            .await?,
+    };
     let snapshot = match snapshot_opt {
         Some(s) => s,
         None => build_attempt_snapshot_for_user(
@@ -2798,7 +2802,7 @@ pub async fn submit_public_exam(
 
     // Attach cheat logs collected during this attempt
     let cheat_logs = db
-        .collection::<crate::models::CheatLogEntry>("cheat_logs")
+        .col::<crate::models::CheatLogEntry>("cheat_logs")
         .find(doc! { "attempt_id": &attempt.attempt_id })
         .sort(doc! { "timestamp_ms": 1 })
         .await?
@@ -2871,7 +2875,7 @@ pub async fn submit_public_exam(
         cheat_logs,
     };
 
-    db.collection::<Submission>("submissions")
+    db.col::<Submission>("submissions")
         .insert_one(&submission)
         .await?;
 
@@ -2940,6 +2944,9 @@ pub async fn submit_public_exam(
         .await;
     }
 
+    state.worker.try_send(BgJob::PruneAttemptSnapshot {
+        attempt_id: attempt.attempt_id.clone(),
+    });
     state.worker.try_send(BgJob::InvalidateLeaderboard {
         exam_id: exam.id.clone(),
     });
@@ -3078,7 +3085,7 @@ pub async fn get_leaderboard(
     let exam = find_owned_exam(&db, &id, &auth).await?;
 
     let subs = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find(doc! { "exam_id": &exam.id })
         .sort(doc! { "total_score_centi": -1, "duration_ms": 1, "submitted_at_ms": 1 })
         .await?
@@ -3110,7 +3117,7 @@ pub async fn get_analytics(
     // Project out redundant heavy nested payloads (per-submission cheat_logs, repeated options/explanations/diagrams)
     // while preserving essay_text / essay_media_ids / essay_grading for the teacher Essay Grading Queue.
     let subs = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find(doc! { "exam_id": &exam.id })
         .projection(doc! {
             "cheat_logs": 0,
@@ -3135,7 +3142,7 @@ pub async fn get_analytics(
     let all_details: Vec<SubmissionDetail> = subs.iter().flat_map(|s| s.question_results.clone()).collect();
     let (cognitive_breakdown, topic_breakdown) = build_cognitive_and_topic_breakdown(&all_details);
     let cheat_logs = db
-        .collection::<crate::models::CheatLogEntry>("cheat_logs")
+        .col::<crate::models::CheatLogEntry>("cheat_logs")
         .find(doc! { "exam_id": &exam.id })
         .sort(doc! { "timestamp_ms": -1 })
         .limit(200)
@@ -3175,7 +3182,7 @@ pub async fn export_csv(
     let db = state.db.get().await?;
     let exam = find_owned_exam(&db, &id, &auth).await?;
     let subs = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find(doc! { "exam_id": &exam.id })
         .projection(doc! {
             "answers": 0,
@@ -3237,7 +3244,7 @@ pub async fn my_submissions(
     Query(q): Query<MySubmissionsQuery>,
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
-    let col = db.collection::<Submission>("submissions");
+    let col = db.col::<Submission>("submissions");
     let filter = doc! { "student_id": &auth.user.id };
 
     if let Some(raw_page) = q.page {
@@ -3629,7 +3636,7 @@ pub async fn check_exam_code(
     };
 
     let db = state.db.get().await?;
-    let col = db.collection::<Exam>("exams");
+    let col = db.col::<Exam>("exams");
     let available = is_exam_code_available(&col, &norm, q.exclude_id.as_deref()).await?;
 
     let mut suggestions = Vec::new();
@@ -3663,7 +3670,7 @@ pub async fn check_exam_code(
 }
 
 async fn is_exam_code_available(
-    col: &mongodb::Collection<Exam>,
+    col: &crate::db_collections::ScopedCol<Exam>,
     normalized: &str,
     exclude_id: Option<&str>,
 ) -> AppResult<bool> {
@@ -3685,7 +3692,7 @@ async fn is_exam_code_available(
 }
 
 async fn ensure_exam_code_available(
-    col: &mongodb::Collection<Exam>,
+    col: &crate::db_collections::ScopedCol<Exam>,
     normalized: &str,
     exclude_id: Option<&str>,
 ) -> AppResult<()> {
@@ -3821,7 +3828,10 @@ pub async fn export_exam_print(
                 .into_response())
         }
         "docx" | "word" => {
-            let bytes = build_print_exam_docx(&exam)?;
+            let exam_owned = exam.clone();
+            let bytes = crate::cpu_guard::run_cpu_heavy(move || build_print_exam_docx(&exam_owned))
+                .await
+                .map_err(|_| AppError::internal("Lỗi tiến trình xuất tệp Word."))??;
             Ok((
                 StatusCode::OK,
                 [
@@ -3906,7 +3916,13 @@ pub async fn export_exam_variants(
                 .into_response())
         }
         "zip" => {
-            let bytes = build_variants_zip(&exam, &variants)?;
+            let exam_owned = exam.clone();
+            let variants_owned = variants.clone();
+            let bytes = crate::cpu_guard::run_cpu_heavy(move || {
+                build_variants_zip(&exam_owned, &variants_owned)
+            })
+            .await
+            .map_err(|_| AppError::internal("Lỗi tiến trình đóng gói bộ mã đề."))??;
             Ok((
                 StatusCode::OK,
                 [
@@ -3921,7 +3937,13 @@ pub async fn export_exam_variants(
                 .into_response())
         }
         "docx" | "word" => {
-            let bytes = build_variants_combined_docx(&exam, &variants)?;
+            let exam_owned = exam.clone();
+            let variants_owned = variants.clone();
+            let bytes = crate::cpu_guard::run_cpu_heavy(move || {
+                build_variants_combined_docx(&exam_owned, &variants_owned)
+            })
+            .await
+            .map_err(|_| AppError::internal("Lỗi tiến trình xuất Word bộ mã đề."))??;
             Ok((
                 StatusCode::OK,
                 [
@@ -3994,7 +4016,7 @@ pub async fn get_exam_proctor_logs(
         );
     }
 
-    let col = db.collection::<crate::models::CheatLogEntry>("cheat_logs");
+    let col = db.col::<crate::models::CheatLogEntry>("cheat_logs");
     let total = col.count_documents(filter.clone()).await?;
     let items: Vec<crate::models::CheatLogEntry> = col
         .find(filter)
@@ -4058,7 +4080,7 @@ pub async fn get_exam_proctor_logs(
     ];
 
     let raw_groups: Vec<mongodb::bson::Document> = db
-        .collection::<mongodb::bson::Document>("cheat_logs")
+        .col::<mongodb::bson::Document>("cheat_logs")
         .aggregate(pipeline)
         .await?
         .try_collect()
@@ -4252,7 +4274,7 @@ pub async fn create_remedial_exam_from_analytics(
         .clamp(1, 50);
 
     let subs: Vec<Submission> = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find(doc! { "exam_id": &exam.id })
         .projection(doc! { "cheat_logs": 0 })
         .sort(doc! { "submitted_at_ms": -1 })
@@ -4287,7 +4309,7 @@ pub async fn create_remedial_exam_from_analytics(
         ));
     }
 
-    let exams_col = db.collection::<Exam>("exams");
+    let exams_col = db.col::<Exam>("exams");
     let code = unique_share_code(&exams_col).await?;
     let title = format!("Ôn luyện Top {} câu hay sai — {}", picked.len(), exam.title);
     let description = format!(
@@ -4371,7 +4393,7 @@ pub async fn proctor_ws_handler(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": exam_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi cho phòng giám sát."))?;
@@ -4406,7 +4428,7 @@ pub async fn proctor_ws_handler(
             .ok_or_else(|| AppError::unauthorized("Cần JWT token để giám sát trực tiếp phòng thi."))?;
         let claims = verify_jwt(token, &state.config.jwt_secret)?;
         let user = db
-            .collection::<User>("users")
+            .col::<User>("users")
             .find_one(doc! { "id": &claims.sub })
             .await?
             .ok_or_else(|| AppError::unauthorized("Tài khoản không tồn tại."))?;
@@ -4440,7 +4462,7 @@ pub async fn proctor_ws_handler(
     if let Some(tok) = q.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(claims) = verify_jwt(tok, &state.config.jwt_secret) {
             if let Ok(Some(u)) = db
-                .collection::<User>("users")
+                .col::<User>("users")
                 .find_one(doc! { "id": &claims.sub })
                 .await
             {
@@ -4455,7 +4477,7 @@ pub async fn proctor_ws_handler(
     }
 
     if let Ok(Some(att)) = db
-        .collection::<ExamAttempt>("exam_attempts")
+        .col::<ExamAttempt>("exam_attempts")
         .find_one(doc! { "attempt_id": &attempt_id, "exam_id": &exam.id })
         .await
     {
@@ -4720,7 +4742,7 @@ async fn handle_student_proctor_ws(
 
 pub async fn find_owned_exam(db: &mongodb::Database, id: &str, auth: &AuthUser) -> AppResult<Exam> {
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
@@ -4733,7 +4755,7 @@ pub async fn find_owned_exam(db: &mongodb::Database, id: &str, auth: &AuthUser) 
     Ok(exam)
 }
 
-pub async fn unique_share_code(col: &mongodb::Collection<Exam>) -> AppResult<String> {
+pub async fn unique_share_code(col: &crate::db_collections::ScopedCol<Exam>) -> AppResult<String> {
     for _ in 0..12 {
         let code = generate_share_code_8_12(8);
         let norm = code.to_ascii_lowercase();

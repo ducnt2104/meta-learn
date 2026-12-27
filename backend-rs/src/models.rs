@@ -705,6 +705,10 @@ pub struct ExamAttempt {
     pub draft_updated_at_ms: Option<i64>,
     #[serde(default)]
     pub cheat_violation_count: u32,
+    /// Embedded exam snapshot stored inline inside `exam_attempts` during active taking
+    /// and pruned (`$unset`) right after submission grading completes (Zero separate collection!).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<AttemptSnapshot>,
     pub created_at: mongodb::bson::DateTime,
 }
 

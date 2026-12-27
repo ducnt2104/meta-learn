@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::{can_manage_exam, can_view_bank};
 use crate::auth::{
     generate_share_code_8_12, hash_password, mask_email, normalize_custom_code, normalize_email,
@@ -49,7 +50,7 @@ async fn load_class_for_member(
     user: &User,
 ) -> AppResult<Classroom> {
     let c = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find_one(doc! { "id": class_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -68,7 +69,7 @@ async fn load_class_for_manager(
     user: &User,
 ) -> AppResult<Classroom> {
     let c = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find_one(doc! { "id": class_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -92,7 +93,7 @@ pub async fn push_notifications(
     if user_ids.is_empty() {
         return;
     }
-    let col = db.collection::<NotificationItem>("notifications");
+    let col = db.col::<NotificationItem>("notifications");
     let now = now_iso();
     let docs: Vec<NotificationItem> = user_ids
         .iter()
@@ -146,7 +147,7 @@ pub async fn update_class_settings(
             "Lớp học này đã giải tán.",
         ));
     }
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let mut set_doc = doc! { "updated_at": now_iso() };
     if let Some(name) = req.name {
         let trimmed = name.trim();
@@ -232,7 +233,7 @@ pub async fn regenerate_join_code(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let _c = load_class_for_manager(&db, &class_id, &auth.user).await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let mut found_code: Option<String> = None;
     for _ in 0..16 {
         let candidate = generate_share_code_8_12(10);
@@ -298,7 +299,7 @@ pub async fn check_class_code(
     };
 
     let db = state.db.get().await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let mut filter = doc! {
         "$or": [
             { "join_code_normalized": &normalized },
@@ -350,7 +351,7 @@ pub async fn search_students(
     let esc = regex::escape(query);
     let lim = q.limit.unwrap_or(20).clamp(1, 50);
     let found = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find(doc! {
             "role": "STUDENT",
             "is_active": true,
@@ -638,8 +639,8 @@ pub async fn import_students_file(
         return Err(AppError::bad_request("Tối đa 300 học sinh mỗi lần nhập tệp."));
     }
 
-    let users_col = db.collection::<User>("users");
-    let classes_col = db.collection::<Classroom>("classes");
+    let users_col = db.col::<User>("users");
+    let classes_col = db.col::<Classroom>("classes");
     let mut imported_count = 0usize;
     let mut invited_count = 0usize;
     let mut skipped: Vec<serde_json::Value> = Vec::new();
@@ -865,7 +866,7 @@ pub async fn unban_student(
             "Lớp học này đã giải tán.",
         ));
     }
-    db.collection::<Classroom>("classes")
+    db.col::<Classroom>("classes")
         .update_one(
             doc! { "id": &class_id },
             doc! {
@@ -898,7 +899,7 @@ pub async fn get_class_members(
     all_ids.dedup();
 
     let users: HashMap<String, UserPublic> = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find(doc! { "id": { "$in": &all_ids } })
         .await?
         .try_collect::<Vec<User>>()
@@ -932,7 +933,7 @@ pub async fn approve_pending_student(
     }
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    db.collection::<Classroom>("classes")
+    db.col::<Classroom>("classes")
         .update_one(
             doc! { "id": &class_id },
             doc! {
@@ -943,7 +944,7 @@ pub async fn approve_pending_student(
         )
         .await?;
     let _ = db
-        .collection::<crate::models_v3::MembershipRequestDoc>("membership_requests")
+        .col::<crate::models_v3::MembershipRequestDoc>("membership_requests")
         .update_many(
             doc! {
                 "target_kind": "CLASS",
@@ -997,14 +998,14 @@ pub async fn reject_pending_student(
     }
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    db.collection::<Classroom>("classes")
+    db.col::<Classroom>("classes")
         .update_one(
             doc! { "id": &class_id },
             doc! { "$pull": { "pending_student_ids": &student_id }, "$set": { "updated_at": &now } },
         )
         .await?;
     let _ = db
-        .collection::<crate::models_v3::MembershipRequestDoc>("membership_requests")
+        .col::<crate::models_v3::MembershipRequestDoc>("membership_requests")
         .update_many(
             doc! {
                 "target_kind": "CLASS",
@@ -1047,7 +1048,7 @@ pub async fn ban_student(
             "Lớp học này đã giải tán.",
         ));
     }
-    db.collection::<Classroom>("classes")
+    db.col::<Classroom>("classes")
         .update_one(
             doc! { "id": &class_id },
             doc! {
@@ -1073,7 +1074,7 @@ pub async fn list_class_posts(
     let db = state.db.get().await?;
     let _c = load_class_for_member(&db, &class_id, &auth.user).await?;
     let posts = db
-        .collection::<ClassPost>("class_posts")
+        .col::<ClassPost>("class_posts")
         .find(doc! { "class_id": &class_id })
         .sort(doc! { "is_pinned": -1, "created_at": -1 })
         .limit(100)
@@ -1136,7 +1137,7 @@ pub async fn create_class_post(
         created_at: now.clone(),
         updated_at: now,
     };
-    db.collection::<ClassPost>("class_posts")
+    db.col::<ClassPost>("class_posts")
         .insert_one(&post)
         .await?;
 
@@ -1165,7 +1166,7 @@ pub async fn delete_class_post(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let _c = load_class_for_manager(&db, &class_id, &auth.user).await?;
-    db.collection::<ClassPost>("class_posts")
+    db.col::<ClassPost>("class_posts")
         .delete_one(doc! { "id": &post_id, "class_id": &class_id })
         .await?;
     Ok(Json(json!({ "ok": true })))
@@ -1178,7 +1179,7 @@ pub async fn toggle_pin_post(
 ) -> AppResult<Json<ClassPost>> {
     let db = state.db.get().await?;
     let _c = load_class_for_manager(&db, &class_id, &auth.user).await?;
-    let col = db.collection::<ClassPost>("class_posts");
+    let col = db.col::<ClassPost>("class_posts");
     let post = col
         .find_one(doc! { "id": &post_id, "class_id": &class_id })
         .await?
@@ -1200,7 +1201,7 @@ pub async fn ack_class_post(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let _c = load_class_for_member(&db, &class_id, &auth.user).await?;
-    let col = db.collection::<ClassPost>("class_posts");
+    let col = db.col::<ClassPost>("class_posts");
     let post = col
         .find_one(doc! { "id": &post_id, "class_id": &class_id })
         .await?
@@ -1230,7 +1231,7 @@ pub async fn get_post_ack_status(
     let db = state.db.get().await?;
     let c = load_class_for_manager(&db, &class_id, &auth.user).await?;
     let post = db
-        .collection::<ClassPost>("class_posts")
+        .col::<ClassPost>("class_posts")
         .find_one(doc! { "id": &post_id, "class_id": &class_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bài đăng."))?;
@@ -1245,7 +1246,7 @@ pub async fn get_post_ack_status(
     let pending_users: Vec<UserPublic> = if pending_ids.is_empty() {
         vec![]
     } else {
-        db.collection::<User>("users")
+        db.col::<User>("users")
             .find(doc! { "id": { "$in": &pending_ids } })
             .await?
             .try_collect::<Vec<User>>()
@@ -1276,7 +1277,7 @@ pub async fn add_post_comment(
 ) -> AppResult<Json<PostComment>> {
     let db = state.db.get().await?;
     let _c = load_class_for_member(&db, &class_id, &auth.user).await?;
-    let col = db.collection::<ClassPost>("class_posts");
+    let col = db.col::<ClassPost>("class_posts");
     let post = col
         .find_one(doc! { "id": &post_id, "class_id": &class_id })
         .await?
@@ -1323,7 +1324,7 @@ pub async fn list_assignments(
     let is_mgr = can_manage_class(&c, &auth.user);
 
     let all = db
-        .collection::<ClassAssignment>("class_assignments")
+        .col::<ClassAssignment>("class_assignments")
         .find(doc! { "class_id": &class_id })
         .sort(doc! { "created_at": -1 })
         .await?
@@ -1335,7 +1336,7 @@ pub async fn list_assignments(
         .collect();
 
     let mut my_subs: HashMap<String, serde_json::Value> = db
-        .collection::<ClassSubmission>("class_submissions")
+        .col::<ClassSubmission>("class_submissions")
         .find(doc! { "class_id": &class_id, "student_id": &auth.user.id })
         .await?
         .try_collect::<Vec<_>>()
@@ -1359,7 +1360,7 @@ pub async fn list_assignments(
             .map(|(_, eid)| (*eid).to_string())
             .collect();
         let esubs = db
-            .collection::<Submission>("submissions")
+            .col::<Submission>("submissions")
             .find(doc! { "exam_id": { "$in": &exam_ids }, "student_id": &auth.user.id })
             .await?
             .try_collect::<Vec<_>>()
@@ -1450,7 +1451,7 @@ pub async fn create_assignment(
             return Err(AppError::bad_request("Vui lòng chọn đề thi để giao cho lớp."));
         };
         let ex = db
-            .collection::<Exam>("exams")
+            .col::<Exam>("exams")
             .find_one(doc! { "id": eid })
             .await?
             .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi đã chọn."))?;
@@ -1495,7 +1496,7 @@ pub async fn create_assignment(
         created_at: now.clone(),
         updated_at: now,
     };
-    db.collection::<ClassAssignment>("class_assignments")
+    db.col::<ClassAssignment>("class_assignments")
         .insert_one(&assignment)
         .await?;
 
@@ -1528,10 +1529,10 @@ pub async fn delete_assignment(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let _c = load_class_for_manager(&db, &class_id, &auth.user).await?;
-    db.collection::<ClassAssignment>("class_assignments")
+    db.col::<ClassAssignment>("class_assignments")
         .delete_one(doc! { "id": &assignment_id, "class_id": &class_id })
         .await?;
-    db.collection::<ClassSubmission>("class_submissions")
+    db.col::<ClassSubmission>("class_submissions")
         .delete_many(doc! { "assignment_id": &assignment_id })
         .await?;
     Ok(Json(json!({ "ok": true })))
@@ -1563,7 +1564,7 @@ pub async fn submit_assignment(
     let db = state.db.get().await?;
     let c = load_class_for_member(&db, &class_id, &auth.user).await?;
     let a = db
-        .collection::<ClassAssignment>("class_assignments")
+        .col::<ClassAssignment>("class_assignments")
         .find_one(doc! { "id": &assignment_id, "class_id": &class_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bài tập."))?;
@@ -1583,7 +1584,7 @@ pub async fn submit_assignment(
     }
     // Bug fix from #6: protect already-graded submissions from being overwritten on resubmit
     if let Some(existing_sub) = db
-        .collection::<ClassSubmission>("class_submissions")
+        .col::<ClassSubmission>("class_submissions")
         .find_one(doc! { "assignment_id": &a.id, "student_id": &auth.user.id })
         .await?
     {
@@ -1659,7 +1660,7 @@ pub async fn submit_assignment(
         updated_at: now,
     };
 
-    db.collection::<ClassSubmission>("class_submissions")
+    db.col::<ClassSubmission>("class_submissions")
         .replace_one(
             doc! { "assignment_id": &a.id, "student_id": &auth.user.id },
             &sub,
@@ -1682,7 +1683,7 @@ pub async fn list_assignment_submissions(
         doc! { "class_id": &class_id, "assignment_id": &assignment_id, "student_id": &auth.user.id }
     };
     let subs = db
-        .collection::<ClassSubmission>("class_submissions")
+        .col::<ClassSubmission>("class_submissions")
         .find(filter)
         .sort(doc! { "submitted_at": -1 })
         .await?
@@ -1706,7 +1707,7 @@ pub async fn grade_assignment_submission(
 ) -> AppResult<Json<ClassSubmission>> {
     let db = state.db.get().await?;
     let c = load_class_for_manager(&db, &class_id, &auth.user).await?;
-    let col = db.collection::<ClassSubmission>("class_submissions");
+    let col = db.col::<ClassSubmission>("class_submissions");
     let sub = col
         .find_one(doc! { "id": &sub_id, "assignment_id": &assignment_id, "class_id": &class_id })
         .await?
@@ -1765,7 +1766,7 @@ pub async fn get_class_gradebook(
     let c = load_class_for_manager(&db, &class_id, &auth.user).await?;
 
     let assignments = db
-        .collection::<ClassAssignment>("class_assignments")
+        .col::<ClassAssignment>("class_assignments")
         .find(doc! { "class_id": &class_id })
         .sort(doc! { "created_at": 1 })
         .await?
@@ -1775,7 +1776,7 @@ pub async fn get_class_gradebook(
     let students: Vec<UserPublic> = if c.student_ids.is_empty() {
         vec![]
     } else {
-        db.collection::<User>("users")
+        db.col::<User>("users")
             .find(doc! { "id": { "$in": &c.student_ids } })
             .await?
             .try_collect::<Vec<User>>()
@@ -1786,7 +1787,7 @@ pub async fn get_class_gradebook(
     };
 
     let csubs = db
-        .collection::<ClassSubmission>("class_submissions")
+        .col::<ClassSubmission>("class_submissions")
         .find(doc! { "class_id": &class_id })
         .await?
         .try_collect::<Vec<_>>()
@@ -1803,7 +1804,7 @@ pub async fn get_class_gradebook(
     let mut exam_sub_map: HashMap<(String, String), Submission> = HashMap::new();
     if !exam_ids.is_empty() {
         let esubs = db
-            .collection::<Submission>("submissions")
+            .col::<Submission>("submissions")
             .find(doc! { "exam_id": { "$in": &exam_ids }, "student_id": { "$in": &c.student_ids } })
             .await?
             .try_collect::<Vec<_>>()
@@ -1896,7 +1897,7 @@ pub async fn remind_unsubmitted(
     let db = state.db.get().await?;
     let c = load_class_for_manager(&db, &class_id, &auth.user).await?;
     let a = db
-        .collection::<ClassAssignment>("class_assignments")
+        .col::<ClassAssignment>("class_assignments")
         .find_one(doc! { "id": &assignment_id, "class_id": &class_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bài tập."))?;
@@ -1909,7 +1910,7 @@ pub async fn remind_unsubmitted(
 
     let done_ids: HashSet<String> = if a.kind == AssignmentKind::Exam {
         if let Some(ref eid) = a.exam_id {
-            db.collection::<Submission>("submissions")
+            db.col::<Submission>("submissions")
                 .find(doc! { "exam_id": eid, "student_id": { "$in": &target_ids } })
                 .await?
                 .try_collect::<Vec<_>>()
@@ -1921,7 +1922,7 @@ pub async fn remind_unsubmitted(
             HashSet::new()
         }
     } else {
-        db.collection::<ClassSubmission>("class_submissions")
+        db.col::<ClassSubmission>("class_submissions")
             .find(doc! { "assignment_id": &a.id })
             .await?
             .try_collect::<Vec<_>>()
@@ -1958,7 +1959,7 @@ pub async fn list_notifications(
     auth: AuthUser,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<NotificationItem>("notifications");
+    let col = db.col::<NotificationItem>("notifications");
     let items = col
         .find(doc! { "user_id": &auth.user.id })
         .sort(doc! { "created_at": -1 })
@@ -1979,12 +1980,16 @@ pub async fn mark_notification_read(
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    db.collection::<NotificationItem>("notifications")
+    let ttl_at = mongodb::bson::DateTime::from_millis(
+        chrono::Utc::now().timestamp_millis() + 60 * 86_400_000,
+    );
+    db.col::<NotificationItem>("notifications")
         .update_one(
             doc! { "id": id.trim(), "user_id": &auth.user.id },
-            doc! { "$set": { "is_read": true } },
+            doc! { "$set": { "is_read": true, "ttl_expires_at": ttl_at } },
         )
         .await?;
+    state.cache.invalidate_bootstrap(&auth.user.id).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1993,12 +1998,16 @@ pub async fn mark_all_notifications_read(
     auth: AuthUser,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    db.collection::<NotificationItem>("notifications")
+    let ttl_at = mongodb::bson::DateTime::from_millis(
+        chrono::Utc::now().timestamp_millis() + 60 * 86_400_000,
+    );
+    db.col::<NotificationItem>("notifications")
         .update_many(
             doc! { "user_id": &auth.user.id, "is_read": false },
-            doc! { "$set": { "is_read": true } },
+            doc! { "$set": { "is_read": true, "ttl_expires_at": ttl_at } },
         )
         .await?;
+    state.cache.invalidate_bootstrap(&auth.user.id).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -2013,7 +2022,7 @@ pub async fn clone_bank(
 ) -> AppResult<Json<QuestionBank>> {
     let db = state.db.get().await?;
     let src = db
-        .collection::<QuestionBank>("question_banks")
+        .col::<QuestionBank>("question_banks")
         .find_one(doc! { "id": bank_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ngân hàng câu hỏi."))?;
@@ -2048,12 +2057,12 @@ pub async fn clone_bank(
         created_at: now.clone(),
         updated_at: now.clone(),
     };
-    db.collection::<QuestionBank>("question_banks")
+    db.col::<QuestionBank>("question_banks")
         .insert_one(&forked)
         .await?;
 
     let items = db
-        .collection::<QuestionBankItem>("question_bank")
+        .col::<QuestionBankItem>("question_bank")
         .find(doc! { "bank_id": &src.id })
         .await?
         .try_collect::<Vec<_>>()
@@ -2071,12 +2080,12 @@ pub async fn clone_bank(
                 it
             })
             .collect();
-        db.collection::<QuestionBankItem>("question_bank")
+        db.col::<QuestionBankItem>("question_bank")
             .insert_many(cloned_items)
             .await?;
     }
     let _ = db
-        .collection::<QuestionBank>("question_banks")
+        .col::<QuestionBank>("question_banks")
         .update_one(
             doc! { "id": &src.id },
             doc! { "$inc": { "clone_count": 1i64 } },
@@ -2105,7 +2114,7 @@ pub async fn clone_public_exam(
     Path(exam_id_or_code): Path<String>,
 ) -> AppResult<Json<Exam>> {
     let db = state.db.get().await?;
-    let col = db.collection::<Exam>("exams");
+    let col = db.col::<Exam>("exams");
     let raw = exam_id_or_code.trim();
     let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
     let src = col
@@ -2377,7 +2386,7 @@ pub async fn list_lessons(
     } else {
         // Student sees lessons assigned to any of their enrolled classes
         let my_class_ids: Vec<String> = db
-            .collection::<Classroom>("classes")
+            .col::<Classroom>("classes")
             .find(doc! { "student_ids": &auth.user.id })
             .await?
             .try_collect::<Vec<Classroom>>()
@@ -2399,7 +2408,7 @@ pub async fn list_lessons(
     }
 
     let lessons = db
-        .collection::<InteractiveLesson>("interactive_lessons")
+        .col::<InteractiveLesson>("interactive_lessons")
         .find(filter)
         .sort(doc! { "updated_at": -1 })
         .limit(100)
@@ -2453,7 +2462,7 @@ pub async fn create_lesson(
         updated_at: now,
     };
 
-    db.collection::<InteractiveLesson>("interactive_lessons")
+    db.col::<InteractiveLesson>("interactive_lessons")
         .insert_one(&lesson)
         .await?;
     Ok(Json(lesson))
@@ -2467,7 +2476,7 @@ pub async fn get_lesson(
 ) -> AppResult<Json<InteractiveLesson>> {
     let db = state.db.get().await?;
     let lesson = db
-        .collection::<InteractiveLesson>("interactive_lessons")
+        .col::<InteractiveLesson>("interactive_lessons")
         .find_one(doc! { "id": id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bài giảng tương tác."))?;
@@ -2478,7 +2487,7 @@ pub async fn get_lesson(
         let mut allowed = false;
         if !lesson.assigned_class_ids.is_empty() {
             let cnt = db
-                .collection::<Classroom>("classes")
+                .col::<Classroom>("classes")
                 .count_documents(doc! {
                     "id": { "$in": &lesson.assigned_class_ids },
                     "$or": [
@@ -2510,7 +2519,7 @@ pub async fn update_lesson(
 ) -> AppResult<Json<InteractiveLesson>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<InteractiveLesson>("interactive_lessons");
+    let col = db.col::<InteractiveLesson>("interactive_lessons");
     let existing = col
         .find_one(doc! { "id": id.trim() })
         .await?
@@ -2587,7 +2596,7 @@ pub async fn delete_lesson(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<InteractiveLesson>("interactive_lessons");
+    let col = db.col::<InteractiveLesson>("interactive_lessons");
     let existing = col
         .find_one(doc! { "id": id.trim() })
         .await?
@@ -2611,7 +2620,7 @@ pub async fn assign_lesson_to_classes(
 ) -> AppResult<Json<InteractiveLesson>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<InteractiveLesson>("interactive_lessons");
+    let col = db.col::<InteractiveLesson>("interactive_lessons");
     let existing = col
         .find_one(doc! { "id": id.trim() })
         .await?
@@ -2681,7 +2690,7 @@ pub async fn publish_lesson_to_library(
     auth.require_teacher_or_admin()?;
     let req = body.map(|b| b.0).unwrap_or_default();
     let db = state.db.get().await?;
-    let col = db.collection::<InteractiveLesson>("interactive_lessons");
+    let col = db.col::<InteractiveLesson>("interactive_lessons");
     let lesson = col
         .find_one(doc! { "id": id.trim() })
         .await?

@@ -4,6 +4,7 @@
 //! - `GET /api/classes/{id}/gradebook-report` (Authenticated Class Teacher/Admin; 7-bin distribution + formula-safe UTF-8 BOM CSV)
 //! - `GET /api/submissions/{id}/diagnostic` (Authenticated Student Owner / Exam Creator / Admin; post-attempt diagnostic gap report)
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::can_manage_exam;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::diagnostic_engine::build_attempt_diagnostic_report;
@@ -68,7 +69,7 @@ pub async fn get_exam_printable_html(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi được yêu cầu."))?;
@@ -143,7 +144,7 @@ pub async fn get_exam_theme_preview(
     let upper = trimmed.to_ascii_uppercase();
 
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! {
             "$or": [
                 { "id": trimmed },
@@ -160,7 +161,7 @@ pub async fn get_exam_theme_preview(
 
     if let Some(user) = &opt_auth.0 {
         if let Ok(Some(wallet)) = db
-            .collection::<UserWalletDoc>("user_wallets")
+            .col::<UserWalletDoc>("user_wallets")
             .find_one(doc! { "user_id": &user.id })
             .await
         {
@@ -239,7 +240,7 @@ pub async fn get_class_gradebook_report(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let classroom = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find_one(doc! { "id": &class_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -253,7 +254,7 @@ pub async fn get_class_gradebook_report(
 
     // Fetch exams assigned to this class (bounded at 200 to protect RAM)
     let mut exam_cursor = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find(doc! {
             "deleted_at": null,
             "$or": [
@@ -277,7 +278,7 @@ pub async fn get_class_gradebook_report(
     let mut users_map: HashMap<String, User> = HashMap::new();
     if !student_ids.is_empty() {
         let mut u_cur = db
-            .collection::<User>("users")
+            .col::<User>("users")
             .find(doc! { "id": { "$in": &student_ids } })
             .await?;
         while let Some(u) = u_cur.try_next().await? {
@@ -289,7 +290,7 @@ pub async fn get_class_gradebook_report(
     let mut subs: Vec<Submission> = Vec::new();
     if !exam_ids.is_empty() {
         let mut s_cur = db
-            .collection::<Submission>("submissions")
+            .col::<Submission>("submissions")
             .find(doc! { "exam_id": { "$in": &exam_ids } })
             .await?;
         while let Some(sub) = s_cur.try_next().await? {
@@ -449,13 +450,13 @@ pub async fn get_submission_diagnostic(
 ) -> AppResult<Json<crate::diagnostic_engine::AttemptDiagnosticReport>> {
     let db = state.db.get().await?;
     let sub = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find_one(doc! { "id": &submission_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bài nộp."))?;
 
     let exam_opt = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &sub.exam_id })
         .await?;
 
@@ -477,19 +478,29 @@ pub async fn get_submission_diagnostic(
         ));
     }
 
-    let snap_opt = if let Some(snap_id) = &sub.snapshot_id {
-        db.collection::<AttemptSnapshot>("attempt_snapshots")
-            .find_one(doc! { "id": snap_id })
+    let snap_opt = if let Some(snap_id) = sub.snapshot_id.as_ref().or(sub.attempt_id.as_ref()) {
+        match db
+            .col::<crate::models::ExamAttempt>("exam_attempts")
+            .find_one(doc! { "attempt_id": snap_id })
             .await
             .ok()
             .flatten()
+        {
+            Some(att) if att.snapshot.is_some() => att.snapshot,
+            _ => db
+                .col::<AttemptSnapshot>("attempt_snapshots")
+                .find_one(doc! { "attempt_id": snap_id })
+                .await
+                .ok()
+                .flatten(),
+        }
     } else {
         None
     };
 
     let extra_logs: Vec<CheatLogEntry> = if let Some(att_id) = &sub.attempt_id {
         let mut cursor = db
-            .collection::<CheatLogEntry>("cheat_logs")
+            .col::<CheatLogEntry>("cheat_logs")
             .find(doc! { "attempt_id": att_id })
             .await
             .ok();
@@ -544,7 +555,7 @@ pub async fn get_exam_psychometrics(
 ) -> AppResult<Json<crate::psychometrics_export::ExamPsychometricsReport>> {
     let db = state.db.get().await?;
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
@@ -557,7 +568,7 @@ pub async fn get_exam_psychometrics(
     }
 
     let mut cur = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find(doc! { "exam_id": &exam.id })
         .await?;
     let mut subs = Vec::new();
@@ -580,7 +591,7 @@ pub async fn get_exam_gradebook_csv(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
@@ -593,7 +604,7 @@ pub async fn get_exam_gradebook_csv(
     }
 
     let mut cur = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find(doc! { "exam_id": &exam.id })
         .await?;
     let mut subs = Vec::new();
@@ -627,7 +638,7 @@ pub async fn get_student_readiness_report(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let mut sub_cur = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find(doc! { "student_id": &auth.user.id })
         .await?;
     let mut subs = Vec::new();
@@ -639,7 +650,7 @@ pub async fn get_student_readiness_report(
     }
 
     let mut mis_cur = db
-        .collection::<crate::models_v2::MistakeNotebookEntry>("mistake_notebook")
+        .col::<crate::models_v2::MistakeNotebookEntry>("mistake_notebook")
         .find(doc! { "user_id": &auth.user.id, "mastered": { "$ne": true } })
         .await?;
     let mut mistakes = Vec::new();
@@ -672,7 +683,7 @@ pub async fn get_exam_quality_audit(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
@@ -702,7 +713,7 @@ pub async fn get_matrix_blueprint_audit(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let matrix = db
-        .collection::<crate::models_v2::ExamMatrix>("exam_matrices")
+        .col::<crate::models_v2::ExamMatrix>("exam_matrices")
         .find_one(doc! { "id": &matrix_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ma trận đề thi."))?;
@@ -734,7 +745,7 @@ async fn load_class_learning_insights(
     let mut students = Vec::new();
     if !classroom.student_ids.is_empty() {
         let mut u_cur = db
-            .collection::<User>("users")
+            .col::<User>("users")
             .find(doc! { "id": { "$in": &classroom.student_ids } })
             .await?;
         while let Some(u) = u_cur.try_next().await? {
@@ -746,7 +757,7 @@ async fn load_class_learning_insights(
     }
 
     let mut a_cur = db
-        .collection::<crate::models_v25::ClassAssignment>("class_assignments")
+        .col::<crate::models_v25::ClassAssignment>("class_assignments")
         .find(doc! { "class_id": class_id })
         .await?;
     let mut assignments = Vec::new();
@@ -762,7 +773,7 @@ async fn load_class_learning_insights(
     }
 
     let mut cs_cur = db
-        .collection::<crate::models_v25::ClassSubmission>("class_submissions")
+        .col::<crate::models_v25::ClassSubmission>("class_submissions")
         .find(doc! { "class_id": class_id })
         .await?;
     let mut class_submissions = Vec::new();
@@ -776,7 +787,7 @@ async fn load_class_learning_insights(
     let mut exam_submissions = Vec::new();
     if !exam_ids.is_empty() && !classroom.student_ids.is_empty() {
         let mut es_cur = db
-            .collection::<Submission>("submissions")
+            .col::<Submission>("submissions")
             .find(doc! {
                 "exam_id": { "$in": &exam_ids },
                 "student_id": { "$in": &classroom.student_ids },
@@ -791,7 +802,7 @@ async fn load_class_learning_insights(
     }
 
     let mut p_cur = db
-        .collection::<crate::models_v25::ClassPost>("class_posts")
+        .col::<crate::models_v25::ClassPost>("class_posts")
         .find(doc! { "class_id": class_id, "require_ack": true })
         .await?;
     let mut posts = Vec::new();
@@ -823,7 +834,7 @@ pub async fn get_class_learning_insights(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let classroom = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find_one(doc! { "id": &class_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -884,7 +895,7 @@ pub async fn get_exam_integrity_report(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
@@ -897,7 +908,7 @@ pub async fn get_exam_integrity_report(
     }
 
     let mut sub_cur = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find(doc! { "exam_id": &exam_id })
         .await?;
     let mut submissions = Vec::new();
@@ -924,7 +935,7 @@ pub async fn get_exam_integrity_report(
     };
     let mut cheat_logs = Vec::new();
     if let Ok(mut log_cur) = db
-        .collection::<CheatLogEntry>("cheat_logs")
+        .col::<CheatLogEntry>("cheat_logs")
         .find(log_filter)
         .await
     {
@@ -961,7 +972,7 @@ pub async fn get_class_summary_sheet_html(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let classroom = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find_one(doc! { "id": &class_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;

@@ -4,6 +4,7 @@ pub mod admin_v3;
 pub mod ai_stream;
 pub mod audio;
 pub mod auth;
+pub mod bootstrap;
 pub mod chat;
 pub mod classroom;
 pub mod community;

@@ -3,6 +3,7 @@
 //! and cleanly falls back to idempotent atomic conditional updates ONLY if running on a
 //! standalone non-replica-set local MongoDB instance (error code 20 / TransactionNumbers).
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::catalog_registry;
 use crate::error::{AppError, AppResult};
 use crate::models::{now_iso, User};
@@ -107,7 +108,7 @@ pub async fn capture_profile_snapshot(
     actor_id: Option<String>,
 ) -> AppResult<ProfileSnapshotDoc> {
     let user = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": user_id })
         .await?;
     let wallet = get_or_init_wallet(db, user_id).await?;
@@ -148,7 +149,7 @@ pub async fn capture_profile_snapshot(
         created_at_ms: now_ms,
     };
     let _ = db
-        .collection::<ProfileSnapshotDoc>("profile_snapshots")
+        .col::<ProfileSnapshotDoc>("profile_snapshots")
         .insert_one(&snap)
         .await;
     Ok(snap)
@@ -240,7 +241,7 @@ pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<Ml
 
     // Ensure wallet exists outside session (avoids DDL / upsert conflict inside tx)
     let current_wallet = get_or_init_wallet(db, &spec.user_id).await?;
-    let tx_col = db.collection::<MlcTransactionDoc>("mlc_transactions");
+    let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
 
     // Fast idempotent replay check
     if let Some(existing) = tx_col.find_one(doc! { "idempotency_key": &idemp }).await? {
@@ -341,11 +342,11 @@ async fn execute_in_session(
     now: &str,
     now_ms: i64,
 ) -> Result<MlcTxOutcome, SessionExecErr> {
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
-    let tx_col = db.collection::<MlcTransactionDoc>("mlc_transactions");
-    let ledger_col = db.collection::<CoinLedgerEntry>("coin_ledger");
-    let reward_ledger_col = db.collection::<RewardLedgerDoc>("reward_ledger");
-    let mlc_ledger_col = db.collection::<MlcLedgerDoc>("mlc_ledger");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
+    let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
+    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
+    let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
+    let mlc_ledger_col = db.col::<MlcLedgerDoc>("mlc_ledger");
 
     let existing_tx = tx_col
         .find_one(doc! { "idempotency_key": idemp })
@@ -546,11 +547,11 @@ async fn execute_standalone_atomic(
     now: &str,
     now_ms: i64,
 ) -> AppResult<MlcTxOutcome> {
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
-    let tx_col = db.collection::<MlcTransactionDoc>("mlc_transactions");
-    let ledger_col = db.collection::<CoinLedgerEntry>("coin_ledger");
-    let reward_ledger_col = db.collection::<RewardLedgerDoc>("reward_ledger");
-    let mlc_ledger_col = db.collection::<MlcLedgerDoc>("mlc_ledger");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
+    let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
+    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
+    let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
+    let mlc_ledger_col = db.col::<MlcLedgerDoc>("mlc_ledger");
 
     let wallet_before = get_or_init_wallet(db, &spec.user_id).await?;
     let (effective_delta, next_balance) = compute_balance_transition(&wallet_before, spec)?;

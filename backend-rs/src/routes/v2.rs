@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::{
     can_manage_bank, can_manage_exam, can_manage_matrix, can_view_bank_with_db, can_view_matrix,
     evaluate_review_access, is_duplicate_key_error, sign_exam_room_token, verify_exam_password,
@@ -95,7 +96,7 @@ pub async fn get_exam_take(
     let raw = id.trim();
     let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! {
             "$or": [
                 { "id": raw },
@@ -145,7 +146,7 @@ pub async fn start_exam_by_id(
     let raw = id.trim();
     let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! {
             "$or": [
                 { "id": raw },
@@ -181,7 +182,7 @@ pub async fn autosave_attempt(
     Json(req): Json<AutosaveRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<ExamAttempt>("exam_attempts");
+    let col = db.col::<ExamAttempt>("exam_attempts");
     let attempt = col
         .find_one(doc! { "attempt_id": attempt_id.trim() })
         .await?
@@ -259,7 +260,7 @@ pub async fn resume_attempt(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let attempt = db
-        .collection::<ExamAttempt>("exam_attempts")
+        .col::<ExamAttempt>("exam_attempts")
         .find_one(doc! { "attempt_id": attempt_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
@@ -273,15 +274,18 @@ pub async fn resume_attempt(
         return Err(AppError::conflict("Phiên làm bài đã được nộp trước đó."));
     }
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &attempt.exam_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
-    let snap = db
-        .collection::<AttemptSnapshot>("attempt_snapshots")
-        .find_one(doc! { "attempt_id": &attempt.attempt_id })
-        .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy snapshot đề thi."))?;
+    let snap = match attempt.snapshot.clone() {
+        Some(s) => s,
+        None => db
+            .col::<AttemptSnapshot>("attempt_snapshots")
+            .find_one(doc! { "attempt_id": &attempt.attempt_id })
+            .await?
+            .ok_or_else(|| AppError::not_found("Không tìm thấy snapshot đề thi."))?,
+    };
 
     let started_questions: Vec<_> = snap.questions.iter().map(snapshot_q_to_started).collect();
     let mut section_order = snap.section_order.clone();
@@ -341,7 +345,7 @@ pub async fn log_cheat_event(
     Json(req): Json<CheatLogRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let att_col = db.collection::<ExamAttempt>("exam_attempts");
+    let att_col = db.col::<ExamAttempt>("exam_attempts");
     let attempt = att_col
         .find_one(doc! { "attempt_id": attempt_id.trim() })
         .await?
@@ -353,7 +357,7 @@ pub async fn log_cheat_event(
         &state.config.guest_session_secret,
     )?;
     let exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &attempt.exam_id })
         .await?;
 
@@ -371,7 +375,7 @@ pub async fn log_cheat_event(
         timestamp_ms: now_ms,
         timestamp_iso: now_iso(),
     };
-    db.collection::<CheatLogEntry>("cheat_logs")
+    db.col::<CheatLogEntry>("cheat_logs")
         .insert_one(entry)
         .await?;
 
@@ -436,7 +440,7 @@ pub async fn check_practice_question(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let attempt = db
-        .collection::<ExamAttempt>("exam_attempts")
+        .col::<ExamAttempt>("exam_attempts")
         .find_one(doc! { "attempt_id": attempt_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
@@ -446,11 +450,14 @@ pub async fn check_practice_question(
         &headers,
         &state.config.guest_session_secret,
     )?;
-    let snap = db
-        .collection::<AttemptSnapshot>("attempt_snapshots")
-        .find_one(doc! { "attempt_id": attempt_id.trim() })
-        .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
+    let snap = match attempt.snapshot.clone() {
+        Some(s) => s,
+        None => db
+            .col::<AttemptSnapshot>("attempt_snapshots")
+            .find_one(doc! { "attempt_id": attempt_id.trim() })
+            .await?
+            .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?,
+    };
 
     // ZERO LEAKAGE: Strictly forbid per-question reveal outside PRACTICE mode!
     if snap.exam_mode != ExamMode::Practice {
@@ -517,22 +524,32 @@ pub async fn get_submission_review(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let sub = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find_one(doc! { "id": submission_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bài nộp."))?;
 
     // NEVER 404 if parent exam was deleted — gracefully fall back to AttemptSnapshot!
     let exam_opt = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &sub.exam_id })
         .await?;
     let snap_opt = if let Some(ref sid) = sub.snapshot_id.as_ref().or(sub.attempt_id.as_ref()) {
-        db.collection::<AttemptSnapshot>("attempt_snapshots")
+        match db
+            .col::<ExamAttempt>("exam_attempts")
             .find_one(doc! { "attempt_id": sid })
             .await
             .ok()
             .flatten()
+        {
+            Some(att) if att.snapshot.is_some() => att.snapshot,
+            _ => db
+                .col::<AttemptSnapshot>("attempt_snapshots")
+                .find_one(doc! { "attempt_id": sid })
+                .await
+                .ok()
+                .flatten(),
+        }
     } else {
         None
     };
@@ -590,7 +607,7 @@ pub async fn get_submission_review(
     if let Some(ref viewer) = opt_auth.0 {
         if !qids.is_empty() {
             if let Ok(cur) = db
-                .collection::<Document>("mistake_notebook")
+                .col::<Document>("mistake_notebook")
                 .find(doc! {
                     "user_id": &viewer.id,
                     "question_id": { "$in": &qids },
@@ -858,7 +875,7 @@ pub async fn create_remedial_exam_from_submission(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let sub = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .find_one(doc! { "id": submission_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bài nộp."))?;
@@ -866,15 +883,25 @@ pub async fn create_remedial_exam_from_submission(
     ensure_submission_remedial_owner(&sub, &auth.user)?;
 
     let exam_opt = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &sub.exam_id })
         .await?;
     let snap_opt = if let Some(ref sid) = sub.snapshot_id.as_ref().or(sub.attempt_id.as_ref()) {
-        db.collection::<AttemptSnapshot>("attempt_snapshots")
+        match db
+            .col::<ExamAttempt>("exam_attempts")
             .find_one(doc! { "attempt_id": sid })
             .await
             .ok()
             .flatten()
+        {
+            Some(att) if att.snapshot.is_some() => att.snapshot,
+            _ => db
+                .col::<AttemptSnapshot>("attempt_snapshots")
+                .find_one(doc! { "attempt_id": sid })
+                .await
+                .ok()
+                .flatten(),
+        }
     } else {
         None
     };
@@ -950,7 +977,7 @@ pub async fn create_remedial_exam_from_submission(
         .or_else(|| exam_opt.as_ref().map(|e| e.passages.as_slice()))
         .unwrap_or(&[]);
 
-    let exams_col = db.collection::<Exam>("exams");
+    let exams_col = db.col::<Exam>("exams");
     let code = unique_share_code(&exams_col).await?;
     let base_title = if sub.exam_title.trim().is_empty() {
         exam_opt
@@ -1032,7 +1059,7 @@ pub async fn override_essay_grade(
     Json(req): Json<OverrideEssayRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let subs_col = db.collection::<Submission>("submissions");
+    let subs_col = db.col::<Submission>("submissions");
     let mut sub = subs_col
         .find_one(doc! { "id": submission_id.trim() })
         .await?
@@ -1168,7 +1195,7 @@ pub async fn get_public_leaderboard(
         } else {
             state.cache.record_miss();
             let subs = db
-                .collection::<Submission>("submissions")
+                .col::<Submission>("submissions")
                 .find(doc! { "exam_id": &exam.id })
                 .projection(doc! {
                     "answers": 0,
@@ -1459,54 +1486,72 @@ pub async fn parse_exam_file_v2(
         }
 
         if let Some((fname, data)) = file_bytes {
-            let lower = fname.to_ascii_lowercase();
-            if is_legacy_doc(&data, &fname) {
-                let converted = convert_doc_to_docx_if_available(&data)?;
-                preview = parse_docx_smart(&converted, Some(auth.user.id.clone()))?;
-            } else if data.starts_with(b"PK\x03\x04") {
-                match inspect_zip_kind(&data) {
-                    "xlsx" => {
-                        preview = parse_xlsx_smart(&data)?;
-                    }
-                    "docx" => {
-                        preview = parse_docx_smart(&data, Some(auth.user.id.clone()))?;
-                        if preview.confidence < 0.7 || use_ai {
-                            if let Ok(doc) = extract_document(&fname, &data) {
-                                fallback_text = doc.text;
+            if let Some(img_mime) = detect_image_mime(&data) {
+                preview = parse_image_with_vision(&state.gemini, img_mime, &data).await?;
+            } else {
+                let user_id_owned = auth.user.id.clone();
+                let use_ai_in = use_ai;
+                let (parsed_preview, parsed_fallback, next_use_ai) =
+                    crate::cpu_guard::run_cpu_heavy(move || -> AppResult<(ImportPreviewResult, String, bool)> {
+                        let lower = fname.to_ascii_lowercase();
+                        let mut fb = String::new();
+                        let mut ai_flag = use_ai_in;
+                        let mut pv: ImportPreviewResult;
+                        if is_legacy_doc(&data, &fname) {
+                            let converted = convert_doc_to_docx_if_available(&data)?;
+                            pv = parse_docx_smart(&converted, Some(user_id_owned))?;
+                        } else if data.starts_with(b"PK\x03\x04") {
+                            match inspect_zip_kind(&data) {
+                                "xlsx" => {
+                                    pv = parse_xlsx_smart(&data)?;
+                                }
+                                "docx" => {
+                                    pv = parse_docx_smart(&data, Some(user_id_owned))?;
+                                    if pv.confidence < 0.7 || ai_flag {
+                                        if let Ok(doc) = extract_document(&fname, &data) {
+                                            fb = doc.text;
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    pv = parse_zip_bundle_smart(&data, Some(user_id_owned))?;
+                                }
+                            }
+                        } else if data.starts_with(b"%PDF-") {
+                            let extracted = extract_document(&fname, &data)?;
+                            fb = extracted.text.clone();
+                            pv = parse_plain_text_smart(&extracted.text);
+                            pv.warnings.extend(extracted.warnings);
+                            ai_flag = true;
+                        } else if lower.ends_with(".json") {
+                            let text = String::from_utf8(data)
+                                .map_err(|_| AppError::bad_request("Tệp JSON không phải UTF-8 hợp lệ."))?;
+                            pv = parse_json_exam_smart(&text)?;
+                        } else {
+                            let raw_utf8 = String::from_utf8(data.clone()).ok();
+                            if let Some(txt) = raw_utf8 {
+                                let trimmed = txt.trim_start_matches('\u{FEFF}').trim();
+                                if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                                    pv = parse_json_exam_smart(trimmed)?;
+                                } else {
+                                    fb = trimmed.to_string();
+                                    pv = parse_plain_text_smart(trimmed);
+                                }
+                            } else {
+                                let extracted = extract_document(&fname, &data)?;
+                                fb = extracted.text.clone();
+                                pv = parse_plain_text_smart(&extracted.text);
                             }
                         }
-                    }
-                    _ => {
-                        preview = parse_zip_bundle_smart(&data, Some(auth.user.id.clone()))?;
-                    }
+                        Ok((pv, fb, ai_flag))
+                    })
+                    .await
+                    .map_err(|_| AppError::internal("Lỗi tiến trình phân tích tệp đề thi."))??;
+                preview = parsed_preview;
+                if !parsed_fallback.is_empty() {
+                    fallback_text = parsed_fallback;
                 }
-            } else if data.starts_with(b"%PDF-") {
-                let extracted = extract_document(&fname, &data)?;
-                fallback_text = extracted.text.clone();
-                preview = parse_plain_text_smart(&extracted.text);
-                preview.warnings.extend(extracted.warnings);
-                use_ai = true;
-            } else if let Some(img_mime) = detect_image_mime(&data) {
-                preview = parse_image_with_vision(&state.gemini, img_mime, &data).await?;
-            } else if lower.ends_with(".json") {
-                let text = String::from_utf8(data)
-                    .map_err(|_| AppError::bad_request("Tệp JSON không phải UTF-8 hợp lệ."))?;
-                preview = parse_json_exam_smart(&text)?;
-            } else {
-                let raw_utf8 = String::from_utf8(data.clone()).ok();
-                if let Some(txt) = raw_utf8 {
-                    let trimmed = txt.trim_start_matches('\u{FEFF}').trim();
-                    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                        preview = parse_json_exam_smart(trimmed)?;
-                    } else {
-                        fallback_text = trimmed.to_string();
-                        preview = parse_plain_text_smart(trimmed);
-                    }
-                } else {
-                    let extracted = extract_document(&fname, &data)?;
-                    fallback_text = extracted.text.clone();
-                    preview = parse_plain_text_smart(&extracted.text);
-                }
+                use_ai = next_use_ai;
             }
         } else if !fallback_text.trim().is_empty() {
             let trimmed = fallback_text.trim();
@@ -1858,7 +1903,7 @@ pub async fn list_banks(
     } else {
         doc! { "$or": [{ "owner_id": &auth.user.id }, { "visibility": "PUBLIC_COMMUNITY" }] }
     };
-    let col = db.collection::<QuestionBank>("question_banks");
+    let col = db.col::<QuestionBank>("question_banks");
     if pq.is_explicit() {
         let (page, limit, skip) = pq.resolve(24, 100);
         let total = col.count_documents(filter.clone()).await?;
@@ -1892,7 +1937,7 @@ pub async fn create_bank(
         return Err(AppError::bad_request("Tên ngân hàng câu hỏi không được để trống."));
     }
     let db = state.db.get().await?;
-    let col = db.collection::<QuestionBank>("question_banks");
+    let col = db.col::<QuestionBank>("question_banks");
     let (share_slug, share_slug_normalized) = resolve_optional_bank_slug(
         &col,
         req.share_slug.as_deref(),
@@ -1947,7 +1992,7 @@ pub async fn get_bank(
 ) -> AppResult<Json<QuestionBank>> {
     let db = state.db.get().await?;
     let bank = db
-        .collection::<QuestionBank>("question_banks")
+        .col::<QuestionBank>("question_banks")
         .find_one(doc! { "id": &id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ngân hàng câu hỏi."))?;
@@ -1964,7 +2009,7 @@ pub async fn update_bank(
     Json(req): Json<UpdateBankRequest>,
 ) -> AppResult<Json<QuestionBank>> {
     let db = state.db.get().await?;
-    let col = db.collection::<QuestionBank>("question_banks");
+    let col = db.col::<QuestionBank>("question_banks");
     let bank = col
         .find_one(doc! { "id": &id })
         .await?
@@ -2039,7 +2084,7 @@ pub async fn update_bank(
     if let Some(v) = req.visibility {
         if let Ok(b) = mongodb::bson::to_bson(&v) {
             let _ = db
-                .collection::<QuestionBankItem>("question_bank")
+                .col::<QuestionBankItem>("question_bank")
                 .update_many(
                     doc! { "bank_id": &id },
                     doc! { "$set": { "visibility": b, "updated_at": now_iso() } },
@@ -2059,7 +2104,7 @@ pub async fn delete_bank(
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<QuestionBank>("question_banks");
+    let col = db.col::<QuestionBank>("question_banks");
     let bank = col
         .find_one(doc! { "id": &id })
         .await?
@@ -2068,7 +2113,7 @@ pub async fn delete_bank(
         return Err(AppError::forbidden("FORBIDDEN", "Bạn chỉ có thể xóa ngân hàng do mình tạo."));
     }
     col.delete_one(doc! { "id": &id }).await?;
-    db.collection::<QuestionBankItem>("question_bank")
+    db.col::<QuestionBankItem>("question_bank")
         .delete_many(doc! { "bank_id": &id })
         .await?;
     state.cache.invalidate_public_banks().await;
@@ -2093,7 +2138,7 @@ pub async fn list_bank_questions(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let bank = db
-        .collection::<QuestionBank>("question_banks")
+        .col::<QuestionBank>("question_banks")
         .find_one(doc! { "id": &bank_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ngân hàng câu hỏi."))?;
@@ -2113,7 +2158,7 @@ pub async fn list_bank_questions(
     if let Some(search) = filter_q.q.as_deref().filter(|s| !s.trim().is_empty()) {
         filter.insert("content", doc! { "$regex": regex::escape(search.trim()), "$options": "i" });
     }
-    let col = db.collection::<QuestionBankItem>("question_bank");
+    let col = db.col::<QuestionBankItem>("question_bank");
     if filter_q.page.is_some() || filter_q.limit.is_some() {
         let page = filter_q.page.unwrap_or(1).max(1);
         let limit = filter_q.limit.unwrap_or(50).clamp(1, 200);
@@ -2152,14 +2197,14 @@ pub async fn import_questions_to_bank(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let bank = db
-        .collection::<QuestionBank>("question_banks")
+        .col::<QuestionBank>("question_banks")
         .find_one(doc! { "id": &bank_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ngân hàng câu hỏi."))?;
     if !can_manage_bank(&bank, &auth.user) {
         return Err(AppError::forbidden("FORBIDDEN", "Bạn không sở hữu ngân hàng này."));
     }
-    let col = db.collection::<QuestionBankItem>("question_bank");
+    let col = db.col::<QuestionBankItem>("question_bank");
     let now = now_iso();
     let mut inserted = 0usize;
     for q in req.questions.into_iter().take(200) {
@@ -2239,7 +2284,7 @@ pub struct CheckSlugQuery {
 }
 
 async fn is_bank_slug_available(
-    col: &mongodb::Collection<QuestionBank>,
+    col: &crate::db_collections::ScopedCol<QuestionBank>,
     norm: &str,
     exclude_id: Option<&str>,
 ) -> AppResult<bool> {
@@ -2256,7 +2301,7 @@ async fn is_bank_slug_available(
 }
 
 async fn ensure_bank_slug_available(
-    col: &mongodb::Collection<QuestionBank>,
+    col: &crate::db_collections::ScopedCol<QuestionBank>,
     norm: &str,
     exclude_id: Option<&str>,
 ) -> AppResult<()> {
@@ -2269,7 +2314,7 @@ async fn ensure_bank_slug_available(
 }
 
 async fn resolve_optional_bank_slug(
-    col: &mongodb::Collection<QuestionBank>,
+    col: &crate::db_collections::ScopedCol<QuestionBank>,
     requested: Option<&str>,
     visibility: Visibility,
     name: &str,
@@ -2313,7 +2358,7 @@ pub async fn check_bank_slug(
         }
     };
     let db = state.db.get().await?;
-    let col = db.collection::<QuestionBank>("question_banks");
+    let col = db.col::<QuestionBank>("question_banks");
     let available = is_bank_slug_available(&col, &norm, q.exclude_id.as_deref()).await?;
     let mut suggestions = Vec::new();
     if !available {
@@ -2376,7 +2421,7 @@ pub async fn list_public_banks(
         );
     }
 
-    let col = db.collection::<QuestionBank>("question_banks");
+    let col = db.col::<QuestionBank>("question_banks");
     let total = col.count_documents(filter.clone()).await?;
     let skip = (page - 1) * limit;
     let banks = col
@@ -2397,7 +2442,7 @@ pub async fn list_public_banks(
             doc! { "$group": { "_id": "$bank_id", "count": { "$sum": 1_i64 } } },
         ];
         if let Ok(cur) = db
-            .collection::<Document>("question_bank")
+            .col::<Document>("question_bank")
             .aggregate(pipeline)
             .await
         {
@@ -2450,7 +2495,7 @@ pub async fn list_public_banks(
 async fn find_bank_by_slug_or_id(db: &mongodb::Database, slug: &str) -> AppResult<QuestionBank> {
     let raw = slug.trim();
     let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
-    db.collection::<QuestionBank>("question_banks")
+    db.col::<QuestionBank>("question_banks")
         .find_one(doc! {
             "$or": [
                 { "share_slug_normalized": &norm },
@@ -2482,7 +2527,7 @@ pub async fn get_public_bank_by_slug(
         ));
     }
     let questions = db
-        .collection::<QuestionBankItem>("question_bank")
+        .col::<QuestionBankItem>("question_bank")
         .find(doc! { "bank_id": &bank.id })
         .sort(doc! { "created_at": -1 })
         .limit(500)
@@ -2539,14 +2584,14 @@ pub async fn clone_public_bank_by_slug(
         created_at: now.clone(),
         updated_at: now.clone(),
     };
-    let banks_col = db.collection::<QuestionBank>("question_banks");
+    let banks_col = db.col::<QuestionBank>("question_banks");
     banks_col.insert_one(&forked).await?;
     let _ = banks_col
         .update_one(doc! { "id": &src.id }, doc! { "$inc": { "clone_count": 1 } })
         .await;
 
     let items = db
-        .collection::<QuestionBankItem>("question_bank")
+        .col::<QuestionBankItem>("question_bank")
         .find(doc! { "bank_id": &src.id })
         .await?
         .try_collect::<Vec<_>>()
@@ -2565,7 +2610,7 @@ pub async fn clone_public_bank_by_slug(
             })
             .collect();
         let _ = db
-            .collection::<QuestionBankItem>("question_bank")
+            .col::<QuestionBankItem>("question_bank")
             .insert_many(cloned_items)
             .await;
     }
@@ -2624,7 +2669,7 @@ pub struct UpdateMatrixRequest {
 }
 
 async fn is_matrix_slug_available(
-    col: &mongodb::Collection<ExamMatrix>,
+    col: &crate::db_collections::ScopedCol<ExamMatrix>,
     norm: &str,
     exclude_id: Option<&str>,
 ) -> AppResult<bool> {
@@ -2641,7 +2686,7 @@ async fn is_matrix_slug_available(
 }
 
 async fn resolve_optional_matrix_slug(
-    col: &mongodb::Collection<ExamMatrix>,
+    col: &crate::db_collections::ScopedCol<ExamMatrix>,
     requested: Option<&str>,
     visibility: Visibility,
     name: &str,
@@ -2680,7 +2725,7 @@ pub async fn list_matrices(
     } else {
         doc! { "$or": [{ "owner_id": &auth.user.id }, { "visibility": "PUBLIC_COMMUNITY" }] }
     };
-    let col = db.collection::<ExamMatrix>("exam_matrices");
+    let col = db.col::<ExamMatrix>("exam_matrices");
     if pq.is_explicit() {
         let (page, limit, skip) = pq.resolve(24, 100);
         let total = col.count_documents(filter.clone()).await?;
@@ -2711,7 +2756,7 @@ pub async fn get_matrix_by_id(
 ) -> AppResult<Json<ExamMatrix>> {
     let db = state.db.get().await?;
     let matrix = db
-        .collection::<ExamMatrix>("exam_matrices")
+        .col::<ExamMatrix>("exam_matrices")
         .find_one(doc! { "id": id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ma trận đề."))?;
@@ -2734,10 +2779,10 @@ pub async fn create_matrix(
         return Err(AppError::bad_request("Tên ma trận đề không được để trống."));
     }
     let db = state.db.get().await?;
-    let col = db.collection::<ExamMatrix>("exam_matrices");
+    let col = db.col::<ExamMatrix>("exam_matrices");
     for bank_id in &req.bank_ids {
         let bank = db
-            .collection::<QuestionBank>("question_banks")
+            .col::<QuestionBank>("question_banks")
             .find_one(doc! { "id": bank_id })
             .await?
             .ok_or_else(|| AppError::not_found(format!("Không tìm thấy ngân hàng {bank_id}.")))?;
@@ -2799,7 +2844,7 @@ pub async fn update_matrix(
     Json(req): Json<UpdateMatrixRequest>,
 ) -> AppResult<Json<ExamMatrix>> {
     let db = state.db.get().await?;
-    let col = db.collection::<ExamMatrix>("exam_matrices");
+    let col = db.col::<ExamMatrix>("exam_matrices");
     let matrix = col
         .find_one(doc! { "id": id.trim() })
         .await?
@@ -2841,7 +2886,7 @@ pub async fn update_matrix(
     if let Some(bids) = req.bank_ids {
         for bank_id in &bids {
             let bank = db
-                .collection::<QuestionBank>("question_banks")
+                .col::<QuestionBank>("question_banks")
                 .find_one(doc! { "id": bank_id })
                 .await?
                 .ok_or_else(|| AppError::not_found(format!("Không tìm thấy ngân hàng {bank_id}.")))?;
@@ -2916,7 +2961,7 @@ pub async fn delete_matrix(
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<ExamMatrix>("exam_matrices");
+    let col = db.col::<ExamMatrix>("exam_matrices");
     let m = col
         .find_one(doc! { "id": &id })
         .await?
@@ -2932,7 +2977,7 @@ pub async fn delete_matrix(
 async fn find_matrix_by_slug_or_id(db: &mongodb::Database, slug: &str) -> AppResult<ExamMatrix> {
     let raw = slug.trim();
     let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
-    db.collection::<ExamMatrix>("exam_matrices")
+    db.col::<ExamMatrix>("exam_matrices")
         .find_one(doc! {
             "$or": [
                 { "share_slug_normalized": &norm },
@@ -2990,7 +3035,7 @@ pub async fn list_public_matrices(
         );
     }
 
-    let col = db.collection::<ExamMatrix>("exam_matrices");
+    let col = db.col::<ExamMatrix>("exam_matrices");
     let total = col.count_documents(filter.clone()).await?;
     let skip = (page - 1) * limit;
     let items = col
@@ -3090,7 +3135,7 @@ pub async fn clone_public_matrix_by_slug(
         created_at: now.clone(),
         updated_at: now,
     };
-    let col = db.collection::<ExamMatrix>("exam_matrices");
+    let col = db.col::<ExamMatrix>("exam_matrices");
     col.insert_one(&cloned).await?;
     let _ = col
         .update_one(doc! { "id": &src.id }, doc! { "$inc": { "clone_count": 1 } })
@@ -3144,13 +3189,13 @@ pub async fn create_exam_from_public_matrix(
     let mut pool: Vec<Question> = Vec::new();
     for bid in &bank_ids {
         if let Some(bank) = db
-            .collection::<QuestionBank>("question_banks")
+            .col::<QuestionBank>("question_banks")
             .find_one(doc! { "id": bid })
             .await?
         {
             if can_view_bank_with_db(&db, &bank, &auth.user).await {
                 let items = db
-                    .collection::<QuestionBankItem>("question_bank")
+                    .col::<QuestionBankItem>("question_bank")
                     .find(doc! { "bank_id": bid })
                     .await?
                     .try_collect::<Vec<_>>()
@@ -3166,7 +3211,7 @@ pub async fn create_exam_from_public_matrix(
             bfilter.insert("subject", doc! { "$regex": regex::escape(matrix.subject.trim()), "$options": "i" });
         }
         let pub_banks = db
-            .collection::<QuestionBank>("question_banks")
+            .col::<QuestionBank>("question_banks")
             .find(bfilter)
             .limit(10)
             .await?
@@ -3175,7 +3220,7 @@ pub async fn create_exam_from_public_matrix(
         let pub_ids: Vec<String> = pub_banks.into_iter().map(|b| b.id).collect();
         if !pub_ids.is_empty() {
             let items = db
-                .collection::<QuestionBankItem>("question_bank")
+                .col::<QuestionBankItem>("question_bank")
                 .find(doc! { "bank_id": { "$in": &pub_ids } })
                 .limit(500)
                 .await?
@@ -3206,7 +3251,7 @@ pub async fn create_exam_from_public_matrix(
         .collect();
     let sanitized = sanitize_questions(questions)?;
 
-    let exam_col = db.collection::<Exam>("exams");
+    let exam_col = db.col::<Exam>("exams");
     let (share_code, share_code_normalized, custom_slug) = if let Some(raw_slug) = payload
         .custom_slug
         .as_deref()
@@ -3298,7 +3343,7 @@ pub async fn create_exam_from_public_matrix(
         }
     })?;
     let _ = db
-        .collection::<ExamMatrix>("exam_matrices")
+        .col::<ExamMatrix>("exam_matrices")
         .update_one(doc! { "id": &matrix.id }, doc! { "$inc": { "clone_count": 1 } })
         .await;
     state.cache.invalidate_public_matrices().await;
@@ -3325,7 +3370,7 @@ pub async fn generate_sub_exams_endpoint(
 ) -> AppResult<Json<Vec<SubExam>>> {
     let db = state.db.get().await?;
     let matrix = db
-        .collection::<ExamMatrix>("exam_matrices")
+        .col::<ExamMatrix>("exam_matrices")
         .find_one(doc! { "id": &matrix_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ma trận đề."))?;
@@ -3341,7 +3386,7 @@ pub async fn generate_sub_exams_endpoint(
     if !matrix.bank_ids.is_empty() {
         for bank_id in &matrix.bank_ids {
             let bank = db
-                .collection::<QuestionBank>("question_banks")
+                .col::<QuestionBank>("question_banks")
                 .find_one(doc! { "id": bank_id })
                 .await?
                 .ok_or_else(|| AppError::not_found(format!("Không tìm thấy ngân hàng {bank_id}.")))?;
@@ -3353,7 +3398,7 @@ pub async fn generate_sub_exams_endpoint(
             }
         }
         let items = db
-            .collection::<QuestionBankItem>("question_bank")
+            .col::<QuestionBankItem>("question_bank")
             .find(doc! { "bank_id": { "$in": &matrix.bank_ids } })
             .await?
             .try_collect::<Vec<_>>()
@@ -3367,7 +3412,7 @@ pub async fn generate_sub_exams_endpoint(
         .unwrap_or_else(|| matrix.id.clone());
 
     let generated = generate_static_sub_exams(&parent_id, &matrix, &pool, req.count, req.start_code)?;
-    let col = db.collection::<SubExam>("sub_exams");
+    let col = db.col::<SubExam>("sub_exams");
     for se in &generated {
         col.insert_one(se).await?;
     }
@@ -3381,7 +3426,7 @@ pub async fn list_sub_exams(
 ) -> AppResult<Json<Vec<SubExam>>> {
     let db = state.db.get().await?;
     if let Some(exam) = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &parent_exam_id })
         .await?
     {
@@ -3392,7 +3437,7 @@ pub async fn list_sub_exams(
             ));
         }
     } else if let Some(matrix) = db
-        .collection::<ExamMatrix>("exam_matrices")
+        .col::<ExamMatrix>("exam_matrices")
         .find_one(doc! { "id": &parent_exam_id })
         .await?
     {
@@ -3406,7 +3451,7 @@ pub async fn list_sub_exams(
         return Err(AppError::not_found("Không tìm thấy đề thi hoặc ma trận nguồn."));
     }
     let list = db
-        .collection::<SubExam>("sub_exams")
+        .col::<SubExam>("sub_exams")
         .find(doc! { "parent_exam_id": &parent_exam_id })
         .sort(doc! { "sub_exam_code": 1 })
         .await?
@@ -3438,7 +3483,7 @@ pub async fn list_mistakes(
     Query(q): Query<MistakeQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<Document>("mistake_notebook");
+    let col = db.col::<Document>("mistake_notebook");
     let now_ms = chrono::Utc::now().timestamp_millis();
 
     let mut base_filter = doc! { "user_id": &auth.user.id };
@@ -3510,7 +3555,7 @@ pub async fn toggle_mistake_mastered(
     Path(id): Path<String>,
 ) -> AppResult<Json<MistakeNotebookEntry>> {
     let db = state.db.get().await?;
-    let col = db.collection::<MistakeNotebookEntry>("mistake_notebook");
+    let col = db.col::<MistakeNotebookEntry>("mistake_notebook");
     let entry = col
         .find_one(doc! { "id": &id, "user_id": &auth.user.id })
         .await?
@@ -3578,7 +3623,7 @@ pub async fn review_mistake_sm2(
         ));
     }
     let db = state.db.get().await?;
-    let col = db.collection::<MistakeNotebookEntry>("mistake_notebook");
+    let col = db.col::<MistakeNotebookEntry>("mistake_notebook");
     let entry = col
         .find_one(doc! { "id": id.trim(), "user_id": &auth.user.id })
         .await?
@@ -3655,7 +3700,7 @@ pub async fn review_mistake_sm2(
         "Sổ tay câu sai".to_string()
     };
     let _ = db
-        .collection::<crate::models::Sm2ReviewItem>("sm2_reviews")
+        .col::<crate::models::Sm2ReviewItem>("sm2_reviews")
         .update_one(
             doc! { "user_id": &auth.user.id, "concept": &concept_key },
             doc! {
@@ -3736,7 +3781,7 @@ pub async fn create_mistake_review_exam(
     }
 
     let raw_docs = db
-        .collection::<Document>("mistake_notebook")
+        .col::<Document>("mistake_notebook")
         .find(filter)
         .sort(doc! { "next_review_at_ms": 1, "wrong_count": -1 })
         .limit(payload.limit.clamp(1, 50) as i64)
@@ -3782,7 +3827,7 @@ pub async fn create_mistake_review_exam(
         .collect();
     let questions = sanitize_questions(raw_questions)?;
 
-    let exam_col = db.collection::<Exam>("exams");
+    let exam_col = db.col::<Exam>("exams");
     let share_code = unique_share_code(&exam_col).await?;
     let share_code_normalized = Some(share_code.to_ascii_lowercase());
     let now = now_iso();
@@ -3894,7 +3939,7 @@ pub async fn share_mistake_deck(
     }
 
     let raw_docs = db
-        .collection::<Document>("mistake_notebook")
+        .col::<Document>("mistake_notebook")
         .find(filter)
         .limit(60)
         .await?
@@ -3915,7 +3960,7 @@ pub async fn share_mistake_deck(
         ));
     }
 
-    let decks_col = db.collection::<SharedMistakeDeck>("shared_mistake_decks");
+    let decks_col = db.col::<SharedMistakeDeck>("shared_mistake_decks");
     let slug_norm = if let Some(raw_slug) = req
         .custom_slug
         .as_deref()
@@ -4138,7 +4183,7 @@ pub async fn create_manual_mistake(
     let now_str = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let db = state.db.get().await?;
-    let col = db.collection::<MistakeNotebookEntry>("mistake_notebook");
+    let col = db.col::<MistakeNotebookEntry>("mistake_notebook");
 
     let existing = col
         .find_one(doc! { "user_id": &auth.user.id, "question_id": &snap_q.id })
@@ -4318,7 +4363,7 @@ pub async fn list_public_mistake_decks(
     let page = q.page.max(1);
     let limit = q.limit.clamp(1, 50);
     let skip = (page - 1) * limit;
-    let col = db.collection::<SharedMistakeDeck>("shared_mistake_decks");
+    let col = db.col::<SharedMistakeDeck>("shared_mistake_decks");
     let total = col.count_documents(filter.clone()).await?;
     let decks = col
         .find(filter)
@@ -4374,7 +4419,7 @@ pub async fn get_public_mistake_deck_by_slug(
     let db = state.db.get().await?;
     let raw = slug.trim();
     let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
-    let col = db.collection::<SharedMistakeDeck>("shared_mistake_decks");
+    let col = db.col::<SharedMistakeDeck>("shared_mistake_decks");
     let deck = col
         .find_one(doc! {
             "$or": [

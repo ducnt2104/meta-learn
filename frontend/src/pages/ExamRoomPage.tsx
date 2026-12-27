@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -173,6 +173,143 @@ function extractSseDelta(raw: string): { chunk: string; full?: string; done?: bo
   };
 }
 
+interface ExamTimerAnchor {
+  serverNowMs: number;
+  expiresAtMs: number;
+  perfAnchorMs: number;
+}
+
+interface ExamTimerDisplayProps {
+  isUnlimitedTime: boolean;
+  startedAtClientMs: number;
+  expiresAtClientMs: number | null;
+  timerAnchor: ExamTimerAnchor | null;
+  initialRemainingSec: number;
+  initialElapsedSec: number;
+  remainingSecRef: React.MutableRefObject<number>;
+  elapsedSecRef: React.MutableRefObject<number>;
+  onHeartbeat: (patch: { remaining_sec?: number; elapsed_sec?: number }) => void;
+  onExpire: () => void;
+}
+
+/**
+ * Isolated leaf timer component so 1Hz/2Hz monotonic countdown ticks NEVER re-render
+ * the parent ExamRoomPage or its question tree. Only fires parent callbacks once per
+ * 15-second heartbeat bucket and once upon expiration.
+ */
+const ExamTimerDisplay = memo(function ExamTimerDisplay({
+  isUnlimitedTime,
+  startedAtClientMs,
+  expiresAtClientMs,
+  timerAnchor,
+  initialRemainingSec,
+  initialElapsedSec,
+  remainingSecRef,
+  elapsedSecRef,
+  onHeartbeat,
+  onExpire,
+}: ExamTimerDisplayProps) {
+  const [displaySec, setDisplaySec] = useState<number>(
+    isUnlimitedTime ? initialElapsedSec : initialRemainingSec
+  );
+  const expiredFiredRef = useRef(false);
+
+  useEffect(() => {
+    setDisplaySec(isUnlimitedTime ? initialElapsedSec : initialRemainingSec);
+  }, [isUnlimitedTime, initialElapsedSec, initialRemainingSec, expiresAtClientMs]);
+
+  useEffect(() => {
+    const HEARTBEAT_INTERVAL_SEC = 15;
+    let lastHeartbeatBucket = -1;
+
+    if (isUnlimitedTime) {
+      const tickElapsed = () => {
+        const nextElapsed = Math.max(0, Math.floor((Date.now() - startedAtClientMs) / 1000));
+        elapsedSecRef.current = nextElapsed;
+        setDisplaySec(nextElapsed);
+        const bucket = Math.floor(nextElapsed / HEARTBEAT_INTERVAL_SEC);
+        if (bucket !== lastHeartbeatBucket) {
+          lastHeartbeatBucket = bucket;
+          onHeartbeat({ elapsed_sec: nextElapsed });
+        }
+      };
+      tickElapsed();
+      const t = window.setInterval(tickElapsed, 1000);
+      return () => window.clearInterval(t);
+    }
+
+    if (!expiresAtClientMs) return;
+
+    expiredFiredRef.current = false;
+    const tick = () => {
+      let left: number;
+      if (timerAnchor && typeof performance !== 'undefined') {
+        const synced = examMonotonicTimerSyncWasm(
+          timerAnchor.serverNowMs,
+          timerAnchor.expiresAtMs,
+          timerAnchor.perfAnchorMs,
+          performance.now()
+        );
+        left = synced.remaining_seconds;
+      } else {
+        left = Math.max(0, Math.ceil((expiresAtClientMs - Date.now()) / 1000));
+      }
+      remainingSecRef.current = left;
+      setDisplaySec(left);
+      const bucket = Math.floor(left / HEARTBEAT_INTERVAL_SEC);
+      if (bucket !== lastHeartbeatBucket) {
+        lastHeartbeatBucket = bucket;
+        onHeartbeat({ remaining_sec: left });
+      }
+      if (left <= 0 && !expiredFiredRef.current) {
+        expiredFiredRef.current = true;
+        onExpire();
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [
+    isUnlimitedTime,
+    startedAtClientMs,
+    expiresAtClientMs,
+    timerAnchor,
+    remainingSecRef,
+    elapsedSecRef,
+    onHeartbeat,
+    onExpire,
+  ]);
+
+  if (isUnlimitedTime) {
+    return (
+      <div
+        className="exam-timer-pill flex items-center gap-1.5 rounded-lg border border-line bg-surface-muted px-3 py-1.5 text-xs font-semibold text-ink"
+        title="Đề thi không giới hạn thời gian"
+      >
+        <InfinityIcon className="h-4 w-4 text-accent-600 dark:text-accent-400" />
+        <span className="hidden sm:inline">Không giới hạn</span>
+        <span className="font-mono tabular-nums text-ink-secondary">
+          {formatDurationSeconds(displaySec)}
+        </span>
+      </div>
+    );
+  }
+
+  const urgent = displaySec <= 120;
+  return (
+    <div
+      className={`exam-timer-pill flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-sm font-bold tabular-nums ${
+        urgent
+          ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+          : 'border-line bg-surface-muted text-ink'
+      }`}
+    >
+      <Clock className="h-4 w-4" />
+      {formatDurationSeconds(displaySec)}
+    </div>
+  );
+});
+
 export function ExamRoomPage() {
   const { shareCode = '' } = useParams<{ shareCode: string }>();
   const navigate = useNavigate();
@@ -306,9 +443,20 @@ export function ExamRoomPage() {
   );
   const [antiCheatWarning, setAntiCheatWarning] = useState<string | null>(null);
   const [isUnlimitedTime, setIsUnlimitedTime] = useState(false);
-  const [remainingSec, setRemainingSec] = useState(0);
-  const [elapsedSec, setElapsedSec] = useState(0);
   const [expiresAtClientMs, setExpiresAtClientMs] = useState<number | null>(null);
+  const [timerConfig, setTimerConfig] = useState<{
+    startedAtClientMs: number;
+    initialRemainingSec: number;
+    initialElapsedSec: number;
+    anchor: ExamTimerAnchor | null;
+  }>(() => ({
+    startedAtClientMs: Date.now(),
+    initialRemainingSec: 0,
+    initialElapsedSec: 0,
+    anchor: null,
+  }));
+  const remainingSecRef = useRef(0);
+  const elapsedSecRef = useRef(0);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine !== false : true
@@ -355,8 +503,6 @@ export function ExamRoomPage() {
     examMode: 'EXAM' as 'EXAM' | 'PRACTICE',
     isUnlimitedTime: false,
     expiresAtClientMs: null as number | null,
-    remainingSec: 0,
-    elapsedSec: 0,
     answerState: EMPTY_ANSWERS,
     flaggedMap: {} as Record<string, boolean>,
     timingsMs: {} as Record<string, number>,
@@ -377,8 +523,6 @@ export function ExamRoomPage() {
     examMode,
     isUnlimitedTime,
     expiresAtClientMs,
-    remainingSec,
-    elapsedSec,
     answerState,
     flaggedMap,
     timingsMs,
@@ -416,8 +560,8 @@ export function ExamRoomPage() {
         is_unlimited_time: overrides?.is_unlimited_time ?? s.isUnlimitedTime,
         started_at_ms: overrides?.started_at_ms ?? startedAtClientRef.current,
         ends_at_ms: overrides?.ends_at_ms !== undefined ? overrides.ends_at_ms : s.expiresAtClientMs,
-        remaining_sec: overrides?.remaining_sec ?? s.remainingSec,
-        elapsed_sec: overrides?.elapsed_sec ?? s.elapsedSec,
+        remaining_sec: overrides?.remaining_sec ?? remainingSecRef.current,
+        elapsed_sec: overrides?.elapsed_sec ?? elapsedSecRef.current,
         answers: overrides?.answers ?? s.answerState,
         question_flags: overrides?.question_flags ?? s.flaggedMap,
         timings_ms: overrides?.timings_ms ?? s.timingsMs,
@@ -553,12 +697,32 @@ export function ExamRoomPage() {
       setIsUnlimitedTime(snap.is_unlimited_time);
       startedAtClientRef.current = snap.started_at_ms || now;
       if (snap.is_unlimited_time) {
+        const initElapsed = Math.max(
+          snap.elapsed_sec || 0,
+          Math.floor((now - startedAtClientRef.current) / 1000)
+        );
+        timerAnchorRef.current = null;
+        remainingSecRef.current = 0;
+        elapsedSecRef.current = initElapsed;
         setExpiresAtClientMs(null);
-        setElapsedSec(Math.max(snap.elapsed_sec || 0, Math.floor((now - startedAtClientRef.current) / 1000)));
+        setTimerConfig({
+          startedAtClientMs: startedAtClientRef.current,
+          initialRemainingSec: 0,
+          initialElapsedSec: initElapsed,
+          anchor: null,
+        });
       } else {
         const nextEnd = snap.ends_at_ms || now + computedRem * 1000;
+        timerAnchorRef.current = null;
+        remainingSecRef.current = computedRem;
+        elapsedSecRef.current = 0;
         setExpiresAtClientMs(nextEnd);
-        setRemainingSec(computedRem);
+        setTimerConfig({
+          startedAtClientMs: startedAtClientRef.current,
+          initialRemainingSec: computedRem,
+          initialElapsedSec: 0,
+          anchor: null,
+        });
       }
       setAnswerState(snap.answers || EMPTY_ANSWERS);
       setFlaggedMap((prev) => ({ ...prev, ...(snap.question_flags || {}) }));
@@ -659,16 +823,32 @@ export function ExamRoomPage() {
                   Math.floor(((resumed.server_time_ms || Date.now()) - (resumed.started_at_ms || Date.now())) / 1000)
                 );
                 startedAtClientRef.current = Date.now() - initElapsed * 1000;
-                setElapsedSec(initElapsed);
+                timerAnchorRef.current = null;
+                remainingSecRef.current = 0;
+                elapsedSecRef.current = initElapsed;
+                setTimerConfig({
+                  startedAtClientMs: startedAtClientRef.current,
+                  initialRemainingSec: 0,
+                  initialElapsedSec: initElapsed,
+                  anchor: null,
+                });
               } else {
                 const sNow = resumed.server_time_ms || Date.now();
-                timerAnchorRef.current = {
+                const anchor: ExamTimerAnchor = {
                   serverNowMs: sNow,
                   expiresAtMs: resumed.expires_at_ms,
                   perfAnchorMs: typeof performance !== 'undefined' ? performance.now() : 0,
                 };
+                timerAnchorRef.current = anchor;
+                remainingSecRef.current = remSec;
+                elapsedSecRef.current = 0;
                 setExpiresAtClientMs(endsAt);
-                setRemainingSec(remSec);
+                setTimerConfig({
+                  startedAtClientMs: startedAtClientRef.current,
+                  initialRemainingSec: remSec,
+                  initialElapsedSec: 0,
+                  anchor,
+                });
               }
               setTabSwitches(
                 Math.max(resumed.cheat_violation_count || 0, localSnap?.tab_switch_count || 0)
@@ -1121,76 +1301,34 @@ export function ExamRoomPage() {
     ]
   );
 
-  // Timed countdown OR Unlimited elapsed timer + throttled 15s local heartbeat & pagehide flush
+  const handleTimerHeartbeat = useCallback(
+    (patch: { remaining_sec?: number; elapsed_sec?: number }) => {
+      persistSessionSnapshot(patch, { silent: true });
+    },
+    [persistSessionSnapshot]
+  );
+
+  const handleTimerExpire = useCallback(() => {
+    if (!autoSubmitRef.current) {
+      autoSubmitRef.current = true;
+      void handleSubmitExam(true);
+    }
+  }, [handleSubmitExam]);
+
+  // Flush local session snapshot on pagehide / beforeunload (ticking itself is isolated in ExamTimerDisplay)
   useEffect(() => {
     if (phase !== 'taking') return;
-    const HEARTBEAT_INTERVAL_SEC = 15;
-    let lastHeartbeatBucket = -1;
-
+    autoSubmitRef.current = false;
     const flushOnLeave = () => {
       persistSessionSnapshot(undefined, { silent: true });
     };
     window.addEventListener('pagehide', flushOnLeave);
     window.addEventListener('beforeunload', flushOnLeave);
-
-    if (isUnlimitedTime) {
-      const tickElapsed = () => {
-        const nextElapsed = Math.max(0, Math.floor((Date.now() - startedAtClientRef.current) / 1000));
-        setElapsedSec(nextElapsed);
-        const bucket = Math.floor(nextElapsed / HEARTBEAT_INTERVAL_SEC);
-        if (bucket !== lastHeartbeatBucket) {
-          lastHeartbeatBucket = bucket;
-          persistSessionSnapshot({ elapsed_sec: nextElapsed }, { silent: true });
-        }
-      };
-      tickElapsed();
-      const t = setInterval(tickElapsed, 1000);
-      return () => {
-        clearInterval(t);
-        window.removeEventListener('pagehide', flushOnLeave);
-        window.removeEventListener('beforeunload', flushOnLeave);
-      };
-    }
-    if (!expiresAtClientMs) {
-      return () => {
-        window.removeEventListener('pagehide', flushOnLeave);
-        window.removeEventListener('beforeunload', flushOnLeave);
-      };
-    }
-    autoSubmitRef.current = false;
-    const tick = () => {
-      const anchor = timerAnchorRef.current;
-      let left: number;
-      if (anchor && typeof performance !== 'undefined') {
-        const synced = examMonotonicTimerSyncWasm(
-          anchor.serverNowMs,
-          anchor.expiresAtMs,
-          anchor.perfAnchorMs,
-          performance.now()
-        );
-        left = synced.remaining_seconds;
-      } else {
-        left = Math.max(0, Math.ceil((expiresAtClientMs - Date.now()) / 1000));
-      }
-      setRemainingSec(left);
-      const bucket = Math.floor(left / HEARTBEAT_INTERVAL_SEC);
-      if (bucket !== lastHeartbeatBucket) {
-        lastHeartbeatBucket = bucket;
-        persistSessionSnapshot({ remaining_sec: left }, { silent: true });
-      }
-      if (left <= 0 && !autoSubmitRef.current) {
-        autoSubmitRef.current = true;
-        handleSubmitExam(true);
-      }
-    };
-    tick();
-    const timer = setInterval(tick, 500);
     return () => {
-      clearInterval(timer);
       window.removeEventListener('pagehide', flushOnLeave);
       window.removeEventListener('beforeunload', flushOnLeave);
     };
-  }, [phase, isUnlimitedTime, expiresAtClientMs, handleSubmitExam, persistSessionSnapshot]);
+  }, [phase, persistSessionSnapshot]);
 
   // Track fullscreen status for Proctoring Lite entry CTA
   useEffect(() => {
@@ -1368,26 +1506,39 @@ export function ExamRoomPage() {
       setIsUnlimitedTime(unlimited);
       const startedNow = Date.now();
       startedAtClientRef.current = startedNow;
-      setElapsedSec(0);
+      elapsedSecRef.current = 0;
 
       let initialEndsAt: number | null = null;
       let initialRemSec = 0;
       if (unlimited) {
         timerAnchorRef.current = null;
+        remainingSecRef.current = 0;
         setExpiresAtClientMs(null);
-        setRemainingSec(0);
+        setTimerConfig({
+          startedAtClientMs: startedNow,
+          initialRemainingSec: 0,
+          initialElapsedSec: 0,
+          anchor: null,
+        });
       } else {
         const sNow = res.server_time_ms || startedNow;
         const serverDeltaMs = res.expires_at_ms - sNow;
-        timerAnchorRef.current = {
+        const anchor: ExamTimerAnchor = {
           serverNowMs: sNow,
           expiresAtMs: res.expires_at_ms,
           perfAnchorMs: typeof performance !== 'undefined' ? performance.now() : 0,
         };
+        timerAnchorRef.current = anchor;
         initialEndsAt = startedNow + Math.max(1000, serverDeltaMs);
         initialRemSec = Math.max(1, Math.ceil(serverDeltaMs / 1000));
+        remainingSecRef.current = initialRemSec;
         setExpiresAtClientMs(initialEndsAt);
-        setRemainingSec(initialRemSec);
+        setTimerConfig({
+          startedAtClientMs: startedNow,
+          initialRemainingSec: initialRemSec,
+          initialElapsedSec: 0,
+          anchor,
+        });
       }
 
       let initialAnswers: AttemptAnswerState = EMPTY_ANSWERS;
@@ -2675,7 +2826,6 @@ export function ExamRoomPage() {
   }
 
   // ==================== TAKING EXAM ====================
-  const urgent = !isUnlimitedTime && remainingSec <= 120;
   const defaultSections: ExamSection[] = ['PART_I', 'PART_II', 'PART_III', 'PART_IV'];
   const sections: ExamSection[] = [
     ...(sectionOrder.length > 0 ? sectionOrder : defaultSections),
@@ -2809,29 +2959,18 @@ export function ExamRoomPage() {
               )}
             </button>
 
-            {isUnlimitedTime ? (
-              <div
-                className="exam-timer-pill flex items-center gap-1.5 rounded-lg border border-line bg-surface-muted px-3 py-1.5 text-xs font-semibold text-ink"
-                title="Đề thi không giới hạn thời gian"
-              >
-                <InfinityIcon className="h-4 w-4 text-accent-600 dark:text-accent-400" />
-                <span className="hidden sm:inline">Không giới hạn</span>
-                <span className="font-mono tabular-nums text-ink-secondary">
-                  {formatDurationSeconds(elapsedSec)}
-                </span>
-              </div>
-            ) : (
-              <div
-                className={`exam-timer-pill flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-sm font-bold tabular-nums ${
-                  urgent
-                    ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
-                    : 'border-line bg-surface-muted text-ink'
-                }`}
-              >
-                <Clock className="h-4 w-4" />
-                {formatDurationSeconds(remainingSec)}
-              </div>
-            )}
+            <ExamTimerDisplay
+              isUnlimitedTime={isUnlimitedTime}
+              startedAtClientMs={timerConfig.startedAtClientMs}
+              expiresAtClientMs={expiresAtClientMs}
+              timerAnchor={timerConfig.anchor}
+              initialRemainingSec={timerConfig.initialRemainingSec}
+              initialElapsedSec={timerConfig.initialElapsedSec}
+              remainingSecRef={remainingSecRef}
+              elapsedSecRef={elapsedSecRef}
+              onHeartbeat={handleTimerHeartbeat}
+              onExpire={handleTimerExpire}
+            />
 
             <button
               type="button"

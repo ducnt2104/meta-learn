@@ -8,10 +8,13 @@ mod bounty;
 mod cache;
 mod catalog_phase2_data;
 mod catalog_registry;
+mod chat_engine;
 mod classroom_insights_engine;
 mod config;
+mod cpu_guard;
 mod curriculum_knowledge_graph;
 mod db;
+mod db_collections;
 mod diagnostic_engine;
 mod diagnostic_report_html;
 mod docx_parser;
@@ -29,6 +32,7 @@ mod leaderboard;
 mod matching;
 mod matrix;
 mod media;
+mod migrations;
 mod models;
 mod models_v2;
 mod models_v25;
@@ -51,7 +55,9 @@ mod v4_verification_tests;
 mod worker;
 
 use crate::cache::AppCache;
+use crate::chat_engine::ChatHotBuffer;
 use crate::config::AppConfig;
+use crate::cpu_guard::{format_server_timing, with_db_timing};
 use crate::db::DbManager;
 use crate::email::EmailService;
 use crate::error::AppError;
@@ -70,14 +76,27 @@ use axum::Router;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
-use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::SizeAbove;
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Explicit Tokio runtime tuned strictly for Render Free (`0.1 vCPU / 512 MB RAM`):
+    // 2 async workers + 4 blocking threads + 1 MB thread stacks prevent CFS thrashing & RSS bloat.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_stack_size(1024 * 1024)
+        .enable_all()
+        .build()
+        .expect("Failed to build Tokio runtime");
+    runtime.block_on(async_main());
+}
+
+async fn async_main() {
     dotenvy::dotenv().ok();
 
     let filter = EnvFilter::try_from_default_env()
@@ -120,6 +139,7 @@ async fn main() {
     let cache = Arc::new(AppCache::new());
     let proctor_hub = Arc::new(ProctorHub::new());
     let realtime = Arc::new(RealtimeHub::new());
+    let chat_buffer = Arc::new(ChatHotBuffer::new());
     let (chat_persist, chat_persist_join) = ChatPersistHandle::spawn(db.clone(), realtime.clone());
     let otp_limiter = Arc::new(OtpRateLimiter::new());
     let singleflight_text = Arc::new(Singleflight::<String>::new());
@@ -134,6 +154,7 @@ async fn main() {
         cache,
         proctor_hub,
         realtime,
+        chat_buffer,
         chat_persist,
         otp_limiter,
         singleflight_text,
@@ -147,10 +168,11 @@ async fn main() {
     let limiter = RateLimiter::new();
 
     let api_router = Router::new()
-        // Health (Render / load-balancer / monitoring — /healthz is O(1) < 5ms)
+        // Health & Single-Request Startup Bootstrap
         .route("/healthz", get(routes::health::healthz_fast))
         .route("/api/healthz", get(routes::health::healthz_fast))
         .route("/api/health", get(routes::health::health_check))
+        .route("/api/bootstrap", get(routes::bootstrap::get_app_bootstrap))
         // Auth (Real Email OTP + Profile)
         .route("/api/auth/request-otp", post(routes::auth::request_otp))
         .route("/api/auth/register", post(routes::auth::register))
@@ -947,6 +969,10 @@ async fn main() {
             get(routes::chat::list_messages).post(routes::chat::post_message),
         )
         .route(
+            "/api/chat/channels/{id}/sync",
+            get(routes::chat::sync_messages),
+        )
+        .route(
             "/api/chat/channels/{id}/settings",
             patch(routes::chat::update_room_settings),
         )
@@ -989,13 +1015,30 @@ async fn main() {
         .route("/api/audio/proxy", get(routes::audio::proxy_audio_stream))
         // Return JSON 404 for unknown /api/* routes instead of SPA index.html
         .route("/api/{*rest}", any(api_not_found))
+        // Dynamic JSON only: NEVER burn 0.1 vCPU on on-the-fly Brotli; use fastest Gzip for payloads > 1KB
+        .layer(
+            CompressionLayer::new()
+                .no_br()
+                .gzip(true)
+                .quality(CompressionLevel::Fastest)
+                .compress_when(SizeAbove::new(1024)),
+        )
+        .layer(middleware::from_fn(server_timing_middleware))
         .layer(middleware::from_fn_with_state(limiter, rate_limit_middleware));
 
     let static_dir = cfg.static_dir.clone();
     let index_html = static_dir.join("index.html");
-    tracing::info!(static_dir = %static_dir.display(), "Serving SPA static assets");
+    tracing::info!(static_dir = %static_dir.display(), "Serving pre-compressed SPA static assets");
 
-    let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(index_html));
+    // Serve build-time pre-compressed `.br` and `.gz` static files directly with 0% compression CPU
+    let spa = ServeDir::new(&static_dir)
+        .precompressed_br()
+        .precompressed_gzip()
+        .fallback(
+            ServeFile::new(index_html)
+                .precompressed_br()
+                .precompressed_gzip(),
+        );
     let spa_with_cache = Router::new()
         .fallback_service(spa)
         .layer(middleware::from_fn(static_cache_headers_middleware));
@@ -1003,7 +1046,6 @@ async fn main() {
     let app = api_router
         .fallback_service(spa_with_cache)
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
-        .layer(CompressionLayer::new().br(true).gzip(true))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
@@ -1031,6 +1073,16 @@ async fn main() {
 
 async fn api_not_found() -> AppError {
     AppError::not_found("Không tìm thấy endpoint API yêu cầu.")
+}
+
+async fn server_timing_middleware(req: Request, next: Next) -> Response {
+    let (mut resp, db_ms, total_ms) = with_db_timing(next.run(req)).await;
+    let val = format_server_timing(db_ms, total_ms);
+    if let Ok(hv) = HeaderValue::from_str(&val) {
+        resp.headers_mut()
+            .insert(header::HeaderName::from_static("server-timing"), hv);
+    }
+    resp
 }
 
 pub const STATIC_IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
@@ -1135,6 +1187,7 @@ fn build_cors(origin_cfg: &str) -> CorsLayer {
         .expose_headers([
             header::ETAG,
             header::CACHE_CONTROL,
+            header::HeaderName::from_static("server-timing"),
             header::HeaderName::from_static("x-cache"),
             header::HeaderName::from_static("x-total-count"),
             header::HeaderName::from_static("x-next-cursor"),

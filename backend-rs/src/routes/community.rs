@@ -8,6 +8,7 @@
 //!   - `GET  /api/community/requests`
 //!   - `POST /api/community/requests/{id}/respond`
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{normalize_email, normalize_username, AuthUser, OptionalAuthUser};
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
@@ -193,7 +194,7 @@ pub async fn record_room_audit_log(
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
     let _ = db
-        .collection::<RoomAuditLogDoc>("room_audit_logs")
+        .col::<RoomAuditLogDoc>("room_audit_logs")
         .insert_one(entry)
         .await;
 }
@@ -208,7 +209,7 @@ pub async fn resolve_user_by_identifier(db: &Database, identifier: &str) -> AppR
     }
     let uname = normalize_username(raw);
     let email = normalize_email(raw);
-    db.collection::<User>("users")
+    db.col::<User>("users")
         .find_one(doc! {
             "$or": [
                 { "id": raw },
@@ -367,7 +368,7 @@ pub async fn list_public_classes(
         );
     }
 
-    let col = db.collection::<mongodb::bson::Document>("classes");
+    let col = db.col::<mongodb::bson::Document>("classes");
     let total = col.count_documents(filter.clone()).await?;
 
     let sort_stage = if sort_mode == "newest" {
@@ -414,7 +415,7 @@ pub async fn list_public_classes(
             let class_ids: Vec<String> = classes.iter().map(|c| c.id.clone()).collect();
             let now_ms = chrono::Utc::now().timestamp_millis();
             if let Ok(cur) = db
-                .collection::<MembershipRequestDoc>("membership_requests")
+                .col::<MembershipRequestDoc>("membership_requests")
                 .find(doc! {
                     "target_kind": "CLASS",
                     "target_id": { "$in": &class_ids },
@@ -536,7 +537,7 @@ pub async fn disband_class(
     Json(req): Json<DisbandRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let c = col
         .find_one(doc! { "id": class_id.trim() })
         .await?
@@ -574,7 +575,7 @@ pub async fn disband_class(
     // Also mark linked classroom chat channel as disbanded if present
     let class_ch_id = format!("class:{}", c.id);
     let _ = db
-        .collection::<ChatChannelDoc>("chat_channels")
+        .col::<ChatChannelDoc>("chat_channels")
         .update_one(
             doc! { "id": &class_ch_id },
             doc! {
@@ -589,7 +590,7 @@ pub async fn disband_class(
 
     // Revoke any open invites/join requests targeting this class
     let _ = db
-        .collection::<MembershipRequestDoc>("membership_requests")
+        .col::<MembershipRequestDoc>("membership_requests")
         .update_many(
             doc! {
                 "target_kind": "CLASS",
@@ -707,7 +708,7 @@ pub async fn create_invite_inner(
     let target_name = match target_kind {
         "CLASS" => {
             let c = db
-                .collection::<Classroom>("classes")
+                .col::<Classroom>("classes")
                 .find_one(doc! { "id": target_id })
                 .await?
                 .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -742,7 +743,7 @@ pub async fn create_invite_inner(
         }
         "CHAT_ROOM" => {
             let ch = db
-                .collection::<ChatChannelDoc>("chat_channels")
+                .col::<ChatChannelDoc>("chat_channels")
                 .find_one(doc! { "id": target_id })
                 .await?
                 .ok_or_else(|| AppError::not_found("Không tìm thấy phòng trò chuyện."))?;
@@ -784,7 +785,7 @@ pub async fn create_invite_inner(
 
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let req_col = db.collection::<MembershipRequestDoc>("membership_requests");
+    let req_col = db.col::<MembershipRequestDoc>("membership_requests");
 
     // Auto-expire any stale pending invite/request for this (target, user) pair before duplicate check
     let _ = req_col
@@ -962,7 +963,7 @@ pub async fn create_join_request(
     let (target_name, join_mode_str, manager_ids) = match target_kind {
         "CLASS" => {
             let c = db
-                .collection::<Classroom>("classes")
+                .col::<Classroom>("classes")
                 .find_one(doc! { "id": target_id })
                 .await?
                 .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -998,7 +999,7 @@ pub async fn create_join_request(
         }
         "CHAT_ROOM" => {
             let ch = db
-                .collection::<ChatChannelDoc>("chat_channels")
+                .col::<ChatChannelDoc>("chat_channels")
                 .find_one(doc! { "id": target_id })
                 .await?
                 .ok_or_else(|| AppError::not_found("Không tìm thấy phòng trò chuyện."))?;
@@ -1042,7 +1043,7 @@ pub async fn create_join_request(
     match join_mode_str.as_str() {
         "OPEN" => {
             if target_kind == "CLASS" {
-                db.collection::<Classroom>("classes")
+                db.col::<Classroom>("classes")
                     .update_one(
                         doc! { "id": target_id },
                         doc! {
@@ -1054,7 +1055,7 @@ pub async fn create_join_request(
                     .await?;
                 state.cache.invalidate_public_classes().await;
             } else {
-                db.collection::<ChatChannelDoc>("chat_channels")
+                db.col::<ChatChannelDoc>("chat_channels")
                     .update_one(
                         doc! { "id": target_id },
                         doc! {
@@ -1088,7 +1089,7 @@ pub async fn create_join_request(
         )),
         _ => {
             // APPROVAL mode
-            let req_col = db.collection::<MembershipRequestDoc>("membership_requests");
+            let req_col = db.col::<MembershipRequestDoc>("membership_requests");
             // Expire any stale pending docs for this pair first
             let _ = req_col
                 .update_many(
@@ -1160,7 +1161,7 @@ pub async fn create_join_request(
 
             if target_kind == "CLASS" {
                 let _ = db
-                    .collection::<Classroom>("classes")
+                    .col::<Classroom>("classes")
                     .update_one(
                         doc! { "id": target_id },
                         doc! {
@@ -1225,7 +1226,7 @@ async fn load_managed_target_ids(db: &Database, user: &User) -> AppResult<(Vec<S
     let (class_docs, room_docs) = tokio::try_join!(
         async {
             let cur = db
-                .collection::<mongodb::bson::Document>("classes")
+                .col::<mongodb::bson::Document>("classes")
                 .find(doc! {
                     "$or": [
                         { "teacher_id": &user.id },
@@ -1238,7 +1239,7 @@ async fn load_managed_target_ids(db: &Database, user: &User) -> AppResult<(Vec<S
         },
         async {
             let cur = db
-                .collection::<mongodb::bson::Document>("chat_channels")
+                .col::<mongodb::bson::Document>("chat_channels")
                 .find(doc! {
                     "$or": [
                         { "owner_id": &user.id },
@@ -1269,7 +1270,7 @@ pub async fn list_requests(
     Query(q): Query<ListRequestsQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<MembershipRequestDoc>("membership_requests");
+    let col = db.col::<MembershipRequestDoc>("membership_requests");
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
 
@@ -1437,7 +1438,7 @@ pub async fn respond_request(
     Json(req): Json<RespondRequestBody>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<MembershipRequestDoc>("membership_requests");
+    let col = db.col::<MembershipRequestDoc>("membership_requests");
     let mut item = col
         .find_one(doc! { "id": request_id.trim() })
         .await?
@@ -1451,7 +1452,7 @@ pub async fn respond_request(
         match item.target_kind.as_str() {
             "CLASS" => {
                 let c_opt = db
-                    .collection::<Classroom>("classes")
+                    .col::<Classroom>("classes")
                     .find_one(doc! { "id": &item.target_id })
                     .await?;
                 match c_opt {
@@ -1467,7 +1468,7 @@ pub async fn respond_request(
             }
             "CHAT_ROOM" => {
                 let ch_opt = db
-                    .collection::<ChatChannelDoc>("chat_channels")
+                    .col::<ChatChannelDoc>("chat_channels")
                     .find_one(doc! { "id": &item.target_id })
                     .await?;
                 match ch_opt {
@@ -1584,7 +1585,7 @@ pub async fn respond_request(
     // Apply membership side-effects
     if next_status == "ACCEPTED" {
         if item.target_kind == "CLASS" {
-            db.collection::<Classroom>("classes")
+            db.col::<Classroom>("classes")
                 .update_one(
                     doc! { "id": &item.target_id },
                     doc! {
@@ -1596,7 +1597,7 @@ pub async fn respond_request(
                 .await?;
             state.cache.invalidate_public_classes().await;
         } else {
-            db.collection::<ChatChannelDoc>("chat_channels")
+            db.col::<ChatChannelDoc>("chat_channels")
                 .update_one(
                     doc! { "id": &item.target_id },
                     doc! {
@@ -1638,7 +1639,7 @@ pub async fn respond_request(
         .await;
     } else if item.target_kind == "CLASS" && prev_status == "PENDING_APPROVAL" {
         let _ = db
-            .collection::<Classroom>("classes")
+            .col::<Classroom>("classes")
             .update_one(
                 doc! { "id": &item.target_id },
                 doc! {

@@ -1,6 +1,7 @@
 //! MetaLearn AI — Financial-Grade Integer (`i64`) MLC Economy, Creator Bounty Pool Escrow,
 //! Atomic Top-1 Milestone & Final Jackpot Settlement, DB-Backed Exam Room Shop, and Unified Ledger.
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::parse_iso_ms;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::config::AppConfig;
@@ -278,7 +279,7 @@ pub async fn process_exam_submission_rewards(
     let mut wallet = get_or_init_wallet(db, user_id).await?;
     if wallet.daily_caps_date != today {
         let _ = db
-            .collection::<UserWalletDoc>("user_wallets")
+            .col::<UserWalletDoc>("user_wallets")
             .update_one(
                 doc! { "user_id": user_id },
                 doc! {
@@ -295,7 +296,7 @@ pub async fn process_exam_submission_rewards(
         wallet.daily_mlc_earned = 0;
     }
 
-    let rec_col = db.collection::<ExamRewardRecordDoc>("exam_reward_records");
+    let rec_col = db.col::<ExamRewardRecordDoc>("exam_reward_records");
     let existing_rec = rec_col
         .find_one(doc! { "exam_id": &exam.id, "user_id": user_id })
         .await?;
@@ -352,7 +353,7 @@ pub async fn process_exam_submission_rewards(
 
             // Update daily_mlc_earned counter atomically
             let _ = db
-                .collection::<UserWalletDoc>("user_wallets")
+                .col::<UserWalletDoc>("user_wallets")
                 .update_one(
                     doc! { "user_id": user_id },
                     doc! { "$inc": { "daily_mlc_earned": score_awarded } },
@@ -403,7 +404,7 @@ pub async fn process_exam_submission_rewards(
 
     if duration_sec >= min_dur {
         let subs = db
-            .collection::<Submission>("submissions")
+            .col::<Submission>("submissions")
             .find(doc! { "exam_id": &exam.id })
             .projection(doc! {
                 "answers": 0,
@@ -559,7 +560,7 @@ pub async fn fund_exam_bounty_escrow(
 
     let bson_pool = to_bson(&updated_pool)
         .map_err(|_| AppError::internal("Không thể mã hóa cấu hình Quỹ thưởng."))?;
-    db.collection::<Exam>("exams")
+    db.col::<Exam>("exams")
         .update_one(
             doc! { "id": &exam.id },
             doc! { "$set": { "bounty_pool": bson_pool, "updated_at": now_iso() } },
@@ -585,7 +586,7 @@ pub async fn handle_bounty_on_exam_delete(
     }
 
     let valid_subs = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .count_documents(doc! {
             "exam_id": &exam.id,
             "student_id": { "$ne": null }
@@ -599,7 +600,7 @@ pub async fn handle_bounty_on_exam_delete(
 
     // Atomically claim ACTIVE -> REFUNDED so concurrent delete/settle cannot double-refund
     let locked = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one_and_update(
             doc! { "id": &exam.id, "bounty_pool.status": "ACTIVE" },
             doc! {
@@ -669,7 +670,7 @@ pub async fn try_award_top1_milestone_bounty(
 ) -> AppResult<Option<(i64, i64)>> {
     // Reload latest pool state from DB to avoid stale cache reads
     let latest_exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam.id })
         .await?
         .unwrap_or_else(|| exam.clone());
@@ -707,7 +708,7 @@ pub async fn try_award_top1_milestone_bounty(
         created_at: now.clone(),
         created_at_ms: now_ms,
     };
-    let claims_col = db.collection::<BountyClaimDoc>("bounty_claims");
+    let claims_col = db.col::<BountyClaimDoc>("bounty_claims");
     if let Err(err) = claims_col.insert_one(&claim_doc).await {
         if is_dup_key(&err) {
             return Ok(None);
@@ -727,7 +728,7 @@ pub async fn try_award_top1_milestone_bounty(
     };
     let bson_rec = to_bson(&payout_rec).unwrap_or(mongodb::bson::Bson::Null);
     let decremented = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one_and_update(
             doc! {
                 "id": &exam.id,
@@ -795,7 +796,7 @@ pub async fn settle_exam_bounty_jackpot(
     exam_id: &str,
     close_exam_now: bool,
 ) -> AppResult<BountySettlementResult> {
-    let exams_col = db.collection::<Exam>("exams");
+    let exams_col = db.col::<Exam>("exams");
     let now = now_iso();
 
     let mut lock_set = doc! {
@@ -842,7 +843,7 @@ pub async fn settle_exam_bounty_jackpot(
 
     if remaining > 0 {
         let subs = db
-            .collection::<Submission>("submissions")
+            .col::<Submission>("submissions")
             .find(doc! { "exam_id": exam_id })
             .projection(doc! {
                 "answers": 0,
@@ -1029,7 +1030,7 @@ pub fn spawn_bounty_settlement_sweeper(state: AppState) {
                 continue;
             };
             let Ok(cursor) = db
-                .collection::<Exam>("exams")
+                .col::<Exam>("exams")
                 .find(doc! {
                     "bounty_pool.status": "ACTIVE",
                     "available_to": { "$ne": null },
@@ -1118,7 +1119,7 @@ pub async fn settle_exam_bounty_endpoint(
     let exam = find_owned_exam(&db, &id, &auth).await?;
     let res = settle_exam_bounty_jackpot(&state, &db, &exam.id, true).await?;
     let updated_exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam.id })
         .await?;
     Ok(Json(json!({
@@ -1516,7 +1517,7 @@ pub fn build_exam_shop_items_json(
 /// Idempotently seeds real Exam Room Shop items into MongoDB `exam_shop_items` on server startup.
 /// Also updates legacy `trans_fx_smooth_slide` description so `"FPS"` never appears in DB docs.
 pub async fn seed_exam_shop_items(db: &Database) {
-    let col = db.collection::<ExamShopItemDoc>("exam_shop_items");
+    let col = db.col::<ExamShopItemDoc>("exam_shop_items");
     for item in default_exam_shop_items() {
         let _ = col
             .update_one(
@@ -1544,7 +1545,7 @@ pub async fn get_exam_shop(
     opt_auth: OptionalAuthUser,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<ExamShopItemDoc>("exam_shop_items");
+    let col = db.col::<ExamShopItemDoc>("exam_shop_items");
     let mut items = col
         .find(doc! { "is_active": true })
         .sort(doc! { "sort_order": 1 })
@@ -1607,7 +1608,7 @@ pub async fn purchase_exam_shop_item(
 
     // Authoritative server-side lookup (DB + canonical in-memory registry fallback; never trusts client price)
     let item = match db
-        .collection::<ExamShopItemDoc>("exam_shop_items")
+        .col::<ExamShopItemDoc>("exam_shop_items")
         .find_one(doc! { "id": item_id, "is_active": true })
         .await?
     {
@@ -1713,7 +1714,7 @@ pub async fn equip_exam_shop_item(
     let db = state.db.get().await?;
     let item_id = req.item_id.trim();
     let item = match db
-        .collection::<ExamShopItemDoc>("exam_shop_items")
+        .col::<ExamShopItemDoc>("exam_shop_items")
         .find_one(doc! { "id": item_id, "is_active": true })
         .await?
     {
@@ -1748,7 +1749,7 @@ pub async fn equip_exam_shop_item(
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let updated = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one_and_update(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -1834,7 +1835,7 @@ pub async fn list_mlc_ledger(
     }
 
     let mut rows = db
-        .collection::<MlcLedgerDoc>("mlc_ledger")
+        .col::<MlcLedgerDoc>("mlc_ledger")
         .find(filter)
         .sort(doc! { "created_at_ms": -1, "id": -1 })
         .limit(limit + 1)

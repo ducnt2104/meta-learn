@@ -1,12 +1,26 @@
 use crate::analytics::LeaderboardEntry;
-use crate::models::{Exam, SharedLabItem, SharedLabManifestItem, Submission, User};
-use crate::models_v3::MailDoc;
+use crate::models::{Classroom, Exam, Role, SharedLabItem, SharedLabManifestItem, Submission, User};
+use crate::models_v3::{ChatChannelDoc, ChatMuteDoc, ChatSenderCosmetics, MailDoc};
 use crate::routes::exams::PublicExamMeta;
 use moka::future::Cache;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct UserMiniProfile {
+    pub id: String,
+    pub username: String,
+    pub full_name: String,
+    pub role: Role,
+    pub is_active: bool,
+    pub token_version: u32,
+    pub muted_until_ms: Option<i64>,
+    pub cosmetics: ChatSenderCosmetics,
+    pub owned_items_hint: Arc<Vec<String>>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CacheStats {
@@ -15,9 +29,13 @@ pub struct CacheStats {
     pub hit_rate: f64,
 }
 
-/// Memory-bounded Moka caches sized safely for <256MB Render RAM instances.
+/// Memory-bounded Moka caches sized safely for <220MB Render Free RAM instances (total <= 48 MB).
 pub struct AppCache {
     pub user_sessions: Cache<String, User>,
+    pub user_mini_profiles: Cache<String, UserMiniProfile>,
+    pub chat_channel_meta: Cache<String, (ChatChannelDoc, Option<Classroom>)>,
+    pub user_chat_mutes: Cache<String, Vec<ChatMuteDoc>>,
+    pub bootstrap_cache: Cache<String, serde_json::Value>,
     pub public_exams: Cache<String, PublicExamMeta>,
     pub featured_exams: Cache<String, Vec<PublicExamMeta>>,
     pub public_exams_list: Cache<String, serde_json::Value>,
@@ -49,11 +67,27 @@ impl AppCache {
     pub fn new() -> Self {
         Self {
             user_sessions: Cache::builder()
-                .max_capacity(1000)
-                .time_to_live(Duration::from_secs(45))
+                .max_capacity(1_000)
+                .time_to_live(Duration::from_secs(120))
+                .build(),
+            user_mini_profiles: Cache::builder()
+                .max_capacity(2_000)
+                .time_to_live(Duration::from_secs(600))
+                .build(),
+            chat_channel_meta: Cache::builder()
+                .max_capacity(512)
+                .time_to_live(Duration::from_secs(300))
+                .build(),
+            user_chat_mutes: Cache::builder()
+                .max_capacity(2_000)
+                .time_to_live(Duration::from_secs(300))
+                .build(),
+            bootstrap_cache: Cache::builder()
+                .max_capacity(1_000)
+                .time_to_live(Duration::from_secs(15))
                 .build(),
             public_exams: Cache::builder()
-                .max_capacity(128)
+                .max_capacity(96)
                 .time_to_live(Duration::from_secs(120))
                 .build(),
             featured_exams: Cache::builder()
@@ -61,47 +95,47 @@ impl AppCache {
                 .time_to_live(Duration::from_secs(45))
                 .build(),
             public_exams_list: Cache::builder()
-                .max_capacity(64)
+                .max_capacity(48)
                 .time_to_live(Duration::from_secs(45))
                 .build(),
             public_classes_list: Cache::builder()
-                .max_capacity(64)
+                .max_capacity(48)
                 .time_to_live(Duration::from_secs(45))
                 .build(),
             global_search: Cache::builder()
-                .max_capacity(64)
+                .max_capacity(48)
                 .time_to_live(Duration::from_secs(30))
                 .build(),
             exams_by_code: Cache::builder()
-                .max_capacity(128)
+                .max_capacity(64)
                 .time_to_live(Duration::from_secs(120))
                 .build(),
             leaderboards: Cache::builder()
-                .max_capacity(128)
+                .max_capacity(96)
                 .time_to_live(Duration::from_secs(15))
                 .build(),
             exam_submissions_lb: Cache::builder()
-                .max_capacity(64)
+                .max_capacity(24)
                 .time_to_live(Duration::from_secs(15))
                 .build(),
             public_banks: Cache::builder()
-                .max_capacity(64)
+                .max_capacity(48)
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             public_matrices: Cache::builder()
-                .max_capacity(64)
+                .max_capacity(48)
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             shared_library_manifest: Cache::builder()
-                .max_capacity(8)
+                .max_capacity(4)
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             shared_library_list: Cache::builder()
-                .max_capacity(32)
+                .max_capacity(24)
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             shared_library_item: Cache::builder()
-                .max_capacity(64)
+                .max_capacity(48)
                 .time_to_live(Duration::from_secs(300))
                 .build(),
             shared_library_all_items: Cache::builder()
@@ -109,15 +143,15 @@ impl AppCache {
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             ai_cache: Cache::builder()
-                .max_capacity(256)
+                .max_capacity(128)
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
             ai_diagnostic_cache: Cache::builder()
-                .max_capacity(96)
+                .max_capacity(48)
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
             shop_catalog: Cache::builder()
-                .max_capacity(64)
+                .max_capacity(32)
                 .time_to_live(Duration::from_secs(600))
                 .build(),
             active_global_mails: Cache::builder()
@@ -175,7 +209,24 @@ impl AppCache {
 
     pub async fn invalidate_user(&self, user_id: &str) {
         self.user_sessions.invalidate(user_id).await;
+        self.user_mini_profiles.invalidate(user_id).await;
+        self.user_chat_mutes.invalidate(user_id).await;
+        self.bootstrap_cache.invalidate(user_id).await;
         self.public_profiles.invalidate(user_id).await;
+    }
+
+    pub async fn invalidate_chat_channel(&self, channel_id: &str) {
+        self.chat_channel_meta.invalidate(channel_id).await;
+    }
+
+    pub async fn invalidate_user_mutes(&self, user_id: &str) {
+        self.user_chat_mutes.invalidate(user_id).await;
+        self.user_mini_profiles.invalidate(user_id).await;
+    }
+
+    #[allow(dead_code)]
+    pub async fn invalidate_bootstrap(&self, user_id: &str) {
+        self.bootstrap_cache.invalidate(user_id).await;
     }
 
     pub async fn invalidate_system_ops(&self) {
@@ -245,6 +296,10 @@ impl AppCache {
     #[allow(dead_code)]
     pub async fn invalidate_all(&self) {
         self.user_sessions.invalidate_all();
+        self.user_mini_profiles.invalidate_all();
+        self.chat_channel_meta.invalidate_all();
+        self.user_chat_mutes.invalidate_all();
+        self.bootstrap_cache.invalidate_all();
         self.public_exams.invalidate_all();
         self.featured_exams.invalidate_all();
         self.public_exams_list.invalidate_all();

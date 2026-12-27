@@ -4,6 +4,7 @@
 //! - Economy Health Dashboard (MLC/MLG total supply, 14-day Faucet vs Sink chart, Top Wealthy, Inflation Alerts) & Super Admin Rebase
 //! - Global Broadcast Banners, Maintenance Mode & Quick Content Moderation.
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::economy_tx::{
     build_wallet_ws_patch, capture_profile_snapshot, run_mlc_transaction, MlcTxSpec,
@@ -81,7 +82,7 @@ async fn ensure_super_admin_or_sole_admin(db: &mongodb::Database, user: &User) -
     }
     if user.role == Role::Admin {
         let super_count = db
-            .collection::<User>("users")
+            .col::<User>("users")
             .count_documents(doc! { "role": "SUPER_ADMIN", "is_active": true })
             .await
             .unwrap_or(0);
@@ -105,7 +106,7 @@ pub async fn load_runtime_config(
         }
     }
     let cfg = db
-        .collection::<SystemRuntimeConfigDoc>("system_runtime_config")
+        .col::<SystemRuntimeConfigDoc>("system_runtime_config")
         .find_one(doc! { "id": "global" })
         .await
         .ok()
@@ -146,7 +147,7 @@ pub async fn mod_delete_message(
         req.reason.trim().chars().take(240).collect()
     };
 
-    let col = db.collection::<ChatMessageDoc>("chat_messages");
+    let col = db.col::<ChatMessageDoc>("chat_messages");
     let msg = col
         .find_one(doc! { "id": msg_id.trim() })
         .await?
@@ -257,7 +258,7 @@ pub async fn mod_bulk_delete_messages(
     }
 
     let db = state.db.get().await?;
-    let col = db.collection::<ChatMessageDoc>("chat_messages");
+    let col = db.col::<ChatMessageDoc>("chat_messages");
     let tombstone = format!("Tin nhắn đã bị quản trị viên gỡ bỏ ({reason})");
     let upd = col
         .update_many(
@@ -339,7 +340,7 @@ pub async fn mod_mute_user(
     }
     let db = state.db.get().await?;
     let target = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": req.user_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người dùng."))?;
@@ -357,14 +358,14 @@ pub async fn mod_mute_user(
 
     if muted_until_ms == 0 {
         // Unmute
-        db.collection::<User>("users")
+        db.col::<User>("users")
             .update_one(
                 doc! { "id": &target.id },
                 doc! { "$set": { "muted_until_ms": mongodb::bson::Bson::Null, "updated_at": now_iso() } },
             )
             .await?;
         let _ = db
-            .collection::<ChatMuteDoc>("chat_mutes")
+            .col::<ChatMuteDoc>("chat_mutes")
             .delete_many(doc! { "user_id": &target.id })
             .await;
     } else {
@@ -388,11 +389,11 @@ pub async fn mod_mute_user(
             muted_by: auth.user.id.clone(),
             created_at: now_iso(),
         };
-        db.collection::<ChatMuteDoc>("chat_mutes")
+        db.col::<ChatMuteDoc>("chat_mutes")
             .insert_one(&mute_doc)
             .await?;
         if mute_doc.channel_id.is_none() {
-            db.collection::<User>("users")
+            db.col::<User>("users")
                 .update_one(
                     doc! { "id": &target.id },
                     doc! { "$set": { "muted_until_ms": muted_until_ms, "updated_at": now_iso() } },
@@ -484,7 +485,7 @@ pub async fn mod_room_action(
 
     if req.kind.eq_ignore_ascii_case("private_group") {
         let res = db
-            .collection::<PrivateGroupDoc>("private_groups")
+            .col::<PrivateGroupDoc>("private_groups")
             .update_one(doc! { "id": room_id.trim() }, doc! { "$set": set_doc })
             .await?;
         if res.matched_count == 0 {
@@ -492,7 +493,7 @@ pub async fn mod_room_action(
         }
     } else {
         let res = db
-            .collection::<ChatChannelDoc>("chat_channels")
+            .col::<ChatChannelDoc>("chat_channels")
             .update_one(doc! { "id": room_id.trim() }, doc! { "$set": set_doc })
             .await?;
         if res.matched_count == 0 {
@@ -534,7 +535,7 @@ pub async fn list_moderation_reports(
     }
     let limit = q.limit.unwrap_or(50).clamp(1, 200) as i64;
     let items = db
-        .collection::<ChatReportDoc>("chat_reports")
+        .col::<ChatReportDoc>("chat_reports")
         .find(filter)
         .sort(doc! { "created_at_ms": -1, "created_at": -1 })
         .limit(limit)
@@ -542,7 +543,7 @@ pub async fn list_moderation_reports(
         .try_collect::<Vec<_>>()
         .await?;
     let open_count = db
-        .collection::<ChatReportDoc>("chat_reports")
+        .col::<ChatReportDoc>("chat_reports")
         .count_documents(doc! { "status": "open" })
         .await
         .unwrap_or(0);
@@ -566,7 +567,7 @@ pub async fn resolve_moderation_report(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_moderator()?;
     let db = state.db.get().await?;
-    let reports_col = db.collection::<ChatReportDoc>("chat_reports");
+    let reports_col = db.col::<ChatReportDoc>("chat_reports");
     let report = reports_col
         .find_one(doc! { "id": report_id.trim() })
         .await?
@@ -582,7 +583,7 @@ pub async fn resolve_moderation_report(
     if act == "delete_message" || act == "mute_15m" || act == "mute_24h" {
         let tombstone = format!("Tin nhắn đã bị quản trị viên gỡ bỏ ({note})");
         let _ = db
-            .collection::<ChatMessageDoc>("chat_messages")
+            .col::<ChatMessageDoc>("chat_messages")
             .update_one(
                 doc! { "id": &report.message_id },
                 doc! { "$set": { "deleted": true, "content": &tombstone, "deleted_reason": &note, "deleted_by": &auth.user.id } },
@@ -604,7 +605,7 @@ pub async fn resolve_moderation_report(
         let now_ms = chrono::Utc::now().timestamp_millis();
         if let Ok((until_ms, _)) = resolve_mute_duration_ms(dur, now_ms) {
             let _ = db
-                .collection::<User>("users")
+                .col::<User>("users")
                 .update_one(
                     doc! { "id": &uid },
                     doc! { "$set": { "muted_until_ms": until_ms, "updated_at": now_iso() } },
@@ -614,7 +615,7 @@ pub async fn resolve_moderation_report(
         }
     } else if act == "lock_room" {
         let _ = db
-            .collection::<ChatChannelDoc>("chat_channels")
+            .col::<ChatChannelDoc>("chat_channels")
             .update_one(doc! { "id": &report.channel_id }, doc! { "$set": { "is_locked": true } })
             .await;
     }
@@ -685,7 +686,7 @@ pub async fn update_moderation_filter_config(
     cfg.updated_at = now_iso();
     cfg.updated_at_ms = chrono::Utc::now().timestamp_millis();
 
-    db.collection::<SystemRuntimeConfigDoc>("system_runtime_config")
+    db.col::<SystemRuntimeConfigDoc>("system_runtime_config")
         .update_one(
             doc! { "id": "global" },
             doc! {
@@ -744,12 +745,12 @@ pub async fn revoke_user_sessions(
     auth.require_admin()?;
     let db = state.db.get().await?;
     let target = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": target_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người dùng."))?;
 
-    db.collection::<User>("users")
+    db.col::<User>("users")
         .update_one(
             doc! { "id": &target.id },
             doc! {
@@ -800,7 +801,7 @@ pub async fn get_user_wallet_and_ledger(
     let db = state.db.get().await?;
     let wallet = get_or_init_wallet(&db, target_id.trim()).await?;
     let ledger = db
-        .collection::<RewardLedgerDoc>("reward_ledger")
+        .col::<RewardLedgerDoc>("reward_ledger")
         .find(doc! { "user_id": target_id.trim() })
         .sort(doc! { "created_at_ms": -1 })
         .limit(80)
@@ -822,7 +823,7 @@ pub async fn list_user_snapshots(
     auth.require_admin()?;
     let db = state.db.get().await?;
     let items = db
-        .collection::<ProfileSnapshotDoc>("profile_snapshots")
+        .col::<ProfileSnapshotDoc>("profile_snapshots")
         .find(doc! { "user_id": target_id.trim() })
         .sort(doc! { "created_at_ms": -1 })
         .limit(30)
@@ -841,7 +842,7 @@ pub async fn restore_user_snapshot(
     auth.require_admin()?;
     let db = state.db.get().await?;
     let snap = db
-        .collection::<ProfileSnapshotDoc>("profile_snapshots")
+        .col::<ProfileSnapshotDoc>("profile_snapshots")
         .find_one(doc! { "id": snap_id.trim(), "user_id": target_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy bản sao dự phòng hồ sơ này."))?;
@@ -858,7 +859,7 @@ pub async fn restore_user_snapshot(
 
     // Atomic targeted `$set` on users & user_wallets — NEVER `replace_one`!
     let _ = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .update_one(
             doc! { "id": target_id.trim() },
             doc! {
@@ -874,7 +875,7 @@ pub async fn restore_user_snapshot(
         .await?;
 
     let _ = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .update_one(
             doc! { "user_id": target_id.trim() },
             doc! {
@@ -935,8 +936,8 @@ pub async fn get_economy_health(
     auth.require_admin()?;
     let db = state.db.get().await?;
     let cfg = load_runtime_config(&state, &db).await;
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
-    let ledger_col = db.collection::<RewardLedgerDoc>("reward_ledger");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
+    let ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
 
     let all_wallets = wallets_col
         .find(doc! {})
@@ -968,7 +969,7 @@ pub async fn get_economy_health(
     let user_map: HashMap<String, User> = if uid_set.is_empty() {
         HashMap::new()
     } else {
-        db.collection::<User>("users")
+        db.col::<User>("users")
             .find(doc! { "id": { "$in": &uid_set } })
             .await?
             .try_collect::<Vec<_>>()
@@ -1101,7 +1102,7 @@ pub async fn rebase_economy(
 
     let threshold = req.threshold_mlc.max(1_000);
     let affected = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find(doc! { "balance": { "$gt": threshold } })
         .await?
         .try_collect::<Vec<_>>()
@@ -1194,7 +1195,7 @@ pub async fn rebase_economy(
             created_at: now,
             created_at_ms: now_ms,
         };
-        let _ = db.collection::<MailDoc>("mails").insert_one(&notice_mail).await;
+        let _ = db.col::<MailDoc>("mails").insert_one(&notice_mail).await;
 
         record_admin_audit(
             &db,
@@ -1248,7 +1249,7 @@ pub async fn get_public_system_status(
     let cfg = load_runtime_config(&state, &db).await;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let broadcasts = db
-        .collection::<SystemBroadcastDoc>("system_broadcasts")
+        .col::<SystemBroadcastDoc>("system_broadcasts")
         .find(doc! {
             "is_active": true,
             "$or": [
@@ -1290,7 +1291,7 @@ pub async fn list_admin_broadcasts(
     auth.require_admin()?;
     let db = state.db.get().await?;
     let items = db
-        .collection::<SystemBroadcastDoc>("system_broadcasts")
+        .col::<SystemBroadcastDoc>("system_broadcasts")
         .find(doc! {})
         .sort(doc! { "created_at_ms": -1 })
         .limit(50)
@@ -1362,7 +1363,7 @@ pub async fn create_broadcast(
         created_at: now_iso(),
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
-    db.collection::<SystemBroadcastDoc>("system_broadcasts")
+    db.col::<SystemBroadcastDoc>("system_broadcasts")
         .insert_one(&doc_item)
         .await?;
     state.cache.invalidate_system_ops().await;
@@ -1394,7 +1395,7 @@ pub async fn delete_broadcast(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    db.collection::<SystemBroadcastDoc>("system_broadcasts")
+    db.col::<SystemBroadcastDoc>("system_broadcasts")
         .update_one(doc! { "id": id.trim() }, doc! { "$set": { "is_active": false } })
         .await?;
     state.cache.invalidate_system_ops().await;
@@ -1425,7 +1426,7 @@ pub async fn set_maintenance_mode(
     cfg.updated_at = now_iso();
     cfg.updated_at_ms = chrono::Utc::now().timestamp_millis();
 
-    db.collection::<SystemRuntimeConfigDoc>("system_runtime_config")
+    db.col::<SystemRuntimeConfigDoc>("system_runtime_config")
         .update_one(
             doc! { "id": "global" },
             doc! {
@@ -1504,7 +1505,7 @@ pub async fn list_admin_content(
 
     if kind == "library" {
         let items = db
-            .collection::<SharedLabItem>("shared_library")
+            .col::<SharedLabItem>("shared_library")
             .find(filter)
             .sort(doc! { "created_at": -1 })
             .limit(limit)
@@ -1529,7 +1530,7 @@ pub async fn list_admin_content(
     }
 
     let raw_exams = db
-        .collection::<Document>("exams")
+        .col::<Document>("exams")
         .find(filter)
         .projection(doc! { "questions": 0, "access_password_hash": 0 })
         .sort(doc! { "created_at": -1 })
@@ -1589,7 +1590,7 @@ pub async fn patch_admin_content(
         if let Some(h) = req.is_hidden {
             set_doc.insert("is_hidden", h);
         }
-        db.collection::<SharedLabItem>("shared_library")
+        db.col::<SharedLabItem>("shared_library")
             .update_one(doc! { "id": id.trim() }, doc! { "$set": set_doc })
             .await?;
         state.cache.invalidate_library().await;
@@ -1597,7 +1598,7 @@ pub async fn patch_admin_content(
         if let Some(pub_flag) = req.is_published {
             set_doc.insert("is_published", pub_flag);
         }
-        db.collection::<Exam>("exams")
+        db.col::<Exam>("exams")
             .update_one(doc! { "id": id.trim() }, doc! { "$set": set_doc })
             .await?;
         state.cache.invalidate_public_exams().await;
