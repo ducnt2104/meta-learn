@@ -109,6 +109,9 @@ const QuestsPage = lazy(() =>
 const PublicProfilePage = lazy(() =>
   import('@/pages/PublicProfilePage').then((m) => ({ default: m.PublicProfilePage }))
 );
+const DuelArenaPage = lazy(() =>
+  import('@/pages/DuelArenaPage').then((m) => ({ default: m.DuelArenaPage }))
+);
 const PublicResourcePage = lazy(() =>
   import('@/pages/PublicResourcePage').then((m) => ({ default: m.PublicResourcePage }))
 );
@@ -352,6 +355,9 @@ export function App() {
                           }
                         />
                         <Route path="/profile/:userId" element={<PublicProfilePage />} />
+                        <Route path="/u/:username" element={<PublicProfilePage />} />
+                        <Route path="/duel" element={<DuelArenaPage />} />
+                        <Route path="/duel/:roomCode" element={<DuelArenaPage />} />
                         <Route
                           path="/teacher"
                           element={

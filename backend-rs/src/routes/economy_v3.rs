@@ -512,13 +512,64 @@ pub async fn gift_mlc(
 const PET_FEED_COST_MLC: i64 = 20;
 const PET_FEED_XP_GAIN: u64 = 40;
 
+pub fn pet_level_from_xp(xp: u64) -> u8 {
+    ((xp / 60).saturating_add(1)).min(50) as u8
+}
+
+pub fn pet_evolution_tier_from_level(level: u8) -> u8 {
+    match level {
+        0..=9 => 1,
+        10..=19 => 2,
+        20..=29 => 3,
+        30..=39 => 4,
+        _ => 5,
+    }
+}
+
 fn pet_stage_from_xp(xp: u64) -> u8 {
-    match xp {
-        0..=99 => 1,
-        100..=349 => 2,
-        350..=799 => 3,
+    match pet_level_from_xp(xp) {
+        0..=9 => 1,
+        10..=19 => 2,
+        20..=34 => 3,
         _ => 4,
     }
+}
+
+/// Automatically grows Companion Pet XP & Level (1 -> 50) from exams, streaks, Pomodoro, and Duels.
+pub async fn award_pet_xp(
+    db: &mongodb::Database,
+    user_id: &str,
+    xp_gain: u64,
+) -> AppResult<crate::models_v3::StudyPetState> {
+    let wallet = get_or_init_wallet(db, user_id).await?;
+    let mut pet = wallet.pet_state.unwrap_or_default();
+    if pet.pet_id.trim().is_empty() {
+        pet.pet_id = if !wallet.equipped.pet_id.trim().is_empty() {
+            wallet.equipped.pet_id.clone()
+        } else {
+            "pet_cu_tri_thuc".to_string()
+        };
+    }
+    pet.xp = pet.xp.saturating_add(xp_gain);
+    pet.stage = pet_stage_from_xp(pet.xp);
+    if pet.mood.trim().is_empty() {
+        pet.mood = "happy".to_string();
+    }
+    let bson_pet = to_bson(&pet).map_err(|_| AppError::internal("Không thể mã hóa thú cưng."))?;
+    let _ = db
+        .col::<UserWalletDoc>("user_wallets")
+        .update_one(
+            doc! { "user_id": user_id },
+            doc! {
+                "$set": {
+                    "pet_state": bson_pet,
+                    "updated_at": now_iso(),
+                    "updated_at_ms": chrono::Utc::now().timestamp_millis(),
+                }
+            },
+        )
+        .await;
+    Ok(pet)
 }
 
 #[derive(Deserialize)]
@@ -653,10 +704,14 @@ pub async fn feed_pet(
         .await?
         .unwrap_or(outcome.wallet);
 
+    let pet_lvl = pet_level_from_xp(pet.xp);
+    let evo_tier = pet_evolution_tier_from_level(pet_lvl);
     Ok(Json(json!({
         "ok": true,
         "xp": pet.xp,
         "stage": pet.stage,
+        "pet_level": pet_lvl,
+        "evolution_tier": evo_tier,
         "pet_state": pet,
         "wallet": updated,
     })))

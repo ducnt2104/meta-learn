@@ -3353,6 +3353,7 @@ pub async fn submit_public_exam(
             }
 
             if let Some(sid) = bg_student_id {
+                let _ = crate::routes::economy_v3::award_pet_xp(&bg_db, &sid, 30).await;
                 let _ = crate::routes::quests::record_quest_action(
                     &bg_db,
                     &bg_state.realtime,

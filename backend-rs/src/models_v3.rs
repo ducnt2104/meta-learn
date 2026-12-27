@@ -442,6 +442,26 @@ struct UserWalletDocRaw {
     pet_state: Option<StudyPetState>,
     #[serde(default)]
     audio_prefs: Option<AudioPrefsDoc>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    bio: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    profile_privacy: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    showcased_badges: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_i64_flex")]
+    elo_rating: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    duel_wins: u32,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    duel_losses: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    duel_reward_date: String,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    duel_reward_wins_today: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    focus_reward_date: String,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    focus_reward_count_today: u32,
     #[serde(default = "default_wallet_schema_version", deserialize_with = "deserialize_u32_flex")]
     schema_version: u32,
     #[serde(default, deserialize_with = "deserialize_u64_flex")]
@@ -497,6 +517,16 @@ pub struct UserWalletDoc {
     pub daily_gift_sent_mlc: i64,
     pub pet_state: Option<StudyPetState>,
     pub audio_prefs: Option<AudioPrefsDoc>,
+    pub bio: String,
+    pub profile_privacy: String,
+    pub showcased_badges: Vec<String>,
+    pub elo_rating: i32,
+    pub duel_wins: u32,
+    pub duel_losses: u32,
+    pub duel_reward_date: String,
+    pub duel_reward_wins_today: u32,
+    pub focus_reward_date: String,
+    pub focus_reward_count_today: u32,
     pub schema_version: u32,
     pub version: u64,
     pub updated_at_ms: i64,
@@ -540,6 +570,23 @@ impl From<UserWalletDocRaw> for UserWalletDoc {
             daily_gift_sent_mlc: r.daily_gift_sent_mlc,
             pet_state: r.pet_state,
             audio_prefs: r.audio_prefs,
+            bio: r.bio,
+            profile_privacy: if r.profile_privacy.trim().is_empty() {
+                "public".to_string()
+            } else {
+                r.profile_privacy
+            },
+            showcased_badges: r.showcased_badges,
+            elo_rating: r
+                .elo_rating
+                .map(|v| v.clamp(600, 5000) as i32)
+                .unwrap_or(1000),
+            duel_wins: r.duel_wins,
+            duel_losses: r.duel_losses,
+            duel_reward_date: r.duel_reward_date,
+            duel_reward_wins_today: r.duel_reward_wins_today,
+            focus_reward_date: r.focus_reward_date,
+            focus_reward_count_today: r.focus_reward_count_today,
             schema_version: if r.schema_version == 0 {
                 default_wallet_schema_version()
             } else {
@@ -909,6 +956,8 @@ pub struct ChatAttachment {
 pub struct ChatMessageDoc {
     pub id: String,
     pub channel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_msg_id: Option<String>,
     pub sender_id: String,
     #[serde(default)]
     pub sender_username: String,
@@ -928,6 +977,8 @@ pub struct ChatMessageDoc {
     pub attachments: Vec<ChatAttachment>,
     #[serde(default)]
     pub reactions: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub read_by: Vec<String>,
     #[serde(default)]
     pub deleted: bool,
     #[serde(default)]

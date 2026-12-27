@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod access;
 mod adaptive_mastery_engine;
 mod ai_cache;
@@ -731,6 +733,31 @@ async fn async_main() {
             "/api/focus/sessions/mine",
             get(routes::speed_focus::list_my_focus_sessions),
         )
+        // Pomodoro Co-Study Rooms & Reward Completion
+        .route("/api/focus/rooms", post(routes::duel::create_costudy_room))
+        .route("/api/focus/rooms/{code}", get(routes::duel::get_costudy_room))
+        .route("/api/focus/rooms/{code}/join", post(routes::duel::join_costudy_room))
+        .route("/api/focus/complete", post(routes::duel::complete_pomodoro_session))
+        // 1v1 Live Quiz Duel & Weekly Leaderboard
+        .route("/api/duels", post(routes::duel::create_duel))
+        .route("/api/duels/active", get(routes::duel::list_active_duels))
+        .route("/api/duels/{code}", get(routes::duel::get_duel))
+        .route("/api/duels/{code}/join", post(routes::duel::join_duel))
+        .route("/api/duels/{code}/answer", post(routes::duel::submit_duel_answer))
+        .route("/api/leaderboard/weekly", get(routes::duel::get_weekly_leaderboard))
+        // Social Friendships & Discovery
+        .route("/api/friends", get(routes::friends::list_friends))
+        .route("/api/friends/requests", get(routes::friends::list_friend_requests))
+        .route("/api/friends/search", get(routes::friends::search_friends))
+        .route("/api/friends/request", post(routes::friends::send_friend_request))
+        .route("/api/friends/{id}/respond", post(routes::friends::respond_friend_request))
+        .route("/api/friends/block", post(routes::friends::block_user))
+        .route("/api/friends/block/{user_id}", delete(routes::friends::unblock_user))
+        .route("/api/friends/{user_id}", delete(routes::friends::unfriend_user))
+        .route(
+            "/api/users/by-username/{username}/public-profile",
+            get(routes::profile_radar::get_public_profile),
+        )
         .route(
             "/api/analytics/overview",
             get(routes::speed_focus::get_analytics_overview),
@@ -1016,6 +1043,10 @@ async fn async_main() {
         .route(
             "/api/chat/channels/{id}/sync",
             get(routes::chat::sync_messages),
+        )
+        .route(
+            "/api/chat/channels/{id}/read",
+            post(routes::chat::mark_channel_read),
         )
         .route(
             "/api/chat/channels/{id}/settings",

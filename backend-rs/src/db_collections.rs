@@ -121,11 +121,13 @@ pub const COLLECTION_MAPPINGS: &[CollectionMapping] = &[
     CollectionMapping { logical_name: "giftcodes", physical_name: "economy_ledger", doc_kind: Some("giftcode"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "giftcode_redemptions", physical_name: "economy_ledger", doc_kind: Some("giftcode_redemption"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "user_quests", physical_name: "economy_ledger", doc_kind: Some("user_quest"), ttl_policy: TtlStampPolicy::None },
-    // 9. social_inbox (4)
+    // 9. social_inbox (6)
     CollectionMapping { logical_name: "notifications", physical_name: "social_inbox", doc_kind: Some("notification"), ttl_policy: TtlStampPolicy::ReadNotification60Days },
     CollectionMapping { logical_name: "mails", physical_name: "social_inbox", doc_kind: Some("mail"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "user_mail_claims", physical_name: "social_inbox", doc_kind: Some("mail_claim"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "membership_requests", physical_name: "social_inbox", doc_kind: Some("membership_request"), ttl_policy: TtlStampPolicy::MembershipRequest60Days },
+    CollectionMapping { logical_name: "friendships", physical_name: "social_inbox", doc_kind: Some("friendship"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "quiz_duels", physical_name: "social_inbox", doc_kind: Some("quiz_duel"), ttl_policy: TtlStampPolicy::None },
     // 10. system_logs (7) — 60-day TTL
     CollectionMapping { logical_name: "admin_audit_logs", physical_name: "system_logs", doc_kind: Some("admin_audit"), ttl_policy: TtlStampPolicy::SystemLog60Days },
     CollectionMapping { logical_name: "room_audit_logs", physical_name: "system_logs", doc_kind: Some("room_audit"), ttl_policy: TtlStampPolicy::SystemLog60Days },
@@ -140,6 +142,7 @@ pub const COLLECTION_MAPPINGS: &[CollectionMapping] = &[
     CollectionMapping { logical_name: "chat_mutes", physical_name: "ephemeral_store", doc_kind: Some("chat_mute"), ttl_policy: TtlStampPolicy::ChatMuteExpiry },
     CollectionMapping { logical_name: "system_runtime_config", physical_name: "ephemeral_store", doc_kind: Some("runtime_config"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "system_broadcasts", physical_name: "ephemeral_store", doc_kind: Some("system_broadcast"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "costudy_rooms", physical_name: "ephemeral_store", doc_kind: Some("costudy_room"), ttl_policy: TtlStampPolicy::None },
 ];
 
 pub fn resolve_mapping(logical_name: &str) -> CollectionMapping {
@@ -161,6 +164,8 @@ pub fn resolve_mapping(logical_name: &str) -> CollectionMapping {
 /// so upserts and repeated migrations are 100% idempotent across merged document kinds.
 pub fn derive_deterministic_id(kind: &str, doc: &Document) -> Option<String> {
     let candidates = [
+        "pair_key",
+        "room_code",
         "id",
         "attempt_id",
         "cache_key",
@@ -523,7 +528,7 @@ mod tests {
 
     #[test]
     fn all_56_legacy_collections_consolidate_cleanly_into_12_core_collections() {
-        assert_eq!(COLLECTION_MAPPINGS.len(), 57);
+        assert_eq!(COLLECTION_MAPPINGS.len(), 60);
         assert_eq!(CONSOLIDATED_COLLECTIONS.len(), 12);
         let allowed: HashSet<&str> = CONSOLIDATED_COLLECTIONS.iter().copied().collect();
         let mut seen_logical = HashSet::new();

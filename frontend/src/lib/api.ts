@@ -2327,10 +2327,25 @@ export const getAdminTelemetry = async (): Promise<import('@/types').AdminTeleme
       ? raw.online_ws_users
       : 0;
   const poolRaw = (raw.gemini_pool as Record<string, unknown> | undefined) || {};
+  const countersRaw = (raw.counters as Record<string, unknown> | undefined) || {};
   return {
     rss_mb: typeof raw.rss_mb === 'number' ? raw.rss_mb : null,
     memory_limit_mb: typeof raw.memory_limit_mb === 'number' ? raw.memory_limit_mb : 256,
     uptime_seconds: typeof raw.uptime_seconds === 'number' ? raw.uptime_seconds : 0,
+    req_per_sec: typeof raw.req_per_sec === 'number' ? raw.req_per_sec : 0,
+    requests_last_60s: typeof raw.requests_last_60s === 'number' ? raw.requests_last_60s : 0,
+    in_flight_requests:
+      typeof raw.in_flight_requests === 'number'
+        ? raw.in_flight_requests
+        : typeof countersRaw.in_flight_requests === 'number'
+        ? countersRaw.in_flight_requests
+        : 0,
+    api_avg_ms:
+      typeof raw.api_avg_ms === 'number'
+        ? raw.api_avg_ms
+        : typeof apiLat.avg_ms === 'number'
+        ? apiLat.avg_ms
+        : null,
     api_p50_ms:
       typeof raw.api_p50_ms === 'number'
         ? raw.api_p50_ms

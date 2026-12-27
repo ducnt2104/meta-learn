@@ -26,6 +26,8 @@ import {
   ShieldBan,
   SmilePlus,
   Sparkles,
+  Swords,
+  Timer,
   Trash2,
   UserPlus,
   Users,
@@ -52,6 +54,7 @@ import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useToast } from '@/contexts/ToastContext';
 import {
+  api,
   ApiError,
   deleteChatMessage,
   getChatChannels,
@@ -115,6 +118,8 @@ interface ChatComposerProps {
   onSubmitMessage: (text: string) => void;
   onSendSticker: (sticker: ResolvedSticker) => void;
   onOpenShareModal: () => void;
+  onQuickInviteDuel: () => void;
+  onQuickInvitePomodoro: () => void;
 }
 
 const ChatComposer = memo(function ChatComposer({
@@ -128,6 +133,8 @@ const ChatComposer = memo(function ChatComposer({
   onSubmitMessage,
   onSendSticker,
   onOpenShareModal,
+  onQuickInviteDuel,
+  onQuickInvitePomodoro,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState('');
   const [stickerOpen, setStickerOpen] = useState(false);
@@ -199,6 +206,28 @@ const ChatComposer = memo(function ChatComposer({
         aria-label="Chia sẻ thẻ học tập"
       >
         <Share2 className="h-4 w-4" />
+      </button>
+
+      <button
+        type="button"
+        disabled={blockedByDisband || blockedByLock}
+        onClick={onQuickInviteDuel}
+        className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line text-ink-secondary transition-colors hover:bg-surface-muted hover:text-fuchsia-600 disabled:opacity-45 sm:flex"
+        title="Mời Thách đấu 1v1 trực tiếp vào khung chat"
+        aria-label="Mời Thách đấu 1v1"
+      >
+        <Swords className="h-4 w-4" />
+      </button>
+
+      <button
+        type="button"
+        disabled={blockedByDisband || blockedByLock}
+        onClick={onQuickInvitePomodoro}
+        className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line text-ink-secondary transition-colors hover:bg-surface-muted hover:text-sky-600 disabled:opacity-45 sm:flex"
+        title="Rủ học Pomodoro 25 phút cùng bạn bè"
+        aria-label="Rủ học Pomodoro nhóm"
+      >
+        <Timer className="h-4 w-4" />
       </button>
 
       <input
@@ -427,6 +456,18 @@ const ChatMessageRow = memo(function ChatMessageRow({
             </button>
           </div>
         )}
+
+        {/* Read Receipt (`Đã xem`) for own sent messages */}
+        {isOwn &&
+          delivery === 'sent' &&
+          Array.isArray((msg as OptimisticChatMessage & { read_by?: string[] }).read_by) &&
+          ((msg as OptimisticChatMessage & { read_by?: string[] }).read_by || []).some(
+            (rid) => rid !== currentUserId
+          ) && (
+            <span className="mt-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+              ✓ Đã xem
+            </span>
+          )}
 
         {/* Reactions + Hover Actions */}
         {delivery === 'sent' && (
@@ -764,6 +805,8 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
         setChannels((prev) =>
           prev.map((c) => (c.id === activeChannelId ? { ...c, unread_count: 0 } : c))
         );
+        // Mark recent messages as read so sender sees `✓ Đã xem` live
+        void api.post(`/api/chat/channels/${encodeURIComponent(activeChannelId)}/read`, {}).catch(() => {});
         window.setTimeout(() => scrollEndRef.current?.scrollIntoView({ behavior: 'auto' }), 40);
       })
       .catch(() => {
@@ -785,6 +828,11 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
       if (!msg?.id || !msg?.channel_id) return;
       if (msg.channel_id === activeChannelId) {
         setMessages((prev) => reconcileIncomingMessage(prev, msg));
+        if (msg.sender_id !== user?.id) {
+          void api
+            .post(`/api/chat/channels/${encodeURIComponent(activeChannelId)}/read`, {})
+            .catch(() => {});
+        }
         window.setTimeout(() => scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
       } else {
         setChannels((prev) =>
@@ -799,6 +847,25 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
           )
         );
       }
+    });
+
+    const unsubRead = realtimeWs.on<{
+      channel_id?: string;
+      reader_id?: string;
+      message_ids?: string[];
+    }>('chat:read', (payload) => {
+      if (!payload?.reader_id || payload.channel_id !== activeChannelId) return;
+      const idSet = new Set(payload.message_ids || []);
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (idSet.size > 0 && !idSet.has(m.id)) return m;
+          const existing = Array.isArray((m as OptimisticChatMessage & { read_by?: string[] }).read_by)
+            ? ((m as OptimisticChatMessage & { read_by?: string[] }).read_by as string[])
+            : [];
+          if (existing.includes(payload.reader_id!)) return m;
+          return { ...m, read_by: [...existing, payload.reader_id!] } as OptimisticChatMessage;
+        })
+      );
     });
 
     const unsubSync = realtimeWs.on<{
@@ -1077,6 +1144,7 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
 
     return () => {
       unsubMsg();
+      unsubRead();
       unsubSync();
       unsubDeleted();
       unsubMessageDeleted();
@@ -1268,13 +1336,32 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
         }
       };
 
-      // Prefer low-latency WebSocket `chat:send` when connected
+      const AUTHORITATIVE_REJECT_CODES = new Set([
+        'ROOM_LOCKED',
+        'ROOM_DISBANDED',
+        'BANNED',
+        'RESTRICTED',
+        'SLOW_MODE',
+        'RATE_LIMITED',
+        'ITEM_NOT_OWNED',
+        'SPAM_LINK_BLOCKED',
+        'MESSAGE_TOO_LONG',
+        'CHAT_FORBIDDEN',
+        'UNAUTHORIZED',
+      ]);
+
+      // Dual-Transport Delivery:
+      // 1) Try low-latency WebSocket `chat:send` (3s ACK timeout) when socket is OPEN & Pong-fresh.
+      // 2) If WS is unavailable or does not ACK within 3s, AUTOMATICALLY fall back to HTTP POST
+      //    carrying the exact same `client_msg_id` idempotency key (zero duplicate messages!).
+      let shouldFallbackToHttp = true;
       if (realtimeWs.isConnected()) {
         const handle = realtimeWs.sendChatMessage(opts.channelId, opts.content, {
           clientMsgId,
           share_card: opts.shareCard ?? null,
           sticker_id: opts.stickerId ?? null,
           lucky_mlc: opts.luckyMlc ?? null,
+          ackTimeoutMs: 3_000,
         });
         if (handle.sent) {
           const ack = await handle.ack;
@@ -1287,14 +1374,21 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
               })
             );
             applySlowModeOnSuccess();
-          } else {
-            applyFailure(ack.code, ack.error, ack.retryAfterSec);
+            return;
           }
-          return;
+          if (ack.code && AUTHORITATIVE_REJECT_CODES.has(ack.code)) {
+            shouldFallbackToHttp = false;
+            applyFailure(ack.code, ack.error, ack.retryAfterSec);
+            return;
+          }
+          // Timeout or transport error on WS -> silently force-reconnect WS in background & fallback to HTTP POST!
+          realtimeWs.connect(undefined, { force: true });
         }
       }
 
-      // Clean REST fallback when WS is disconnected
+      if (!shouldFallbackToHttp) return;
+
+      // Automatic HTTP POST Dual-Transport Fallback (idempotent via `client_msg_id`)
       try {
         const created = await sendChatMessage(opts.channelId, {
           content: opts.content,
@@ -1481,11 +1575,18 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                 wsStatus === 'connected'
                   ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-surface-muted text-ink-muted'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
               }`}
-              title={wsStatus === 'connected' ? 'Đang kết nối trực tuyến' : 'Đang kết nối lại'}
+              title={wsStatus === 'connected' ? 'Kết nối trực tuyến ổn định' : 'Đang kết nối lại...'}
             >
-              {wsStatus === 'connected' ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+              {wsStatus === 'connected' ? (
+                <Wifi className="h-3 w-3" />
+              ) : (
+                <>
+                  <WifiOff className="h-3 w-3" />
+                  <span className="hidden sm:inline">Đang kết nối lại...</span>
+                </>
+              )}
             </span>
           </div>
         </div>
@@ -1958,6 +2059,38 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
             onSubmitMessage={handleSubmitMessage}
             onSendSticker={handleSendSticker}
             onOpenShareModal={handleOpenShareModal}
+            onQuickInviteDuel={() => {
+              void api
+                .post<{ duel: { room_code: string; title: string } }>('/api/duels', {})
+                .then((res) => {
+                  setPendingCard({
+                    id: res.duel.room_code,
+                    kind: 'exam',
+                    title: `⚔️ Thách đấu 1v1 · Mã ${res.duel.room_code}`,
+                    subtitle: `${res.duel.title} · Thắng +60 MLC & +20 Elo`,
+                    url: `/duel/${res.duel.room_code}`,
+                  });
+                  toast.success(`Đã tạo phòng Thách đấu ${res.duel.room_code} — bấm Gửi để mời bạn!`);
+                })
+                .catch(() => toast.error('Không thể tạo phòng Thách đấu 1v1 lúc này.'));
+            }}
+            onQuickInvitePomodoro={() => {
+              void api
+                .post<{ room: { room_code: string; title: string } }>('/api/focus/rooms', {
+                  duration_minutes: 25,
+                })
+                .then((res) => {
+                  setPendingCard({
+                    id: res.room.room_code,
+                    kind: 'lesson',
+                    title: `⏱️ Phòng học Pomodoro 25p · Mã ${res.room.room_code}`,
+                    subtitle: 'Cùng tập trung 25 phút nhận +25 MLC & +50 EXP Thú cưng',
+                    url: '/community?tab=friends',
+                  });
+                  toast.success(`Đã tạo phòng Pomodoro (${res.room.room_code}) — bấm Gửi để rủ bạn!`);
+                })
+                .catch(() => toast.error('Không thể tạo phòng Pomodoro nhóm lúc này.'));
+            }}
           />
         </section>
       </div>

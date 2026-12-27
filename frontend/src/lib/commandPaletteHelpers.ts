@@ -69,13 +69,27 @@ export const GROUP_LABELS: Record<PaletteGroupId, string> = {
   utilities: 'Tiện ích nhanh',
 };
 
+const EXTRA_QUICK_NAV: PaletteNavDestination[] = [
+  {
+    id: 'nav_duel',
+    label: 'Đấu trường Tri thức 1v1',
+    to: '/duel',
+    keywords: 'duel thach dau 1v1 elo quiz dau truong',
+    iconKey: 'quests',
+  },
+];
+
 function loadQuickNavDestinationsSafe(): PaletteNavDestination[] {
-  if (!isWasmMainReady()) return [];
-  try {
-    return JSON.parse(getWasmSync().cmd_quick_nav_destinations_json()) as PaletteNavDestination[];
-  } catch {
-    return [];
+  let base: PaletteNavDestination[] = [];
+  if (isWasmMainReady()) {
+    try {
+      base = JSON.parse(getWasmSync().cmd_quick_nav_destinations_json()) as PaletteNavDestination[];
+    } catch {
+      base = [];
+    }
   }
+  const seen = new Set(base.map((d) => d.to));
+  return [...base, ...EXTRA_QUICK_NAV.filter((d) => !seen.has(d.to))];
 }
 
 export const QUICK_NAV_DESTINATIONS: readonly PaletteNavDestination[] =

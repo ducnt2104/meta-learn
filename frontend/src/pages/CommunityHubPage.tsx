@@ -24,6 +24,7 @@ import {
 } from '@/components/community/CommunityNavTabs';
 import { CommunityDiscoverPanel } from '@/components/community/CommunityDiscoverPanel';
 import { CommunityRequestsPanel } from '@/components/community/CommunityRequestsPanel';
+import { FriendsAndWeeklyPanel } from '@/components/social/FriendsAndWeeklyPanel';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
@@ -62,7 +63,9 @@ function parseCommunityTab(raw: string | null, isAuthenticated: boolean): Commun
     raw === 'discover' ||
     raw === 'inbox' ||
     raw === 'spaces' ||
-    raw === 'messages'
+    raw === 'messages' ||
+    raw === 'friends' ||
+    raw === 'weekly'
   ) {
     return raw;
   }
@@ -252,8 +255,14 @@ export function CommunityHubPage() {
 
   // Sub-view inside `Lớp học & Nhóm` and `Hòm thư & Tin nhắn`
   const spacesSub: 'classes' | 'groups' = activeTab === 'groups' ? 'groups' : 'classes';
-  const messagesSub: 'chat' | 'inbox' | 'requests' =
-    activeTab === 'inbox' ? 'inbox' : activeTab === 'requests' ? 'requests' : 'chat';
+  const messagesSub: 'chat' | 'friends' | 'inbox' | 'requests' =
+    activeTab === 'inbox'
+      ? 'inbox'
+      : activeTab === 'requests'
+      ? 'requests'
+      : activeTab === 'friends' || activeTab === 'weekly'
+      ? 'friends'
+      : 'chat';
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -324,31 +333,33 @@ export function CommunityHubPage() {
         {/* GROUP 1: LỚP HỌC & NHÓM */}
         {topGroup === 'spaces' && (
           <div className="space-y-4">
-            <div className="inline-flex rounded-xl border border-line bg-surface-muted/60 p-1 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => handleSelectTab('classes')}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
-                  spacesSub === 'classes'
-                    ? 'bg-surface text-ink shadow-sm'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <GraduationCap className="h-3.5 w-3.5 text-accent-600" />
-                Lớp học
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectTab('groups')}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
-                  spacesSub === 'groups'
-                    ? 'bg-surface text-ink shadow-sm'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Lock className="h-3.5 w-3.5 text-accent-600" />
-                Nhóm kín
-              </button>
+            <div className="sticky top-[var(--header-height)] z-20 -mx-4 border-b border-line bg-surface px-4 py-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+              <div className="inline-flex rounded-xl border border-line bg-surface-muted p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('classes')}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
+                    spacesSub === 'classes'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <GraduationCap className="h-3.5 w-3.5 text-accent-600" />
+                  Lớp học
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('groups')}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
+                    spacesSub === 'groups'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <Lock className="h-3.5 w-3.5 text-accent-600" />
+                  Nhóm kín
+                </button>
+              </div>
             </div>
 
             {spacesSub === 'classes' ? (
@@ -383,53 +394,67 @@ export function CommunityHubPage() {
         {/* GROUP 3: HÒM THƯ & TIN NHẮN */}
         {topGroup === 'messages' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-surface-muted/60 p-1 text-xs font-semibold sm:w-fit">
-              <button
-                type="button"
-                onClick={() => handleSelectTab('chat')}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
-                  messagesSub === 'chat'
-                    ? 'bg-surface text-ink shadow-sm'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <MessageCircle className="h-3.5 w-3.5 text-accent-600" />
-                Nhắn tin
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectTab('inbox')}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
-                  messagesSub === 'inbox'
-                    ? 'bg-surface text-ink shadow-sm'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Inbox className="h-3.5 w-3.5 text-accent-600" />
-                Hòm thư hệ thống
-                {unreadMailCount > 0 && (
-                  <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                    {unreadMailCount > 99 ? '99+' : unreadMailCount}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSelectTab('requests')}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
-                  messagesSub === 'requests'
-                    ? 'bg-surface text-ink shadow-sm'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <BellDot className="h-3.5 w-3.5 text-accent-600" />
-                Lời mời & Yêu cầu
-                {pendingCommunityRequestCount > 0 && (
-                  <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                    {pendingCommunityRequestCount > 99 ? '99+' : pendingCommunityRequestCount}
-                  </span>
-                )}
-              </button>
+            <div className="sticky top-[var(--header-height)] z-20 -mx-4 border-b border-line bg-surface px-4 py-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-surface-muted p-1 text-xs font-semibold sm:w-fit">
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('chat')}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
+                    messagesSub === 'chat'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <MessageCircle className="h-3.5 w-3.5 text-accent-600" />
+                  Nhắn tin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('friends')}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
+                    messagesSub === 'friends'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5 text-accent-600" />
+                  Bạn bè & BXH Tuần
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('inbox')}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
+                    messagesSub === 'inbox'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <Inbox className="h-3.5 w-3.5 text-accent-600" />
+                  Hòm thư hệ thống
+                  {unreadMailCount > 0 && (
+                    <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                      {unreadMailCount > 99 ? '99+' : unreadMailCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('requests')}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
+                    messagesSub === 'requests'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <BellDot className="h-3.5 w-3.5 text-accent-600" />
+                  Lời mời & Yêu cầu
+                  {pendingCommunityRequestCount > 0 && (
+                    <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                      {pendingCommunityRequestCount > 99 ? '99+' : pendingCommunityRequestCount}
+                    </span>
+                  )}
+                </button>
+              </div>
             </div>
 
             {!isAuthenticated ? (
@@ -441,6 +466,8 @@ export function CommunityHubPage() {
               <Suspense fallback={<LoadingSpinner label="Đang mở phòng trò chuyện..." />}>
                 <LazyChatPage embedded />
               </Suspense>
+            ) : messagesSub === 'friends' ? (
+              <FriendsAndWeeklyPanel initialView={activeTab === 'weekly' ? 'weekly' : 'friends'} />
             ) : messagesSub === 'inbox' ? (
               <EmbeddedSystemInboxPanel onUnreadChange={setUnreadMailCount} />
             ) : (

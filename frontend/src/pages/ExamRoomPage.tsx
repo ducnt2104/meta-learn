@@ -91,6 +91,7 @@ import {
 import { createId } from '@/lib/id';
 import { enqueueOfflineSubmission } from '@/lib/offlineQueue';
 import { flushExamSessionOutbox } from '@/lib/outboxSync';
+import { realtimeWs } from '@/lib/ws';
 import { formatDurationSeconds, formatScore, optionLetter } from '@/lib/format';
 import { compileExamThemeTokensWasm, examMonotonicTimerSyncWasm } from '@/lib/wasm';
 import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
@@ -409,6 +410,18 @@ export function ExamRoomPage() {
   const toast = useToast();
 
   const [phase, setPhase] = useState<RoomPhase>('lobby');
+
+  // Broadcast live rich presence (`in_exam` vs `online`) to friends while taking an exam
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    realtimeWs.send({
+      type: 'presence:activity',
+      activity: phase === 'taking' ? 'in_exam' : 'online',
+    });
+    return () => {
+      realtimeWs.send({ type: 'presence:activity', activity: 'online' });
+    };
+  }, [isAuthenticated, phase]);
   const [loading, setLoading] = useState(true);
   const [exam, setExam] = useState<PublicExamResponse | null>(null);
   const [loadError, setLoadError] = useState('');

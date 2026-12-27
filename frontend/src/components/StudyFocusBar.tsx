@@ -14,6 +14,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { api, getAuthToken } from '@/lib/api';
+import { realtimeWs } from '@/lib/ws';
 import { useToast } from '@/contexts/ToastContext';
 import { awardMetaLearnCoin, useEconomy } from '@/contexts/EconomyContext';
 import { useAudioOptional } from '@/contexts/AudioContext';
@@ -93,6 +94,14 @@ export interface StudyFocusBarProps {
   className?: string;
 }
 
+interface CoStudyRoomView {
+  room_code: string;
+  title: string;
+  duration_minutes: number;
+  ends_at_ms: number;
+  participants: Array<{ user_id: string; username: string; full_name: string }>;
+}
+
 interface StudyFocusPanelBodyProps {
   cycles: number;
   goalTopic: string;
@@ -101,6 +110,13 @@ interface StudyFocusPanelBodyProps {
   track: AmbientTrack;
   volume: number;
   zenMode: boolean;
+  coStudyRoom: CoStudyRoomView | null;
+  coStudyJoinCode: string;
+  coStudyBusy: boolean;
+  onCoStudyJoinCodeChange: (val: string) => void;
+  onCreateCoStudyRoom: () => void;
+  onJoinCoStudyRoom: () => void;
+  onLeaveCoStudyRoom: () => void;
   onResetTimer: () => void;
   onGoalTopicChange: (val: string) => void;
   onApplyPreset: (p: FocusPreset) => void;
@@ -118,6 +134,13 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
   track,
   volume,
   zenMode,
+  coStudyRoom,
+  coStudyJoinCode,
+  coStudyBusy,
+  onCoStudyJoinCodeChange,
+  onCreateCoStudyRoom,
+  onJoinCoStudyRoom,
+  onLeaveCoStudyRoom,
   onResetTimer,
   onGoalTopicChange,
   onApplyPreset,
@@ -185,6 +208,78 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
           className="h-3.5 w-3.5 rounded accent-accent-600"
         />
       </label>
+
+      {/* Pomodoro Co-Study Room (Solo or Friends Group) */}
+      <div className="space-y-2 rounded-xl border border-accent-500/30 bg-accent-500/5 p-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-ink">Phòng Học Chung Pomodoro</span>
+          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+            +25 MLC · +50 EXP Pet
+          </span>
+        </div>
+        {coStudyRoom ? (
+          <div className="space-y-1.5 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="rounded bg-accent-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                MÃ: {coStudyRoom.room_code}
+              </span>
+              <span className="text-ink-muted">
+                {coStudyRoom.participants.length} người đang học
+              </span>
+            </div>
+            <p className="truncate text-[10px] text-ink-secondary">
+              {coStudyRoom.participants.map((p) => p.full_name).join(', ')}
+            </p>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(coStudyRoom.room_code).catch(() => {});
+                }}
+                className="btn-secondary h-7 flex-1 px-2 text-[10px]"
+              >
+                Chép mã mời
+              </button>
+              <button
+                type="button"
+                onClick={onLeaveCoStudyRoom}
+                className="btn-ghost h-7 px-2 text-[10px] text-rose-600"
+              >
+                Rời phòng
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              disabled={coStudyBusy}
+              onClick={onCreateCoStudyRoom}
+              className="btn-accent h-8 w-full px-2.5 text-[11px] font-semibold"
+            >
+              {coStudyBusy ? 'Đang tạo...' : 'Tạo phòng học chung cùng bạn bè'}
+            </button>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                maxLength={8}
+                value={coStudyJoinCode}
+                onChange={(e) => onCoStudyJoinCodeChange(e.target.value.toUpperCase())}
+                placeholder="Nhập mã 6 ký tự..."
+                className="input h-8 flex-1 py-1 font-mono text-[11px] uppercase"
+              />
+              <button
+                type="button"
+                disabled={coStudyBusy || !coStudyJoinCode.trim()}
+                onClick={onJoinCoStudyRoom}
+                className="btn-secondary h-8 px-2.5 text-[11px] font-semibold"
+              >
+                Vào
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {onToggleZen && (
         <button
@@ -408,6 +503,84 @@ export const StudyFocusBar = memo(function StudyFocusBar({
   const [effectiveFocusSec, setEffectiveFocusSec] = useState<number>(0);
   const [totalElapsedSec, setTotalElapsedSec] = useState<number>(0);
   const [distractions, setDistractions] = useState<DistractionEvent[]>([]);
+  const [coStudyRoom, setCoStudyRoom] = useState<CoStudyRoomView | null>(null);
+  const [coStudyJoinCode, setCoStudyJoinCode] = useState<string>('');
+  const [coStudyBusy, setCoStudyBusy] = useState<boolean>(false);
+
+  // Broadcast real presence activity (`pomodoro` vs `online`) over WebSocket
+  useEffect(() => {
+    if (!getAuthToken()) return;
+    realtimeWs.send({
+      type: 'presence:activity',
+      activity: running && mode === 'focus' ? 'pomodoro' : 'online',
+    });
+  }, [running, mode]);
+
+  // Listen for live Co-Study room participant updates
+  useEffect(() => {
+    const unsub = realtimeWs.on<{ room?: CoStudyRoomView }>('costudy:update', (payload) => {
+      if (payload?.room && coStudyRoom && payload.room.room_code === coStudyRoom.room_code) {
+        setCoStudyRoom(payload.room);
+      }
+    });
+    return unsub;
+  }, [coStudyRoom]);
+
+  const handleCreateCoStudyRoom = useCallback(async () => {
+    if (!getAuthToken()) {
+      toast.info('Vui lòng đăng nhập để tạo Phòng Học Chung Pomodoro.');
+      return;
+    }
+    setCoStudyBusy(true);
+    try {
+      const res = await api.post<{ room: CoStudyRoomView }>('/api/focus/rooms', {
+        title: goalTopic.trim() || undefined,
+        duration_minutes: focusMinutes,
+      });
+      setCoStudyRoom(res.room);
+      setMode('focus');
+      const sec = res.room.duration_minutes * 60;
+      secondsLeftRef.current = sec;
+      setSecondsLeft(sec);
+      endTimeRef.current = res.room.ends_at_ms;
+      setRunning(true);
+      navigator.clipboard?.writeText(res.room.room_code).catch(() => {});
+      toast.success(`Đã tạo Phòng Học Chung (${res.room.room_code}) — đã sao chép mã mời!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể tạo phòng học chung.');
+    } finally {
+      setCoStudyBusy(false);
+    }
+  }, [focusMinutes, goalTopic, toast]);
+
+  const handleJoinCoStudyRoom = useCallback(async () => {
+    const code = coStudyJoinCode.trim().toUpperCase();
+    if (!code) return;
+    if (!getAuthToken()) {
+      toast.info('Vui lòng đăng nhập để tham gia Phòng Học Chung.');
+      return;
+    }
+    setCoStudyBusy(true);
+    try {
+      const res = await api.post<{ room: CoStudyRoomView }>(
+        `/api/focus/rooms/${encodeURIComponent(code)}/join`,
+        {}
+      );
+      setCoStudyRoom(res.room);
+      setCoStudyJoinCode('');
+      setMode('focus');
+      const remain = Math.max(60, Math.ceil((res.room.ends_at_ms - Date.now()) / 1000));
+      secondsLeftRef.current = remain;
+      setSecondsLeft(remain);
+      endTimeRef.current = Date.now() + remain * 1000;
+      setRunning(true);
+      toast.success(`Đã vào Phòng Học Chung ${res.room.room_code} cùng ${res.room.participants.length} bạn!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không tìm thấy mã phòng Pomodoro này.');
+    } finally {
+      setCoStudyBusy(false);
+    }
+  }, [coStudyJoinCode, toast]);
 
   // Strictly OFF by default — user explicitly opts in
   const [track, setTrack] = useState<AmbientTrack>('off');
@@ -775,17 +948,39 @@ export const StudyFocusBar = memo(function StudyFocusBar({
     playAlertChime(false);
     if (mode === 'focus') {
       persistSession(true);
-      awardMetaLearnCoin({
-        reason: 'pomodoro_complete',
-        idempotencyKey: `pomo_${sessionStartIsoRef.current || Date.now()}_${focusMinutes}`,
-        label: 'Hoàn thành phiên tập trung Pomodoro (+25 MLC)',
-      });
+      if (getAuthToken()) {
+        void api
+          .post<{ awarded_mlc?: number; pet_xp_gain?: number }>('/api/focus/complete', {
+            duration_minutes: focusMinutes,
+            room_code: coStudyRoom?.room_code,
+            topic: goalTopic.trim() || undefined,
+          })
+          .then((res) => {
+            const mlc = res?.awarded_mlc ?? 25;
+            const petXp = res?.pet_xp_gain ?? 50;
+            toast.success(
+              `Hoàn thành Pomodoro! Nhận +${mlc} MLC & +${petXp} EXP Thú cưng!`
+            );
+          })
+          .catch(() => {
+            awardMetaLearnCoin({
+              reason: 'pomodoro_complete',
+              idempotencyKey: `pomo_${sessionStartIsoRef.current || Date.now()}_${focusMinutes}`,
+              label: 'Hoàn thành phiên tập trung Pomodoro (+25 MLC)',
+            });
+          });
+      } else {
+        awardMetaLearnCoin({
+          reason: 'pomodoro_complete',
+          idempotencyKey: `pomo_${sessionStartIsoRef.current || Date.now()}_${focusMinutes}`,
+          label: 'Hoàn thành phiên tập trung Pomodoro (+25 MLC)',
+        });
+      }
       setCycles((c) => c + 1);
       const nextSec = breakMinutes * 60;
       endTimeRef.current = Date.now() + nextSec * 1000;
       setMode('break');
       setSecondsLeft(nextSec);
-      toast.success('Hoàn thành phiên tập trung! Hãy nghỉ mắt vài phút nhé.');
     } else {
       const nextSec = focusMinutes * 60;
       endTimeRef.current = Date.now() + nextSec * 1000;
@@ -854,6 +1049,13 @@ export const StudyFocusBar = memo(function StudyFocusBar({
       track={track}
       volume={volume}
       zenMode={zenMode}
+      coStudyRoom={coStudyRoom}
+      coStudyJoinCode={coStudyJoinCode}
+      coStudyBusy={coStudyBusy}
+      onCoStudyJoinCodeChange={setCoStudyJoinCode}
+      onCreateCoStudyRoom={() => void handleCreateCoStudyRoom()}
+      onJoinCoStudyRoom={() => void handleJoinCoStudyRoom()}
+      onLeaveCoStudyRoom={() => setCoStudyRoom(null)}
       onResetTimer={resetTimer}
       onGoalTopicChange={setGoalTopic}
       onApplyPreset={applyPreset}

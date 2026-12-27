@@ -70,6 +70,9 @@ pub struct UpdateProfileRequest {
     pub grade_level: Option<String>,
     pub school_name: Option<String>,
     pub default_graphics_tier: Option<u8>,
+    pub bio: Option<String>,
+    pub profile_privacy: Option<String>,
+    pub showcased_badges: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -572,6 +575,39 @@ pub async fn update_profile(
     users
         .update_one(doc! { "id": &auth.user.id }, doc! { "$set": set_doc })
         .await?;
+
+    // Persist social profile metadata (bio, privacy, 3-5 showcased badges) on user_wallets cleanly
+    let mut wallet_set = doc! {};
+    if let Some(bio) = req.bio {
+        let clean_bio: String = bio.trim().chars().take(240).collect();
+        wallet_set.insert("bio", clean_bio);
+    }
+    if let Some(privacy) = req.profile_privacy {
+        let normalized = match privacy.trim().to_ascii_lowercase().as_str() {
+            "friends" => "friends",
+            "private" => "private",
+            _ => "public",
+        };
+        wallet_set.insert("profile_privacy", normalized);
+    }
+    if let Some(badges) = req.showcased_badges {
+        let clean_badges: Vec<String> = badges
+            .into_iter()
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty() && b.len() <= 80)
+            .take(5)
+            .collect();
+        wallet_set.insert("showcased_badges", clean_badges);
+    }
+    if !wallet_set.is_empty() {
+        let _ = crate::routes::economy::get_or_init_wallet(&db, &auth.user.id).await;
+        wallet_set.insert("updated_at", now_iso());
+        let _ = db
+            .col::<crate::models_v3::UserWalletDoc>("user_wallets")
+            .update_one(doc! { "user_id": &auth.user.id }, doc! { "$set": wallet_set })
+            .await;
+    }
+
     state.cache.invalidate_user(&auth.user.id).await;
 
     let updated = users

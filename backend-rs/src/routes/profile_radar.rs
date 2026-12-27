@@ -5,7 +5,7 @@
 //! - Persistent Dashboard Widget Layout (`PUT /api/auth/dashboard-layout`)
 
 use crate::db_collections::ConsolidatedDbExt;
-use crate::auth::AuthUser;
+use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::catalog_registry;
 use crate::economy_tx::{run_mlc_transaction, MlcTxSpec};
 use crate::error::{AppError, AppResult};
@@ -714,19 +714,37 @@ pub async fn get_knowledge_radar(
 // 3. PUBLIC PROFILE CARD & 180-DAY HEATMAP (`GET /api/users/{id}/public-profile`)
 // =========================================================================
 
-/// `GET /api/users/{id}/public-profile`
+/// `GET /api/users/{id}/public-profile` — Resolves by user ID OR username, includes bio, privacy,
+/// showcased badges (3-5), avg_score, weekly_rank, Elo, friendship status, live presence & Pet Level 1..50.
 pub async fn get_public_profile(
     State(state): State<AppState>,
-    Path(user_id): Path<String>,
+    opt_auth: OptionalAuthUser,
+    Path(id_or_username): Path<String>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
-    let uid = user_id.trim();
+    let raw_key = id_or_username.trim().trim_start_matches('@');
+    let lower_key = raw_key.to_ascii_lowercase();
     let user = db
         .col::<User>("users")
-        .find_one(doc! { "id": uid })
+        .find_one(doc! {
+            "$or": [
+                { "id": raw_key },
+                { "username": &lower_key },
+                { "username": raw_key }
+            ]
+        })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy hồ sơ người dùng."))?;
+
+    let uid = user.id.as_str();
+    let viewer_id = opt_auth.0.as_ref().map(|u| u.id.as_str());
+    let is_self = viewer_id == Some(uid);
+
+    let (friendship_status, friendship_id) = match viewer_id {
+        Some(vid) => crate::routes::friends::get_friendship_relation(&db, vid, uid).await,
+        None => ("none".to_string(), None),
+    };
 
     let (wallet_opt, subs, focus_sessions, labs, mastered_mistakes) = tokio::try_join!(
         async {
@@ -770,22 +788,34 @@ pub async fn get_public_profile(
         }
     )?;
 
+    let privacy = wallet_opt
+        .as_ref()
+        .map(|w| w.profile_privacy.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("public");
+    let can_view_details = is_self
+        || privacy == "public"
+        || (privacy == "friends" && friendship_status == "accepted")
+        || opt_auth.0.as_ref().is_some_and(|u| u.role.is_admin());
+
     // Build 180-day activity heatmap keyed by YYYY-MM-DD
     let mut heatmap: BTreeMap<String, u32> = BTreeMap::new();
-    let bump = |map: &mut BTreeMap<String, u32>, iso: &str, pts: u32| {
-        if iso.len() >= 10 {
-            let day = &iso[..10];
-            *map.entry(day.to_string()).or_insert(0) += pts;
+    if can_view_details {
+        let bump = |map: &mut BTreeMap<String, u32>, iso: &str, pts: u32| {
+            if iso.len() >= 10 {
+                let day = &iso[..10];
+                *map.entry(day.to_string()).or_insert(0) += pts;
+            }
+        };
+        for s in &subs {
+            bump(&mut heatmap, &s.submitted_at, 2);
         }
-    };
-    for s in &subs {
-        bump(&mut heatmap, &s.submitted_at, 2);
-    }
-    for f in &focus_sessions {
-        bump(&mut heatmap, &f.started_at, 1);
-    }
-    for l in &labs {
-        bump(&mut heatmap, &l.updated_at, 1);
+        for f in &focus_sessions {
+            bump(&mut heatmap, &f.started_at, 1);
+        }
+        for l in &labs {
+            bump(&mut heatmap, &l.updated_at, 1);
+        }
     }
 
     let heatmap_points: Vec<serde_json::Value> = heatmap
@@ -807,12 +837,38 @@ pub async fn get_public_profile(
         })
         .collect();
 
-    let total_focus_minutes: u64 = focus_sessions
-        .iter()
-        .map(|f| f.effective_focus_seconds / 60)
-        .sum();
-    let labs_completed = labs.iter().filter(|l| l.quiz_passed).count();
-    // Decoupled from MLC `total_earned` — prevents Admin MLC grants from inflating level to Lv.40016!
+    let total_focus_minutes: u64 = if can_view_details {
+        focus_sessions
+            .iter()
+            .map(|f| f.effective_focus_seconds / 60)
+            .sum()
+    } else {
+        0
+    };
+    let labs_completed = if can_view_details {
+        labs.iter().filter(|l| l.quiz_passed).count()
+    } else {
+        0
+    };
+    let avg_score: f64 = if can_view_details && !subs.is_empty() {
+        let sum: f64 = subs.iter().map(|s| s.score).sum();
+        ((sum / subs.len() as f64) * 100.0).round() / 100.0
+    } else {
+        0.0
+    };
+
+    // Real weekly rank lookup (bounded)
+    let weekly_rank: Option<usize> = if can_view_details {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let week_ago = now_ms - 7 * 86_400_000;
+        crate::routes::duel::compute_weekly_scores(&db, week_ago, now_ms + 60_000)
+            .await
+            .ok()
+            .and_then(|ranked| ranked.iter().position(|(id, _, _, _)| id == uid).map(|i| i + 1))
+    } else {
+        None
+    };
+
     let xp = wallet_opt.as_ref().map(|w| w.exp).unwrap_or(0);
     let level_info = compute_rpg_level(xp);
     let pet_buffs = compute_pet_buffs_for_wallet(wallet_opt.as_ref());
@@ -829,6 +885,29 @@ pub async fn get_public_profile(
             .map(|p| p.pet_id.clone())
             .filter(|s| !s.is_empty())
     };
+    let pet_xp = wallet_opt
+        .as_ref()
+        .and_then(|w| w.pet_state.as_ref())
+        .map(|p| p.xp)
+        .unwrap_or(0);
+    let pet_level = crate::routes::economy_v3::pet_level_from_xp(pet_xp);
+    let pet_evolution_tier = crate::routes::economy_v3::pet_evolution_tier_from_level(pet_level);
+    let presence_status = state.realtime.get_activity(&user.id);
+    let showcased_badges: Vec<String> = wallet_opt
+        .as_ref()
+        .map(|w| {
+            if !w.showcased_badges.is_empty() {
+                w.showcased_badges.clone()
+            } else {
+                w.owned_items
+                    .iter()
+                    .filter(|id| id.starts_with("badge_"))
+                    .take(5)
+                    .cloned()
+                    .collect()
+            }
+        })
+        .unwrap_or_default();
 
     let payload = json!({
         "id": user.id,
@@ -838,7 +917,17 @@ pub async fn get_public_profile(
         "education_level": user.education_level,
         "grade_level": user.grade_level,
         "school_name": user.school_name,
-        "online": state.realtime.is_online(&user.id),
+        "bio": wallet_opt.as_ref().map(|w| w.bio.as_str()).unwrap_or(""),
+        "profile_privacy": privacy,
+        "can_view_details": can_view_details,
+        "showcased_badges": showcased_badges,
+        "elo_rating": wallet_opt.as_ref().map(|w| w.elo_rating).unwrap_or(1000),
+        "duel_wins": wallet_opt.as_ref().map(|w| w.duel_wins).unwrap_or(0),
+        "duel_losses": wallet_opt.as_ref().map(|w| w.duel_losses).unwrap_or(0),
+        "friendship_status": friendship_status,
+        "friendship_id": friendship_id,
+        "online": presence_status != "offline",
+        "presence_status": presence_status,
         "level": level_info.level,
         "xp": xp,
         "exp": xp,
@@ -849,17 +938,23 @@ pub async fn get_public_profile(
         "equipped": equipped,
         "pet_id": pet_id,
         "pet_state": wallet_opt.as_ref().and_then(|w| w.pet_state.as_ref()),
+        "pet_level": pet_level,
+        "pet_evolution_tier": pet_evolution_tier,
         "petBuffs": &pet_buffs,
         "pet_buffs": &pet_buffs,
         "daily_streak": wallet_opt.as_ref().map(|w| w.daily_streak).unwrap_or(0),
-        "total_exams_completed": subs.len(),
+        "avg_score": avg_score,
+        "weekly_rank": weekly_rank,
+        "total_exams_completed": if can_view_details { subs.len() } else { 0 },
         "total_labs_completed": labs_completed,
-        "total_mistakes_mastered": mastered_mistakes,
+        "total_mistakes_mastered": if can_view_details { mastered_mistakes } else { 0 },
         "stats": {
-            "exams_completed": subs.len(),
+            "exams_completed": if can_view_details { subs.len() } else { 0 },
+            "avg_score": avg_score,
+            "weekly_rank": weekly_rank,
             "focus_minutes": total_focus_minutes,
             "labs_completed": labs_completed,
-            "mistakes_mastered": mastered_mistakes,
+            "mistakes_mastered": if can_view_details { mastered_mistakes } else { 0 },
             "owned_cosmetics": wallet_opt.as_ref().map(|w| w.owned_items.len()).unwrap_or(0),
         },
         "activity_heatmap": heatmap_points,
@@ -868,7 +963,7 @@ pub async fn get_public_profile(
     Ok(json_response_with_etag(
         &headers,
         &payload,
-        CachePolicy::PUBLIC_PROFILE,
+        CachePolicy::PRIVATE_REVALIDATE,
         None,
     ))
 }

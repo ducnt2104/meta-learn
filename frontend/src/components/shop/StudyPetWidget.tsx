@@ -178,6 +178,22 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
     ? serverXp ?? 0
     : Math.max(localPet.xp, serverXp ?? 0, Math.max(0, activeStreak * 15));
 
+  // Pet Level 1 -> 50 & 5 Evolution Tiers (1:1 parity with backend `pet_level_from_xp`)
+  const petLevel = Math.min(50, Math.floor(totalXp / 60) + 1);
+  const petEvoTier =
+    petLevel >= 40 ? 5 : petLevel >= 30 ? 4 : petLevel >= 20 ? 3 : petLevel >= 10 ? 2 : 1;
+  const petEvoLabel =
+    petEvoTier === 5
+      ? 'Thức Tỉnh Tối Thượng'
+      : petEvoTier === 4
+      ? 'Huyền Ảo'
+      : petEvoTier === 3
+      ? 'Tinh Anh'
+      : petEvoTier === 2
+      ? 'Linh Ứng'
+      : 'Khởi Nguyên';
+  const levelProgressPct = petLevel >= 50 ? 100 : Math.round(((totalXp % 60) / 60) * 100);
+
   const stageInfo = useMemo(() => resolvePetEvolutionStage(totalXp, activePet), [totalXp, activePet]);
   const nextStage = activePet.config.stages.find((s) => s.stage === stageInfo.stage + 1);
   const progressPct = nextStage
@@ -336,8 +352,8 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <p className="truncate text-xs font-bold text-ink">{displayName}</p>
-            <span className="rounded-full bg-accent-600/15 px-1.5 py-0.5 text-[10px] font-bold text-accent-600">
-              Cấp {stageInfo.stage}/4
+            <span className="rounded-full bg-accent-600/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-600">
+              Lv.{petLevel}/50 · {petEvoLabel}
             </span>
           </div>
           <p
@@ -369,9 +385,23 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
   }
 
   return (
-    <div className={`card min-w-0 space-y-4 p-4 sm:p-5 ${className}`}>
+    <div
+      className={`card min-w-0 space-y-4 p-4 sm:p-5 ${
+        petEvoTier >= 5
+          ? 'ml-tier-card-4 border-amber-400/60'
+          : petEvoTier >= 3
+          ? 'ml-tier-card-2 border-accent-500/45'
+          : ''
+      } ${className}`}
+    >
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-        <div className="flex shrink-0 items-center justify-center self-center rounded-2xl border border-line bg-surface-muted/40 p-3 sm:self-start">
+        <div
+          className={`flex shrink-0 items-center justify-center self-center rounded-2xl border p-3 sm:self-start ${
+            petEvoTier >= 4
+              ? 'border-amber-400/50 bg-gradient-to-br from-amber-500/10 via-fuchsia-500/10 to-sky-500/10'
+              : 'border-line bg-surface-muted/40'
+          }`}
+        >
           <StudyPetRenderer
             petId={activePet.id}
             xp={totalXp}
@@ -384,8 +414,8 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
         <div className="min-w-0 flex-1 space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-bold text-ink">{displayName}</h3>
-            <span className="badge-accent text-[11px]">
-              Giai đoạn {stageInfo.stage}/4 · {stageInfo.label}
+            <span className="badge-accent font-mono text-[11px] font-bold">
+              Lv.{petLevel}/50 · {petEvoLabel}
             </span>
             {activeStreak > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
@@ -444,9 +474,9 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
                 </strong>
               </span>
               <span className="shrink-0 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-semibold text-ink-muted">
-                {nextStage
-                  ? `Mốc cấp ${nextStage.stage}: ${formatCompactNumber(nextStage.minXp)} XP`
-                  : 'Đạt đỉnh tiến hóa'}
+                {petLevel < 50
+                  ? `${levelProgressPct}% lên Lv.${petLevel + 1}${nextStage ? ` · Mốc ${nextStage.minXp} XP` : ''}`
+                  : 'Đạt đỉnh tiến hóa Lv.50'}
               </span>
             </div>
             <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface-muted">
