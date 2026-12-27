@@ -8,15 +8,28 @@ pub struct ErrorBody {
     pub error: String,
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_sec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debug_detail: Option<String>,
 }
+
+/// Attached as a response Extension on 5xx DB/Internal errors so our super-admin middleware
+/// can expose `debug_detail` ONLY to authenticated `SUPER_ADMIN` callers.
+#[derive(Debug, Clone)]
+pub struct InternalDebugDetail(pub String);
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("{message}")]
-    BadRequest { code: &'static str, message: String },
+    BadRequest {
+        code: &'static str,
+        message: String,
+        field: Option<String>,
+    },
 
     #[error("{message}")]
     PaymentRequired { code: &'static str, message: String },
@@ -53,7 +66,11 @@ pub enum AppError {
     ServiceUnavailable { code: &'static str, message: String },
 
     #[error("{message}")]
-    Internal { code: &'static str, message: String },
+    Internal {
+        code: &'static str,
+        message: String,
+        debug_detail: Option<String>,
+    },
 }
 
 impl AppError {
@@ -61,6 +78,7 @@ impl AppError {
         Self::BadRequest {
             code: "BAD_REQUEST",
             message: message.into(),
+            field: None,
         }
     }
 
@@ -68,6 +86,19 @@ impl AppError {
         Self::BadRequest {
             code,
             message: message.into(),
+            field: None,
+        }
+    }
+
+    pub fn field_validation(
+        field: impl Into<String>,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::BadRequest {
+            code,
+            message: message.into(),
+            field: Some(field.into()),
         }
     }
 
@@ -186,57 +217,88 @@ impl AppError {
         Self::Internal {
             code: "INTERNAL_ERROR",
             message: message.into(),
+            debug_detail: None,
         }
     }
 
-    /// Logs detailed MongoDB context (`endpoint`, `collection`, `error`, `kind`) to tracing/stderr
-    /// while returning a clean user-facing error response (No Silent Errors).
+    pub fn internal_with_debug(message: impl Into<String>, debug_detail: impl Into<String>) -> Self {
+        Self::Internal {
+            code: "INTERNAL_ERROR",
+            message: message.into(),
+            debug_detail: Some(debug_detail.into()),
+        }
+    }
+
+    /// Logs detailed MongoDB context (`endpoint`, `collection`, `operation`, `error`, `kind`) to tracing/stderr
+    /// and attaches `debug_detail` for `super_admin` diagnostics while keeping user-facing messages clean.
+    pub fn db_op_full(
+        endpoint: &'static str,
+        collection: &'static str,
+        operation: &'static str,
+        err: mongodb::error::Error,
+    ) -> Self {
+        let raw_err = err.to_string();
+        tracing::error!(
+            endpoint = endpoint,
+            collection = collection,
+            operation = operation,
+            error = %raw_err,
+            kind = ?err.kind,
+            labels = ?err.labels(),
+            "MongoDB operation failed"
+        );
+        if raw_err.contains("E11000") || raw_err.contains("duplicate key") {
+            return AppError::conflict("Dữ liệu bị trùng lặp (khóa duy nhất đã tồn tại).");
+        }
+        let detail = format!("[{endpoint}] {collection}.{operation}: {raw_err}");
+        AppError::internal_with_debug("Lỗi thao tác cơ sở dữ liệu.", detail)
+    }
+
+    /// Backward-compatible MongoDB error logger (`operation = "query"`).
     pub fn db_op(
         endpoint: &'static str,
         collection: &'static str,
         err: mongodb::error::Error,
     ) -> Self {
-        tracing::error!(
-            endpoint = endpoint,
-            collection = collection,
-            error = %err,
-            kind = ?err.kind,
-            labels = ?err.labels(),
-            "MongoDB operation failed"
-        );
-        let msg = err.to_string();
-        if msg.contains("E11000") || msg.contains("duplicate key") {
-            return AppError::conflict("Dữ liệu bị trùng lặp (khóa duy nhất đã tồn tại).");
-        }
-        AppError::internal("Lỗi thao tác cơ sở dữ liệu.")
+        Self::db_op_full(endpoint, collection, "query", err)
     }
 }
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let (status, code, message, item_id, retry_after_sec) = match self {
-            AppError::BadRequest { code, message } => {
-                (StatusCode::BAD_REQUEST, code, message, None, None)
-            }
+        let (status, code, message, field, item_id, retry_after_sec, debug_detail) = match self {
+            AppError::BadRequest {
+                code,
+                message,
+                field,
+            } => (StatusCode::BAD_REQUEST, code, message, field, None, None, None),
             AppError::PaymentRequired { code, message } => {
-                (StatusCode::PAYMENT_REQUIRED, code, message, None, None)
+                (StatusCode::PAYMENT_REQUIRED, code, message, None, None, None, None)
             }
             AppError::Unauthorized { code, message } => {
-                (StatusCode::UNAUTHORIZED, code, message, None, None)
+                (StatusCode::UNAUTHORIZED, code, message, None, None, None, None)
             }
             AppError::Forbidden { code, message } => {
-                (StatusCode::FORBIDDEN, code, message, None, None)
+                (StatusCode::FORBIDDEN, code, message, None, None, None, None)
             }
-            AppError::ItemNotOwned { item_id, message } => {
-                (StatusCode::FORBIDDEN, "ITEM_NOT_OWNED", message, Some(item_id), None)
-            }
+            AppError::ItemNotOwned { item_id, message } => (
+                StatusCode::FORBIDDEN,
+                "ITEM_NOT_OWNED",
+                message,
+                None,
+                Some(item_id),
+                None,
+                None,
+            ),
             AppError::NotFound { code, message } => {
-                (StatusCode::NOT_FOUND, code, message, None, None)
+                (StatusCode::NOT_FOUND, code, message, None, None, None, None)
             }
             AppError::Conflict { code, message } => {
-                (StatusCode::CONFLICT, code, message, None, None)
+                (StatusCode::CONFLICT, code, message, None, None, None, None)
             }
-            AppError::Gone { code, message } => (StatusCode::GONE, code, message, None, None),
+            AppError::Gone { code, message } => {
+                (StatusCode::GONE, code, message, None, None, None, None)
+            }
             AppError::TooManyRequests {
                 code,
                 message,
@@ -246,7 +308,9 @@ impl IntoResponse for AppError {
                 code,
                 message,
                 None,
+                None,
                 retry_after_sec,
+                None,
             ),
             AppError::SlowMode {
                 retry_after_sec,
@@ -256,14 +320,32 @@ impl IntoResponse for AppError {
                 "SLOW_MODE",
                 message,
                 None,
+                None,
                 Some(retry_after_sec),
+                None,
             ),
-            AppError::ServiceUnavailable { code, message } => {
-                (StatusCode::SERVICE_UNAVAILABLE, code, message, None, None)
-            }
-            AppError::Internal { code, message } => {
-                (StatusCode::INTERNAL_SERVER_ERROR, code, message, None, None)
-            }
+            AppError::ServiceUnavailable { code, message } => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                code,
+                message,
+                None,
+                None,
+                None,
+                None,
+            ),
+            AppError::Internal {
+                code,
+                message,
+                debug_detail,
+            } => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                code,
+                message,
+                None,
+                None,
+                None,
+                debug_detail,
+            ),
         };
 
         let mut resp = (
@@ -271,11 +353,16 @@ impl IntoResponse for AppError {
             Json(ErrorBody {
                 error: message,
                 code: code.to_string(),
+                field,
                 item_id,
                 retry_after_sec,
+                debug_detail: None,
             }),
         )
             .into_response();
+        if let Some(detail) = debug_detail {
+            resp.extensions_mut().insert(InternalDebugDetail(detail));
+        }
         if let Some(secs) = retry_after_sec {
             if let Ok(hv) = axum::http::HeaderValue::from_str(&secs.to_string()) {
                 resp.headers_mut()
@@ -288,17 +375,20 @@ impl IntoResponse for AppError {
 
 impl From<mongodb::error::Error> for AppError {
     fn from(err: mongodb::error::Error) -> Self {
+        let raw_err = err.to_string();
         tracing::error!(
-            error = %err,
+            endpoint = "unknown",
+            collection = "mongodb",
+            operation = "driver",
+            error = %raw_err,
             kind = ?err.kind,
             labels = ?err.labels(),
             "MongoDB error"
         );
-        let msg = err.to_string();
-        if msg.contains("E11000") || msg.contains("duplicate key") {
+        if raw_err.contains("E11000") || raw_err.contains("duplicate key") {
             return AppError::conflict("Dữ liệu bị trùng lặp (khóa duy nhất đã tồn tại).");
         }
-        AppError::internal("Lỗi thao tác cơ sở dữ liệu.")
+        AppError::internal_with_debug("Lỗi thao tác cơ sở dữ liệu.", raw_err)
     }
 }
 

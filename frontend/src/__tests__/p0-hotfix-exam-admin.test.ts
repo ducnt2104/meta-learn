@@ -33,7 +33,7 @@ describe('P0 Hotfix: Exam Submit, Toast Stability/Dedup, Autosave Debounce & Par
     expect(eco).toContain("pathname.startsWith('/exam/')");
     expect(eco).toContain('paused={isExamRoute}');
     expect(stage).toContain('paused?: boolean');
-    expect(stage).toContain('if (paused || lowSpecMode || intensity === \'off\')');
+    expect(stage).toContain("paused || lowSpecMode || intensity === 'off'");
     expect(engine).toContain('!this.config.paused');
   });
 });

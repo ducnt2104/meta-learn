@@ -303,7 +303,9 @@ export interface ApiKeyInfo {
   status: KeyStatus;
   success_count: number;
   error_count: number;
+  total_calls?: number;
   avg_latency_ms: number;
+  last_latency_ms?: number;
   last_error?: string | null;
   last_used_at?: string | null;
   cooldown_until?: number | null;

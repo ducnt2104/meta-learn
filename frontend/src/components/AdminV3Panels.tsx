@@ -927,14 +927,46 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
             </div>
           </div>
 
-          {/* 4 Real Telemetry KPI Cards */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {/* 6 Real Telemetry KPI Cards (REQ/s, In-Flight, API Avg/P95, Exam Submit, L1 Cache, WS/SSE) */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="rounded-xl border border-line bg-surface p-3">
               <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Gauge className="h-3.5 w-3.5 text-indigo-500" /> Độ trễ API (P50 / P95)
+                <Activity className="h-3.5 w-3.5 text-cyan-500" /> Lưu lượng thực tế (REQ/s)
               </p>
               <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {fmtMs(telemetry?.api_p50_ms)} / {fmtMs(telemetry?.api_p95_ms)}
+                {typeof telemetry?.req_per_sec === 'number'
+                  ? `${telemetry.req_per_sec.toFixed(2)} req/s`
+                  : '—'}
+                {typeof telemetry?.requests_last_60s === 'number' && (
+                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
+                    ({formatExactNumber(telemetry.requests_last_60s)} / 60s)
+                  </span>
+                )}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Cpu className="h-3.5 w-3.5 text-fuchsia-500" /> Tác vụ đang chạy (In-Flight)
+              </p>
+              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+                {typeof telemetry?.in_flight_requests === 'number'
+                  ? formatExactNumber(telemetry.in_flight_requests)
+                  : '—'}
+                {typeof telemetry?.uptime_seconds === 'number' && (
+                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
+                    · Uptime {Math.floor(telemetry.uptime_seconds / 60)}p
+                  </span>
+                )}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Gauge className="h-3.5 w-3.5 text-indigo-500" /> Độ trễ API (TB / P95)
+              </p>
+              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+                {fmtMs(telemetry?.api_avg_ms ?? telemetry?.api_p50_ms)} / {fmtMs(telemetry?.api_p95_ms)}
               </p>
             </div>
 
@@ -957,7 +989,7 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
                   : '—'}
                 {typeof telemetry?.l1_cache_entries === 'number' && (
                   <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
-                    ({telemetry.l1_cache_entries} mục)
+                    ({telemetry.l1_cache_entries} lượt)
                   </span>
                 )}
               </p>
@@ -965,13 +997,13 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
 
             <div className="rounded-xl border border-line bg-surface p-3">
               <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Radio className="h-3.5 w-3.5 text-sky-500" /> Người dùng Online (SSE / WS)
+                <Radio className="h-3.5 w-3.5 text-sky-500" /> Kết nối Online (WS / SSE)
               </p>
               <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
                 {telemetry ? formatExactNumber(onlineTotal) : '—'}
                 {telemetry && (
                   <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
-                    ({telemetry.sse_connections ?? 0} SSE · {telemetry.ws_connections ?? 0} WS)
+                    ({telemetry.ws_connections ?? 0} WS · {telemetry.sse_connections ?? 0} SSE)
                   </span>
                 )}
               </p>

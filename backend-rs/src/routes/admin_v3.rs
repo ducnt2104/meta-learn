@@ -1092,7 +1092,14 @@ pub async fn get_economy_health(
                                 "$created_at",
                                 {
                                     "$dateFromString": {
-                                        "dateString": { "$toString": { "$ifNull": ["$created_at", ""] } },
+                                        "dateString": {
+                                            "$convert": {
+                                                "input": "$created_at",
+                                                "to": "string",
+                                                "onError": "",
+                                                "onNull": ""
+                                            }
+                                        },
                                         "onError": null,
                                         "onNull": null
                                     }
@@ -1151,22 +1158,139 @@ pub async fn get_economy_health(
         },
     );
 
-    let supply_rows =
-        supply_res.map_err(|e| AppError::db_op("/api/admin/economy/health", "users(wallet)", e))?;
-    let top_docs =
-        top_res.map_err(|e| AppError::db_op("/api/admin/economy/health", "users(wallet)", e))?;
-    let ledger_rows = match ledger_res {
+    let (supply_rows, top_docs) = match (supply_res, top_res) {
+        (Ok(sr), Ok(td)) => (sr, td),
+        (sr_res, td_res) => {
+            if let Err(ref e) = sr_res {
+                tracing::error!(
+                    endpoint = "/api/admin/economy/health",
+                    collection = "users(wallet)",
+                    operation = "aggregate_supply",
+                    error = %e,
+                    "Supply aggregation failed; falling back to resilient projected scan"
+                );
+            }
+            if let Err(ref e) = td_res {
+                tracing::error!(
+                    endpoint = "/api/admin/economy/health",
+                    collection = "users(wallet)",
+                    operation = "aggregate_top",
+                    error = %e,
+                    "Top wallets aggregation failed; falling back to resilient projected scan"
+                );
+            }
+            let raw_wallets: Vec<Document> = wallets_col
+                .find(doc! {})
+                .projection(doc! {
+                    "_id": 0,
+                    "user_id": 1,
+                    "balance": 1,
+                    "mld_balance": 1,
+                    "mlg_balance": 1,
+                    "total_earned": 1
+                })
+                .await
+                .map_err(|e| {
+                    AppError::db_op_full("/api/admin/economy/health", "users(wallet)", "find_fallback", e)
+                })?
+                .try_collect()
+                .await
+                .map_err(|e| {
+                    AppError::db_op_full("/api/admin/economy/health", "users(wallet)", "collect_fallback", e)
+                })?;
+
+            let mut w_count = 0_i64;
+            let mut sum_mlc = 0_i64;
+            let mut sum_mld = 0_i64;
+            let mut anomalies = 0_i64;
+            let mut normalized_docs: Vec<(i64, Document)> = Vec::with_capacity(raw_wallets.len());
+
+            for w in raw_wallets {
+                let bal = read_bson_i64_safe(&w, "balance");
+                let mld = if w.contains_key("mld_balance") {
+                    read_bson_i64_safe(&w, "mld_balance")
+                } else {
+                    read_bson_i64_safe(&w, "mlg_balance")
+                };
+                let earned = read_bson_i64_safe(&w, "total_earned");
+                w_count += 1;
+                sum_mlc = sum_mlc.saturating_add(bal);
+                sum_mld = sum_mld.saturating_add(mld);
+                if bal >= threshold {
+                    anomalies += 1;
+                }
+                let uid = w.get_str("user_id").unwrap_or("").to_string();
+                normalized_docs.push((
+                    bal,
+                    doc! {
+                        "user_id": uid,
+                        "balance": bal,
+                        "mld_balance": mld,
+                        "total_earned": earned,
+                    },
+                ));
+            }
+            normalized_docs.sort_by(|a, b| b.0.cmp(&a.0));
+            normalized_docs.truncate(15);
+            let sr = vec![doc! {
+                "wallet_count": w_count,
+                "total_mlc_supply": sum_mlc,
+                "total_mld_supply": sum_mld,
+                "anomaly_count": anomalies,
+            }];
+            let td = normalized_docs.into_iter().map(|(_, d)| d).collect();
+            (sr, td)
+        }
+    };
+    let mut ledger_rows = match ledger_res {
         Ok(rows) => rows,
         Err(e) => {
             tracing::error!(
                 endpoint = "/api/admin/economy/health",
                 collection = "economy_ledger(reward_ledger)",
+                operation = "aggregate_14d",
                 error = %e,
-                "14-day Faucet vs Sink aggregation failed; returning empty series"
+                "14-day Faucet vs Sink aggregation failed; trying resilient mlc_transactions fallback"
             );
             Vec::new()
         }
     };
+
+    // If reward_ledger had zero recent rows (e.g. legacy DB before reward_ledger backfill), supplement from mlc_transactions
+    if ledger_rows.is_empty() {
+        if let Ok(cur) = db
+            .col::<Document>("mlc_transactions")
+            .find(doc! { "created_at_ms": { "$gte": fourteen_days_ago_ms } })
+            .projection(doc! { "_id": 0, "amount": 1, "created_at_ms": 1 })
+            .await
+        {
+            if let Ok(txs) = cur.try_collect::<Vec<Document>>().await {
+                let mut by_day: BTreeMap<String, (i64, i64)> = BTreeMap::new();
+                for tx in txs {
+                    let ts = read_bson_i64_safe(&tx, "created_at_ms");
+                    if ts < fourteen_days_ago_ms {
+                        continue;
+                    }
+                    let amt = read_bson_i64_safe(&tx, "amount");
+                    let dk = utc7_date_from_ms(ts);
+                    let entry = by_day.entry(dk).or_insert((0, 0));
+                    if amt > 0 {
+                        entry.0 = entry.0.saturating_add(amt);
+                    } else if amt < 0 {
+                        entry.1 = entry.1.saturating_add(amt.abs());
+                    }
+                }
+                for (dk, (faucet, sink)) in by_day {
+                    ledger_rows.push(doc! {
+                        "_id": dk,
+                        "faucet_mlc": faucet,
+                        "sink_mlc": sink,
+                        "mld_minted": 0_i64,
+                    });
+                }
+            }
+        }
+    }
 
     let (wallet_count, total_mlc_supply, total_mld_supply, anomaly_count) =
         match supply_rows.first() {
@@ -1232,6 +1356,7 @@ pub async fn get_economy_health(
                 "role": u.map(|x| x.2.as_str()).unwrap_or("STUDENT"),
                 "mlc_balance": bal,
                 "mld_balance": mld,
+                "mlg_balance": mld,
                 "total_earned": earned,
                 "is_anomaly": bal >= threshold,
             })
@@ -1269,6 +1394,7 @@ pub async fn get_economy_health(
                 "sink_mlc": sink,
                 "net_mlc": faucet - sink,
                 "mld_minted": mld_minted,
+                "mlg_minted": mld_minted,
             })
         })
         .collect();
@@ -1277,6 +1403,7 @@ pub async fn get_economy_health(
         "wallet_count": wallet_count,
         "total_mlc_supply": total_mlc_supply,
         "total_mld_supply": total_mld_supply,
+        "total_mlg_supply": total_mld_supply,
         "total_faucet_14d": total_faucet_14d,
         "total_sink_14d": total_sink_14d,
         "sink_to_faucet_ratio": if total_faucet_14d > 0 {
@@ -1996,27 +2123,46 @@ pub async fn broadcast_maintenance_warning(
 // 5. LIVE RUST TELEMETRY, FLUSH L1 CACHE & LIVE SHOP CRUD (v5.0)
 // =========================================================================
 
-/// `GET /api/admin/telemetry` — Real OS RSS MB, live P50/P95 latencies, AppCache hit-rate,
-/// online WS/SSE subscribers, and sanitized Gemini key pool health (zero raw keys).
+/// `GET /api/admin/telemetry` — Real OS RSS MB, live REQ/s (60s sliding window), in-flight count,
+/// live P50/P95/Avg latencies, AppCache hit-rate, online WS/SSE subscribers, and sanitized Gemini key pool health.
 pub async fn get_admin_telemetry(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
     let rss_mb = read_process_rss_mb();
+    let uptime_seconds = state.uptime_seconds();
     let cache_stats = state.cache.stats();
     let api_latency = state.telemetry.api_latency_snapshot();
     let exam_submit_latency = state.telemetry.exam_submit_latency_snapshot();
     let counters = state.telemetry.counters();
+    let (requests_last_60s, req_per_sec) = state.telemetry.request_rate_60s(uptime_seconds);
+    let in_flight_requests = state.telemetry.in_flight_requests();
     let online_ws_users = state.realtime.online_user_ids().len();
     let online_sse_clients = state.maintenance.online_sse_clients();
     let gemini_pool = state.gemini.status_snapshot();
     let maintenance = state.maintenance.snapshot().to_public_json();
+    let cache_hit_rate_pct = ((cache_stats.hit_rate * 100.0) * 10.0).round() / 10.0;
+    let cache_total = cache_stats.hits.saturating_add(cache_stats.misses);
 
     Ok(Json(json!({
         "rss_mb": rss_mb,
-        "uptime_seconds": state.uptime_seconds(),
+        "memory_limit_mb": 256,
+        "uptime_seconds": uptime_seconds,
         "db_connected": state.db.is_connected_fast(),
+        "req_per_sec": req_per_sec,
+        "requests_last_60s": requests_last_60s,
+        "in_flight_requests": in_flight_requests,
+        "api_avg_ms": api_latency.avg_ms,
+        "api_p50_ms": api_latency.p50_ms,
+        "api_p95_ms": api_latency.p95_ms,
+        "exam_submit_p50_ms": exam_submit_latency.p50_ms,
+        "exam_submit_p95_ms": exam_submit_latency.p95_ms,
+        "l1_cache_hit_rate_pct": cache_hit_rate_pct,
+        "l1_cache_entries": cache_total,
+        "ws_connections": online_ws_users,
+        "sse_connections": online_sse_clients,
+        "online_users": online_ws_users + online_sse_clients,
         "api_latency": api_latency,
         "exam_submit_latency": exam_submit_latency,
         "cache": cache_stats,

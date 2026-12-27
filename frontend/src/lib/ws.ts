@@ -22,6 +22,11 @@ export type RealtimeEventType =
   | 'chat:room_disbanded'
   | 'chat:bulk_deleted'
   | 'chat:muted'
+  | 'chat:read'
+  | 'duel:state'
+  | 'duel:progress'
+  | 'duel:finished'
+  | 'costudy:update'
   | 'auth:session_revoked'
   | 'system:broadcast'
   | 'system:maintenance'
@@ -80,9 +85,10 @@ type EventHandler<T = Record<string, unknown>> = (payload: T, raw: RealtimeEnvel
 type StatusHandler = (status: RealtimeConnectionStatus) => void;
 
 const BASE_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const;
-const PING_INTERVAL_MS = 25_000;
-const PONG_TIMEOUT_MS = 60_000;
-const DEFAULT_CHAT_ACK_TIMEOUT_MS = 8_000;
+const PING_INTERVAL_MS = 20_000;
+const PONG_FRESH_MS = 25_000;
+const PONG_TIMEOUT_MS = 35_000;
+const DEFAULT_CHAT_ACK_TIMEOUT_MS = 3_000;
 
 interface PendingChatAck {
   channelId: string;
@@ -97,6 +103,7 @@ export class RealtimeWsClient {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private healthTimer: ReturnType<typeof setInterval> | null = null;
   private manualClosed = false;
   private joinedChannels = new Set<string>();
   private lastSeenByChannel = new Map<string, { id: string; tsMs: number }>();
@@ -111,8 +118,22 @@ export class RealtimeWsClient {
     return this.status;
   }
 
+  /** Green/healthy ONLY when socket is OPEN and received a Pong/frame within the last 25 seconds. */
+  isPongFresh(): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    return this.lastPongAtMs > 0 && Date.now() - this.lastPongAtMs <= PONG_FRESH_MS;
+  }
+
   isConnected(): boolean {
-    return this.status === 'connected' && this.ws?.readyState === WebSocket.OPEN;
+    return (
+      this.status === 'connected' &&
+      this.ws?.readyState === WebSocket.OPEN &&
+      this.isPongFresh()
+    );
+  }
+
+  getLastPongAgeMs(): number {
+    return this.lastPongAtMs > 0 ? Math.max(0, Date.now() - this.lastPongAtMs) : Number.POSITIVE_INFINITY;
   }
 
   getDisconnectedDurationMs(): number {
@@ -254,10 +275,20 @@ export class RealtimeWsClient {
           return;
         }
         const evName = String(parsed.type || parsed.event || '');
-        if (!evName || evName === 'pong') return;
+        if (!evName) return;
+        if (evName === 'pong') {
+          if (this.status !== 'connected' && this.ws?.readyState === WebSocket.OPEN) {
+            this.setStatus('connected');
+          }
+          return;
+        }
         if (evName === 'ping') {
           this.send({ type: 'pong', ts: Date.now() });
           return;
+        }
+        // Any valid frame refreshes heartbeat freshness; restore status to connected if previously stale
+        if (this.status !== 'connected' && this.ws?.readyState === WebSocket.OPEN) {
+          this.setStatus('connected');
         }
 
         const payload = (parsed.payload ?? parsed.data ?? parsed) as Record<string, unknown>;
@@ -612,10 +643,13 @@ export class RealtimeWsClient {
 
   private startPing(): void {
     this.stopPing();
+    // Send Ping every 20s so Render proxy never silently drops idle connections
     this.pingTimer = setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      if (this.lastPongAtMs > 0 && Date.now() - this.lastPongAtMs > PONG_TIMEOUT_MS) {
-        // Heartbeat missed beyond 60s -> force-close to trigger clean reconnect
+      const ageMs = this.lastPongAtMs > 0 ? Date.now() - this.lastPongAtMs : 0;
+      if (ageMs > PONG_TIMEOUT_MS) {
+        // Heartbeat missed beyond 35s -> force-close to trigger clean Exponential Backoff reconnect
+        this.setStatus('connecting');
         try {
           this.ws.close(4000, 'Heartbeat timeout');
         } catch {
@@ -625,12 +659,32 @@ export class RealtimeWsClient {
       }
       this.send({ type: 'ping', ts: Date.now() });
     }, PING_INTERVAL_MS);
+
+    // Lightweight 5s freshness watchdog: immediately turn status yellow ("Đang kết nối lại...")
+    // if >25s passed without Pong, and trigger clean reconnect
+    this.healthTimer = setInterval(() => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const ageMs = this.lastPongAtMs > 0 ? Date.now() - this.lastPongAtMs : 0;
+      if (ageMs > PONG_FRESH_MS) {
+        if (this.status === 'connected') {
+          this.setStatus('connecting');
+          this.send({ type: 'ping', ts: Date.now() });
+        }
+        if (ageMs > PONG_TIMEOUT_MS && this.activeToken && !this.manualClosed) {
+          this.connect(this.activeToken, { force: true });
+        }
+      }
+    }, 5_000);
   }
 
   private stopPing(): void {
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
+    }
+    if (this.healthTimer !== null) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = null;
     }
   }
 

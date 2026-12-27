@@ -1,7 +1,7 @@
-//! ACID MongoDB transaction helper for atomic MetaLearn Coin wallet & journal mutations.
-//! Uses multi-document `ClientSession::start_transaction` on MongoDB Atlas replica sets,
-//! and cleanly falls back to idempotent atomic conditional updates ONLY if running on a
-//! standalone non-replica-set local MongoDB instance (error code 20 / TransactionNumbers).
+//! Atomic Single-Document MongoDB wallet & idempotent journal helper.
+//! Uses atomic conditional single-document updates (`$inc`, `$addToSet`, `$set` with `$gte` balance
+//! and `$nin` ownership guards) plus independent idempotent ledger writes — eliminating all fragile
+//! multi-document `start_transaction()` abort/WriteConflict errors on MongoDB Atlas M0 & standalone.
 
 use crate::db_collections::ConsolidatedDbExt;
 use crate::catalog_registry;
@@ -12,9 +12,9 @@ use crate::models_v3::{
     RewardLedgerDoc, UserWalletDoc,
 };
 use crate::routes::economy::get_or_init_wallet;
-use mongodb::bson::doc;
+use mongodb::bson::{doc, to_bson};
 use mongodb::options::ReturnDocument;
-use mongodb::{ClientSession, Database};
+use mongodb::Database;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -37,6 +37,9 @@ pub struct MlcTxSpec {
     pub delta_extra_playlist_slots: u32,
     pub delta_arena_tickets: u32,
     pub set_double_mlc_until_ms: Option<i64>,
+    /// Optional atomic cosmetic tier update `(item_id, next_tier)` applied in the SAME wallet write,
+    /// replacing the entire `cosmetic_tiers` map cleanly (immune to MongoDB Error 28 on legacy null fields).
+    pub cosmetic_tier_upgrade: Option<(String, u8)>,
     pub grant_items: Vec<String>,
     pub revoke_items: Vec<String>,
     /// When `true`, atomically enforces `owned_items: { $nin: grant_keys }` in MongoDB
@@ -64,6 +67,7 @@ impl Default for MlcTxSpec {
             delta_extra_playlist_slots: 0,
             delta_arena_tickets: 0,
             set_double_mlc_until_ms: None,
+            cosmetic_tier_upgrade: None,
             grant_items: Vec::new(),
             revoke_items: Vec::new(),
             require_unowned_grant_items: false,
@@ -238,7 +242,10 @@ pub fn expand_item_keys(raw_items: &[String]) -> Vec<String> {
     out
 }
 
-/// Executes an ACID multi-document wallet + `mlc_transactions` + `coin_ledger` mutation.
+/// Executes an atomic single-document wallet mutation with conditional `$gte` balance / `$nin`
+/// ownership guards, backed by idempotent independent writes to `mlc_transactions`, `reward_ledger`,
+/// `coin_ledger`, and `mlc_ledger`. Never uses multi-doc `start_transaction()` so Atlas M0 & standalone
+/// deployments never suffer transaction abort or WriteConflict failures.
 pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<MlcTxOutcome> {
     let idemp = spec.idempotency_key.trim().to_string();
     if idemp.is_empty() {
@@ -248,12 +255,15 @@ pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<Ml
         ));
     }
 
-    // Ensure wallet exists outside session (avoids DDL / upsert conflict inside tx)
     let current_wallet = get_or_init_wallet(db, &spec.user_id).await?;
     let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
 
     // Fast idempotent replay check
-    if let Some(existing) = tx_col.find_one(doc! { "idempotency_key": &idemp }).await? {
+    if let Some(existing) = tx_col
+        .find_one(doc! { "idempotency_key": &idemp })
+        .await
+        .map_err(|e| AppError::db_op_full("economy_tx", "mlc_transactions", "find_one_idemp", e))?
+    {
         return Ok(MlcTxOutcome {
             wallet: current_wallet,
             tx_doc: existing,
@@ -266,69 +276,9 @@ pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<Ml
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    // Try real MongoDB replica-set ACID session first
-    let client = db.client();
-    match client.start_session().await {
-        Ok(mut session) => match session.start_transaction().await {
-            Ok(()) => {
-                match execute_in_session(
-                    db,
-                    &mut session,
-                    &spec,
-                    &idemp,
-                    &grant_keys,
-                    &revoke_keys,
-                    &now,
-                    now_ms,
-                )
-                .await
-                {
-                    Ok(outcome) => {
-                        if let Err(commit_err) = session.commit_transaction().await {
-                            if is_tx_fallback_error(&commit_err) {
-                                tracing::warn!(
-                                    collection = "user_wallets/mlc_transactions",
-                                    error = %commit_err,
-                                    "MongoDB transaction commit failed with retryable/unsupported error; falling back to atomic path"
-                                );
-                                return execute_standalone_atomic(
-                                    db,
-                                    &spec,
-                                    &idemp,
-                                    &grant_keys,
-                                    &revoke_keys,
-                                    &now,
-                                    now_ms,
-                                )
-                                .await;
-                            }
-                            return Err(AppError::db_op("economy_tx", "user_wallets", commit_err));
-                        }
-                        return Ok(outcome);
-                    }
-                    Err(SessionExecErr::UnsupportedStandalone) => {
-                        let _ = session.abort_transaction().await;
-                    }
-                    Err(SessionExecErr::App(app_err)) => {
-                        let _ = session.abort_transaction().await;
-                        return Err(app_err);
-                    }
-                }
-            }
-            Err(err) if is_tx_fallback_error(&err) => {
-                tracing::debug!(error = %err, "MongoDB transactions unavailable; using atomic fallback");
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "Failed to start MongoDB transaction; using atomic fallback");
-            }
-        },
-        Err(err) => {
-            tracing::warn!(error = %err, "Failed to start MongoDB session; using atomic fallback");
-        }
-    }
-
     execute_standalone_atomic(
         db,
+        &current_wallet,
         &spec,
         &idemp,
         &grant_keys,
@@ -339,232 +289,10 @@ pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<Ml
     .await
 }
 
-enum SessionExecErr {
-    UnsupportedStandalone,
-    App(AppError),
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn execute_in_session(
-    db: &Database,
-    session: &mut ClientSession,
-    spec: &MlcTxSpec,
-    idemp: &str,
-    grant_keys: &[String],
-    revoke_keys: &[String],
-    now: &str,
-    now_ms: i64,
-) -> Result<MlcTxOutcome, SessionExecErr> {
-    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
-    let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
-    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
-    let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
-    let mlc_ledger_col = db.col::<MlcLedgerDoc>("mlc_ledger");
-
-    let existing_tx = tx_col
-        .find_one(doc! { "idempotency_key": idemp })
-        .session(&mut *session)
-        .await
-        .map_err(|e| {
-            if is_tx_fallback_error(&e) {
-                SessionExecErr::UnsupportedStandalone
-            } else {
-                SessionExecErr::App(AppError::db_op("economy_tx", "mlc_transactions", e))
-            }
-        })?;
-    if let Some(tx_doc) = existing_tx {
-        let w = wallets_col
-            .find_one(doc! { "user_id": &spec.user_id })
-            .session(&mut *session)
-            .await
-            .map_err(|e| SessionExecErr::App(AppError::from(e)))?
-            .ok_or_else(|| SessionExecErr::App(AppError::not_found("Không tìm thấy ví.")))?;
-        return Ok(MlcTxOutcome {
-            wallet: w,
-            tx_doc,
-            duplicate: true,
-        });
-    }
-
-    let wallet_before = wallets_col
-        .find_one(doc! { "user_id": &spec.user_id })
-        .session(&mut *session)
-        .await
-        .map_err(|e| SessionExecErr::App(AppError::from(e)))?
-        .ok_or_else(|| SessionExecErr::App(AppError::not_found("Không tìm thấy ví.")))?;
-
-    let (effective_delta, next_balance) = compute_balance_transition(&wallet_before, spec)
-        .map_err(SessionExecErr::App)?;
-    let (effective_mld_delta, next_mld_balance) =
-        compute_mld_transition(&wallet_before, spec).map_err(SessionExecErr::App)?;
-
-    let (filter, update_doc) = build_wallet_update(
-        &spec.user_id,
-        spec,
-        effective_delta,
-        next_balance,
-        effective_mld_delta,
-        next_mld_balance,
-        grant_keys,
-        now,
-        now_ms,
-    );
-
-    let mut updated_wallet = match wallets_col
-        .find_one_and_update(filter, update_doc)
-        .return_document(ReturnDocument::After)
-        .session(&mut *session)
-        .await
-        .map_err(|e| {
-            if is_tx_fallback_error(&e) {
-                SessionExecErr::UnsupportedStandalone
-            } else {
-                SessionExecErr::App(AppError::db_op("economy_tx", "user_wallets", e))
-            }
-        })?
-    {
-        Some(w) => w,
-        None => {
-            if spec.require_unowned_grant_items && !grant_keys.is_empty() {
-                if let Ok(Some(cur)) = wallets_col
-                    .find_one(doc! { "user_id": &spec.user_id })
-                    .session(&mut *session)
-                    .await
-                {
-                    if grant_keys
-                        .iter()
-                        .any(|k| cur.owned_items.iter().any(|owned| owned == k))
-                    {
-                        let noop_tx = MlcTransactionDoc {
-                            id: Uuid::new_v4().to_string(),
-                            user_id: spec.user_id.clone(),
-                            idempotency_key: idemp.to_string(),
-                            kind: spec.kind.clone(),
-                            amount: 0,
-                            balance_after: cur.balance,
-                            items_granted: Vec::new(),
-                            items_revoked: Vec::new(),
-                            metadata: spec.metadata.clone(),
-                            created_at: now.to_string(),
-                            created_at_ms: now_ms,
-                        };
-                        return Ok(MlcTxOutcome {
-                            wallet: cur,
-                            tx_doc: noop_tx,
-                            duplicate: true,
-                        });
-                    }
-                }
-            }
-            return Err(SessionExecErr::App(AppError::validation(
-                "INSUFFICIENT_COINS",
-                "Số dư Xu (MLC) hoặc Kim Cương Tri Thức (MLD) không đủ để thực hiện giao dịch.",
-            )));
-        }
-    };
-
-    if !revoke_keys.is_empty() {
-        updated_wallet = wallets_col
-            .find_one_and_update(
-                doc! { "user_id": &spec.user_id },
-                doc! { "$pullAll": { "owned_items": revoke_keys } },
-            )
-            .return_document(ReturnDocument::After)
-            .session(&mut *session)
-            .await
-            .map_err(|e| SessionExecErr::App(AppError::from(e)))?
-            .unwrap_or(updated_wallet);
-    }
-
-    let tx_doc = MlcTransactionDoc {
-        id: Uuid::new_v4().to_string(),
-        user_id: spec.user_id.clone(),
-        idempotency_key: idemp.to_string(),
-        kind: spec.kind.clone(),
-        amount: effective_delta,
-        balance_after: updated_wallet.balance,
-        items_granted: grant_keys.to_vec(),
-        items_revoked: revoke_keys.to_vec(),
-        metadata: spec.metadata.clone(),
-        created_at: now.to_string(),
-        created_at_ms: now_ms,
-    };
-
-    tx_col
-        .insert_one(&tx_doc)
-        .session(&mut *session)
-        .await
-        .map_err(|e| {
-            if is_tx_fallback_error(&e) {
-                SessionExecErr::UnsupportedStandalone
-            } else {
-                SessionExecErr::App(AppError::db_op("economy_tx", "mlc_transactions", e))
-            }
-        })?;
-
-    let reward_entry = RewardLedgerDoc {
-        id: Uuid::new_v4().to_string(),
-        user_id: spec.user_id.clone(),
-        idempotency_key: idemp.to_string(),
-        currency: resolve_currency_label(effective_delta, effective_mld_delta),
-        delta_mlc: effective_delta,
-        delta_mld: effective_mld_delta,
-        delta_exp: spec.delta_exp,
-        balance_mlc_after: updated_wallet.balance,
-        balance_mld_after: updated_wallet.mld_balance,
-        reason: spec.kind.clone(),
-        flow_type: resolve_flow_type(spec, effective_delta, effective_mld_delta),
-        diminishing_factor: spec.diminishing_factor.unwrap_or(1.0),
-        metadata: spec.metadata.clone(),
-        created_at: now.to_string(),
-        created_at_ms: now_ms,
-    };
-    let _ = reward_ledger_col
-        .insert_one(&reward_entry)
-        .session(&mut *session)
-        .await;
-
-    let ledger_entry = CoinLedgerEntry {
-        id: Uuid::new_v4().to_string(),
-        user_id: spec.user_id.clone(),
-        idempotency_key: format!("tx:{idemp}"),
-        reason: spec.kind.clone(),
-        amount: effective_delta,
-        balance_after: updated_wallet.balance,
-        metadata: spec.metadata.clone(),
-        created_at: now.to_string(),
-        created_at_ms: now_ms,
-    };
-    let _ = ledger_col
-        .insert_one(&ledger_entry)
-        .session(&mut *session)
-        .await;
-
-    let unified_ledger = crate::bounty::build_mlc_ledger_doc(
-        &spec.user_id,
-        idemp,
-        &spec.kind,
-        effective_delta,
-        updated_wallet.balance,
-        &spec.metadata,
-        now,
-        now_ms,
-    );
-    let _ = mlc_ledger_col
-        .insert_one(&unified_ledger)
-        .session(&mut *session)
-        .await;
-
-    Ok(MlcTxOutcome {
-        wallet: updated_wallet,
-        tx_doc,
-        duplicate: false,
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn execute_standalone_atomic(
     db: &Database,
+    wallet_before: &UserWalletDoc,
     spec: &MlcTxSpec,
     idemp: &str,
     grant_keys: &[String],
@@ -578,9 +306,8 @@ async fn execute_standalone_atomic(
     let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
     let mlc_ledger_col = db.col::<MlcLedgerDoc>("mlc_ledger");
 
-    let wallet_before = get_or_init_wallet(db, &spec.user_id).await?;
-    let (effective_delta, next_balance) = compute_balance_transition(&wallet_before, spec)?;
-    let (effective_mld_delta, next_mld_balance) = compute_mld_transition(&wallet_before, spec)?;
+    let (effective_delta, next_balance) = compute_balance_transition(wallet_before, spec)?;
+    let (effective_mld_delta, next_mld_balance) = compute_mld_transition(wallet_before, spec)?;
 
     // 1. Reserve unique idempotency_key first
     let mut tx_doc = MlcTransactionDoc {
@@ -601,7 +328,10 @@ async fn execute_standalone_atomic(
         if is_duplicate_key_error(&err) {
             let existing = tx_col
                 .find_one(doc! { "idempotency_key": idemp })
-                .await?
+                .await
+                .map_err(|e| {
+                    AppError::db_op_full("economy_tx", "mlc_transactions", "find_dup_tx", e)
+                })?
                 .ok_or_else(|| AppError::conflict("Giao dịch trùng lặp."))?;
             let cur = get_or_init_wallet(db, &spec.user_id).await?;
             return Ok(MlcTxOutcome {
@@ -610,11 +340,16 @@ async fn execute_standalone_atomic(
                 duplicate: true,
             });
         }
-        return Err(AppError::from(err));
+        return Err(AppError::db_op_full(
+            "economy_tx",
+            "mlc_transactions",
+            "insert_one",
+            err,
+        ));
     }
 
-    // 2. Atomic conditional wallet update
-    let (filter, update_doc) = build_wallet_update(
+    // 2. Atomic conditional single-document wallet update (balance/MLD $gte + $nin ownership + optional cosmetic_tiers map)
+    let (filter, mut update_doc) = build_wallet_update(
         &spec.user_id,
         spec,
         effective_delta,
@@ -625,6 +360,16 @@ async fn execute_standalone_atomic(
         now,
         now_ms,
     );
+    if let Some((ref tier_item_id, next_tier)) = spec.cosmetic_tier_upgrade {
+        let mut next_tiers = wallet_before.cosmetic_tiers.clone();
+        next_tiers.insert(tier_item_id.clone(), next_tier);
+        if let Ok(bson_tiers) = to_bson(&next_tiers) {
+            if let Ok(set_doc) = update_doc.get_document_mut("$set") {
+                set_doc.insert("cosmetic_tiers", bson_tiers);
+            }
+        }
+    }
+
     let updated_opt = wallets_col
         .find_one_and_update(filter, update_doc)
         .return_document(ReturnDocument::After)
@@ -657,12 +402,17 @@ async fn execute_standalone_atomic(
         }
         Err(e) => {
             let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
-            return Err(AppError::from(e));
+            return Err(AppError::db_op_full(
+                "economy_tx",
+                "user_wallets",
+                "find_one_and_update",
+                e,
+            ));
         }
     };
 
     if !revoke_keys.is_empty() {
-        if let Ok(Some(w)) = wallets_col
+        match wallets_col
             .find_one_and_update(
                 doc! { "user_id": &spec.user_id },
                 doc! { "$pullAll": { "owned_items": revoke_keys } },
@@ -670,7 +420,15 @@ async fn execute_standalone_atomic(
             .return_document(ReturnDocument::After)
             .await
         {
-            updated_wallet = w;
+            Ok(Some(w)) => updated_wallet = w,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    user_id = %spec.user_id,
+                    error = %e,
+                    "Failed to pull revoked items from wallet (continuing)"
+                );
+            }
         }
     }
 
@@ -684,6 +442,7 @@ async fn execute_standalone_atomic(
             .await;
     }
 
+    // 3. Independent idempotent ledger writes (secondary write conflicts NEVER roll back primary wallet update)
     let reward_entry = RewardLedgerDoc {
         id: Uuid::new_v4().to_string(),
         user_id: spec.user_id.clone(),
@@ -701,7 +460,16 @@ async fn execute_standalone_atomic(
         created_at: now.to_string(),
         created_at_ms: now_ms,
     };
-    let _ = reward_ledger_col.insert_one(&reward_entry).await;
+    if let Err(e) = reward_ledger_col.insert_one(&reward_entry).await {
+        if !is_duplicate_key_error(&e) {
+            tracing::warn!(
+                collection = "reward_ledger",
+                idempotency_key = idemp,
+                error = %e,
+                "Secondary reward_ledger insert failed (primary atomic update succeeded)"
+            );
+        }
+    }
 
     let ledger_entry = CoinLedgerEntry {
         id: Uuid::new_v4().to_string(),
@@ -714,7 +482,16 @@ async fn execute_standalone_atomic(
         created_at: now.to_string(),
         created_at_ms: now_ms,
     };
-    let _ = ledger_col.insert_one(&ledger_entry).await;
+    if let Err(e) = ledger_col.insert_one(&ledger_entry).await {
+        if !is_duplicate_key_error(&e) {
+            tracing::warn!(
+                collection = "coin_ledger",
+                idempotency_key = idemp,
+                error = %e,
+                "Secondary coin_ledger insert failed (primary atomic update succeeded)"
+            );
+        }
+    }
 
     let unified_ledger = crate::bounty::build_mlc_ledger_doc(
         &spec.user_id,
@@ -726,7 +503,16 @@ async fn execute_standalone_atomic(
         now,
         now_ms,
     );
-    let _ = mlc_ledger_col.insert_one(&unified_ledger).await;
+    if let Err(e) = mlc_ledger_col.insert_one(&unified_ledger).await {
+        if !is_duplicate_key_error(&e) {
+            tracing::warn!(
+                collection = "mlc_ledger",
+                idempotency_key = idemp,
+                error = %e,
+                "Secondary mlc_ledger insert failed (primary atomic update succeeded)"
+            );
+        }
+    }
 
     Ok(MlcTxOutcome {
         wallet: updated_wallet,
@@ -919,6 +705,16 @@ mod tests {
             daily_gift_sent_mlc: 0,
             pet_state: None,
             audio_prefs: None,
+            bio: String::new(),
+            profile_privacy: "public".to_string(),
+            showcased_badges: Vec::new(),
+            elo_rating: 1000,
+            duel_wins: 0,
+            duel_losses: 0,
+            duel_reward_date: String::new(),
+            duel_reward_wins_today: 0,
+            focus_reward_date: String::new(),
+            focus_reward_count_today: 0,
             schema_version: 5,
             version: 4,
             updated_at_ms: 1_700_000_000_000,

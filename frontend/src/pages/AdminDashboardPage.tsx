@@ -259,11 +259,17 @@ export function AdminDashboardPage() {
   const handleTestKey = async (keyItem: ApiKeyInfo) => {
     setTestingKeyId(keyItem.id);
     try {
-      const res = await api.post<{ ok?: boolean; latency_ms?: number; error?: string }>(
-        `/api/admin/keys/${keyItem.id}/test`
-      );
+      const res = await api.post<{
+        ok?: boolean;
+        latency_ms?: number;
+        error?: string;
+        key?: ApiKeyInfo;
+      }>(`/api/admin/keys/${keyItem.id}/test`);
+      if (res.key) {
+        setKeys((prev) => prev.map((k) => (k.id === keyItem.id ? { ...k, ...res.key } : k)));
+      }
       if (res.ok === false) {
-        toast.error(`Key lỗi: ${res.error || 'Không hợp lệ'}`);
+        toast.error(`Key lỗi (${res.latency_ms ?? 0}ms): ${res.error || 'Không hợp lệ'}`);
       } else {
         toast.success(`Key hoạt động tốt (${res.latency_ms ?? 0}ms).`);
       }
@@ -692,8 +698,8 @@ export function AdminDashboardPage() {
                     <tr>
                       <th className="px-4 py-3 font-medium">Khóa (Đã che)</th>
                       <th className="px-4 py-3 font-medium">Trạng thái</th>
-                      <th className="px-4 py-3 font-medium text-right">Thành công / Lỗi</th>
-                      <th className="px-4 py-3 font-medium text-right">Độ trễ TB</th>
+                      <th className="px-4 py-3 font-medium text-right">Thành công / Tổng</th>
+                      <th className="px-4 py-3 font-medium text-right">Độ trễ TB (Gần nhất)</th>
                       <th className="px-4 py-3 font-medium">Ghi chú lỗi</th>
                       <th className="px-4 py-3 font-medium text-right">Thao tác</th>
                     </tr>
@@ -728,10 +734,22 @@ export function AdminDashboardPage() {
                             <td className="px-4 py-3 text-right font-mono tabular-nums">
                               <span className="text-status-success">{k.success_count}</span>
                               {' / '}
-                              <span className="text-status-danger">{k.error_count}</span>
+                              <span className="text-ink">
+                                {k.total_calls ?? k.success_count + k.error_count}
+                              </span>
+                              {k.error_count > 0 && (
+                                <span className="ml-1 text-[10px] text-status-danger">
+                                  ({k.error_count} lỗi)
+                                </span>
+                              )}
                             </td>
                             <td className="px-4 py-3 text-right font-mono tabular-nums text-ink-muted">
-                              {Math.round(k.avg_latency_ms || 0)} ms
+                              {k.avg_latency_ms > 0 ? `${Math.round(k.avg_latency_ms)} ms` : '—'}
+                              {typeof k.last_latency_ms === 'number' && k.last_latency_ms > 0 && (
+                                <span className="ml-1 text-[10px] text-ink-secondary">
+                                  ({k.last_latency_ms} ms)
+                                </span>
+                              )}
                             </td>
                             <td className="max-w-[220px] truncate px-4 py-3 text-ink-muted" title={k.last_error || ''}>
                               {k.last_error || '—'}

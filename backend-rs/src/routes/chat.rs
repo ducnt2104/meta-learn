@@ -41,8 +41,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-const WS_HEARTBEAT_INTERVAL_SECS: u64 = 25;
-const WS_HEARTBEAT_TIMEOUT_SECS: u64 = 60;
+const WS_HEARTBEAT_INTERVAL_SECS: u64 = 20;
+const WS_HEARTBEAT_TIMEOUT_SECS: u64 = 55;
 
 // =========================================================================
 // AHO-CORASICK O(N) PROFANITY / SPAM FILTER & SLIDING WINDOW RATE LIMITER
@@ -77,6 +77,40 @@ const BLOCKED_CHAT_TERMS: &[&str] = &[
 
 static CHAT_AUTOMATON: OnceLock<AhoCorasick> = OnceLock::new();
 static CHAT_RATE_MAP: OnceLock<DashMap<String, Vec<Instant>>> = OnceLock::new();
+/// In-RAM idempotency dedupe cache for `(channel_id, sender_id, client_msg_id)` -> `(server_msg_id, created_at_ms, view, cached_at)`.
+/// Prevents duplicate messages across WS -> HTTP POST Dual-Transport Fallback & retries.
+static CHAT_IDEMPOTENCY_CACHE: OnceLock<
+    DashMap<(String, String, String), (String, i64, serde_json::Value, Instant)>,
+> = OnceLock::new();
+
+fn chat_idempotency_cache(
+) -> &'static DashMap<(String, String, String), (String, i64, serde_json::Value, Instant)> {
+    CHAT_IDEMPOTENCY_CACHE.get_or_init(DashMap::new)
+}
+
+/// Strips dangerous HTML/JS XSS payloads while preserving mathematical KaTeX (`$...$`, `$$...$$`, `x < 5`).
+pub fn sanitize_chat_xss(raw: &str) -> String {
+    let mut s = raw.replace('\0', "");
+    // Strip dangerous script/iframe/object/embed tags and inline event handlers case-insensitively
+    let dangerous_patterns = [
+        "<script", "</script>", "<iframe", "</iframe>", "<object", "</object>", "<embed",
+        "javascript:", "vbscript:", "data:text/html", "onerror=", "onload=", "onclick=",
+        "onmouseover=", "onfocus=",
+    ];
+    let mut lower = s.to_ascii_lowercase();
+    for pat in dangerous_patterns {
+        while let Some(pos) = lower.find(pat) {
+            let end = pos + pat.len();
+            if s.is_char_boundary(pos) && s.is_char_boundary(end) {
+                s.replace_range(pos..end, "");
+                lower = s.to_ascii_lowercase();
+            } else {
+                break;
+            }
+        }
+    }
+    s
+}
 
 fn chat_automaton() -> &'static AhoCorasick {
     CHAT_AUTOMATON.get_or_init(|| {
@@ -138,12 +172,14 @@ pub fn filter_chat_content(raw: &str) -> (String, usize) {
     }
 }
 
-/// Pure in-RAM message validator (0 DB queries): filters blocked terms, blocks empty and >2000-char payloads.
+/// Pure in-RAM message validator (0 DB queries): sanitizes XSS (keeping KaTeX), filters blocked terms,
+/// blocks empty and >2000-char payloads.
 pub fn validate_chat_message_payload(
     raw_content: &str,
     has_non_text_payload: bool,
 ) -> AppResult<String> {
-    let (filtered_content, _hits) = filter_chat_content(raw_content);
+    let xss_safe = sanitize_chat_xss(raw_content);
+    let (filtered_content, _hits) = filter_chat_content(&xss_safe);
     if filtered_content.is_empty() && !has_non_text_payload {
         return Err(AppError::bad_request("Tin nhắn không được để trống."));
     }
@@ -156,19 +192,20 @@ pub fn validate_chat_message_payload(
     Ok(filtered_content)
 }
 
-/// Sliding-window anti-spam rate limiter: max 8 messages per 10 seconds per user.
+/// Sliding-window anti-spam rate limiter: max 5 messages per 3 seconds per user.
 pub fn check_chat_rate_limit(user_id: &str) -> AppResult<()> {
     let now = Instant::now();
-    let window = Duration::from_secs(10);
+    let window = Duration::from_secs(3);
     let map = CHAT_RATE_MAP.get_or_init(DashMap::new);
     if map.len() > 8192 {
         map.clear();
     }
     let mut hits = map.entry(user_id.to_string()).or_default();
     hits.retain(|t| now.duration_since(*t) < window);
-    if hits.len() >= 8 {
-        return Err(AppError::rate_limited(
-            "Bạn gửi tin nhắn quá nhanh (tối đa 8 tin mỗi 10 giây). Vui lòng chờ giây lát.",
+    if hits.len() >= 5 {
+        return Err(AppError::rate_limited_with_retry(
+            3,
+            "Bạn gửi tin nhắn quá nhanh (tối đa 5 tin mỗi 3 giây). Vui lòng chờ giây lát.",
         ));
     }
     hits.push(now);
@@ -963,6 +1000,8 @@ struct WsClientCommand {
     #[serde(default)]
     pub is_typing: Option<bool>,
     #[serde(default)]
+    pub activity: Option<String>,
+    #[serde(default)]
     pub content: Option<String>,
     #[serde(default, alias = "clientMsgId")]
     pub client_msg_id: Option<String>,
@@ -1115,7 +1154,7 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
     // Track per-channel room forwarding tasks (ONLY for channels verified by `check_channel_access`)
     let mut room_tasks: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
 
-    // Server-side 25s Ping / 60s Pong heartbeat timer
+    // Server-side 20s Ping / 55s timeout heartbeat timer (keeps Render proxy alive & prevents half-open sockets)
     let mut heartbeat = tokio::time::interval(Duration::from_secs(WS_HEARTBEAT_INTERVAL_SECS));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     heartbeat.tick().await; // consume immediate first tick
@@ -1130,6 +1169,11 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                 }
                 if out_tx.try_send(WsOutbound::Ping).is_err() {
                     break;
+                }
+                // Also send lightweight JSON ping frame so browser JS updates `lastPongAtMs` cleanly
+                let ping_ev = RealtimeEvent::new("ping", None, json!({ "ts_ms": chrono::Utc::now().timestamp_millis() }));
+                if let Ok(s) = serde_json::to_string(&ping_ev) {
+                    let _ = out_tx.try_send(WsOutbound::Text(s));
                 }
             }
             incoming = ws_rx.next() => {
@@ -1146,11 +1190,16 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                         if let Ok(cmd) = serde_json::from_str::<WsClientCommand>(&txt) {
                             match cmd.cmd_type.as_str() {
                                 "ping" => {
-                                    let pong = RealtimeEvent::new("pong", None, json!({ "ok": true }));
+                                    let pong = RealtimeEvent::new(
+                                        "pong",
+                                        None,
+                                        json!({ "ok": true, "ts_ms": chrono::Utc::now().timestamp_millis() }),
+                                    );
                                     if let Ok(s) = serde_json::to_string(&pong) {
                                         let _ = out_tx.try_send(WsOutbound::Text(s));
                                     }
                                 }
+                                "pong" => {}
                                 "subscribe" | "join" | "join_channel" | "chat:join" => {
                                     // Prune finished forwarders (e.g. terminated on kick/ban/disband)
                                     room_tasks.retain(|_, h| !h.is_finished());
@@ -1259,6 +1308,11 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                         }
                                     }
                                 }
+                                "presence:activity" | "activity" => {
+                                    if let Some(act) = cmd.activity.as_deref() {
+                                        hub.set_activity(&user_id, act);
+                                    }
+                                }
                                 "typing" | "chat:typing" => {
                                     // Prune finished forwarders so kicked/banned users cannot keep emitting typing events
                                     room_tasks.retain(|_, h| !h.is_finished());
@@ -1296,6 +1350,7 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                         .as_deref()
                                         .map(str::trim)
                                         .filter(|s| !s.is_empty() && s.len() <= 128)
+                                        .map(str::to_string)
                                     else {
                                         continue;
                                     };
@@ -1311,7 +1366,7 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                     let Some(fresh_user) = refresh_ws_user(&state, &user_id, initial_tv).await else {
                                         let err_ev = RealtimeEvent::new(
                                             "chat:error",
-                                            Some(cid.to_string()),
+                                            Some(cid.clone()),
                                             json!({
                                                 "code": "UNAUTHORIZED",
                                                 "channel_id": cid,
@@ -1325,47 +1380,53 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                         }
                                         break;
                                     };
-                                    match dispatch_chat_message(&state, &fresh_user, cid, req).await {
-                                        Ok((msg_id, created_at_ms, _view)) => {
-                                            let ack = RealtimeEvent::new(
-                                                "chat:ack",
-                                                Some(cid.to_string()),
-                                                json!({
-                                                    "ok": true,
-                                                    "id": msg_id,
+                                    // Spawn non-blocking dispatch task so DB insert_one NEVER stalls Ping/Pong frames!
+                                    let state_bg = state.clone();
+                                    let out_bg = out_tx.clone();
+                                    tokio::spawn(async move {
+                                        match dispatch_chat_message(&state_bg, &fresh_user, &cid, req).await {
+                                            Ok((msg_id, created_at_ms, _view)) => {
+                                                let ack = RealtimeEvent::new(
+                                                    "chat:ack",
+                                                    Some(cid.clone()),
+                                                    json!({
+                                                        "ok": true,
+                                                        "id": msg_id,
+                                                        "server_msg_id": msg_id,
+                                                        "channel_id": cid,
+                                                        "clientMsgId": client_msg_id,
+                                                        "client_msg_id": client_msg_id,
+                                                        "created_at_ms": created_at_ms,
+                                                    }),
+                                                );
+                                                if let Ok(s) = serde_json::to_string(&ack) {
+                                                    let _ = out_bg.send(WsOutbound::Text(s)).await;
+                                                }
+                                            }
+                                            Err(app_err) => {
+                                                let mut err_payload = json!({
+                                                    "code": app_err.code_str(),
                                                     "channel_id": cid,
                                                     "clientMsgId": client_msg_id,
                                                     "client_msg_id": client_msg_id,
-                                                    "created_at_ms": created_at_ms,
-                                                }),
-                                            );
-                                            if let Ok(s) = serde_json::to_string(&ack) {
-                                                let _ = out_tx.try_send(WsOutbound::Text(s));
+                                                    "message": app_err.to_string(),
+                                                });
+                                                if let (Some(sec), Some(obj)) =
+                                                    (app_err.retry_after_sec(), err_payload.as_object_mut())
+                                                {
+                                                    obj.insert("retry_after_sec".to_string(), json!(sec));
+                                                }
+                                                let err_ev = RealtimeEvent::new(
+                                                    "chat:error",
+                                                    Some(cid),
+                                                    err_payload,
+                                                );
+                                                if let Ok(s) = serde_json::to_string(&err_ev) {
+                                                    let _ = out_bg.send(WsOutbound::Text(s)).await;
+                                                }
                                             }
                                         }
-                                        Err(app_err) => {
-                                            let mut err_payload = json!({
-                                                "code": app_err.code_str(),
-                                                "channel_id": cid,
-                                                "clientMsgId": client_msg_id,
-                                                "client_msg_id": client_msg_id,
-                                                "message": app_err.to_string(),
-                                            });
-                                            if let (Some(sec), Some(obj)) =
-                                                (app_err.retry_after_sec(), err_payload.as_object_mut())
-                                            {
-                                                obj.insert("retry_after_sec".to_string(), json!(sec));
-                                            }
-                                            let err_ev = RealtimeEvent::new(
-                                                "chat:error",
-                                                Some(cid.to_string()),
-                                                err_payload,
-                                            );
-                                            if let Ok(s) = serde_json::to_string(&err_ev) {
-                                                let _ = out_tx.try_send(WsOutbound::Text(s));
-                                            }
-                                        }
-                                    }
+                                    });
                                 }
                                 _ => {}
                             }
@@ -1435,12 +1496,17 @@ fn chat_message_to_view_with_client_id(
         "lucky_mlc": msg.lucky_mlc,
         "attachments": msg.attachments,
         "reactions": msg.reactions,
+        "read_by": msg.read_by,
         "created_at": msg.created_at,
         "created_at_ms": msg.created_at_ms,
     });
-    if let (Some(cid), Some(obj)) = (client_msg_id, val.as_object_mut()) {
+    let eff_cid = client_msg_id.or(msg.client_msg_id.as_deref());
+    if let (Some(cid), Some(obj)) = (eff_cid, val.as_object_mut()) {
         obj.insert("clientMsgId".to_string(), json!(cid));
         obj.insert("client_msg_id".to_string(), json!(cid));
+    }
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("server_msg_id".to_string(), json!(msg.id));
     }
     val
 }
@@ -1654,6 +1720,7 @@ pub async fn post_lucky_mlc_announcement(
     let msg = ChatMessageDoc {
         id: Uuid::new_v4().to_string(),
         channel_id: ch.id.clone(),
+        client_msg_id: None,
         sender_id: sender.id.clone(),
         sender_username: sender.username.clone(),
         sender_name: sender.full_name.clone(),
@@ -1670,6 +1737,7 @@ pub async fn post_lucky_mlc_announcement(
         })),
         attachments: Vec::new(),
         reactions: HashMap::new(),
+        read_by: vec![sender.id.clone()],
         deleted: false,
         deleted_reason: None,
         deleted_by: None,
@@ -2053,13 +2121,31 @@ pub struct PostChatMessageRequest {
     pub attachments: Vec<ChatAttachment>,
 }
 
-/// Broadcast-First, Async-Persist chat dispatcher (`< 5ms` hot turnaround, 0 blocking DB calls when warm).
+/// Fast Direct-Write (`<150ms`), Idempotent Chat Dispatcher:
+/// 1) Idempotency check on `(channel_id, user_id, client_msg_id)` (prevents duplicates on WS -> HTTP POST fallback).
+/// 2) In-RAM guards (rate limit 5 msgs/3s, XSS sanitize preserving KaTeX, profanity filter).
+/// 3) Direct `insert_one` with `WriteConcern::w(1)` into MongoDB `chat_messages` (no transaction, no global lock).
+/// 4) Immediate ACK (`client_msg_id` + `server_msg_id`) + async Tokio `broadcast::channel` publish + debounced preview.
 async fn dispatch_chat_message(
     state: &AppState,
     user: &User,
     channel_id: &str,
     req: PostChatMessageRequest,
 ) -> AppResult<(String, i64, serde_json::Value)> {
+    let client_msg_id = sanitize_client_msg_id(req.client_msg_id.as_deref());
+    let clean_channel_id = channel_id.trim();
+
+    // 0. Fast idempotency replay check (WS -> HTTP POST fallback or manual "Gửi lại" never creates duplicates!)
+    if let Some(ref cid) = client_msg_id {
+        let key = (clean_channel_id.to_string(), user.id.clone(), cid.clone());
+        let idemp_cache = chat_idempotency_cache();
+        if let Some(entry) = idemp_cache.get(&key) {
+            if entry.3.elapsed() < Duration::from_secs(300) {
+                return Ok((entry.0.clone(), entry.1, entry.2.clone()));
+            }
+        }
+    }
+
     // 1. Pure in-RAM guards FIRST (0 DB queries, 0 DB writes on spam / empty / oversized payloads!)
     check_chat_rate_limit(&user.id)?;
 
@@ -2082,8 +2168,28 @@ async fn dispatch_chat_message(
 
     // 2. Cached channel RBAC, cached mutes, cached runtime config & cached UserMiniProfile (0 DB queries on warm path!)
     let (ch, classroom) =
-        check_channel_access_cached(state, &db, channel_id.trim(), user).await?;
+        check_channel_access_cached(state, &db, clean_channel_id, user).await?;
     let active_mutes = load_active_mutes_cached(state, &db, &user.id, &ch.id, now_ms).await?;
+
+    // Secondary DB idempotency check (handles cross-restart retries with same client_msg_id)
+    if let Some(ref cid) = client_msg_id {
+        if let Ok(Some(existing)) = db
+            .col::<ChatMessageDoc>("chat_messages")
+            .find_one(doc! {
+                "channel_id": &ch.id,
+                "sender_id": &user.id,
+                "client_msg_id": cid,
+            })
+            .await
+        {
+            let view = chat_message_to_view_with_client_id(&existing, Some(cid.as_str()));
+            chat_idempotency_cache().insert(
+                (ch.id.clone(), user.id.clone(), cid.clone()),
+                (existing.id.clone(), existing.created_at_ms, view.clone(), Instant::now()),
+            );
+            return Ok((existing.id, existing.created_at_ms, view));
+        }
+    }
 
     let runtime_cfg = crate::routes::admin_v3::load_runtime_config(state, &db).await;
     if !runtime_cfg.custom_banned_words.is_empty() && !filtered_content.is_empty() {
@@ -2150,10 +2256,10 @@ async fn dispatch_chat_message(
         }
     }
 
-    let client_msg_id = sanitize_client_msg_id(req.client_msg_id.as_deref());
     let msg = ChatMessageDoc {
         id: Uuid::new_v4().to_string(),
         channel_id: ch.id.clone(),
+        client_msg_id: client_msg_id.clone(),
         sender_id: user.id.clone(),
         sender_username: user.username.clone(),
         sender_name: user.full_name.clone(),
@@ -2165,6 +2271,7 @@ async fn dispatch_chat_message(
         lucky_mlc: req.lucky_mlc,
         attachments,
         reactions: HashMap::new(),
+        read_by: vec![user.id.clone()],
         deleted: false,
         deleted_reason: None,
         deleted_by: None,
@@ -2184,20 +2291,50 @@ async fn dispatch_chat_message(
         "[Thẻ chia sẻ]".to_string()
     };
 
-    // 3. Push immediately into Hot Ring Buffer & Broadcast via tokio::sync::broadcast (< 1ms!)
+    // 3. Direct fast single-doc `insert_one` with `WriteConcern::w(1)` (zero multi-doc tx, zero global lock)
+    let wc = mongodb::options::WriteConcern::builder()
+        .w(mongodb::options::Acknowledgment::Nodes(1))
+        .build();
+    measure_db(
+        db.col::<ChatMessageDoc>("chat_messages")
+            .insert_one(&msg)
+            .write_concern(wc),
+    )
+    .await
+    .map_err(|e| AppError::db_op_full("/api/chat/messages", "chat_messages", "insert_one", e))?;
+
+    // 4. Populate Hot Ring Buffer, Idempotency Cache, and async Broadcast via Tokio `broadcast::channel`
     let msg_id = msg.id.clone();
     let view = chat_message_to_view_with_client_id(&msg, client_msg_id.as_deref());
     state.chat_buffer.push_message(&ch.id, view.clone());
-    let ev = RealtimeEvent::new("chat:message", Some(ch.id.clone()), view.clone());
-    state.realtime.publish_room(&ch.id, ev.clone());
-    if ch.kind == "dm" {
-        state.realtime.push_users(&ch.member_ids, ev);
+    if let Some(ref cid) = client_msg_id {
+        let idemp_cache = chat_idempotency_cache();
+        if idemp_cache.len() > 8192 {
+            idemp_cache.retain(|_, v| v.3.elapsed() < Duration::from_secs(300));
+        }
+        idemp_cache.insert(
+            (ch.id.clone(), user.id.clone(), cid.clone()),
+            (msg_id.clone(), now_ms, view.clone(), Instant::now()),
+        );
     }
 
-    // 4. Async non-blocking MongoDB WriteConcern::w(1) insert + 3s debounced channel preview update
+    let ev = RealtimeEvent::new("chat:message", Some(ch.id.clone()), view.clone());
+    let rt_bg = state.realtime.clone();
+    let ch_id_bg = ch.id.clone();
+    let is_dm = ch.kind == "dm";
+    let dm_members = ch.member_ids.clone();
+    tokio::spawn(async move {
+        rt_bg.publish_room(&ch_id_bg, ev.clone());
+        if is_dm {
+            rt_bg.push_users(&dm_members, ev);
+        }
+    });
+
+    // 5. Non-blocking debounced channel preview + quest progress update
     state.chat_persist.enqueue(
-        ChatPersistJob::SaveMessage {
-            msg,
+        ChatPersistJob::UpdatePreviewAndQuest {
+            channel_id: ch.id.clone(),
+            created_at_ms: now_ms,
             preview,
             quest_user_id: user.id.clone(),
         },
@@ -2217,6 +2354,58 @@ pub async fn post_message(
 ) -> AppResult<Json<serde_json::Value>> {
     let (_msg_id, _ts, view) = dispatch_chat_message(&state, &auth.user, &channel_id, req).await?;
     Ok(Json(view))
+}
+
+/// `POST /api/chat/channels/{id}/read` — Marks recent messages in channel read and emits `chat:read`.
+pub async fn mark_channel_read(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(channel_id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let cid = channel_id.trim();
+    if cid.is_empty() {
+        return Err(AppError::validation("INVALID_CHANNEL", "Mã kênh không hợp lệ."));
+    }
+    let db = state.db.get().await?;
+    let col = db.col::<ChatMessageDoc>("chat_messages");
+    let recent_ids: Vec<String> = col
+        .find(doc! {
+            "channel_id": cid,
+            "sender_id": { "$ne": &auth.user.id },
+            "read_by": { "$ne": &auth.user.id }
+        })
+        .sort(doc! { "created_at_ms": -1 })
+        .limit(40)
+        .await?
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+
+    if !recent_ids.is_empty() {
+        let _ = col
+            .update_many(
+                doc! { "id": { "$in": &recent_ids } },
+                doc! { "$addToSet": { "read_by": &auth.user.id } },
+            )
+            .await;
+        state.realtime.publish_room(
+            cid,
+            RealtimeEvent::new(
+                "chat:read",
+                Some(cid.to_string()),
+                json!({
+                    "channel_id": cid,
+                    "reader_id": auth.user.id,
+                    "reader_name": auth.user.full_name,
+                    "message_ids": recent_ids,
+                }),
+            ),
+        );
+    }
+    Ok(Json(json!({ "ok": true, "marked_count": recent_ids.len() })))
 }
 
 #[derive(Deserialize)]
@@ -4138,6 +4327,7 @@ mod tests {
         ChatMessageDoc {
             id: "m1".to_string(),
             channel_id: channel_id.to_string(),
+            client_msg_id: None,
             sender_id: sender_id.to_string(),
             sender_username: sender_id.to_string(),
             sender_name: sender_id.to_string(),
@@ -4149,6 +4339,7 @@ mod tests {
             lucky_mlc: None,
             attachments: Vec::new(),
             reactions: HashMap::new(),
+            read_by: Vec::new(),
             deleted: false,
             deleted_reason: None,
             deleted_by: None,
@@ -4489,9 +4680,9 @@ mod tests {
         assert!(clean.contains("***"));
         assert!(!clean.contains("casino"));
 
-        // 4. In-RAM anti-spam rate limit: 8 ok, 9th rejected with 429 RATE_LIMITED (0 DB writes)
+        // 4. In-RAM anti-spam rate limit: 5 ok in 3s, 6th rejected with 429 RATE_LIMITED (0 DB writes)
         let uid = format!("spam_test_{}", Uuid::new_v4());
-        for _ in 0..8 {
+        for _ in 0..5 {
             assert!(check_chat_rate_limit(&uid).is_ok());
         }
         let err = check_chat_rate_limit(&uid).unwrap_err();

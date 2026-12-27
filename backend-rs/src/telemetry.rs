@@ -14,6 +14,83 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 const RING_CAPACITY: usize = 512;
+const RATE_WINDOW_SECS: usize = 60;
+
+/// Lock-free 60-second sliding ring buffer measuring exact live REQ/s.
+struct RequestRateRing {
+    bucket_sec: [AtomicU64; RATE_WINDOW_SECS],
+    bucket_count: [AtomicU64; RATE_WINDOW_SECS],
+}
+
+impl RequestRateRing {
+    fn new() -> Self {
+        Self {
+            bucket_sec: std::array::from_fn(|_| AtomicU64::new(0)),
+            bucket_count: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+
+    fn current_epoch_sec() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn record_at(&self, epoch_sec: u64) {
+        let idx = (epoch_sec as usize) % RATE_WINDOW_SECS;
+        let prev_sec = self.bucket_sec[idx].load(Ordering::Relaxed);
+        if prev_sec != epoch_sec {
+            self.bucket_sec[idx].store(epoch_sec, Ordering::Relaxed);
+            self.bucket_count[idx].store(1, Ordering::Relaxed);
+        } else {
+            self.bucket_count[idx].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn record_now(&self) {
+        self.record_at(Self::current_epoch_sec());
+    }
+
+    fn snapshot_at(&self, now_sec: u64, uptime_secs: u64) -> (u64, f64) {
+        let cutoff = now_sec.saturating_sub(RATE_WINDOW_SECS as u64 - 1);
+        let mut total = 0u64;
+        for i in 0..RATE_WINDOW_SECS {
+            let sec = self.bucket_sec[i].load(Ordering::Relaxed);
+            if sec >= cutoff && sec <= now_sec {
+                total = total.saturating_add(self.bucket_count[i].load(Ordering::Relaxed));
+            }
+        }
+        let denom = uptime_secs.clamp(1, RATE_WINDOW_SECS as u64) as f64;
+        let rps = ((total as f64 / denom) * 100.0).round() / 100.0;
+        (total, rps)
+    }
+
+    fn snapshot(&self, uptime_secs: u64) -> (u64, f64) {
+        self.snapshot_at(Self::current_epoch_sec(), uptime_secs)
+    }
+}
+
+struct InFlightGuard<'a> {
+    gauge: &'a AtomicU64,
+}
+
+impl<'a> InFlightGuard<'a> {
+    fn enter(gauge: &'a AtomicU64) -> Self {
+        gauge.fetch_add(1, Ordering::Relaxed);
+        Self { gauge }
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .gauge
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(1))
+            });
+    }
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct LatencySnapshot {
@@ -128,6 +205,8 @@ pub fn compute_latency_snapshot(samples: &mut [f64]) -> LatencySnapshot {
 pub struct TelemetryTracker {
     api_latency: LatencyRingBuffer,
     exam_submit_latency: LatencyRingBuffer,
+    rate_ring: RequestRateRing,
+    in_flight_requests: AtomicU64,
     total_requests: AtomicU64,
     error_5xx_count: AtomicU64,
     rate_limited_429_count: AtomicU64,
@@ -139,6 +218,8 @@ impl TelemetryTracker {
         Self {
             api_latency: LatencyRingBuffer::new(),
             exam_submit_latency: LatencyRingBuffer::new(),
+            rate_ring: RequestRateRing::new(),
+            in_flight_requests: AtomicU64::new(0),
             total_requests: AtomicU64::new(0),
             error_5xx_count: AtomicU64::new(0),
             rate_limited_429_count: AtomicU64::new(0),
@@ -155,6 +236,7 @@ impl TelemetryTracker {
     }
 
     pub fn record_http_status(&self, status: u16) {
+        self.rate_ring.record_now();
         self.total_requests.fetch_add(1, Ordering::Relaxed);
         if status == 429 {
             self.rate_limited_429_count.fetch_add(1, Ordering::Relaxed);
@@ -164,6 +246,14 @@ impl TelemetryTracker {
         } else if status >= 500 {
             self.error_5xx_count.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    pub fn in_flight_requests(&self) -> u64 {
+        self.in_flight_requests.load(Ordering::Relaxed)
+    }
+
+    pub fn request_rate_60s(&self, uptime_secs: u64) -> (u64, f64) {
+        self.rate_ring.snapshot(uptime_secs)
     }
 
     pub fn api_latency_snapshot(&self) -> LatencySnapshot {
@@ -182,6 +272,7 @@ impl TelemetryTracker {
             maintenance_blocked_503_count: self
                 .maintenance_blocked_503_count
                 .load(Ordering::Relaxed),
+            in_flight_requests: self.in_flight_requests.load(Ordering::Relaxed),
         }
     }
 }
@@ -198,6 +289,7 @@ pub struct TelemetryCounters {
     pub error_5xx_count: u64,
     pub rate_limited_429_count: u64,
     pub maintenance_blocked_503_count: u64,
+    pub in_flight_requests: u64,
 }
 
 /// Reads real resident set size (RSS) of the current Rust process in MiB.
@@ -283,7 +375,8 @@ fn is_long_lived_stream_path(path: &str) -> bool {
         || path == "/ws/chat"
 }
 
-/// Axum middleware recording live API latency into `TelemetryTracker` and emitting `Server-Timing`.
+/// Axum middleware recording live API latency (`Instant::now()`), 60s sliding REQ/s,
+/// `in_flight_requests` gauge, `Server-Timing`, and injecting `debug_detail` ONLY for `SUPER_ADMIN`.
 pub async fn telemetry_middleware(
     State(state): State<AppState>,
     req: Request,
@@ -293,11 +386,48 @@ pub async fn telemetry_middleware(
     let is_api = path.starts_with("/api/") || path == "/healthz";
     let skip_latency = is_long_lived_stream_path(&path);
 
-    let (mut resp, db_ms, total_ms) = with_db_timing(next.run(req)).await;
+    // Inspect bearer token cheaply so 5xx DB errors can include `debug_detail` strictly for SUPER_ADMIN
+    let is_super_admin_req = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .and_then(|tok| crate::auth::verify_jwt(tok.trim(), &state.config.jwt_secret).ok())
+        .is_some_and(|claims| claims.role == crate::models::Role::SuperAdmin);
+
+    let _in_flight = InFlightGuard::enter(&state.telemetry.in_flight_requests);
+    let started = std::time::Instant::now();
+    let (mut resp, db_ms, wrapped_total_ms) = with_db_timing(next.run(req)).await;
+    let total_ms = wrapped_total_ms.max(started.elapsed().as_secs_f64() * 1000.0);
     let status = resp.status().as_u16();
     state.telemetry.record_http_status(status);
     if is_api && !skip_latency {
         state.telemetry.record_api_ms(total_ms);
+    }
+
+    // For SUPER_ADMIN callers hitting a 500 error with InternalDebugDetail, append `debug_detail` in JSON
+    if is_super_admin_req && status >= 500 {
+        if let Some(detail) = resp.extensions().get::<crate::error::InternalDebugDetail>().cloned() {
+            let (parts, body) = resp.into_parts();
+            if let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await {
+                if let Ok(mut json_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Some(obj) = json_val.as_object_mut() {
+                        obj.insert("debug_detail".to_string(), serde_json::Value::String(detail.0));
+                    }
+                    if let Ok(new_bytes) = serde_json::to_vec(&json_val) {
+                        let mut rebuilt = Response::from_parts(parts, axum::body::Body::from(new_bytes));
+                        rebuilt.headers_mut().remove(header::CONTENT_LENGTH);
+                        resp = rebuilt;
+                    } else {
+                        resp = Response::from_parts(parts, axum::body::Body::from(bytes));
+                    }
+                } else {
+                    resp = Response::from_parts(parts, axum::body::Body::from(bytes));
+                }
+            } else {
+                resp = Response::from_parts(parts, axum::body::Body::empty());
+            }
+        }
     }
 
     let base_timing = format_server_timing(db_ms, total_ms);

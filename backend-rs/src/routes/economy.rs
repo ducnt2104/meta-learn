@@ -731,7 +731,7 @@ fn is_duplicate_key_error(err: &mongodb::error::Error) -> bool {
 
 fn app_error_parts(err: &AppError) -> (&'static str, String, Option<String>) {
     match err {
-        AppError::BadRequest { code, message }
+        AppError::BadRequest { code, message, .. }
         | AppError::PaymentRequired { code, message }
         | AppError::Unauthorized { code, message }
         | AppError::Forbidden { code, message }
@@ -740,7 +740,7 @@ fn app_error_parts(err: &AppError) -> (&'static str, String, Option<String>) {
         | AppError::Gone { code, message }
         | AppError::TooManyRequests { code, message, .. }
         | AppError::ServiceUnavailable { code, message }
-        | AppError::Internal { code, message } => (*code, message.clone(), None),
+        | AppError::Internal { code, message, .. } => (*code, message.clone(), None),
         AppError::SlowMode { message, .. } => ("SLOW_MODE", message.clone(), None),
         AppError::ItemNotOwned { item_id, message } => {
             ("ITEM_NOT_OWNED", message.clone(), Some(item_id.clone()))
@@ -994,6 +994,16 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
             daily_gift_sent_mlc: 0,
             pet_state: None,
             audio_prefs: None,
+            bio: String::new(),
+            profile_privacy: "public".to_string(),
+            showcased_badges: Vec::new(),
+            elo_rating: 1000,
+            duel_wins: 0,
+            duel_losses: 0,
+            duel_reward_date: String::new(),
+            duel_reward_wins_today: 0,
+            focus_reward_date: String::new(),
+            focus_reward_count_today: 0,
             schema_version: 5,
             version: 1,
             updated_at_ms: now_ms,
@@ -1977,7 +1987,8 @@ async fn process_equip(
             },
         )
         .return_document(ReturnDocument::After)
-        .await?
+        .await
+        .map_err(|e| AppError::db_op_full("/api/economy/equip", "user_wallets", "find_one_and_update", e))?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ví MetaLearn Coin."))?;
 
     let canonical = updated_wallet.exam_equipped.to_canonical();
@@ -4062,6 +4073,7 @@ pub async fn upgrade_cosmetic_tier(
             kind: "cosmetic_upgrade".to_string(),
             delta_mlc: -cost_mlc,
             delta_mld: -cost_mld,
+            cosmetic_tier_upgrade: Some((item_id.to_string(), next_tier)),
             flow_type: Some("sink".to_string()),
             metadata: json!({
                 "item_id": item_id,
@@ -4075,23 +4087,9 @@ pub async fn upgrade_cosmetic_tier(
     )
     .await?;
 
-    let updated = db
-        .col::<UserWalletDoc>("user_wallets")
-        .find_one_and_update(
-            doc! { "user_id": &auth.user.id },
-            doc! {
-                "$set": {
-                    format!("cosmetic_tiers.{item_id}"): next_tier as i32,
-                    "updated_at": now_iso(),
-                    "updated_at_ms": chrono::Utc::now().timestamp_millis(),
-                }
-            },
-        )
-        .return_document(ReturnDocument::After)
-        .await?
-        .unwrap_or(outcome.wallet);
-
+    let updated = outcome.wallet;
     state.cache.invalidate_user(&auth.user.id).await;
+    state.cache.invalidate_admin_caches().await;
     state.realtime.push_user(
         &auth.user.id,
         crate::realtime::RealtimeEvent::new(
@@ -4160,6 +4158,16 @@ mod tests {
             daily_gift_sent_mlc: 0,
             pet_state: None,
             audio_prefs: None,
+            bio: String::new(),
+            profile_privacy: "public".to_string(),
+            showcased_badges: Vec::new(),
+            elo_rating: 1000,
+            duel_wins: 0,
+            duel_losses: 0,
+            duel_reward_date: String::new(),
+            duel_reward_wins_today: 0,
+            focus_reward_date: String::new(),
+            focus_reward_count_today: 0,
             schema_version: 5,
             version: 3,
             updated_at_ms: 1_700_000_000_000,

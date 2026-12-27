@@ -65,6 +65,7 @@ struct KeyEntry {
     error_count: u64,
     total_latency_ms: u64,
     latency_samples: u64,
+    last_latency_ms: u64,
     last_error: Option<String>,
     last_used_at: Option<String>,
 }
@@ -86,6 +87,7 @@ impl KeyEntry {
             error_count: 0,
             total_latency_ms: 0,
             latency_samples: 0,
+            last_latency_ms: 0,
             last_error: None,
             last_used_at: None,
         }
@@ -120,7 +122,9 @@ impl KeyEntry {
             status: self.state.status(),
             success_count: self.success_count,
             error_count: self.error_count,
+            total_calls: self.success_count.saturating_add(self.error_count),
             avg_latency_ms: self.avg_latency_ms(),
+            last_latency_ms: self.last_latency_ms,
             last_error: self.last_error.clone(),
             last_used_at: self.last_used_at.clone(),
             cooldown_until,
@@ -136,7 +140,9 @@ pub struct MaskedKeyView {
     pub status: KeyStatus,
     pub success_count: u64,
     pub error_count: u64,
+    pub total_calls: u64,
     pub avg_latency_ms: f64,
+    pub last_latency_ms: u64,
     pub last_error: Option<String>,
     pub last_used_at: Option<String>,
     pub cooldown_until: Option<String>,
@@ -159,7 +165,9 @@ pub struct GeminiKeyHealthItem {
     pub status: KeyStatus,
     pub success_count: u64,
     pub error_count: u64,
+    pub total_calls: u64,
     pub avg_latency_ms: f64,
+    pub last_latency_ms: u64,
     pub cooldown_until: Option<String>,
 }
 
@@ -298,7 +306,31 @@ impl GeminiPool {
             e.success_count += 1;
             e.total_latency_ms += latency_ms;
             e.latency_samples += 1;
+            e.last_latency_ms = latency_ms;
             e.last_error = None;
+            e.last_used_at = Some(now_iso());
+        }
+    }
+
+    fn record_failure_latency(&self, id: &str, latency_ms: u64) {
+        if let Some(mut e) = self.keys.get_mut(id) {
+            if latency_ms > 0 {
+                e.total_latency_ms += latency_ms;
+                e.latency_samples += 1;
+                e.last_latency_ms = latency_ms;
+            }
+        }
+    }
+
+    fn record_client_error(&self, id: &str, latency_ms: u64, reason: String) {
+        if let Some(mut e) = self.keys.get_mut(id) {
+            e.error_count += 1;
+            if latency_ms > 0 {
+                e.total_latency_ms += latency_ms;
+                e.latency_samples += 1;
+                e.last_latency_ms = latency_ms;
+            }
+            e.last_error = Some(truncate_str(&reason, 240));
             e.last_used_at = Some(now_iso());
         }
     }
@@ -386,7 +418,9 @@ impl GeminiPool {
                     status: masked.status,
                     success_count: masked.success_count,
                     error_count: masked.error_count,
+                    total_calls: masked.total_calls,
                     avg_latency_ms: masked.avg_latency_ms,
+                    last_latency_ms: masked.last_latency_ms,
                     cooldown_until: masked.cooldown_until,
                 });
             }
@@ -499,8 +533,12 @@ impl GeminiPool {
             Err((status_code, msg)) => {
                 if status_code == Some(403) || is_invalid_key_message(&msg) {
                     self.record_dead(id, msg.clone());
-                } else if status_code != Some(400) {
+                    self.record_failure_latency(id, latency_ms);
+                } else if status_code == Some(400) {
+                    self.record_client_error(id, latency_ms, msg.clone());
+                } else {
                     self.record_cooldown(id, now_ms, msg.clone());
+                    self.record_failure_latency(id, latency_ms);
                 }
                 let key = self.keys.get(id)?.to_masked();
                 Some(TestKeyResult {

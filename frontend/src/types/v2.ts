@@ -2064,6 +2064,10 @@ export interface AdminTelemetryResponse {
   rss_mb: number | null;
   memory_limit_mb: number;
   uptime_seconds: number;
+  req_per_sec?: number;
+  requests_last_60s?: number;
+  in_flight_requests?: number;
+  api_avg_ms?: number | null;
   api_p50_ms: number | null;
   api_p95_ms: number | null;
   exam_submit_p50_ms: number | null;

@@ -562,6 +562,15 @@ export function AdminGiftcodesPanel() {
 // ============================================================
 // 2. Account Resource Manager Modal (MLC, Shop Items, Role, Mute/Lock)
 // ============================================================
+function normalizeCleanIntegerInput(raw: string, max: number): string {
+  const digitsOnly = raw.replace(/\D+/g, '');
+  if (!digitsOnly) return '';
+  const stripped = digitsOnly.replace(/^0+(?=\d)/, '');
+  const parsed = Number.parseInt(stripped, 10);
+  if (!Number.isFinite(parsed)) return '';
+  return String(Math.min(max, Math.max(0, parsed)));
+}
+
 export function AdminUserResourceModal({
   user,
   onClose,
@@ -573,46 +582,50 @@ export function AdminUserResourceModal({
 }) {
   const toast = useToast();
   const [mlcMode, setMlcMode] = useState<'add' | 'sub' | 'set'>('add');
-  const [mlcAmount, setMlcAmount] = useState(0);
+  const [mlcAmountStr, setMlcAmountStr] = useState('');
   const [mlgMode, setMlgMode] = useState<'add' | 'sub' | 'set'>('add');
-  const [mlgAmount, setMlgAmount] = useState(0);
+  const [mlgAmountStr, setMlgAmountStr] = useState('');
   const [grantItems, setGrantItems] = useState('');
   const [revokeItems, setRevokeItems] = useState('');
   const [role, setRole] = useState<User['role']>(user?.role || 'STUDENT');
   const [locked, setLocked] = useState(user ? !user.is_active : false);
-  const [muteHours, setMuteHours] = useState(0);
+  const [muteHoursStr, setMuteHoursStr] = useState('');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!user) return;
     setMlcMode('add');
-    setMlcAmount(0);
+    setMlcAmountStr('');
     setMlgMode('add');
-    setMlgAmount(0);
+    setMlgAmountStr('');
     setGrantItems('');
     setRevokeItems('');
     setRole(user.role);
     setLocked(!user.is_active);
-    setMuteHours(0);
+    setMuteHoursStr('');
     setReason('');
   }, [user]);
 
   if (!user) return null;
 
+  const mlcAmount = mlcAmountStr ? Number.parseInt(mlcAmountStr, 10) || 0 : 0;
+  const mlgAmount = mlgAmountStr ? Number.parseInt(mlgAmountStr, 10) || 0 : 0;
+  const muteHours = muteHoursStr ? Number.parseInt(muteHoursStr, 10) || 0 : 0;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (reason.trim().length < 3) {
-      toast.warning('Vui lòng ghi rõ lý do điều chỉnh để lưu Nhật ký Quản trị.');
+      toast.warning('Trường [Lý do điều chỉnh]: Vui lòng ghi rõ lý do (>= 3 ký tự) để lưu Nhật ký Quản trị.');
       return;
     }
     setSaving(true);
     try {
       await updateAdminUserResources(user.id, {
-        ...(mlcAmount > 0 || mlcMode === 'set'
+        ...(mlcAmountStr !== '' && (mlcAmount > 0 || mlcMode === 'set')
           ? { mlc_mode: mlcMode, mlc_amount: Math.max(0, Math.round(mlcAmount)) }
           : {}),
-        ...(mlgAmount > 0 || mlgMode === 'set'
+        ...(mlgAmountStr !== '' && (mlgAmount > 0 || mlgMode === 'set')
           ? {
               mld_mode: mlgMode,
               mld_amount: Math.max(0, Math.round(mlgAmount)),
@@ -685,13 +698,15 @@ export function AdminUserResourceModal({
             </select>
           </div>
           <div>
-            <label className="label">Số lượng MLC</label>
+            <label className="label">Số lượng MLC (tối đa 100.000.000)</label>
             <input
-              type="number"
-              min={0}
-              className="input font-mono"
-              value={mlcAmount}
-              onChange={(e) => setMlcAmount(Number(e.target.value) || 0)}
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              placeholder="0"
+              className="input font-mono tabular-nums"
+              value={mlcAmountStr}
+              onChange={(e) => setMlcAmountStr(normalizeCleanIntegerInput(e.target.value, 100_000_000))}
             />
           </div>
           <div>
@@ -709,13 +724,15 @@ export function AdminUserResourceModal({
             </select>
           </div>
           <div>
-            <label className="label">Số lượng MLD</label>
+            <label className="label">Số lượng MLD (tối đa 1.000.000)</label>
             <input
-              type="number"
-              min={0}
-              className="input font-mono"
-              value={mlgAmount}
-              onChange={(e) => setMlgAmount(Number(e.target.value) || 0)}
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              placeholder="0"
+              className="input font-mono tabular-nums"
+              value={mlgAmountStr}
+              onChange={(e) => setMlgAmountStr(normalizeCleanIntegerInput(e.target.value, 1_000_000))}
             />
           </div>
         </div>
@@ -761,14 +778,15 @@ export function AdminUserResourceModal({
             </select>
           </div>
           <div>
-            <label className="label">Cấm chat (số giờ, 0 = không)</label>
+            <label className="label">Cấm chat (số giờ, để trống = không)</label>
             <input
-              type="number"
-              min={0}
-              max={8760}
-              className="input font-mono"
-              value={muteHours}
-              onChange={(e) => setMuteHours(Number(e.target.value) || 0)}
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              placeholder="0"
+              className="input font-mono tabular-nums"
+              value={muteHoursStr}
+              onChange={(e) => setMuteHoursStr(normalizeCleanIntegerInput(e.target.value, 8760))}
             />
           </div>
           <div className="flex items-end pb-2">

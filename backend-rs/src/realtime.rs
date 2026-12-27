@@ -24,8 +24,15 @@ const CHANNEL_PREVIEW_FLUSH_SECS: u64 = 3;
 
 #[derive(Debug, Clone)]
 pub enum ChatPersistJob {
+    #[allow(dead_code)]
     SaveMessage {
         msg: ChatMessageDoc,
+        preview: String,
+        quest_user_id: String,
+    },
+    UpdatePreviewAndQuest {
+        channel_id: String,
+        created_at_ms: i64,
         preview: String,
         quest_user_id: String,
     },
@@ -67,6 +74,24 @@ impl ChatPersistHandle {
                             } => {
                                 persist_chat_message(&db, &realtime, &previews_task, msg, preview, quest_user_id).await;
                             }
+                            ChatPersistJob::UpdatePreviewAndQuest {
+                                channel_id,
+                                created_at_ms,
+                                preview,
+                                quest_user_id,
+                            } => {
+                                previews_task.insert(channel_id, (preview, created_at_ms));
+                                if let Ok(database) = db.get().await {
+                                    let _ = crate::routes::quests::record_quest_action(
+                                        &database,
+                                        &realtime,
+                                        &quest_user_id,
+                                        "social_interact",
+                                        1,
+                                    )
+                                    .await;
+                                }
+                            }
                         }
                     }
                 }
@@ -92,6 +117,24 @@ impl ChatPersistHandle {
                         quest_user_id,
                     } => {
                         persist_chat_message(&db, &realtime, &previews, msg, preview, quest_user_id).await;
+                    }
+                    ChatPersistJob::UpdatePreviewAndQuest {
+                        channel_id,
+                        created_at_ms,
+                        preview,
+                        quest_user_id,
+                    } => {
+                        previews.insert(channel_id, (preview, created_at_ms));
+                        if let Ok(database) = db.get().await {
+                            let _ = crate::routes::quests::record_quest_action(
+                                &database,
+                                &realtime,
+                                &quest_user_id,
+                                "social_interact",
+                                1,
+                            )
+                            .await;
+                        }
                     }
                 }
             });
@@ -193,6 +236,7 @@ pub struct RealtimeHub {
     users: DashMap<String, broadcast::Sender<RealtimeEvent>>,
     rooms: DashMap<String, broadcast::Sender<RealtimeEvent>>,
     presence_counts: DashMap<String, AtomicUsize>,
+    presence_activities: DashMap<String, String>,
     slow_mode_last_sent: DashMap<(String, String), i64>,
     global_tx: broadcast::Sender<RealtimeEvent>,
 }
@@ -204,6 +248,7 @@ impl RealtimeHub {
             users: DashMap::new(),
             rooms: DashMap::new(),
             presence_counts: DashMap::new(),
+            presence_activities: DashMap::new(),
             slow_mode_last_sent: DashMap::new(),
             global_tx,
         }
@@ -300,17 +345,56 @@ impl RealtimeHub {
             .fetch_add(1, Ordering::Relaxed);
         let online_total = self.online_user_ids().len();
         if prev == 0 {
+            self.presence_activities
+                .entry(user_id.to_string())
+                .or_insert_with(|| "online".to_string());
             self.broadcast_global(RealtimeEvent::new(
                 "presence:update",
                 None,
                 serde_json::json!({
                     "user_id": user_id,
                     "online": true,
+                    "activity": self.get_activity(user_id),
                     "online_count": online_total,
                 }),
             ));
         }
         online_total
+    }
+
+    /// Updates a live user's rich presence activity (`"online" | "in_exam" | "pomodoro"`).
+    pub fn set_activity(&self, user_id: &str, activity: &str) {
+        let normalized = match activity.trim().to_ascii_lowercase().as_str() {
+            "in_exam" | "exam" => "in_exam",
+            "pomodoro" | "focus" | "costudy" => "pomodoro",
+            "duel" | "in_duel" => "in_exam",
+            _ => "online",
+        };
+        if !self.is_online(user_id) {
+            return;
+        }
+        self.presence_activities
+            .insert(user_id.to_string(), normalized.to_string());
+        self.broadcast_global(RealtimeEvent::new(
+            "presence:update",
+            None,
+            serde_json::json!({
+                "user_id": user_id,
+                "online": true,
+                "activity": normalized,
+                "online_count": self.online_user_ids().len(),
+            }),
+        ));
+    }
+
+    pub fn get_activity(&self, user_id: &str) -> String {
+        if !self.is_online(user_id) {
+            return "offline".to_string();
+        }
+        self.presence_activities
+            .get(user_id)
+            .map(|v| v.value().clone())
+            .unwrap_or_else(|| "online".to_string())
     }
 
     pub fn mark_offline(&self, user_id: &str) {
@@ -323,6 +407,7 @@ impl RealtimeHub {
         }
         if went_offline {
             self.presence_counts.remove(user_id);
+            self.presence_activities.remove(user_id);
             let online_total = self.online_user_ids().len();
             self.broadcast_global(RealtimeEvent::new(
                 "presence:update",
@@ -330,6 +415,7 @@ impl RealtimeHub {
                 serde_json::json!({
                     "user_id": user_id,
                     "online": false,
+                    "activity": "offline",
                     "online_count": online_total,
                 }),
             ));

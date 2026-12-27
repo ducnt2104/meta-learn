@@ -551,6 +551,33 @@ pub async fn list_giftcode_redemptions(
 // 2. ADMIN USER RESOURCE MANAGEMENT (MLC, ITEMS, ROLE, LOCK, MUTE)
 // =========================================================================
 
+fn deserialize_string_or_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        Many(Vec<String>),
+        One(String),
+        Null,
+    }
+    let parsed = Option::<OneOrMany>::deserialize(deserializer)?;
+    let raw = match parsed {
+        Some(OneOrMany::Many(v)) => v,
+        Some(OneOrMany::One(s)) => s
+            .split([',', ';', '\n'])
+            .map(|p| p.trim().to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(raw
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect())
+}
+
 #[derive(Deserialize)]
 struct AdminUserResourcesRequestRaw {
     #[serde(default)]
@@ -565,9 +592,9 @@ struct AdminUserResourcesRequestRaw {
     mld_amount: Option<i64>,
     #[serde(default)]
     mlg_amount: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     grant_items: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     revoke_items: Vec<String>,
     #[serde(default)]
     role: Option<String>,
@@ -621,9 +648,10 @@ pub async fn adjust_user_resources(
     auth.require_admin()?;
     let reason = req.reason.trim();
     if reason.is_empty() {
-        return Err(AppError::validation(
+        return Err(AppError::field_validation(
+            "reason",
             "REASON_REQUIRED",
-            "Vui lòng nhập lý do điều chỉnh tài nguyên tài khoản để lưu nhật ký quản trị.",
+            "Trường [Lý do điều chỉnh]: Vui lòng nhập lý do điều chỉnh tài nguyên để lưu nhật ký quản trị.",
         ));
     }
 
@@ -631,7 +659,8 @@ pub async fn adjust_user_resources(
     let users_col = db.col::<User>("users");
     let target = users_col
         .find_one(doc! { "id": target_id.trim() })
-        .await?
+        .await
+        .map_err(|e| AppError::db_op_full("/api/admin/users/{id}/resources", "users", "find_one", e))?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người dùng."))?;
 
     // Save automatic backup Profile Snapshot before applying any admin mutation!
@@ -648,25 +677,39 @@ pub async fn adjust_user_resources(
     let mut bump_token_version = false;
 
     if let Some(ref role_raw) = req.role {
-        let role = Role::from_str_flex(role_raw)
-            .ok_or_else(|| AppError::bad_request("Vai trò không hợp lệ."))?;
-        if role.is_super_admin() && !auth.user.role.is_super_admin() {
-            return Err(AppError::forbidden(
-                "SUPER_ADMIN_REQUIRED",
-                "Chỉ Quản trị viên cấp cao mới có quyền gán vai trò Quản trị cấp cao.",
-            ));
+        let trimmed_role = role_raw.trim();
+        if !trimmed_role.is_empty() {
+            let role = Role::from_str_flex(trimmed_role).ok_or_else(|| {
+                AppError::field_validation(
+                    "role",
+                    "INVALID_ROLE",
+                    format!(
+                        "Trường [Vai trò]: Giá trị '{trimmed_role}' không hợp lệ (chỉ hỗ trợ super_admin, admin, moderator, teacher, student)."
+                    ),
+                )
+            })?;
+            if role.is_super_admin() && !auth.user.role.is_super_admin() {
+                return Err(AppError::forbidden(
+                    "SUPER_ADMIN_REQUIRED",
+                    "Trường [Vai trò]: Chỉ Quản trị viên cấp cao mới có quyền gán vai trò Quản trị cấp cao.",
+                ));
+            }
+            if target.id == auth.user.id && !role.is_admin() {
+                return Err(AppError::field_validation(
+                    "role",
+                    "SELF_DEMOTE_FORBIDDEN",
+                    "Trường [Vai trò]: Không thể tự hạ quyền tài khoản Quản trị đang đăng nhập.",
+                ));
+            }
+            user_set.insert("role", role.as_str());
         }
-        if target.id == auth.user.id && !role.is_admin() {
-            return Err(AppError::bad_request(
-                "Không thể tự hạ quyền tài khoản Quản trị đang đăng nhập.",
-            ));
-        }
-        user_set.insert("role", role.as_str());
     }
     if let Some(locked) = req.locked {
         if target.id == auth.user.id && locked {
-            return Err(AppError::bad_request(
-                "Không thể tự khóa tài khoản Admin đang đăng nhập.",
+            return Err(AppError::field_validation(
+                "locked",
+                "SELF_LOCK_FORBIDDEN",
+                "Trường [Khóa tài khoản]: Không thể tự khóa tài khoản Admin đang đăng nhập.",
             ));
         }
         user_set.insert("is_active", !locked);
@@ -690,13 +733,38 @@ pub async fn adjust_user_resources(
         }
         users_col
             .update_one(doc! { "id": &target.id }, update)
-            .await?;
+            .await
+            .map_err(|e| AppError::db_op_full("/api/admin/users/{id}/resources", "users", "update_one", e))?;
         state.cache.invalidate_user(&target.id).await;
     }
 
-    // 2. Apply ACID wallet MLC / MLD / item grants / revocations if requested
-    let has_wallet_change = req.mlc_mode.is_some()
-        || req.mld_mode.is_some()
+    // 2. Apply atomic wallet MLC / MLD / item grants / revocations if requested
+    let clean_mlc_mode = req
+        .mlc_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let clean_mld_mode = req
+        .mld_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+
+    let max_mlc_limit: i64 = if auth.user.role.is_super_admin() {
+        100_000_000
+    } else {
+        10_000_000
+    };
+    let max_mld_limit: i64 = if auth.user.role.is_super_admin() {
+        1_000_000
+    } else {
+        100_000
+    };
+
+    let has_wallet_change = clean_mlc_mode.is_some()
+        || clean_mld_mode.is_some()
         || !req.grant_items.is_empty()
         || !req.revoke_items.is_empty();
 
@@ -716,49 +784,58 @@ pub async fn adjust_user_resources(
             ..Default::default()
         };
 
-        if let Some(ref mode) = req.mlc_mode {
+        if let Some(ref mode) = clean_mlc_mode {
             let amt = req.mlc_amount.unwrap_or(0);
-            if !(0..=10_000_000).contains(&amt) {
-                return Err(AppError::validation(
+            if !(0..=max_mlc_limit).contains(&amt) {
+                return Err(AppError::field_validation(
+                    "mlc_amount",
                     "INVALID_AMOUNT",
-                    "Số MLC điều chỉnh phải trong khoảng 0..10.000.000.",
+                    format!(
+                        "Trường [Số lượng MLC]: Giá trị {amt} vượt hạn mức cho phép (0..={max_mlc_limit})."
+                    ),
                 ));
             }
-            match mode.trim().to_ascii_lowercase().as_str() {
+            match mode.as_str() {
                 "add" => spec.delta_mlc = amt,
                 "sub" | "subtract" => spec.delta_mlc = -amt,
                 "set" => spec.set_exact_balance = Some(amt),
                 _ => {
-                    return Err(AppError::validation(
+                    return Err(AppError::field_validation(
+                        "mlc_mode",
                         "INVALID_MLC_MODE",
-                        "Chế độ điều chỉnh MLC phải là add, sub hoặc set.",
+                        "Trường [Thao tác MLC]: Chế độ điều chỉnh MLC phải là add, sub hoặc set.",
                     ));
                 }
             }
         }
 
-        if let Some(ref mode) = req.mld_mode {
+        if let Some(ref mode) = clean_mld_mode {
             let amt = req.mld_amount.unwrap_or(0);
-            if !(0..=100_000).contains(&amt) {
-                return Err(AppError::validation(
+            if !(0..=max_mld_limit).contains(&amt) {
+                return Err(AppError::field_validation(
+                    "mld_amount",
                     "INVALID_AMOUNT",
-                    "Số Kim Cương Tri Thức (MLD) điều chỉnh phải trong khoảng 0..100.000.",
+                    format!(
+                        "Trường [Số lượng MLD]: Giá trị {amt} vượt hạn mức cho phép (0..={max_mld_limit})."
+                    ),
                 ));
             }
-            match mode.trim().to_ascii_lowercase().as_str() {
+            match mode.as_str() {
                 "add" => spec.delta_mld = amt,
                 "sub" | "subtract" => spec.delta_mld = -amt,
                 "set" => spec.set_exact_mld_balance = Some(amt),
                 _ => {
-                    return Err(AppError::validation(
+                    return Err(AppError::field_validation(
+                        "mld_mode",
                         "INVALID_MLD_MODE",
-                        "Chế độ điều chỉnh MLD phải là add, sub hoặc set.",
+                        "Trường [Thao tác MLD]: Chế độ điều chỉnh MLD phải là add, sub hoặc set.",
                     ));
                 }
             }
         }
 
         let outcome = run_mlc_transaction(&db, spec).await?;
+        state.cache.invalidate_user(&target.id).await;
         state.realtime.push_user(
             &target.id,
             RealtimeEvent::new(
