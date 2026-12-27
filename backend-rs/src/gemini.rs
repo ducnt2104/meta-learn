@@ -150,6 +150,31 @@ pub struct PoolSummary {
     pub dead: usize,
 }
 
+/// Sanitized telemetry snapshot of the Gemini key pool (NEVER exposes raw API key strings).
+#[derive(Debug, Clone, Serialize)]
+pub struct GeminiKeyHealthItem {
+    pub id: String,
+    pub label: String,
+    pub masked_key: String,
+    pub status: KeyStatus,
+    pub success_count: u64,
+    pub error_count: u64,
+    pub avg_latency_ms: f64,
+    pub cooldown_until: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GeminiPoolStatusSnapshot {
+    pub model: String,
+    pub fast_model: String,
+    pub deep_model: String,
+    pub total: usize,
+    pub healthy: usize,
+    pub cooldown: usize,
+    pub dead: usize,
+    pub keys: Vec<GeminiKeyHealthItem>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TestKeyResult {
     pub ok: bool,
@@ -332,6 +357,50 @@ impl GeminiPool {
     pub async fn summary(&self) -> PoolSummary {
         let now_ms = chrono::Utc::now().timestamp_millis();
         self.summary_at(now_ms)
+    }
+
+    /// Synchronous sanitized snapshot for `/api/admin/telemetry` (never exposes raw API keys).
+    pub fn status_snapshot(&self) -> GeminiPoolStatusSnapshot {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let ids: Vec<String> = match self.key_order.read() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        let mut keys = Vec::with_capacity(ids.len());
+        let mut healthy = 0usize;
+        let mut cooldown = 0usize;
+        let mut dead = 0usize;
+        for id in &ids {
+            if let Some(mut entry) = self.keys.get_mut(id) {
+                entry.refresh_cooldown(now_ms);
+                match entry.state {
+                    KeyCircuitState::Healthy => healthy += 1,
+                    KeyCircuitState::Cooldown { .. } => cooldown += 1,
+                    KeyCircuitState::Dead => dead += 1,
+                }
+                let masked = entry.to_masked();
+                keys.push(GeminiKeyHealthItem {
+                    id: masked.id,
+                    label: masked.label,
+                    masked_key: masked.masked_key,
+                    status: masked.status,
+                    success_count: masked.success_count,
+                    error_count: masked.error_count,
+                    avg_latency_ms: masked.avg_latency_ms,
+                    cooldown_until: masked.cooldown_until,
+                });
+            }
+        }
+        GeminiPoolStatusSnapshot {
+            model: self.model.clone(),
+            fast_model: self.fast_model.clone(),
+            deep_model: self.deep_model.clone(),
+            total: keys.len(),
+            healthy,
+            cooldown,
+            dead,
+            keys,
+        }
     }
 
     pub async fn list_masked(&self) -> (Vec<MaskedKeyView>, PoolSummary) {

@@ -1035,6 +1035,21 @@ pub fn shop_resolve_tab_params_json_impl(raw_tab: &str, raw_mega: &str) -> Strin
         ResolvedShopTab { main_tab: "exam_room", sub_chip: "all".into(), open_extras: Some("mystery") }
     } else if matches!(
         t.as_str(),
+        "mld_vault" | "mld_vault_exclusive" | "upgrade_stones" | "study_perks"
+    ) || m == "mld_vault" {
+        ResolvedShopTab {
+            main_tab: "mld_vault",
+            sub_chip: if t == "mld_vault" || t.is_empty() { "all".into() } else { t },
+            open_extras: None,
+        }
+    } else if t == "profile_prestige" {
+        ResolvedShopTab { main_tab: "profile_prestige", sub_chip: "all".into(), open_extras: None }
+    } else if t == "vip_fx_themes" {
+        ResolvedShopTab { main_tab: "vip_fx_themes", sub_chip: "all".into(), open_extras: None }
+    } else if t == "audio_bgm" {
+        ResolvedShopTab { main_tab: "audio_bgm", sub_chip: "all".into(), open_extras: None }
+    } else if matches!(
+        t.as_str(),
         "exam_room" | "exam_theme" | "answer_effect" | "transition_effect" | "timer_skin" | "timer_style" | "celebration_effect"
     ) {
         let sub = if t == "exam_room" {
@@ -1180,10 +1195,19 @@ pub fn normalize_full_wallet_json_impl(
     if let Some(uid) = raw.get("user_id").filter(|v| !v.is_null()) {
         out.insert("user_id".into(), uid.clone());
     }
+    let nonneg_i64_alias = |primary: &str, legacy: &str, min_v: i64, def_v: i64| -> i64 {
+        raw.get(primary)
+            .or_else(|| raw.get(legacy))
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .map(|n| (n.round() as i64).max(min_v))
+            .unwrap_or(def_v)
+    };
+
     out.insert("balance".into(), json!(nonneg_i64("balance", 0, 0)));
     out.insert("total_earned".into(), json!(nonneg_i64("total_earned", 0, 0)));
-    out.insert("mlg_balance".into(), json!(nonneg_i64("mlg_balance", 0, 0)));
-    out.insert("mlg_total_earned".into(), json!(nonneg_i64("mlg_total_earned", 0, 0)));
+    out.insert("mld_balance".into(), json!(nonneg_i64_alias("mld_balance", "mlg_balance", 0, 0)));
+    out.insert("mld_total_earned".into(), json!(nonneg_i64_alias("mld_total_earned", "mlg_total_earned", 0, 0)));
     out.insert("exp".into(), json!(nonneg_i64("exp", 0, 0)));
     out.insert("daily_streak".into(), json!(nonneg_i64("daily_streak", 0, 0)));
     out.insert("last_checkin_date".into(), raw.get("last_checkin_date").cloned().unwrap_or(Value::Null));

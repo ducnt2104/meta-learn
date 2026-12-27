@@ -19,6 +19,9 @@ pub enum AppError {
     BadRequest { code: &'static str, message: String },
 
     #[error("{message}")]
+    PaymentRequired { code: &'static str, message: String },
+
+    #[error("{message}")]
     Unauthorized { code: &'static str, message: String },
 
     #[error("{message}")]
@@ -37,7 +40,11 @@ pub enum AppError {
     Gone { code: &'static str, message: String },
 
     #[error("{message}")]
-    TooManyRequests { code: &'static str, message: String },
+    TooManyRequests {
+        code: &'static str,
+        message: String,
+        retry_after_sec: Option<u64>,
+    },
 
     #[error("{message}")]
     SlowMode { retry_after_sec: u64, message: String },
@@ -59,6 +66,13 @@ impl AppError {
 
     pub fn validation(code: &'static str, message: impl Into<String>) -> Self {
         Self::BadRequest {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn payment_required(code: &'static str, message: impl Into<String>) -> Self {
+        Self::PaymentRequired {
             code,
             message: message.into(),
         }
@@ -117,6 +131,15 @@ impl AppError {
         Self::TooManyRequests {
             code: "RATE_LIMITED",
             message: message.into(),
+            retry_after_sec: None,
+        }
+    }
+
+    pub fn rate_limited_with_retry(retry_after_sec: u64, message: impl Into<String>) -> Self {
+        Self::TooManyRequests {
+            code: "RATE_LIMITED",
+            message: message.into(),
+            retry_after_sec: Some(retry_after_sec.max(1)),
         }
     }
 
@@ -130,6 +153,7 @@ impl AppError {
     pub fn code_str(&self) -> &'static str {
         match self {
             AppError::BadRequest { code, .. }
+            | AppError::PaymentRequired { code, .. }
             | AppError::Unauthorized { code, .. }
             | AppError::Forbidden { code, .. }
             | AppError::NotFound { code, .. }
@@ -146,6 +170,7 @@ impl AppError {
     pub fn retry_after_sec(&self) -> Option<u64> {
         match self {
             AppError::SlowMode { retry_after_sec, .. } => Some(*retry_after_sec),
+            AppError::TooManyRequests { retry_after_sec, .. } => *retry_after_sec,
             _ => None,
         }
     }
@@ -171,6 +196,9 @@ impl IntoResponse for AppError {
             AppError::BadRequest { code, message } => {
                 (StatusCode::BAD_REQUEST, code, message, None, None)
             }
+            AppError::PaymentRequired { code, message } => {
+                (StatusCode::PAYMENT_REQUIRED, code, message, None, None)
+            }
             AppError::Unauthorized { code, message } => {
                 (StatusCode::UNAUTHORIZED, code, message, None, None)
             }
@@ -187,9 +215,17 @@ impl IntoResponse for AppError {
                 (StatusCode::CONFLICT, code, message, None, None)
             }
             AppError::Gone { code, message } => (StatusCode::GONE, code, message, None, None),
-            AppError::TooManyRequests { code, message } => {
-                (StatusCode::TOO_MANY_REQUESTS, code, message, None, None)
-            }
+            AppError::TooManyRequests {
+                code,
+                message,
+                retry_after_sec,
+            } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                code,
+                message,
+                None,
+                retry_after_sec,
+            ),
             AppError::SlowMode {
                 retry_after_sec,
                 message,
@@ -208,7 +244,7 @@ impl IntoResponse for AppError {
             }
         };
 
-        (
+        let mut resp = (
             status,
             Json(ErrorBody {
                 error: message,
@@ -217,7 +253,14 @@ impl IntoResponse for AppError {
                 retry_after_sec,
             }),
         )
-            .into_response()
+            .into_response();
+        if let Some(secs) = retry_after_sec {
+            if let Ok(hv) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+                resp.headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, hv);
+            }
+        }
+        resp
     }
 }
 

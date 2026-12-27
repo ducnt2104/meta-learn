@@ -411,6 +411,26 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       ''
     );
     const code = typeof errObj.code === 'string' ? errObj.code : `HTTP_${res.status}`;
+    if (res.status === 503 && code === 'SYSTEM_MAINTENANCE' && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('metalearn:maintenance', {
+          detail: {
+            enabled: true,
+            scope: typeof errObj.scope === 'string' ? errObj.scope : 'global',
+            reason:
+              (typeof errObj.reason === 'string' && errObj.reason.trim()) ||
+              rawServerMsg ||
+              'Hệ thống đang bảo trì nâng cấp.',
+            estimated_end_at:
+              typeof errObj.estimated_end_at === 'string' ? errObj.estimated_end_at : null,
+            allow_active_exam_grace_minutes:
+              typeof errObj.allow_active_exam_grace_minutes === 'number'
+                ? errObj.allow_active_exam_grace_minutes
+                : 10,
+          },
+        })
+      );
+    }
     throw new ApiError(message, res.status, code, retryAfterSec);
   }
 
@@ -2069,21 +2089,31 @@ export const getWeeklyShopRotation = () =>
       rarity: string;
       original_price_mlc: number;
       rotation_price_mlc: number;
+      mld_cost?: number;
       mlg_cost: number;
       limited_tag: string;
     }>;
   }>('/api/economy/rotation', { publicCacheable: true });
 
-export const upgradeCosmeticTier = (itemId: string) =>
-  api.post<{ ok: boolean; item_id: string; tier: number; wallet?: UserWallet }>(
-    '/api/economy/upgrade-cosmetic',
-    { item_id: itemId }
-  );
+export const upgradeCosmeticTier = (itemId: string, targetTier?: number) =>
+  api.post<{
+    ok: boolean;
+    item_id: string;
+    tier: number;
+    mlc_cost?: number;
+    mld_cost?: number;
+    wallet?: UserWallet;
+  }>('/api/economy/upgrade-cosmetic', { item_id: itemId, ...(targetTier ? { target_tier: targetTier } : {}) });
 
 export const getPublicSystemStatus = () =>
   api.get<{
     maintenance_mode: boolean;
     maintenance_message: string;
+    maintenance?: import('@/types').MaintenanceStatusState;
+    scope?: string;
+    reason?: string;
+    estimated_end_at?: string | null;
+    allow_active_exam_grace_minutes?: number;
     broadcasts: import('@/types').SystemBroadcastItem[];
   }>('/api/system/status', { publicCacheable: true, skipAuth: true });
 
@@ -2170,6 +2200,7 @@ export const getAdminEconomyHealth = () =>
   api.get<{
     wallet_count: number;
     total_mlc_supply: number;
+    total_mld_supply?: number;
     total_mlg_supply: number;
     total_faucet_14d: number;
     total_sink_14d: number;
@@ -2182,6 +2213,7 @@ export const getAdminEconomyHealth = () =>
       full_name: string;
       role: string;
       mlc_balance: number;
+      mld_balance?: number;
       mlg_balance: number;
       total_earned: number;
       is_anomaly: boolean;
@@ -2191,6 +2223,7 @@ export const getAdminEconomyHealth = () =>
       faucet_mlc: number;
       sink_mlc: number;
       net_mlc: number;
+      mld_minted?: number;
       mlg_minted: number;
     }>;
   }>('/api/admin/economy/health');
@@ -2227,11 +2260,203 @@ export const createAdminBroadcast = (payload: {
 export const deleteAdminBroadcast = (id: string) =>
   api.delete<{ ok: boolean }>(`/api/admin/broadcasts/${encodeURIComponent(id)}`);
 
+export const setMaintenanceMode = (payload: {
+  enabled: boolean;
+  scope?: import('@/types').MaintenanceScope | string;
+  reason?: string;
+  message?: string;
+  estimated_end_at?: string | null;
+  allow_active_exam_grace_minutes?: number;
+}) => {
+  const normalizedScope =
+    !payload.scope || payload.scope === 'global' ? 'all' : payload.scope;
+  return api.put<{
+    ok: boolean;
+    maintenance_mode: boolean;
+    maintenance_message: string;
+    maintenance?: import('@/types').MaintenanceStatusState;
+  }>('/api/admin/maintenance', {
+    enabled: payload.enabled,
+    scope: normalizedScope,
+    reason: payload.reason ?? payload.message ?? '',
+    message: payload.reason ?? payload.message ?? '',
+    estimated_end_at: payload.estimated_end_at ?? null,
+    allow_active_exam_grace_minutes: payload.allow_active_exam_grace_minutes ?? 15,
+  });
+};
+
 export const setAdminMaintenanceMode = (enabled: boolean, message?: string) =>
-  api.put<{ ok: boolean; maintenance_mode: boolean; maintenance_message: string }>(
-    '/api/admin/maintenance',
-    { enabled, message }
+  setMaintenanceMode({ enabled, reason: message, message });
+
+export const broadcastMaintenanceWarning = (payload: {
+  minutes?: number;
+  reason?: string;
+  scope?: import('@/types').MaintenanceScope | string;
+}) =>
+  api.post<{ ok: boolean; message?: string }>('/api/admin/maintenance/warning', {
+    minutes: payload.minutes ?? 5,
+    reason:
+      payload.reason ||
+      'Hệ thống chuẩn bị bảo trì trong 5 phút. Học sinh vui lòng nộp bài thi đang làm.',
+    scope: !payload.scope || payload.scope === 'global' ? 'all' : payload.scope,
+  });
+
+export const getAdminTelemetry = async (): Promise<import('@/types').AdminTelemetryResponse> => {
+  const raw = await api.get<Record<string, unknown>>('/api/admin/telemetry');
+  const apiLat = (raw.api_latency as Record<string, unknown> | undefined) || {};
+  const examLat = (raw.exam_submit_latency as Record<string, unknown> | undefined) || {};
+  const cacheObj = (raw.cache as Record<string, unknown> | undefined) || {};
+  const rawHitRate =
+    typeof raw.l1_cache_hit_rate_pct === 'number'
+      ? raw.l1_cache_hit_rate_pct
+      : typeof cacheObj.hit_rate === 'number'
+      ? cacheObj.hit_rate <= 1
+        ? cacheObj.hit_rate * 100
+        : cacheObj.hit_rate
+      : null;
+  const sseCount =
+    typeof raw.sse_connections === 'number'
+      ? raw.sse_connections
+      : typeof raw.online_sse_clients === 'number'
+      ? raw.online_sse_clients
+      : 0;
+  const wsCount =
+    typeof raw.ws_connections === 'number'
+      ? raw.ws_connections
+      : typeof raw.online_ws_users === 'number'
+      ? raw.online_ws_users
+      : 0;
+  const poolRaw = (raw.gemini_pool as Record<string, unknown> | undefined) || {};
+  return {
+    rss_mb: typeof raw.rss_mb === 'number' ? raw.rss_mb : null,
+    memory_limit_mb: typeof raw.memory_limit_mb === 'number' ? raw.memory_limit_mb : 256,
+    uptime_seconds: typeof raw.uptime_seconds === 'number' ? raw.uptime_seconds : 0,
+    api_p50_ms:
+      typeof raw.api_p50_ms === 'number'
+        ? raw.api_p50_ms
+        : typeof apiLat.p50_ms === 'number'
+        ? apiLat.p50_ms
+        : null,
+    api_p95_ms:
+      typeof raw.api_p95_ms === 'number'
+        ? raw.api_p95_ms
+        : typeof apiLat.p95_ms === 'number'
+        ? apiLat.p95_ms
+        : null,
+    exam_submit_p50_ms:
+      typeof raw.exam_submit_p50_ms === 'number'
+        ? raw.exam_submit_p50_ms
+        : typeof examLat.p50_ms === 'number'
+        ? examLat.p50_ms
+        : null,
+    exam_submit_p95_ms:
+      typeof raw.exam_submit_p95_ms === 'number'
+        ? raw.exam_submit_p95_ms
+        : typeof examLat.p95_ms === 'number'
+        ? examLat.p95_ms
+        : null,
+    l1_cache_hit_rate_pct: rawHitRate,
+    l1_cache_entries:
+      typeof raw.l1_cache_entries === 'number'
+        ? raw.l1_cache_entries
+        : typeof cacheObj.hits === 'number' && typeof cacheObj.misses === 'number'
+        ? cacheObj.hits + cacheObj.misses
+        : null,
+    l1_cache_hits: typeof cacheObj.hits === 'number' ? cacheObj.hits : undefined,
+    l1_cache_misses: typeof cacheObj.misses === 'number' ? cacheObj.misses : undefined,
+    online_users:
+      typeof raw.online_users === 'number' ? raw.online_users : wsCount + sseCount,
+    sse_connections: sseCount,
+    ws_connections: wsCount,
+    gemini_pool: {
+      total: typeof poolRaw.total === 'number' ? poolRaw.total : 0,
+      healthy: typeof poolRaw.healthy === 'number' ? poolRaw.healthy : 0,
+      cooldown: typeof poolRaw.cooldown === 'number' ? poolRaw.cooldown : 0,
+      dead: typeof poolRaw.dead === 'number' ? poolRaw.dead : 0,
+    },
+    db_connected: typeof raw.db_connected === 'boolean' ? raw.db_connected : true,
+    timestamp_ms: typeof raw.timestamp_ms === 'number' ? raw.timestamp_ms : Date.now(),
+  };
+};
+
+export const flushAdminCache = () =>
+  api.post<{ ok: boolean; flushed_entries?: number; message?: string }>('/api/admin/cache/flush', {});
+
+export const exportAdminAuditLogsCsvUrl = (params?: { action?: string }) =>
+  `/api/admin/audit-logs/export.csv${toQueryString({ action: params?.action })}`;
+
+export const downloadAdminAuditLogsCsv = (params?: { action?: string }) =>
+  apiRequest<Blob>(exportAdminAuditLogsCsvUrl(params), { method: 'GET', isBlob: true });
+
+export const listAdminShopItems = async (params?: {
+  q?: string;
+  section?: string;
+  category?: string;
+}): Promise<{ items: import('@/types').AdminShopItemRecord[]; total?: number }> => {
+  const res = await api.get<{
+    items?: Array<Record<string, unknown>>;
+    catalog?: { items?: Array<Record<string, unknown>>; total?: number };
+    total?: number;
+  }>(
+    `/api/admin/shop/items${toQueryString({
+      q: params?.q,
+      shop_section: params?.section,
+      category: params?.category,
+    })}`
   );
+  const rawList = Array.isArray(res?.catalog?.items)
+    ? res.catalog!.items!
+    : Array.isArray(res?.items)
+    ? res.items!
+    : [];
+  const items: import('@/types').AdminShopItemRecord[] = rawList.map((it) => ({
+    id: String(it.id || ''),
+    name: String(it.name || it.id || ''),
+    description: typeof it.description === 'string' ? it.description : '',
+    category: String(it.category || 'titles'),
+    shop_section: String(it.shop_section || 'profile_prestige'),
+    rarity: String(it.rarity || 'common'),
+    price_mlc:
+      typeof it.price_mlc === 'number'
+        ? it.price_mlc
+        : typeof it.price === 'number'
+        ? it.price
+        : 0,
+    price_mld: typeof it.price_mld === 'number' ? it.price_mld : 0,
+    max_tier: typeof it.max_tier === 'number' ? it.max_tier : 4,
+    is_active: it.is_active !== false,
+    preview_colors: Array.isArray(it.preview_colors) ? (it.preview_colors as string[]) : undefined,
+    updated_at: typeof it.updated_at === 'string' ? it.updated_at : undefined,
+  }));
+  return { items, total: res?.catalog?.total ?? res?.total ?? items.length };
+};
+
+export const createAdminShopItem = (
+  payload: Omit<import('@/types').AdminShopItemRecord, 'updated_at'>
+) => api.post<{ ok: boolean; item: import('@/types').AdminShopItemRecord }>('/api/admin/shop/items', payload);
+
+export const updateAdminShopItem = async (
+  itemId: string,
+  payload: Partial<import('@/types').AdminShopItemRecord>
+) => {
+  try {
+    return await api.patch<{ ok: boolean; item?: import('@/types').AdminShopItemRecord }>(
+      `/api/admin/shop/items/${encodeURIComponent(itemId)}`,
+      payload
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 405) {
+      return api.put<{ ok: boolean; item?: import('@/types').AdminShopItemRecord }>(
+        `/api/admin/shop/items/${encodeURIComponent(itemId)}`,
+        payload
+      );
+    }
+    throw err;
+  }
+};
+
+export const deleteAdminShopItem = (itemId: string) =>
+  api.delete<{ ok: boolean }>(`/api/admin/shop/items/${encodeURIComponent(itemId)}`);
 
 export const getAdminContentModeration = (kind: 'exams' | 'library', q?: string) =>
   api.get<{ kind: string; items: Array<Record<string, unknown>> }>(

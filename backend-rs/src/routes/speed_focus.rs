@@ -882,6 +882,68 @@ pub async fn save_focus_session(
                 1,
             )
             .await;
+
+            // Transparent Pomodoro Focus Streak Milestone MLD reward (3d: +1, 7d: +3, 14d: +6, 30d: +12 MLD)
+            let bg_db = db.clone();
+            let bg_realtime = state.realtime.clone();
+            let bg_uid = uid.to_string();
+            let today_prefix = crate::routes::economy::today_utc7();
+            let month_key = crate::routes::economy::utc7_month_from_ms(
+                chrono::Utc::now().timestamp_millis(),
+            );
+            tokio::spawn(async move {
+                if let Ok(cur) = bg_db
+                    .col::<FocusSession>("focus_sessions")
+                    .find(doc! { "user_id": &bg_uid, "completed": true, "broken_focus": false })
+                    .sort(doc! { "started_at": -1 })
+                    .limit(120)
+                    .await
+                {
+                    let recent: Vec<FocusSession> = cur.try_collect().await.unwrap_or_default();
+                    let streak = compute_focus_streak_days(&recent, &today_prefix);
+                    let mld_bonus = match streak {
+                        3 => 1_i64,
+                        7 => 3_i64,
+                        14 => 6_i64,
+                        s if s >= 30 && s % 30 == 0 => 12_i64,
+                        _ => 0_i64,
+                    };
+                    if mld_bonus > 0 {
+                        let idemp = format!("focus_streak_mld:{bg_uid}:{month_key}:d{streak}");
+                        if let Ok(tx) = crate::economy_tx::run_mlc_transaction(
+                            &bg_db,
+                            crate::economy_tx::MlcTxSpec {
+                                user_id: bg_uid.clone(),
+                                idempotency_key: idemp,
+                                kind: "POMODORO_STREAK_MLD".to_string(),
+                                delta_mld: mld_bonus,
+                                flow_type: Some("faucet".to_string()),
+                                metadata: json!({
+                                    "streak_days": streak,
+                                    "title_vi": format!(
+                                        "Chuỗi tập trung Pomodoro {streak} ngày (+{mld_bonus} Kim Cương Tri Thức MLD)"
+                                    ),
+                                }),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        {
+                            if !tx.duplicate {
+                                let patch = crate::economy_tx::build_wallet_ws_patch(
+                                    &tx.wallet,
+                                    "pomodoro_streak_mld",
+                                    &[],
+                                );
+                                bg_realtime.push_user(
+                                    &bg_uid,
+                                    crate::realtime::RealtimeEvent::new("wallet:updated", None, patch),
+                                );
+                            }
+                        }
+                    }
+                }
+            });
         }
     }
     Ok(Json(session))

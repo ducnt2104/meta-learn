@@ -15,7 +15,10 @@ import {
 } from 'lucide-react';
 import { api, getAuthToken } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
-import { awardMetaLearnCoin } from '@/contexts/EconomyContext';
+import { awardMetaLearnCoin, useEconomy } from '@/contexts/EconomyContext';
+import { useAudioOptional } from '@/contexts/AudioContext';
+import { AMBIENT_MODES_META, getFocusBgmCatalog16, type AmbientDspMode } from '@/effects/bgmEngine';
+import { playSfx } from '@/effects/soundEngine';
 import { formatDurationSeconds } from '@/lib/format';
 import { getWasmSync } from '@/lib/wasmRuntime';
 
@@ -123,6 +126,11 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
   onSelectTrack,
   onVolumeChange,
 }: StudyFocusPanelBodyProps) {
+  const audio = useAudioOptional();
+  const { isOwned } = useEconomy();
+  const bgmList = getFocusBgmCatalog16();
+  const ownedBgm = bgmList.filter((b) => b.price === 0 || isOwned(b.id));
+
   return (
     <>
       <div className="flex items-center justify-between">
@@ -193,63 +201,186 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
         </button>
       )}
 
-      {/* Opt-in Ambient Sound (OFF by default) */}
-      <div className="space-y-2 border-t border-line pt-2.5">
-        <div className="flex items-center justify-between">
-          <span className="font-semibold text-ink">Âm thanh nền</span>
-          {track !== 'off' ? (
+      {/* Quick BGM Selector + 3-Slider Mixer (BGM / SFX / Ambient) */}
+      {audio ? (
+        <div className="space-y-2.5 border-t border-line pt-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1 font-semibold text-ink">
+              <Music2 className="h-3.5 w-3.5 text-accent-600" />
+              Nhạc nền & Bộ trộn 3 kênh
+            </span>
             <button
               type="button"
-              onClick={() => onSelectTrack('off')}
-              className="inline-flex items-center gap-1 rounded-md bg-status-danger/10 px-2 py-0.5 text-[11px] font-semibold text-status-danger hover:opacity-85"
+              onClick={audio.togglePlay}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                audio.isPlaying
+                  ? 'bg-accent-600 text-white'
+                  : 'border border-line bg-surface-muted text-ink-secondary hover:text-ink'
+              }`}
             >
-              <VolumeX className="h-3 w-3" />
-              Tắt âm
+              {audio.isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+              {audio.isPlaying ? 'Đang phát' : 'Phát BGM'}
             </button>
-          ) : (
-            <span className="text-[11px] text-ink-muted">Đang tắt</span>
+          </div>
+
+          <select
+            value={audio.activeBgmPackId}
+            onChange={(e) => audio.playBgm(e.target.value)}
+            aria-label="Chọn bản nhạc nền học tập"
+            className="input py-1.5 text-[11px]"
+          >
+            {ownedBgm.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} ({b.moodLabel})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={audio.ambientMode}
+            onChange={(e) => audio.setAmbientMode(e.target.value as AmbientDspMode)}
+            aria-label="Chọn tiếng ồn môi trường"
+            className="input py-1.5 text-[11px]"
+          >
+            {AMBIENT_MODES_META.map((m) => (
+              <option key={m.id} value={m.id}>
+                Môi trường: {m.label}
+              </option>
+            ))}
+          </select>
+
+          {/* 3 Independent Sliders */}
+          <div className="space-y-1.5 rounded-xl border border-line bg-surface-muted/40 p-2">
+            <div className="flex items-center gap-2">
+              <span className="w-16 shrink-0 text-[10px] font-semibold text-ink-secondary">
+                Nhạc nền
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={audio.bgmMuted ? 0 : audio.bgmVolume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (audio.bgmMuted && v > 0) audio.setBgmMuted(false);
+                  audio.setBgmVolume(v);
+                }}
+                aria-label="Âm lượng Nhạc nền (BGM)"
+                className="w-full accent-accent-600"
+              />
+              <span className="w-7 text-right font-mono text-[10px] tabular-nums text-ink-muted">
+                {audio.bgmMuted ? '0%' : `${Math.round(audio.bgmVolume * 100)}%`}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="w-16 shrink-0 text-[10px] font-semibold text-ink-secondary">
+                Tương tác
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={audio.sfxMuted ? 0 : audio.sfxVolume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (audio.sfxMuted && v > 0) audio.setSfxMuted(false);
+                  audio.setSfxVolume(v);
+                }}
+                aria-label="Âm lượng Âm thanh tương tác (SFX)"
+                className="w-full accent-emerald-600"
+              />
+              <span className="w-7 text-right font-mono text-[10px] tabular-nums text-ink-muted">
+                {audio.sfxMuted ? '0%' : `${Math.round(audio.sfxVolume * 100)}%`}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="w-16 shrink-0 text-[10px] font-semibold text-ink-secondary">
+                Môi trường
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={audio.ambientMuted ? 0 : audio.ambientVolume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (audio.ambientMuted && v > 0) audio.setAmbientMuted(false);
+                  audio.setAmbientVolume(v);
+                }}
+                aria-label="Âm lượng Tiếng ồn môi trường (Ambient)"
+                className="w-full accent-sky-600"
+              />
+              <span className="w-7 text-right font-mono text-[10px] tabular-nums text-ink-muted">
+                {audio.ambientMuted || audio.ambientMode === 'off'
+                  ? '0%'
+                  : `${Math.round(audio.ambientVolume * 100)}%`}
+              </span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2 border-t border-line pt-2.5">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-ink">Âm thanh nền</span>
+            {track !== 'off' ? (
+              <button
+                type="button"
+                onClick={() => onSelectTrack('off')}
+                className="inline-flex items-center gap-1 rounded-md bg-status-danger/10 px-2 py-0.5 text-[11px] font-semibold text-status-danger hover:opacity-85"
+              >
+                <VolumeX className="h-3 w-3" />
+                Tắt âm
+              </button>
+            ) : (
+              <span className="text-[11px] text-ink-muted">Đang tắt</span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {AMBIENT_TRACKS.map((opt) => {
+              const Icon = opt.icon;
+              const active = track === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onSelectTrack(active ? 'off' : opt.id)}
+                  className={`flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center text-[10px] font-medium transition-colors ${
+                    active
+                      ? 'border-status-success bg-status-success/10 text-status-success'
+                      : 'border-line text-ink-secondary hover:bg-surface-muted'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className="leading-tight">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          {track !== 'off' && (
+            <div className="flex items-center gap-2 pt-0.5">
+              <Volume2 className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+              <input
+                type="range"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={volume}
+                onChange={(e) => onVolumeChange(Number(e.target.value))}
+                className="w-full accent-accent-600"
+                aria-label="Âm lượng âm thanh nền"
+              />
+              <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
+                {Math.round(volume * 100)}%
+              </span>
+            </div>
           )}
         </div>
-        <div className="grid grid-cols-3 gap-1.5">
-          {AMBIENT_TRACKS.map((opt) => {
-            const Icon = opt.icon;
-            const active = track === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onSelectTrack(active ? 'off' : opt.id)}
-                className={`flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center text-[10px] font-medium transition-colors ${
-                  active
-                    ? 'border-status-success bg-status-success/10 text-status-success'
-                    : 'border-line text-ink-secondary hover:bg-surface-muted'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="leading-tight">{opt.label}</span>
-              </button>
-            );
-          })}
-        </div>
-        {track !== 'off' && (
-          <div className="flex items-center gap-2 pt-0.5">
-            <Volume2 className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-            <input
-              type="range"
-              min={0.05}
-              max={1}
-              step={0.05}
-              value={volume}
-              onChange={(e) => onVolumeChange(Number(e.target.value))}
-              className="w-full accent-accent-600"
-              aria-label="Âm lượng âm thanh nền"
-            />
-            <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
-              {Math.round(volume * 100)}%
-            </span>
-          </div>
-        )}
-      </div>
+      )}
     </>
   );
 });
@@ -640,6 +771,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
 
   useEffect(() => {
     if (!running || secondsLeft > 0) return;
+    playSfx('pomodoro_end');
     playAlertChime(false);
     if (mode === 'focus') {
       persistSession(true);
@@ -691,6 +823,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
         }
         if (totalRef.current === 0) sessionStartIsoRef.current = new Date().toISOString();
         endTimeRef.current = Date.now() + base * 1000;
+        playSfx('pomodoro_start');
         return true;
       }
       endTimeRef.current = null;

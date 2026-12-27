@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  CloudRain,
   Headphones,
   Link2,
   ListMusic,
@@ -21,7 +22,12 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { BGM_PACKS_CATALOG, getBgmPackById, RARITY_META } from '@/catalog';
+import { RARITY_META } from '@/catalog';
+import {
+  AMBIENT_MODES_META,
+  getFocusBgmCatalog16,
+  resolveFocusBgmMeta,
+} from '@/effects/bgmEngine';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { CustomAudioUriModal } from './CustomAudioUriModal';
@@ -68,7 +74,8 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
 
   const activePlaylist =
     audio.playlists.find((p) => p.id === audio.activePlaylistId) ?? audio.playlists[0];
-  const activeBgmMeta = getBgmPackById(audio.activeBgmPackId) ?? BGM_PACKS_CATALOG[0];
+  const bgmCatalog16 = getFocusBgmCatalog16();
+  const activeBgmMeta = resolveFocusBgmMeta(audio.activeBgmPackId);
 
   const handleCreatePlaylist = (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,19 +94,19 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
       <section className="card space-y-4 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-bold text-ink">Bộ trộn âm thanh độc lập</h3>
+            <h3 className="text-sm font-bold text-ink">Bộ trộn âm thanh 3 kênh độc lập</h3>
             <p className="text-xs text-ink-muted">
-              Điều chỉnh riêng âm lượng nhạc nền, hiệu ứng tương tác và giọng đọc phát âm.
+              Chỉnh riêng Nhạc nền (BGM), Âm thanh tương tác (SFX) và Tiếng ồn môi trường (Ambient) — chuyển bài mượt 1,5 giây.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => audio.playSfx('correct')}
+              onClick={() => audio.playSfx('answer_select')}
               className="btn-secondary px-2.5 py-1 text-[11px] font-semibold"
             >
               <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
-              Thử SFX
+              Thử âm tương tác
             </button>
             <button
               type="button"
@@ -113,12 +120,12 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
-          {/* BGM / Custom Stream Channel */}
+          {/* Channel 1: BGM / Custom Stream */}
           <div className="rounded-xl border border-line bg-surface-muted/40 p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
                 <Music2 className="h-4 w-4 text-accent-600" />
-                Nhạc nền & Stream
+                Nhạc nền (BGM)
               </span>
               <button
                 type="button"
@@ -140,7 +147,7 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
                 if (audio.bgmMuted && v > 0) audio.setBgmMuted(false);
                 audio.setBgmVolume(v);
               }}
-              aria-label="Âm lượng Nhạc nền"
+              aria-label="Âm lượng Nhạc nền (BGM)"
               className="w-full accent-accent-600"
             />
             <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
@@ -148,18 +155,18 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
             </p>
           </div>
 
-          {/* SFX Channel */}
+          {/* Channel 2: Interactive SFX */}
           <div className="rounded-xl border border-line bg-surface-muted/40 p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
                 <Headphones className="h-4 w-4 text-emerald-500" />
-                Hiệu ứng SFX
+                Âm thanh tương tác (SFX)
               </span>
               <button
                 type="button"
                 onClick={() => audio.setSfxMuted(!audio.sfxMuted)}
                 className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                aria-label={audio.sfxMuted ? 'Bật SFX' : 'Tắt SFX'}
+                aria-label={audio.sfxMuted ? 'Bật âm tương tác' : 'Tắt âm tương tác'}
               >
                 {audio.sfxMuted ? <VolumeX className="h-4 w-4 text-status-danger" /> : <Volume2 className="h-4 w-4" />}
               </button>
@@ -175,7 +182,7 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
                 if (audio.sfxMuted && v > 0) audio.setSfxMuted(false);
                 audio.setSfxVolume(v);
               }}
-              aria-label="Âm lượng Hiệu ứng SFX"
+              aria-label="Âm lượng Âm thanh tương tác (SFX)"
               className="w-full accent-emerald-600"
             />
             <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
@@ -183,20 +190,20 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
             </p>
           </div>
 
-          {/* Voice / Pronunciation Channel */}
+          {/* Channel 3: Ambient Environment */}
           <div className="rounded-xl border border-line bg-surface-muted/40 p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                <Mic className="h-4 w-4 text-violet-500" />
-                Giọng đọc & IPA
+                <CloudRain className="h-4 w-4 text-sky-500" />
+                Tiếng ồn môi trường
               </span>
               <button
                 type="button"
-                onClick={() => audio.setVoiceMuted(!audio.voiceMuted)}
+                onClick={() => audio.setAmbientMuted(!audio.ambientMuted)}
                 className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                aria-label={audio.voiceMuted ? 'Bật giọng đọc' : 'Tắt giọng đọc'}
+                aria-label={audio.ambientMuted ? 'Bật tiếng ồn môi trường' : 'Tắt tiếng ồn môi trường'}
               >
-                {audio.voiceMuted ? <VolumeX className="h-4 w-4 text-status-danger" /> : <Volume2 className="h-4 w-4" />}
+                {audio.ambientMuted ? <VolumeX className="h-4 w-4 text-status-danger" /> : <Volume2 className="h-4 w-4" />}
               </button>
             </div>
             <input
@@ -204,18 +211,52 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
               min={0}
               max={1}
               step={0.05}
-              value={audio.voiceMuted ? 0 : audio.voiceVolume}
+              value={audio.ambientMuted ? 0 : audio.ambientVolume}
               onChange={(e) => {
                 const v = Number(e.target.value);
-                if (audio.voiceMuted && v > 0) audio.setVoiceMuted(false);
-                audio.setVoiceVolume(v);
+                if (audio.ambientMuted && v > 0) audio.setAmbientMuted(false);
+                audio.setAmbientVolume(v);
               }}
-              aria-label="Âm lượng Giọng đọc"
-              className="w-full accent-violet-600"
+              aria-label="Âm lượng Tiếng ồn môi trường (Ambient)"
+              className="w-full accent-sky-600"
             />
             <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
-              {audio.voiceMuted ? 'Tắt tiếng' : `${Math.round(audio.voiceVolume * 100)}%`}
+              {audio.ambientMuted || audio.ambientMode === 'off'
+                ? 'Đang tắt'
+                : `${Math.round(audio.ambientVolume * 100)}%`}
             </p>
+          </div>
+        </div>
+
+        {/* Ambient Soundscape Quick Selector */}
+        <div className="space-y-2 border-t border-line pt-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-ink">
+              Không gian nền môi trường (chạy nền mượt mà)
+            </span>
+            <span className="text-[11px] text-ink-muted">
+              Phát song song với nhạc nền học tập
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {AMBIENT_MODES_META.map((m) => {
+              const selected = audio.ambientMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => audio.setAmbientMode(m.id)}
+                  title={m.description}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    selected
+                      ? 'border-sky-500 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -348,13 +389,15 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
         )}
       </section>
 
-      {/* 3. Built-in Focus BGM Packs */}
+      {/* 3. Built-in Focus BGM Packs (All 16 Focus Soundscapes) */}
       <section className="card space-y-3 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-bold text-ink">Kho Nhạc nền Tập trung</h3>
+            <h3 className="text-sm font-bold text-ink">
+              Kho Nhạc nền Tập trung ({bgmCatalog16.length} bản nhạc)
+            </h3>
             <p className="text-xs text-ink-muted">
-              Âm thanh tổng hợp mượt mà, chuyển bài dịu êm và không cần tải file nặng.
+              Chuyển bài mượt mà 1,5 giây, tối ưu giúp tập trung sâu khi ôn tập và làm bài thi thử.
             </p>
           </div>
           {onNavigateToShopBgm && (
@@ -365,11 +408,11 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
         </div>
 
         <div className={`grid gap-2.5 ${compact ? 'sm:grid-cols-2' : 'sm:grid-cols-2 lg:grid-cols-3'}`}>
-          {BGM_PACKS_CATALOG.map((pack) => {
+          {bgmCatalog16.map((pack) => {
             const owned = pack.price === 0 || isOwned(pack.id);
             const active =
               audio.sourceMode === 'bgm' && audio.activeBgmPackId === pack.id && audio.isPlaying;
-            const rarity = RARITY_META[pack.rarity];
+            const rarity = RARITY_META[pack.rarity] ?? RARITY_META.common;
             return (
               <button
                 key={pack.id}
@@ -394,17 +437,22 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
                   <div className="flex items-center gap-1.5">
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: pack.config.accentColor }}
+                      style={{ backgroundColor: pack.accentColor }}
                     />
                     <span className="truncate text-xs font-bold text-ink">{pack.name}</span>
                   </div>
                   <p className="line-clamp-2 text-[11px] text-ink-muted">{pack.description}</p>
-                  <span
-                    className="inline-block rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-                    style={{ backgroundColor: rarity.bgTint, color: rarity.color }}
-                  >
-                    {rarity.label}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className="inline-block rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+                      style={{ backgroundColor: rarity.bgTint, color: rarity.color }}
+                    >
+                      {rarity.label}
+                    </span>
+                    <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px] text-ink-muted">
+                      {pack.moodLabel}
+                    </span>
+                  </div>
                 </div>
 
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-surface">

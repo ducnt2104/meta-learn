@@ -1,6 +1,6 @@
 use crate::analytics::LeaderboardEntry;
 use crate::models::{Classroom, Exam, Role, SharedLabItem, SharedLabManifestItem, Submission, User};
-use crate::models_v3::{ChatChannelDoc, ChatMuteDoc, ChatSenderCosmetics, MailDoc};
+use crate::models_v3::{ChatChannelDoc, ChatMuteDoc, ChatSenderCosmetics, MailDoc, ShopItemOverrideDoc};
 use crate::routes::exams::PublicExamMeta;
 use moka::future::Cache;
 use serde::Serialize;
@@ -53,6 +53,7 @@ pub struct AppCache {
     pub ai_cache: Cache<String, (String, String)>,
     pub ai_diagnostic_cache: Cache<String, String>,
     pub shop_catalog: Cache<String, serde_json::Value>,
+    pub shop_overrides: Cache<String, Arc<Vec<ShopItemOverrideDoc>>>,
     pub active_global_mails: Cache<String, Vec<MailDoc>>,
     pub system_config: Cache<String, serde_json::Value>,
     pub public_profiles: Cache<String, serde_json::Value>,
@@ -154,6 +155,10 @@ impl AppCache {
                 .max_capacity(32)
                 .time_to_live(Duration::from_secs(600))
                 .build(),
+            shop_overrides: Cache::builder()
+                .max_capacity(4)
+                .time_to_live(Duration::from_secs(120))
+                .build(),
             active_global_mails: Cache::builder()
                 .max_capacity(4)
                 .time_to_live(Duration::from_secs(30))
@@ -236,12 +241,16 @@ impl AppCache {
     }
 
     pub async fn invalidate_exam(&self, share_code: &str, exam_id: &str) {
-        let upper = share_code.trim().to_ascii_uppercase();
-        let lower = share_code.trim().to_ascii_lowercase();
+        let trimmed = share_code.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        let lower = trimmed.to_ascii_lowercase();
+        let normalized = crate::auth::normalize_custom_code(trimmed).unwrap_or_else(|_| lower.clone());
         self.public_exams.invalidate(&upper).await;
         self.public_exams.invalidate(&lower).await;
+        self.public_exams.invalidate(&normalized).await;
         self.exams_by_code.invalidate(&upper).await;
         self.exams_by_code.invalidate(&lower).await;
+        self.exams_by_code.invalidate(&normalized).await;
         self.leaderboards.invalidate(exam_id).await;
         self.exam_submissions_lb.invalidate(exam_id).await;
         self.invalidate_public_exams().await;
@@ -259,9 +268,9 @@ impl AppCache {
         self.global_search.invalidate_all();
     }
 
-    #[allow(dead_code)]
     pub async fn invalidate_shop_catalog(&self) {
         self.shop_catalog.invalidate_all();
+        self.shop_overrides.invalidate_all();
     }
 
     pub async fn invalidate_leaderboard(&self, exam_id: &str) {
@@ -317,6 +326,7 @@ impl AppCache {
         self.ai_cache.invalidate_all();
         self.ai_diagnostic_cache.invalidate_all();
         self.shop_catalog.invalidate_all();
+        self.shop_overrides.invalidate_all();
         self.active_global_mails.invalidate_all();
         self.system_config.invalidate_all();
         self.public_profiles.invalidate_all();

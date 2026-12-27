@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Coins,
   Copy,
+  Download,
   Gift,
   Globe,
   History,
@@ -23,6 +24,7 @@ import {
   api,
   createAdminGiftcode,
   deleteAdminGiftcode,
+  downloadAdminAuditLogsCsv,
   getAdminAuditLogs,
   getAdminGiftcodeRedemptions,
   getAdminGiftcodes,
@@ -57,8 +59,9 @@ function parseItemIds(raw: string): string[] {
 function formatRewardSummary(r?: MailRewards | null): string {
   if (!r) return 'Không có quà';
   const parts: string[] = [];
+  const mldVal = r.mld ?? r.mlg ?? 0;
   if (r.mlc && r.mlc > 0) parts.push(`+${r.mlc.toLocaleString('vi-VN')} MLC`);
-  if (r.mlg && r.mlg > 0) parts.push(`+${r.mlg.toLocaleString('vi-VN')} MLG`);
+  if (mldVal > 0) parts.push(`+${mldVal.toLocaleString('vi-VN')} MLD`);
   if (r.exp && r.exp > 0) parts.push(`+${r.exp} EXP`);
   if (r.ai_boost && r.ai_boost > 0) parts.push(`+${r.ai_boost} AI Boost`);
   if (r.title) parts.push(`Danh hiệu: ${r.title}`);
@@ -123,6 +126,7 @@ export function AdminGiftcodesPanel() {
     try {
       const rewards: MailRewards = {
         mlc: Math.max(0, Math.round(mlc || 0)),
+        mld: Math.max(0, Math.round(mlg || 0)),
         mlg: Math.max(0, Math.round(mlg || 0)),
         exp: Math.max(0, Math.round(exp || 0)),
         ai_boost: Math.max(0, Math.round(aiBoost || 0)),
@@ -300,7 +304,7 @@ export function AdminGiftcodesPanel() {
             />
           </div>
           <div>
-            <label className="label">Thưởng MLG (Ngọc)</label>
+            <label className="label">Thưởng MLD (Kim Cương)</label>
             <input
               type="number"
               min={0}
@@ -609,7 +613,12 @@ export function AdminUserResourceModal({
           ? { mlc_mode: mlcMode, mlc_amount: Math.max(0, Math.round(mlcAmount)) }
           : {}),
         ...(mlgAmount > 0 || mlgMode === 'set'
-          ? { mlg_mode: mlgMode, mlg_amount: Math.max(0, Math.round(mlgAmount)) }
+          ? {
+              mld_mode: mlgMode,
+              mld_amount: Math.max(0, Math.round(mlgAmount)),
+              mlg_mode: mlgMode,
+              mlg_amount: Math.max(0, Math.round(mlgAmount)),
+            }
           : {}),
         grant_items: parseItemIds(grantItems),
         revoke_items: parseItemIds(revokeItems),
@@ -687,20 +696,20 @@ export function AdminUserResourceModal({
           </div>
           <div>
             <label className="label flex items-center gap-1">
-              <Sparkles className="h-3.5 w-3.5 text-fuchsia-500" /> Thao tác MLG (Ngọc)
+              <Sparkles className="h-3.5 w-3.5 text-sky-500" /> Thao tác MLD (Kim Cương)
             </label>
             <select
               className="input"
               value={mlgMode}
               onChange={(e) => setMlgMode(e.target.value as 'add' | 'sub' | 'set')}
             >
-              <option value="add">Cộng thêm (+ MLG)</option>
-              <option value="sub">Trừ bớt (− MLG)</option>
-              <option value="set">Đặt cố định (= MLG)</option>
+              <option value="add">Cộng thêm (+ MLD)</option>
+              <option value="sub">Trừ bớt (− MLD)</option>
+              <option value="set">Đặt cố định (= MLD)</option>
             </select>
           </div>
           <div>
-            <label className="label">Số lượng MLG</label>
+            <label className="label">Số lượng MLD</label>
             <input
               type="number"
               min={0}
@@ -1163,7 +1172,28 @@ export function AdminAuditLogsPanel() {
   const [page, setPage] = useState(1);
   const [actionFilter, setActionFilter] = useState('');
   const [loading, setLoading] = useState(true);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const limit = 25;
+
+  const handleExportCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const blob = await downloadAdminAuditLogsCsv({ action: actionFilter || undefined });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `metalearn-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast.success('Đã xuất tệp Nhật ký Bất biến (.csv) thành công!');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể xuất tệp CSV lúc này.');
+    } finally {
+      setExportingCsv(false);
+    }
+  };
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -1218,6 +1248,19 @@ export function AdminAuditLogsPanel() {
             <option value="giftcode_delete">Xóa Giftcode</option>
             <option value="mail_send">Gửi thư / Broadcast</option>
           </select>
+          <button
+            type="button"
+            disabled={exportingCsv}
+            onClick={() => void handleExportCsv()}
+            className="btn-secondary px-3 py-1.5 text-xs font-semibold"
+          >
+            {exportingCsv ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5 text-accent-600" />
+            )}
+            Xuất CSV
+          </button>
           <button type="button" onClick={() => void loadLogs()} className="btn-secondary px-2.5 py-1.5 text-xs">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>

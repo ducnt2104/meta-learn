@@ -15,6 +15,9 @@
 
 pub mod ambient;
 pub mod particles_2d;
+pub mod vip_fx;
+
+pub use vip_fx::vip_fx_step_particles_f32_impl;
 
 use crate::shop::catalog_core::parse_core_catalog;
 use crate::shop::catalog_phase2::parse_phase2_catalog;

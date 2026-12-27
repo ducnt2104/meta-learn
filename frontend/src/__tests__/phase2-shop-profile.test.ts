@@ -31,11 +31,13 @@ describe('Phase 2 Frontend — 1,080 Distinct Catalog Items, 6 Mega Tabs, Pet Bu
     expect(legacyIds.length).toBe(602);
     expect(new Set(legacyIds).size).toBe(602);
 
-    expect(PHASE2_EXPANSION_ITEMS.length).toBe(478);
+    // v5.0 removed 32 leaked overlapping "Không Gian ..." (bg_p2_*) background duplicates: 478 -> 446
+    expect(PHASE2_EXPANSION_ITEMS.length).toBe(446);
+    expect(PHASE2_EXPANSION_ITEMS.some((i) => i.id.startsWith('bg_p2_'))).toBe(false);
 
     const allIds = [...legacyIds, ...PHASE2_EXPANSION_ITEMS.map((i) => i.id)];
-    expect(allIds.length).toBe(1080);
-    expect(new Set(allIds).size).toBe(1080);
+    expect(allIds.length).toBe(1048);
+    expect(new Set(allIds).size).toBe(1048);
 
     const legacySet = new Set(legacyIds);
     for (const oldItem of ALL_CATALOG_ITEMS) {

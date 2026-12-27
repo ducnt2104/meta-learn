@@ -7,6 +7,7 @@ use crate::economy_tx::{
     build_wallet_ws_patch, capture_profile_snapshot, run_mlc_transaction, MlcTxSpec,
 };
 use crate::error::{AppError, AppResult};
+use crate::export_engine::sanitize_spreadsheet_cell;
 use crate::models::{now_iso, Classroom, Role, User};
 use crate::models_v3::{
     AdminAuditLogDoc, GiftcodeDoc, GiftcodeRedemptionDoc, MailDoc, RewardBundle, UserWalletDoc,
@@ -14,6 +15,8 @@ use crate::models_v3::{
 use crate::realtime::RealtimeEvent;
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::TryStreamExt;
 use mongodb::bson::{doc, Document};
@@ -98,10 +101,10 @@ pub fn sanitize_reward_bundle(mut bundle: RewardBundle) -> AppResult<RewardBundl
             "Số MLC thưởng phải từ 0 đến 1.000.000.",
         ));
     }
-    if bundle.mlg < 0 || bundle.mlg > 10_000 {
+    if bundle.mld < 0 || bundle.mld > 10_000 {
         return Err(AppError::validation(
-            "INVALID_REWARD_MLG",
-            "Số Ngọc Tri Thức (MLG) thưởng phải từ 0 đến 10.000.",
+            "INVALID_REWARD_MLD",
+            "Số Kim Cương Tri Thức (MLD) thưởng phải từ 0 đến 10.000.",
         ));
     }
     if bundle.exp > 1_000_000 {
@@ -228,7 +231,7 @@ pub async fn list_giftcodes(
 }
 
 /// `POST /api/admin/giftcodes` — Creates a single custom giftcode OR a batch (`batch_count` 2..=100).
-/// Anti-inflation role ceiling: Admin <= 2,000 MLC / 50 MLG; Super Admin <= 50,000 MLC / 500 MLG.
+/// Anti-inflation role ceiling: Admin <= 2,000 MLC / 50 MLD; Super Admin <= 50,000 MLC / 500 MLD.
 pub async fn create_giftcodes(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -239,10 +242,10 @@ pub async fn create_giftcodes(
     if !rewards.has_any() {
         return Err(AppError::validation(
             "EMPTY_REWARDS",
-            "Giftcode phải có ít nhất một phần thưởng (MLC, MLG, vật phẩm, danh hiệu, EXP hoặc AI Boost).",
+            "Giftcode phải có ít nhất một phần thưởng (MLC, MLD, vật phẩm, danh hiệu, EXP hoặc AI Boost).",
         ));
     }
-    let (max_mlc_allowed, max_mlg_allowed) = if auth.user.role.is_super_admin() {
+    let (max_mlc_allowed, max_mld_allowed) = if auth.user.role.is_super_admin() {
         (50_000_i64, 500_i64)
     } else {
         (2_000_i64, 50_i64)
@@ -256,12 +259,12 @@ pub async fn create_giftcodes(
             ),
         ));
     }
-    if rewards.mlg > max_mlg_allowed {
+    if rewards.mld > max_mld_allowed {
         return Err(AppError::validation(
-            "GIFTCODE_MLG_CEILING_EXCEEDED",
+            "GIFTCODE_MLD_CEILING_EXCEEDED",
             format!(
-                "Trần chống lạm phát: cấp quản trị hiện tại chỉ được tạo Giftcode tối đa {} MLG/mã.",
-                max_mlg_allowed
+                "Trần chống lạm phát: cấp quản trị hiện tại chỉ được tạo Giftcode tối đa {} MLD/mã.",
+                max_mld_allowed
             ),
         ));
     }
@@ -554,10 +557,10 @@ pub struct AdminUserResourcesRequest {
     pub mlc_mode: Option<String>, // "add" | "sub" | "set"
     #[serde(default)]
     pub mlc_amount: Option<i64>,
-    #[serde(default)]
-    pub mlg_mode: Option<String>, // "add" | "sub" | "set"
-    #[serde(default)]
-    pub mlg_amount: Option<i64>,
+    #[serde(default, alias = "mlg_mode")]
+    pub mld_mode: Option<String>, // "add" | "sub" | "set"
+    #[serde(default, alias = "mlg_amount")]
+    pub mld_amount: Option<i64>,
     #[serde(default)]
     pub grant_items: Vec<String>,
     #[serde(default)]
@@ -655,9 +658,9 @@ pub async fn adjust_user_resources(
         state.cache.invalidate_user(&target.id).await;
     }
 
-    // 2. Apply ACID wallet MLC / MLG / item grants / revocations if requested
+    // 2. Apply ACID wallet MLC / MLD / item grants / revocations if requested
     let has_wallet_change = req.mlc_mode.is_some()
-        || req.mlg_mode.is_some()
+        || req.mld_mode.is_some()
         || !req.grant_items.is_empty()
         || !req.revoke_items.is_empty();
 
@@ -698,22 +701,22 @@ pub async fn adjust_user_resources(
             }
         }
 
-        if let Some(ref mode) = req.mlg_mode {
-            let amt = req.mlg_amount.unwrap_or(0);
+        if let Some(ref mode) = req.mld_mode {
+            let amt = req.mld_amount.unwrap_or(0);
             if !(0..=100_000).contains(&amt) {
                 return Err(AppError::validation(
                     "INVALID_AMOUNT",
-                    "Số Ngọc Tri Thức (MLG) điều chỉnh phải trong khoảng 0..100.000.",
+                    "Số Kim Cương Tri Thức (MLD) điều chỉnh phải trong khoảng 0..100.000.",
                 ));
             }
             match mode.trim().to_ascii_lowercase().as_str() {
-                "add" => spec.delta_mlg = amt,
-                "sub" | "subtract" => spec.delta_mlg = -amt,
-                "set" => spec.set_exact_mlg_balance = Some(amt),
+                "add" => spec.delta_mld = amt,
+                "sub" | "subtract" => spec.delta_mld = -amt,
+                "set" => spec.set_exact_mld_balance = Some(amt),
                 _ => {
                     return Err(AppError::validation(
-                        "INVALID_MLG_MODE",
-                        "Chế độ điều chỉnh MLG phải là add, sub hoặc set.",
+                        "INVALID_MLD_MODE",
+                        "Chế độ điều chỉnh MLD phải là add, sub hoặc set.",
                     ));
                 }
             }
@@ -743,7 +746,7 @@ pub async fn adjust_user_resources(
         "is_active": refreshed_user.as_ref().map(|u| u.is_active),
         "muted_until_ms": refreshed_user.as_ref().and_then(|u| u.muted_until_ms),
         "mlc_balance": updated_wallet.as_ref().map(|w| w.balance),
-        "mlg_balance": updated_wallet.as_ref().map(|w| w.mlg_balance),
+        "mld_balance": updated_wallet.as_ref().map(|w| w.mld_balance),
     });
 
     record_admin_audit_diff(
@@ -759,8 +762,8 @@ pub async fn adjust_user_resources(
             "target_username": target.username,
             "mlc_mode": req.mlc_mode,
             "mlc_amount": req.mlc_amount,
-            "mlg_mode": req.mlg_mode,
-            "mlg_amount": req.mlg_amount,
+            "mld_mode": req.mld_mode,
+            "mld_amount": req.mld_amount,
             "grant_items": req.grant_items,
             "revoke_items": req.revoke_items,
             "role": req.role,
@@ -1087,6 +1090,87 @@ pub async fn list_audit_logs(
     })))
 }
 
+fn csv_escape_safe(raw: &str) -> String {
+    let safe = sanitize_spreadsheet_cell(raw);
+    let escaped = safe.replace('"', "\"\"");
+    format!("\"{escaped}\"")
+}
+
+/// `GET /api/admin/audit-logs/export.csv` — Immutable read-only UTF-8 BOM CSV export (zero edit/delete).
+pub async fn export_audit_logs_csv(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<AuditLogsQuery>,
+) -> AppResult<Response> {
+    auth.require_admin()?;
+    let db = state.db.get().await?;
+    let col = db.col::<AdminAuditLogDoc>("admin_audit_logs");
+
+    let mut filter: Document = doc! {};
+    if let Some(act) = q.action.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        filter.insert("action", act.to_ascii_uppercase());
+    }
+    if let Some(tid) = q.target_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        filter.insert("target_id", tid);
+    }
+
+    let limit = q.limit.unwrap_or(500).clamp(1, 2000) as i64;
+    let rows = col
+        .find(filter)
+        .sort(doc! { "created_at_ms": -1 })
+        .limit(limit)
+        .await?
+        .try_collect::<Vec<_>>()
+        .await?;
+
+    let mut csv = String::with_capacity(rows.len() * 160 + 256);
+    csv.push('\u{FEFF}');
+    csv.push_str("id,created_at,actor_id,actor_name,action,target_type,target_id,reason,before,after,details\r\n");
+    for entry in rows {
+        let before_str = entry
+            .before
+            .as_ref()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let after_str = entry
+            .after
+            .as_ref()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let details_str = entry.details.to_string();
+        let line = [
+            csv_escape_safe(&entry.id),
+            csv_escape_safe(&entry.created_at),
+            csv_escape_safe(&entry.actor_id),
+            csv_escape_safe(&entry.actor_name),
+            csv_escape_safe(&entry.action),
+            csv_escape_safe(&entry.target_type),
+            csv_escape_safe(entry.target_id.as_deref().unwrap_or("")),
+            csv_escape_safe(&entry.reason),
+            csv_escape_safe(&before_str),
+            csv_escape_safe(&after_str),
+            csv_escape_safe(&details_str),
+        ]
+        .join(",");
+        csv.push_str(&line);
+        csv.push_str("\r\n");
+    }
+
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"metalearn-admin-audit-logs.csv\"",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        csv,
+    )
+        .into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1098,7 +1182,7 @@ mod tests {
 
         let clean = sanitize_reward_bundle(RewardBundle {
             mlc: 500,
-            mlg: 5,
+            mld: 5,
             items: vec![
                 " title_hoc_gia_tre ".into(),
                 "title_hoc_gia_tre".into(),

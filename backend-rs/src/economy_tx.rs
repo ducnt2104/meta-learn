@@ -27,10 +27,10 @@ pub struct MlcTxSpec {
     pub delta_mlc: i64,
     /// Optional absolute MLC balance override (Admin `set` / Rebase mode).
     pub set_exact_balance: Option<i64>,
-    /// Delta MLG — Ngọc Tri Thức (`> 0` credit, `< 0` debit). Ignored when `set_exact_mlg_balance` is `Some(_)`.
-    pub delta_mlg: i64,
-    /// Optional absolute MLG balance override (Admin `set` mode).
-    pub set_exact_mlg_balance: Option<i64>,
+    /// Delta MLD — Kim Cương Tri Thức (`> 0` credit, `< 0` debit). Ignored when `set_exact_mld_balance` is `Some(_)`.
+    pub delta_mld: i64,
+    /// Optional absolute MLD balance override (Admin `set` mode).
+    pub set_exact_mld_balance: Option<i64>,
     pub delta_exp: u64,
     pub delta_ai_credits: u32,
     pub delta_streak_freezes: u32,
@@ -56,8 +56,8 @@ impl Default for MlcTxSpec {
             kind: "tx".to_string(),
             delta_mlc: 0,
             set_exact_balance: None,
-            delta_mlg: 0,
-            set_exact_mlg_balance: None,
+            delta_mld: 0,
+            set_exact_mld_balance: None,
             delta_exp: 0,
             delta_ai_credits: 0,
             delta_streak_freezes: 0,
@@ -84,15 +84,18 @@ pub fn build_wallet_ws_patch(
     json!({
         "patch_only": true,
         "balance": wallet.balance,
-        "mlg_balance": wallet.mlg_balance,
+        "mld_balance": wallet.mld_balance,
         "total_earned": wallet.total_earned,
-        "mlg_total_earned": wallet.mlg_total_earned,
+        "mld_total_earned": wallet.mld_total_earned,
         "exp": wallet.exp,
         "daily_streak": wallet.daily_streak,
         "streak_freezes": wallet.streak_freezes,
         "ai_pro_credits": wallet.ai_pro_credits,
         "arena_tickets": wallet.arena_tickets,
         "daily_mlc_earned": wallet.daily_mlc_earned,
+        "cosmetic_tiers": wallet.cosmetic_tiers,
+        "streak_shields_month_key": wallet.streak_shields_month_key,
+        "streak_shields_bought_this_month": wallet.streak_shields_bought_this_month,
         "version": wallet.version,
         "reason": reason,
         "items_granted": items_granted,
@@ -137,7 +140,7 @@ pub async fn capture_profile_snapshot(
             .unwrap_or_default(),
         school_name: user.and_then(|u| u.school_name),
         wallet_balance_mlc: wallet.balance,
-        wallet_balance_mlg: wallet.mlg_balance,
+        wallet_balance_mld: wallet.mld_balance,
         wallet_exp: wallet.exp,
         daily_streak: wallet.daily_streak,
         owned_items: wallet.owned_items,
@@ -155,7 +158,7 @@ pub async fn capture_profile_snapshot(
     Ok(snap)
 }
 
-fn resolve_flow_type(spec: &MlcTxSpec, delta_mlc: i64, delta_mlg: i64) -> String {
+fn resolve_flow_type(spec: &MlcTxSpec, delta_mlc: i64, delta_mld: i64) -> String {
     if let Some(ref f) = spec.flow_type {
         if !f.trim().is_empty() {
             return f.trim().to_string();
@@ -168,17 +171,17 @@ fn resolve_flow_type(spec: &MlcTxSpec, delta_mlc: i64, delta_mlg: i64) -> String
         "admin".to_string()
     } else if k.contains("gift_mlc") {
         "transfer".to_string()
-    } else if delta_mlc < 0 || delta_mlg < 0 {
+    } else if delta_mlc < 0 || delta_mld < 0 {
         "sink".to_string()
     } else {
         "faucet".to_string()
     }
 }
 
-fn resolve_currency_label(delta_mlc: i64, delta_mlg: i64) -> String {
-    match (delta_mlc != 0, delta_mlg != 0) {
+fn resolve_currency_label(delta_mlc: i64, delta_mld: i64) -> String {
+    match (delta_mlc != 0, delta_mld != 0) {
         (true, true) => "DUAL".to_string(),
-        (false, true) => "MLG".to_string(),
+        (false, true) => "MLD".to_string(),
         _ => "MLC".to_string(),
     }
 }
@@ -382,16 +385,16 @@ async fn execute_in_session(
 
     let (effective_delta, next_balance) = compute_balance_transition(&wallet_before, spec)
         .map_err(SessionExecErr::App)?;
-    let (effective_mlg_delta, next_mlg_balance) =
-        compute_mlg_transition(&wallet_before, spec).map_err(SessionExecErr::App)?;
+    let (effective_mld_delta, next_mld_balance) =
+        compute_mld_transition(&wallet_before, spec).map_err(SessionExecErr::App)?;
 
     let (filter, update_doc) = build_wallet_update(
         &spec.user_id,
         spec,
         effective_delta,
         next_balance,
-        effective_mlg_delta,
-        next_mlg_balance,
+        effective_mld_delta,
+        next_mld_balance,
         grant_keys,
         now,
         now_ms,
@@ -439,7 +442,7 @@ async fn execute_in_session(
             }
             return Err(SessionExecErr::App(AppError::validation(
                 "INSUFFICIENT_COINS",
-                "Số dư Xu hoặc Ngọc Tri Thức không đủ để thực hiện giao dịch.",
+                "Số dư Xu (MLC) hoặc Kim Cương Tri Thức (MLD) không đủ để thực hiện giao dịch.",
             )));
         }
     };
@@ -481,14 +484,14 @@ async fn execute_in_session(
         id: Uuid::new_v4().to_string(),
         user_id: spec.user_id.clone(),
         idempotency_key: idemp.to_string(),
-        currency: resolve_currency_label(effective_delta, effective_mlg_delta),
+        currency: resolve_currency_label(effective_delta, effective_mld_delta),
         delta_mlc: effective_delta,
-        delta_mlg: effective_mlg_delta,
+        delta_mld: effective_mld_delta,
         delta_exp: spec.delta_exp,
         balance_mlc_after: updated_wallet.balance,
-        balance_mlg_after: updated_wallet.mlg_balance,
+        balance_mld_after: updated_wallet.mld_balance,
         reason: spec.kind.clone(),
-        flow_type: resolve_flow_type(spec, effective_delta, effective_mlg_delta),
+        flow_type: resolve_flow_type(spec, effective_delta, effective_mld_delta),
         diminishing_factor: spec.diminishing_factor.unwrap_or(1.0),
         metadata: spec.metadata.clone(),
         created_at: now.to_string(),
@@ -555,7 +558,7 @@ async fn execute_standalone_atomic(
 
     let wallet_before = get_or_init_wallet(db, &spec.user_id).await?;
     let (effective_delta, next_balance) = compute_balance_transition(&wallet_before, spec)?;
-    let (effective_mlg_delta, next_mlg_balance) = compute_mlg_transition(&wallet_before, spec)?;
+    let (effective_mld_delta, next_mld_balance) = compute_mld_transition(&wallet_before, spec)?;
 
     // 1. Reserve unique idempotency_key first
     let mut tx_doc = MlcTransactionDoc {
@@ -594,8 +597,8 @@ async fn execute_standalone_atomic(
         spec,
         effective_delta,
         next_balance,
-        effective_mlg_delta,
-        next_mlg_balance,
+        effective_mld_delta,
+        next_mld_balance,
         grant_keys,
         now,
         now_ms,
@@ -627,7 +630,7 @@ async fn execute_standalone_atomic(
             }
             return Err(AppError::validation(
                 "INSUFFICIENT_COINS",
-                "Số dư Xu hoặc Ngọc Tri Thức không đủ để thực hiện giao dịch.",
+                "Số dư Xu (MLC) hoặc Kim Cương Tri Thức (MLD) không đủ để thực hiện giao dịch.",
             ));
         }
         Err(e) => {
@@ -663,14 +666,14 @@ async fn execute_standalone_atomic(
         id: Uuid::new_v4().to_string(),
         user_id: spec.user_id.clone(),
         idempotency_key: idemp.to_string(),
-        currency: resolve_currency_label(effective_delta, effective_mlg_delta),
+        currency: resolve_currency_label(effective_delta, effective_mld_delta),
         delta_mlc: effective_delta,
-        delta_mlg: effective_mlg_delta,
+        delta_mld: effective_mld_delta,
         delta_exp: spec.delta_exp,
         balance_mlc_after: updated_wallet.balance,
-        balance_mlg_after: updated_wallet.mlg_balance,
+        balance_mld_after: updated_wallet.mld_balance,
         reason: spec.kind.clone(),
-        flow_type: resolve_flow_type(spec, effective_delta, effective_mlg_delta),
+        flow_type: resolve_flow_type(spec, effective_delta, effective_mld_delta),
         diminishing_factor: spec.diminishing_factor.unwrap_or(1.0),
         metadata: spec.metadata.clone(),
         created_at: now.to_string(),
@@ -736,30 +739,33 @@ fn compute_balance_transition(wallet: &UserWalletDoc, spec: &MlcTxSpec) -> AppRe
     Ok((spec.delta_mlc, next))
 }
 
-fn compute_mlg_transition(wallet: &UserWalletDoc, spec: &MlcTxSpec) -> AppResult<(i64, i64)> {
-    if let Some(exact) = spec.set_exact_mlg_balance {
+fn compute_mld_transition(wallet: &UserWalletDoc, spec: &MlcTxSpec) -> AppResult<(i64, i64)> {
+    if let Some(exact) = spec.set_exact_mld_balance {
         if exact < 0 {
             return Err(AppError::validation(
                 "INVALID_AMOUNT",
-                "Số dư Ngọc Tri Thức (MLG) không được âm.",
+                "Số dư Kim Cương Tri Thức (MLD) không được âm.",
             ));
         }
-        return Ok((exact - wallet.mlg_balance, exact));
+        return Ok((exact - wallet.mld_balance, exact));
     }
-    let next = wallet.mlg_balance.checked_add(spec.delta_mlg).ok_or_else(|| {
-        AppError::validation("BALANCE_OVERFLOW", "Số dư Ngọc Tri Thức vượt quá giới hạn.")
+    let next = wallet.mld_balance.checked_add(spec.delta_mld).ok_or_else(|| {
+        AppError::validation(
+            "BALANCE_OVERFLOW",
+            "Số dư Kim Cương Tri Thức (MLD) vượt quá giới hạn.",
+        )
     })?;
     if next < 0 {
         return Err(AppError::validation(
-            "INSUFFICIENT_MLG",
+            "INSUFFICIENT_MLD",
             format!(
-                "Số dư Ngọc Tri Thức không đủ (cần {} MLG, hiện có {} MLG).",
-                spec.delta_mlg.abs(),
-                wallet.mlg_balance
+                "Số dư Kim Cương Tri Thức (MLD) không đủ (cần {} MLD, hiện có {} MLD).",
+                spec.delta_mld.abs(),
+                wallet.mld_balance
             ),
         ));
     }
-    Ok((spec.delta_mlg, next))
+    Ok((spec.delta_mld, next))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -768,8 +774,8 @@ fn build_wallet_update(
     spec: &MlcTxSpec,
     effective_delta: i64,
     next_balance: i64,
-    effective_mlg_delta: i64,
-    next_mlg_balance: i64,
+    effective_mld_delta: i64,
+    next_mld_balance: i64,
     grant_keys: &[String],
     now: &str,
     now_ms: i64,
@@ -777,7 +783,7 @@ fn build_wallet_update(
     let mut filter = doc! { "user_id": user_id };
     let mut inc_doc = doc! { "version": 1_i64 };
     let mut set_doc = doc! {
-        "schema_version": 3_i32,
+        "schema_version": 5_i32,
         "updated_at": now,
         "updated_at_ms": now_ms,
     };
@@ -795,17 +801,17 @@ fn build_wallet_update(
         inc_doc.insert("total_earned", spec.delta_mlc);
     }
 
-    if spec.set_exact_mlg_balance.is_some() {
-        set_doc.insert("mlg_balance", next_mlg_balance);
-        if effective_mlg_delta > 0 {
-            inc_doc.insert("mlg_total_earned", effective_mlg_delta);
+    if spec.set_exact_mld_balance.is_some() {
+        set_doc.insert("mld_balance", next_mld_balance);
+        if effective_mld_delta > 0 {
+            inc_doc.insert("mld_total_earned", effective_mld_delta);
         }
-    } else if spec.delta_mlg < 0 {
-        filter.insert("mlg_balance", doc! { "$gte": spec.delta_mlg.abs() });
-        inc_doc.insert("mlg_balance", spec.delta_mlg);
-    } else if spec.delta_mlg > 0 {
-        inc_doc.insert("mlg_balance", spec.delta_mlg);
-        inc_doc.insert("mlg_total_earned", spec.delta_mlg);
+    } else if spec.delta_mld < 0 {
+        filter.insert("mld_balance", doc! { "$gte": spec.delta_mld.abs() });
+        inc_doc.insert("mld_balance", spec.delta_mld);
+    } else if spec.delta_mld > 0 {
+        inc_doc.insert("mld_balance", spec.delta_mld);
+        inc_doc.insert("mld_total_earned", spec.delta_mld);
     }
 
     if spec.delta_exp > 0 {
@@ -850,14 +856,14 @@ mod tests {
     use crate::models_v3::{EquippedLoadout, ExamEquippedLoadout};
     use std::collections::HashMap;
 
-    fn mock_wallet(balance: i64, mlg_balance: i64) -> UserWalletDoc {
+    fn mock_wallet(balance: i64, mld_balance: i64) -> UserWalletDoc {
         UserWalletDoc {
             id: "w1".into(),
             user_id: "u1".into(),
             balance,
             total_earned: balance,
-            mlg_balance,
-            mlg_total_earned: mlg_balance,
+            mld_balance,
+            mld_total_earned: mld_balance,
             exp: 250,
             daily_streak: 7,
             last_checkin_date: Some("2026-12-26".into()),
@@ -879,6 +885,8 @@ mod tests {
             daily_mlc_earned: 100,
             daily_target_counts: HashMap::new(),
             cosmetic_tiers: HashMap::new(),
+            streak_shields_month_key: String::new(),
+            streak_shields_bought_this_month: 0,
             arena_tickets: 1,
             mystery_pity: HashMap::new(),
             streak_freezes: 2,
@@ -889,7 +897,7 @@ mod tests {
             daily_gift_sent_mlc: 0,
             pet_state: None,
             audio_prefs: None,
-            schema_version: 3,
+            schema_version: 5,
             version: 4,
             updated_at_ms: 1_700_000_000_000,
             created_at: "2026-12-01T00:00:00Z".into(),
@@ -898,42 +906,42 @@ mod tests {
     }
 
     #[test]
-    fn atomic_update_never_touches_equipped_or_presets_and_enforces_mlg_bounds() {
+    fn atomic_update_never_touches_equipped_or_presets_and_enforces_mld_bounds() {
         let w = mock_wallet(500, 10);
         let spec = MlcTxSpec {
             user_id: "u1".into(),
             idempotency_key: "exam_reward:att-1".into(),
             kind: "exam_submit".into(),
             delta_mlc: 100,
-            delta_mlg: 2,
+            delta_mld: 2,
             delta_exp: 50,
             ..Default::default()
         };
         let (d_mlc, next_mlc) = compute_balance_transition(&w, &spec).unwrap();
-        let (d_mlg, next_mlg) = compute_mlg_transition(&w, &spec).unwrap();
+        let (d_mld, next_mld) = compute_mld_transition(&w, &spec).unwrap();
         assert_eq!((d_mlc, next_mlc), (100, 600));
-        assert_eq!((d_mlg, next_mlg), (2, 12));
+        assert_eq!((d_mld, next_mld), (2, 12));
 
         let (_filter, update_doc) =
-            build_wallet_update("u1", &spec, d_mlc, next_mlc, d_mlg, next_mlg, &[], "now", 100);
+            build_wallet_update("u1", &spec, d_mlc, next_mlc, d_mld, next_mld, &[], "now", 100);
         let set_doc = update_doc.get_document("$set").unwrap();
         assert!(!set_doc.contains_key("equipped"));
         assert!(!set_doc.contains_key("presets"));
         assert!(!set_doc.contains_key("daily_streak"));
         assert!(!set_doc.contains_key("owned_items"));
 
-        // Insufficient MLG debit rejected cleanly
-        let bad_mlg = MlcTxSpec {
-            delta_mlg: -20,
+        // Insufficient MLD debit rejected cleanly
+        let bad_mld = MlcTxSpec {
+            delta_mld: -20,
             ..spec
         };
-        assert!(compute_mlg_transition(&w, &bad_mlg).is_err());
+        assert!(compute_mld_transition(&w, &bad_mld).is_err());
 
         // WS patch explicitly marks patch_only: true and never includes empty equipped
         let patch = build_wallet_ws_patch(&w, "giftcode_redeem", &[]);
         assert_eq!(patch["patch_only"], true);
         assert_eq!(patch["balance"], 500);
-        assert_eq!(patch["mlg_balance"], 10);
+        assert_eq!(patch["mld_balance"], 10);
         assert!(patch.get("equipped").is_none());
         assert!(patch.get("presets").is_none());
 

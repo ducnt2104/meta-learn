@@ -4,10 +4,12 @@ use crate::config::AppConfig;
 use crate::db::DbManager;
 use crate::email::EmailService;
 use crate::gemini::GeminiPool;
+use crate::maintenance::MaintenanceHub;
 use crate::models::{LiveParticipant, ProctorEvent};
 use crate::rate_limit::OtpRateLimiter;
 use crate::realtime::{ChatPersistHandle, RealtimeHub};
 use crate::singleflight::Singleflight;
+use crate::telemetry::TelemetryTracker;
 use crate::worker::BgWorkerHandle;
 use dashmap::DashMap;
 use std::sync::Arc;
@@ -177,6 +179,8 @@ pub struct AppState {
     pub singleflight_text: Arc<Singleflight<String>>,
     pub singleflight_lab: Arc<Singleflight<(String, String)>>,
     pub worker: BgWorkerHandle,
+    pub maintenance: Arc<MaintenanceHub>,
+    pub telemetry: Arc<TelemetryTracker>,
     pub started_at: Instant,
 }
 

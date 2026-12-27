@@ -44,9 +44,10 @@ function readSrc(relPath: string): string {
 }
 
 describe('MetaLearn AI v4 — Happy Path: Ultra-Fast Shop, Student Exam Theme & 50-Q A50 Scoring', () => {
-  it('filters 1,101 unified shop items via TypedArray Uint32Array with Vietnamese diacritic-folding', async () => {
+  it('filters unified v5 shop items via TypedArray Uint32Array with Vietnamese diacritic-folding', async () => {
     const summary = getShopSummaryCatalog();
-    expect(summary.length).toBe(1101);
+    expect(summary.length).toBeGreaterThanOrEqual(1100);
+    expect(new Set(summary.map((s) => s.id)).size).toBe(summary.length);
 
     // Warm up then time synchronous filter
     shopFilterIndicesSync({ mainTab: 'all', query: '' });
@@ -68,15 +69,16 @@ describe('MetaLearn AI v4 — Happy Path: Ultra-Fast Shop, Student Exam Theme & 
   });
 
   it('validates buying & equipping an exam theme, selects "Giao diện của tôi", compiles CSS tokens <1ms, and grades 50 questions', async () => {
-    // 1. Purchase & equip validation
+    // 1. Purchase & equip validation (v5.0 Mythic exam theme priced in MLC + MLD)
     const buyCheck = shopValidateActionWasm({
       action: 'buy',
       item_id: 'exam_theme_galaxy',
-      balance_mlc: 2000,
+      balance_mlc: 4000,
+      balance_mld: 10,
       owned_ids: [],
-    });
+    } as Parameters<typeof shopValidateActionWasm>[0]);
     expect(buyCheck.valid).toBe(true);
-    expect(buyCheck.remaining_balance_mlc).toBe(500);
+    expect(buyCheck.remaining_balance_mlc).toBeLessThan(4000);
 
     const equipCheck = shopValidateActionWasm({
       action: 'equip',

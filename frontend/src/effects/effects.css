@@ -516,6 +516,45 @@ html[data-ui-effect='cyber-scan'] .card::before {
   animation: ml-gradient-flow 2.8s ease infinite;
 }
 
+.ml-tier-badge-4 {
+  background: linear-gradient(110deg, #f59e0b, #fde047, #38bdf8, #c084fc, #ec4899, #f59e0b);
+  background-size: 280% 100%;
+  animation: ml-gradient-flow 2.2s ease infinite;
+  box-shadow: 0 0 12px -2px rgba(250, 204, 21, 0.65), 0 0 8px -2px rgba(56, 189, 248, 0.55);
+}
+
+.ml-tier-card-2 {
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 8px 20px -10px rgba(14, 165, 233, 0.38);
+}
+
+.ml-tier-card-3 {
+  box-shadow: 0 0 0 1.5px rgba(245, 158, 11, 0.48), 0 10px 26px -10px rgba(245, 158, 11, 0.45);
+}
+
+.ml-tier-card-4 {
+  box-shadow: 0 0 0 1.5px rgba(250, 204, 21, 0.65), 0 0 22px -6px rgba(56, 189, 248, 0.45),
+    0 12px 30px -10px rgba(236, 72, 153, 0.48);
+}
+
+.ml-vip-shimmer-layer {
+  position: relative;
+  overflow: hidden;
+}
+.ml-vip-shimmer-layer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    112deg,
+    transparent 28%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 72%
+  );
+  transform: translateX(-140%) skewX(-18deg);
+  animation: ml-shimmer-sweep 4.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
 /* =====================================================================
    6. REDUCE MOTION & LOW-SPEC SAFETY OVERRIDES
    ===================================================================== */
@@ -533,10 +572,14 @@ html[data-reduce-motion='true'] .ml-mystery-reveal-3d,
 html[data-reduce-motion='true'] .ml-rarity-rays-bg,
 html[data-reduce-motion='true'] .ml-tier-badge-2,
 html[data-reduce-motion='true'] .ml-tier-badge-3,
+html[data-reduce-motion='true'] .ml-tier-badge-4,
+html[data-reduce-motion='true'] .ml-vip-shimmer-layer::after,
 html[data-low-spec='true'] .ml-mystery-reveal-3d,
 html[data-low-spec='true'] .ml-rarity-rays-bg,
 html[data-low-spec='true'] .ml-tier-badge-2,
 html[data-low-spec='true'] .ml-tier-badge-3,
+html[data-low-spec='true'] .ml-tier-badge-4,
+html[data-low-spec='true'] .ml-vip-shimmer-layer::after,
 html[data-reduce-motion='true'] .ml-title-text,
 html[data-reduce-motion='true'] .ml-frame-spin,
 html[data-reduce-motion='true'] .ml-frame-spin-slow,

@@ -3726,6 +3726,62 @@ pub async fn review_mistake_sm2(
         .await?
         .ok_or_else(|| AppError::not_found("Missing"))?;
 
+    // Transparent Mistake Notebook mastery milestone MLD rewards (5 / 15 / 30 / 50 / 100 mastered)
+    if mastered && !entry.mastered {
+        let bg_db = db.clone();
+        let bg_realtime = state.realtime.clone();
+        let bg_uid = auth.user.id.clone();
+        tokio::spawn(async move {
+            let mastered_count = bg_db
+                .col::<MistakeNotebookEntry>("mistake_notebook")
+                .count_documents(doc! { "user_id": &bg_uid, "mastered": true })
+                .await
+                .unwrap_or(0);
+            let mld_bonus = match mastered_count {
+                5 => 1_i64,
+                15 => 2_i64,
+                30 => 4_i64,
+                50 => 6_i64,
+                100 => 10_i64,
+                _ => 0_i64,
+            };
+            if mld_bonus > 0 {
+                let idemp = format!("mistake_mastery_mld:{bg_uid}:m{mastered_count}");
+                if let Ok(tx) = crate::economy_tx::run_mlc_transaction(
+                    &bg_db,
+                    crate::economy_tx::MlcTxSpec {
+                        user_id: bg_uid.clone(),
+                        idempotency_key: idemp,
+                        kind: "MISTAKE_MILESTONE_MLD".to_string(),
+                        delta_mld: mld_bonus,
+                        flow_type: Some("faucet".to_string()),
+                        metadata: json!({
+                            "mastered_count": mastered_count,
+                            "title_vi": format!(
+                                "Chinh phục mốc {mastered_count} câu Sổ tay lỗi sai (+{mld_bonus} Kim Cương Tri Thức MLD)"
+                            ),
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await
+                {
+                    if !tx.duplicate {
+                        let patch = crate::economy_tx::build_wallet_ws_patch(
+                            &tx.wallet,
+                            "mistake_milestone_mld",
+                            &[],
+                        );
+                        bg_realtime.push_user(
+                            &bg_uid,
+                            crate::realtime::RealtimeEvent::new("wallet:updated", None, patch),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
     // Keep matching `sm2_reviews` card synchronized with Mistake Notebook SM-2 state
     let concept_key = format!("mistake:{}", updated.id);
     let topic_label = if !updated.subject.trim().is_empty() {

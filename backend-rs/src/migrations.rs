@@ -25,6 +25,221 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 pub const MIGRATION_V4_2_ID: &str = "v4_2_consolidated_12";
+pub const MIGRATION_V5_0_ID: &str = "v5_0_mlg_to_mld_and_shop";
+
+fn read_bson_i64(d: &Document, key: &str) -> i64 {
+    match d.get(key) {
+        Some(Bson::Int64(v)) => *v,
+        Some(Bson::Int32(v)) => *v as i64,
+        Some(Bson::Double(v)) if v.is_finite() => *v as i64,
+        _ => 0,
+    }
+}
+
+/// Pure idempotent transform migrating legacy wallet `mlg_balance`/`mlg_total_earned` -> `mld_balance`/`mld_total_earned`.
+/// Invariant: NEVER decreases an existing `mld_balance` or `mld_total_earned` and NEVER loses data.
+pub fn transform_wallet_mlg_to_mld(doc: &Document) -> Option<Document> {
+    let mlg_bal = read_bson_i64(doc, "mlg_balance").max(0);
+    let mld_bal = read_bson_i64(doc, "mld_balance").max(0);
+    let mlg_tot = read_bson_i64(doc, "mlg_total_earned").max(0);
+    let mld_tot = read_bson_i64(doc, "mld_total_earned").max(0);
+
+    let next_mld_bal = mld_bal.max(mlg_bal);
+    let next_mld_tot = mld_tot.max(mlg_tot).max(next_mld_bal);
+
+    let needs_bal_update = !doc.contains_key("mld_balance") || next_mld_bal > mld_bal;
+    let needs_tot_update = !doc.contains_key("mld_total_earned") || next_mld_tot > mld_tot;
+
+    if !needs_bal_update && !needs_tot_update {
+        return None;
+    }
+
+    let mut set_doc = doc! {};
+    if needs_bal_update {
+        set_doc.insert("mld_balance", next_mld_bal);
+    }
+    if needs_tot_update {
+        set_doc.insert("mld_total_earned", next_mld_tot);
+    }
+    Some(set_doc)
+}
+
+/// Pure idempotent transform migrating `rewards.mlg` -> `rewards.mld` on `mails` and `giftcodes`.
+pub fn transform_rewards_mlg_to_mld(doc: &Document) -> Option<Document> {
+    let rewards = doc.get_document("rewards").ok()?;
+    let mlg = read_bson_i64(rewards, "mlg").max(0);
+    let mld = read_bson_i64(rewards, "mld").max(0);
+    let next_mld = mld.max(mlg);
+
+    if rewards.contains_key("mld") && next_mld == mld {
+        return None;
+    }
+    Some(doc! { "rewards.mld": next_mld })
+}
+
+/// Pure idempotent transform migrating `delta_mlg`/`balance_mlg_after` -> `delta_mld`/`balance_mld_after` on `reward_ledger`.
+pub fn transform_reward_ledger_mlg_to_mld(doc: &Document) -> Option<Document> {
+    let mut set_doc = doc! {};
+    if doc.contains_key("delta_mlg") && !doc.contains_key("delta_mld") {
+        set_doc.insert("delta_mld", read_bson_i64(doc, "delta_mlg"));
+    }
+    if doc.contains_key("balance_mlg_after") && !doc.contains_key("balance_mld_after") {
+        set_doc.insert("balance_mld_after", read_bson_i64(doc, "balance_mlg_after"));
+    }
+    if doc.get_str("currency").ok() == Some("MLG") {
+        set_doc.insert("currency", "MLD");
+    }
+    if set_doc.is_empty() {
+        None
+    } else {
+        Some(set_doc)
+    }
+}
+
+/// Idempotent Zero-Data-Loss migration `v5_0_mlg_to_mld_and_shop`:
+/// Safely copies legacy `mlg_balance` -> `mld_balance`, `mlg_total_earned` -> `mld_total_earned`,
+/// `rewards.mlg` -> `rewards.mld` on `mails`/`giftcodes`, and `reward_ledger` MLG entries.
+pub async fn run_v5_0_mlg_to_mld_migration(db: &Database) {
+    let mig_col = db.collection::<Document>("schema_migrations");
+    let already_applied = mig_col
+        .find_one(doc! { "_id": MIGRATION_V5_0_ID })
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    if already_applied {
+        tracing::debug!(migration = MIGRATION_V5_0_ID, "v5.0 MLD migration already applied");
+        return;
+    }
+
+    tracing::info!(
+        migration = MIGRATION_V5_0_ID,
+        "Running idempotent Zero-Data-Loss v5.0 MLG -> MLD migration"
+    );
+
+    let mut wallets_updated = 0u64;
+    let mut mails_updated = 0u64;
+    let mut giftcodes_updated = 0u64;
+    let mut ledger_updated = 0u64;
+
+    // 1. Migrate wallets in `users` (`doc_kind: "wallet"`)
+    let users_col = db.collection::<Document>("users");
+    if let Ok(mut cur) = users_col
+        .find(doc! {
+            "doc_kind": "wallet",
+            "$or": [
+                { "mlg_balance": { "$gt": 0 } },
+                { "mlg_total_earned": { "$gt": 0 } },
+                { "mld_balance": { "$exists": false } }
+            ]
+        })
+        .batch_size(250)
+        .await
+    {
+        while let Ok(Some(wdoc)) = cur.try_next().await {
+            if let (Some(id), Some(set_doc)) = (wdoc.get("_id").cloned(), transform_wallet_mlg_to_mld(&wdoc)) {
+                if users_col
+                    .update_one(doc! { "_id": id }, doc! { "$set": set_doc })
+                    .await
+                    .is_ok()
+                {
+                    wallets_updated += 1;
+                }
+            }
+        }
+    }
+
+    // 2. Migrate `rewards.mlg` -> `rewards.mld` on `social_inbox` (`doc_kind: "mail"`)
+    let inbox_col = db.collection::<Document>("social_inbox");
+    if let Ok(mut cur) = inbox_col
+        .find(doc! { "doc_kind": "mail", "rewards.mlg": { "$exists": true } })
+        .batch_size(250)
+        .await
+    {
+        while let Ok(Some(mdoc)) = cur.try_next().await {
+            if let (Some(id), Some(set_doc)) = (mdoc.get("_id").cloned(), transform_rewards_mlg_to_mld(&mdoc)) {
+                if inbox_col
+                    .update_one(doc! { "_id": id }, doc! { "$set": set_doc })
+                    .await
+                    .is_ok()
+                {
+                    mails_updated += 1;
+                }
+            }
+        }
+    }
+
+    // 3. Migrate `rewards.mlg` -> `rewards.mld` on `economy_ledger` (`doc_kind: "giftcode"`)
+    let econ_col = db.collection::<Document>("economy_ledger");
+    if let Ok(mut cur) = econ_col
+        .find(doc! { "doc_kind": "giftcode", "rewards.mlg": { "$exists": true } })
+        .batch_size(250)
+        .await
+    {
+        while let Ok(Some(gdoc)) = cur.try_next().await {
+            if let (Some(id), Some(set_doc)) = (gdoc.get("_id").cloned(), transform_rewards_mlg_to_mld(&gdoc)) {
+                if econ_col
+                    .update_one(doc! { "_id": id }, doc! { "$set": set_doc })
+                    .await
+                    .is_ok()
+                {
+                    giftcodes_updated += 1;
+                }
+            }
+        }
+    }
+
+    // 4. Migrate `reward_ledger` MLG fields
+    if let Ok(mut cur) = econ_col
+        .find(doc! {
+            "doc_kind": "reward_ledger",
+            "$or": [
+                { "delta_mlg": { "$exists": true } },
+                { "currency": "MLG" }
+            ]
+        })
+        .batch_size(250)
+        .await
+    {
+        while let Ok(Some(ldoc)) = cur.try_next().await {
+            if let (Some(id), Some(set_doc)) = (ldoc.get("_id").cloned(), transform_reward_ledger_mlg_to_mld(&ldoc)) {
+                if econ_col
+                    .update_one(doc! { "_id": id }, doc! { "$set": set_doc })
+                    .await
+                    .is_ok()
+                {
+                    ledger_updated += 1;
+                }
+            }
+        }
+    }
+
+    let _ = mig_col
+        .replace_one(
+            doc! { "_id": MIGRATION_V5_0_ID },
+            doc! {
+                "_id": MIGRATION_V5_0_ID,
+                "version": "5.0.0",
+                "status": "completed",
+                "applied_at": now_iso(),
+                "wallets_updated": wallets_updated as i64,
+                "mails_updated": mails_updated as i64,
+                "giftcodes_updated": giftcodes_updated as i64,
+                "ledger_updated": ledger_updated as i64,
+            },
+        )
+        .upsert(true)
+        .await;
+
+    tracing::info!(
+        migration = MIGRATION_V5_0_ID,
+        wallets_updated,
+        mails_updated,
+        giftcodes_updated,
+        ledger_updated,
+        "Completed v5.0 MLG -> MLD migration cleanly"
+    );
+}
 
 /// Pure document transformer used by both the live migration runner and unit tests.
 /// Guarantees idempotency: running it once or ten times produces the exact same `_id` and fields.
@@ -92,6 +307,7 @@ pub async fn run_startup_migrations(db: &Database) {
 
     if already_applied && legacy_to_migrate.is_empty() {
         ensure_consolidated_indexes(db).await;
+        run_v5_0_mlg_to_mld_migration(db).await;
         tracing::debug!(
             migration = MIGRATION_V4_2_ID,
             "MongoDB 12-collection schema already migrated; indexes verified"
@@ -314,6 +530,8 @@ pub async fn run_startup_migrations(db: &Database) {
         )
         .upsert(true)
         .await;
+
+    run_v5_0_mlg_to_mld_migration(db).await;
 }
 
 async fn create_indexes_resilient(db: &Database, collection: &str, indexes: Vec<IndexModel>) {

@@ -1,8 +1,25 @@
 import React from 'react';
-import { Check, Coins, Eye, EyeOff, Lock, Play, Sparkles, Volume2 } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  Check,
+  Coins,
+  Eye,
+  EyeOff,
+  Gem,
+  Lock,
+  Play,
+  Sparkles,
+  Volume2,
+} from 'lucide-react';
 import { RARITY_META } from '@/catalog';
-import { ENGINE_LABELS, STYLE_TAG_LABELS, type Phase2ExpansionItem } from '@/catalog/shopTaxonomy';
-import { Shop3DPreview } from '@/effects/Shop3DPreview';
+import {
+  ENGINE_LABELS,
+  STYLE_TAG_LABELS,
+  computeUpgradeTierCost,
+  type Phase2ExpansionItem,
+} from '@/catalog/shopTaxonomy';
+import { Shop3DPreview, VipArtworkPreview } from '@/effects/Shop3DPreview';
+import { playSfx } from '@/effects/soundEngine';
 import { useInViewport } from '@/hooks/useInViewport';
 
 export interface Phase2ExpansionCardProps {
@@ -12,18 +29,22 @@ export interface Phase2ExpansionCardProps {
   isPreviewing: boolean;
   reduceMotion: boolean;
   allowHeavyPreview: boolean;
+  cosmeticTier?: number;
+  upgradingTier?: boolean;
   onBuy: (item: Phase2ExpansionItem) => void;
   onEquip: (item: Phase2ExpansionItem) => void;
   onPreview: (item: Phase2ExpansionItem) => void;
   onPlayAudio?: (item: Phase2ExpansionItem) => void;
+  onUpgradeTier?: (item: Phase2ExpansionItem) => void;
   onHoverStart?: (itemId: string) => void;
   onHoverEnd?: () => void;
 }
 
 /**
- * Viewport-gated card for Phase 2 expansion items (478 items across SVG, Canvas2D, WebGL2, 3D GLB & Web Audio).
- * - Offscreen cards stay completely static (`IntersectionObserver`).
- * - At most 1 card renders live WebGL2/3D at a time (on hover or explicit preview).
+ * High-FPS viewport-gated Shop v5 expansion card:
+ * - Zero technical engine jargon (100% plain Vietnamese labels).
+ * - Explicit MLC / MLD currency units on 100% of Buy & Upgrade buttons.
+ * - GPU-only multi-layer SVG/CSS artwork (zero per-card <canvas> loops).
  */
 export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
   item,
@@ -32,10 +53,13 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
   isPreviewing,
   reduceMotion,
   allowHeavyPreview,
+  cosmeticTier = 1,
+  upgradingTier = false,
   onBuy,
   onEquip,
   onPreview,
   onPlayAudio,
+  onUpgradeTier,
   onHoverStart,
   onHoverEnd,
 }) => {
@@ -45,13 +69,37 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
   const isAudio = item.category === 'sound_packs' || item.category === 'bgm_packs';
   const is3D = item.engine === 'glb3d' || item.engine === 'webgl2';
   const liveAnim = inView && !reduceMotion && (isPreviewing || allowHeavyPreview);
+  const upgradeCost =
+    owned &&
+    onUpgradeTier &&
+    (item.category === 'avatar_frames' ||
+      item.category === 'ui_effects' ||
+      item.category === 'animated_themes' ||
+      item.category === 'backgrounds' ||
+      item.rarity === 'epic' ||
+      item.rarity === 'legendary' ||
+      item.rarity === 'mythic')
+      ? computeUpgradeTierCost(cosmeticTier, item.rarity)
+      : null;
+
+  const tierCardClass =
+    cosmeticTier >= 4
+      ? 'ml-tier-card-4'
+      : cosmeticTier === 3
+      ? 'ml-tier-card-3'
+      : cosmeticTier === 2
+      ? 'ml-tier-card-2'
+      : '';
 
   return (
     <article
       ref={ref}
-      onMouseEnter={() => onHoverStart?.(item.id)}
+      onMouseEnter={() => {
+        playSfx('hover');
+        onHoverStart?.(item.id);
+      }}
       onMouseLeave={() => onHoverEnd?.()}
-      className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-all ${
+      className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-all ${tierCardClass} ${
         isPreviewing
           ? 'ring-2 ring-accent-500 shadow-lg'
           : equipped
@@ -60,26 +108,37 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
       }`}
       style={{
         borderColor: isPreviewing ? undefined : rarityMeta.borderColor,
-        boxShadow:
-          item.rarity === 'mythic' || item.rarity === 'legendary'
-            ? `0 0 18px -6px ${rarityMeta.glowColor}`
-            : undefined,
       }}
     >
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-1">
-          <span
-            className="rounded-full px-2 py-0.5 text-[10px] font-bold"
-            style={{ backgroundColor: rarityMeta.bgTint, color: rarityMeta.color }}
-          >
-            {rarityMeta.label}
-          </span>
+          <div className="flex items-center gap-1">
+            <span
+              className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+              style={{ backgroundColor: rarityMeta.bgTint, color: rarityMeta.color }}
+            >
+              {rarityMeta.label}
+            </span>
+            {owned && cosmeticTier >= 2 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold text-white ${
+                  cosmeticTier >= 4
+                    ? 'ml-tier-badge-4'
+                    : cosmeticTier === 3
+                    ? 'ml-tier-badge-3'
+                    : 'ml-tier-badge-2'
+                }`}
+              >
+                {cosmeticTier >= 4 ? 'Bậc 4 VIP' : `Bậc ${cosmeticTier}`}
+              </span>
+            )}
+          </div>
           <span className="rounded-full border border-line bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
             {STYLE_TAG_LABELS[item.style] ?? item.style}
           </span>
         </div>
 
-        {/* Viewport-gated preview stage */}
+        {/* Rich Multi-Layer GPU-Only Preview Stage */}
         <div className="relative h-24 w-full overflow-hidden rounded-xl border border-black/15">
           {is3D ? (
             <Shop3DPreview
@@ -87,9 +146,11 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
               name={item.name}
               colors={item.colors}
               rarity={item.rarity}
+              tier={cosmeticTier}
               modelGlbUrl={item.model_glb}
               active={liveAnim}
               reduceMotion={reduceMotion}
+              badgeText={ENGINE_LABELS[item.engine]}
             />
           ) : isAudio ? (
             <div
@@ -131,37 +192,19 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
               </div>
             </div>
           ) : (
-            <div
-              className="relative flex h-full w-full items-center justify-center overflow-hidden"
-              style={{
-                background: `linear-gradient(135deg, ${c0} 0%, ${c1} 55%, ${c2} 100%)`,
-              }}
-            >
-              <svg viewBox="0 0 180 88" className="h-full w-full opacity-90" aria-hidden="true">
-                <circle cx="38" cy="24" r="22" fill={c2} opacity="0.24" />
-                <circle cx="144" cy="66" r="28" fill="#FFFFFF" opacity="0.16" />
-                <path
-                  d="M12 64 Q58 18 96 48 T168 28"
-                  fill="none"
-                  stroke="#FFFFFF"
-                  strokeWidth="2.5"
-                  opacity="0.7"
-                />
-                <circle cx="96" cy="48" r="5" fill="#FFFFFF" />
-              </svg>
-              {liveAnim && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 animate-pulse bg-white/10"
-                />
-              )}
-              <span className="absolute bottom-1.5 right-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[9px] font-semibold text-white">
-                {ENGINE_LABELS[item.engine]}
-              </span>
-            </div>
+            <VipArtworkPreview
+              itemId={item.id}
+              name={item.name}
+              colors={item.colors}
+              rarity={item.rarity}
+              tier={cosmeticTier}
+              active={liveAnim}
+              reduceMotion={reduceMotion}
+              badgeText={ENGINE_LABELS[item.engine]}
+            />
           )}
 
-          {!owned && item.price > 0 && (
+          {!owned && (item.price > 0 || (item.price_mld && item.price_mld > 0)) && (
             <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white">
               <Lock className="h-3 w-3" />
             </span>
@@ -178,62 +221,85 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
         </div>
       </div>
 
-      <div className="mt-3 flex items-center gap-1.5">
-        {isAudio && onPlayAudio ? (
-          <button
-            type="button"
-            onClick={() => onPlayAudio(item)}
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-muted/70 px-2.5 text-[11px] font-semibold text-ink-secondary hover:bg-surface-muted hover:text-ink"
-          >
-            <Play className="h-3.5 w-3.5 text-accent-600" />
-            <span>Nghe thử</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onPreview(item)}
-            className={`inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-semibold transition-colors ${
-              isPreviewing
-                ? 'border-accent-500 bg-accent-600/15 text-accent-600'
-                : 'border-line bg-surface-muted/70 text-ink-secondary hover:bg-surface-muted hover:text-ink'
-            }`}
-          >
-            {isPreviewing ? (
-              <>
-                <EyeOff className="h-3.5 w-3.5" />
-                <span>Đang thử</span>
-              </>
-            ) : (
-              <>
-                <Eye className="h-3.5 w-3.5" />
-                <span>Dùng thử</span>
-              </>
-            )}
-          </button>
-        )}
+      <div className="mt-3 space-y-1.5">
+        <div className="flex items-center gap-1.5">
+          {isAudio && onPlayAudio ? (
+            <button
+              type="button"
+              onClick={() => onPlayAudio(item)}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-muted/70 px-2.5 text-[11px] font-semibold text-ink-secondary hover:bg-surface-muted hover:text-ink"
+            >
+              <Play className="h-3.5 w-3.5 text-accent-600" />
+              <span>Nghe thử</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onPreview(item)}
+              className={`inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-semibold transition-colors ${
+                isPreviewing
+                  ? 'border-accent-500 bg-accent-600/15 text-accent-600'
+                  : 'border-line bg-surface-muted/70 text-ink-secondary hover:bg-surface-muted hover:text-ink'
+              }`}
+            >
+              {isPreviewing ? (
+                <>
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>Đang thử</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3.5 w-3.5" />
+                  <span>Xem thử</span>
+                </>
+              )}
+            </button>
+          )}
 
-        {equipped ? (
-          <span className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2.5 text-xs font-bold text-status-success">
-            <Check className="h-3.5 w-3.5" />
-            Đang dùng
-          </span>
-        ) : owned || item.price === 0 ? (
+          {equipped ? (
+            <span className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2.5 text-xs font-bold text-status-success">
+              <Check className="h-3.5 w-3.5" />
+              Đang dùng
+            </span>
+          ) : owned || (item.price === 0 && !item.price_mld) ? (
+            <button
+              type="button"
+              onClick={() => onEquip(item)}
+              className="btn-secondary min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-accent-600" />
+              <span>Trang bị</span>
+            </button>
+          ) : item.price_mld && item.price_mld > 0 ? (
+            <button
+              type="button"
+              onClick={() => onBuy(item)}
+              className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-sm hover:brightness-110"
+            >
+              <Gem className="h-3.5 w-3.5" />
+              <span className="tabular-nums">{item.price_mld.toLocaleString('vi-VN')} MLD</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onBuy(item)}
+              className="btn-accent min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
+            >
+              <Coins className="h-3.5 w-3.5" />
+              <span className="tabular-nums">{item.price.toLocaleString('vi-VN')} MLC</span>
+            </button>
+          )}
+        </div>
+
+        {upgradeCost && onUpgradeTier && (
           <button
             type="button"
-            onClick={() => onEquip(item)}
-            className="btn-secondary min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
+            disabled={upgradingTier}
+            onClick={() => onUpgradeTier(item)}
+            className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-fuchsia-500/35 bg-fuchsia-500/10 px-2 text-[10.5px] font-semibold text-fuchsia-700 transition-colors hover:bg-fuchsia-500/20 disabled:opacity-50 dark:text-fuchsia-300"
           >
-            <Sparkles className="h-3.5 w-3.5 text-accent-600" />
-            <span>Trang bị</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onBuy(item)}
-            className="btn-accent min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
-          >
-            <Coins className="h-3.5 w-3.5" />
-            <span className="tabular-nums">{item.price.toLocaleString('vi-VN')}</span>
+            <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{upgradingTier ? 'Đang nâng cấp...' : upgradeCost.label}</span>
           </button>
         )}
       </div>

@@ -17,7 +17,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useEconomy, useRollingNumber } from '@/contexts/EconomyContext';
-import { EconomyInfoModal } from '@/components/EconomyInfoModal';
+import { EconomyInfoModal, type EconomyInfoTab } from '@/components/EconomyInfoModal';
 import { playSound } from '@/effects/soundEngine';
 
 export interface CoinWalletBadgeProps {
@@ -46,13 +46,21 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
 
   const [open, setOpen] = useState(false);
   const [infoModalOpen, setInfoModalOpen] = useState(false);
+  const [infoModalTab, setInfoModalTab] = useState<EconomyInfoTab>('overview');
   const [deltaFlash, setDeltaFlash] = useState<number | null>(null);
   const [syncingManual, setSyncingManual] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const prevBalanceRef = useRef<number>(wallet.balance);
   const displayBalance = useRollingNumber(wallet.balance, 480);
-  const displayMlg = useRollingNumber(wallet.mlg_balance ?? 0, 480);
+  const mldBalance = wallet.mld_balance ?? wallet.mlg_balance ?? 0;
+  const displayMld = useRollingNumber(mldBalance, 480);
+
+  const openInfoModal = (tab: EconomyInfoTab) => {
+    setInfoModalTab(tab);
+    setOpen(false);
+    setInfoModalOpen(true);
+  };
 
   // Brief floating "+delta" burst whenever balance increases
   useEffect(() => {
@@ -143,74 +151,90 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
   const formattedBalance = displayBalance.toLocaleString('vi-VN');
 
   return (
-    <div ref={rootRef} className={`relative inline-flex ${className}`}>
-      <button
-        type="button"
+    <div ref={rootRef} className={`relative inline-flex items-center gap-1.5 ${className}`}>
+      {/* Primary MLC Wallet Pill */}
+      <div
         data-tour-id="header-coin-wallet"
-        onClick={() => {
-          playSound('click');
-          setOpen((prev) => !prev);
-        }}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-label={`Ví MetaLearn Coin: ${wallet.balance} MLC. Mở bảng nhanh`}
-        className={`group relative inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-left transition-all hover:border-amber-400/70 hover:bg-surface-muted/80 active:scale-[0.98] ${
-          compact ? 'px-2.5' : 'px-3.5'
-        }`}
+        className="inline-flex min-h-[40px] sm:min-h-[38px] items-center rounded-full border border-line bg-surface transition-all hover:border-amber-400/70"
       >
-        <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-amber-400 via-yellow-500 to-orange-500 text-white shadow-sm">
-          <Coins className="h-3.5 w-3.5" aria-hidden="true" />
-          <span
-            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface ${syncMeta.dotClass}`}
-            title={syncMeta.label}
-          />
-        </span>
-
-        <span className="flex items-baseline gap-1">
-          <span className="tabular-nums text-sm font-bold tracking-tight text-ink">
-            {formattedBalance}
+        <button
+          type="button"
+          onClick={() => {
+            playSound('click');
+            setOpen((prev) => !prev);
+          }}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-label={`Ví MetaLearn Coin: ${wallet.balance} MLC. Mở bảng nhanh`}
+          className={`group relative inline-flex h-full items-center gap-2 rounded-l-full py-1.5 text-left transition-colors hover:bg-surface-muted/70 active:scale-[0.98] ${
+            compact ? 'rounded-r-full px-2.5' : 'pl-3 pr-2.5'
+          }`}
+        >
+          <span className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-amber-400 via-yellow-500 to-orange-500 text-white shadow-sm">
+            <Coins className="h-3.5 w-3.5" aria-hidden="true" />
+            <span
+              className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface ${syncMeta.dotClass}`}
+              title={syncMeta.label}
+            />
           </span>
-          {!compact && (
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
-              MLC
+
+          <span className="flex items-baseline gap-1">
+            <span className="tabular-nums text-sm font-bold tracking-tight text-ink">
+              {formattedBalance}
+            </span>
+            {!compact && (
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+                MLC
+              </span>
+            )}
+          </span>
+
+          {!checkedInToday && (
+            <span
+              className="flex h-2 w-2 shrink-0 rounded-full bg-amber-500 ring-2 ring-amber-500/25"
+              title="Chưa điểm danh hôm nay"
+            />
+          )}
+
+          {deltaFlash !== null && (
+            <span
+              key={deltaFlash}
+              className="pointer-events-none absolute -top-5 right-2 rounded-full bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-sm animate-fade-in"
+            >
+              +{deltaFlash.toLocaleString('vi-VN')}
             </span>
           )}
-        </span>
+        </button>
 
+        {/* Directly Clickable 💎 MLD Pill -> Opens EconomyInfoModal directly to 'Giá trị & Cách kiếm MLD' */}
         {!compact && (
-          <span
-            className="hidden items-center gap-1 border-l border-line pl-2 sm:inline-flex"
-            title="Ngọc Tri Thức (MLG) — tinh thể thành tựu hiếm"
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              playSound('click');
+              openInfoModal('mld');
+            }}
+            aria-label={`Kim Cương Tri Thức: ${mldBalance} MLD. Bấm để xem giá trị và cách kiếm MLD`}
+            title="Kim Cương Tri Thức (MLD) — Bấm để xem Giá trị & Cách kiếm MLD"
+            className="hidden h-full items-center gap-1 rounded-r-full border-l border-line px-2.5 py-1.5 transition-colors hover:bg-sky-500/10 sm:inline-flex"
           >
-            <Gem className="h-3.5 w-3.5 text-violet-500" aria-hidden="true" />
-            <span className="tabular-nums text-xs font-bold text-violet-600 dark:text-violet-400">
-              {displayMlg.toLocaleString('vi-VN')}
+            <Gem className="h-3.5 w-3.5 text-sky-500 dark:text-cyan-400" aria-hidden="true" />
+            <span className="tabular-nums text-xs font-bold text-sky-600 dark:text-cyan-300">
+              {displayMld.toLocaleString('vi-VN')}
             </span>
-          </span>
+            <span className="text-[10px] font-bold uppercase text-sky-600/80 dark:text-cyan-400/90">
+              MLD
+            </span>
+          </button>
         )}
-
-        {!checkedInToday && (
-          <span
-            className="flex h-2 w-2 shrink-0 rounded-full bg-amber-500 ring-2 ring-amber-500/25"
-            title="Chưa điểm danh hôm nay"
-          />
-        )}
-
-        {deltaFlash !== null && (
-          <span
-            key={deltaFlash}
-            className="pointer-events-none absolute -top-5 right-2 rounded-full bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-sm animate-fade-in"
-          >
-            +{deltaFlash.toLocaleString('vi-VN')}
-          </span>
-        )}
-      </button>
+      </div>
 
       {open && (
         <div
           role="dialog"
-          aria-label="Ví MetaLearn Coin"
-          className={`absolute top-full z-[70] mt-2 w-[296px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-line bg-surface p-3.5 shadow-xl shadow-black/15 animate-scale-in ${
+          aria-label="Ví MetaLearn Coin & Kim Cương Tri Thức"
+          className={`absolute top-full z-[70] mt-2 w-[304px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-line bg-surface p-3.5 shadow-xl shadow-black/15 animate-scale-in ${
             align === 'left' ? 'left-0' : 'right-0'
           }`}
         >
@@ -218,7 +242,7 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
           <div className="flex items-start justify-between gap-2 pb-3 border-b border-line">
             <div className="min-w-0">
               <p className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
-                Ví MetaLearn Coin
+                Ví MetaLearn AI
               </p>
               <div className="mt-0.5 flex items-baseline gap-1.5">
                 <span className="tabular-nums text-2xl font-extrabold tracking-tight text-ink">
@@ -226,12 +250,16 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
                 </span>
                 <span className="text-xs font-bold text-amber-600 dark:text-amber-400">MLC</span>
               </div>
-              <div className="mt-1 flex items-center gap-1.5 text-xs font-bold text-violet-600 dark:text-violet-400">
+              <button
+                type="button"
+                onClick={() => openInfoModal('mld')}
+                className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-sky-500/10 px-2 py-0.5 text-xs font-bold text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-cyan-300"
+              >
                 <Gem className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="tabular-nums">{displayMlg.toLocaleString('vi-VN')} MLG</span>
-                <span className="text-[10px] font-normal text-ink-muted">Ngọc Tri Thức</span>
-              </div>
-              <p className="mt-0.5 text-[11px] text-ink-muted">
+                <span className="tabular-nums">{displayMld.toLocaleString('vi-VN')} MLD</span>
+                <span className="text-[10px] font-medium opacity-80">Kim Cương Tri Thức →</span>
+              </button>
+              <p className="mt-1 text-[11px] text-ink-muted">
                 Tổng tích lũy:{' '}
                 <span className="tabular-nums font-semibold text-ink-secondary">
                   {wallet.total_earned.toLocaleString('vi-VN')} MLC
@@ -301,14 +329,23 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
             </button>
           </div>
 
-          {/* Quick Actions: Economy Transparency + Shop Link + 1-Tap Sound Mute */}
+          {/* Quick Actions: MLD Guide + Economy Transparency + Shop Link + 1-Tap Sound Mute */}
           <div className="mt-3 flex flex-col gap-2">
             <button
               type="button"
-              onClick={() => {
-                setOpen(false);
-                setInfoModalOpen(true);
-              }}
+              onClick={() => openInfoModal('mld')}
+              className="flex min-h-[40px] items-center justify-between gap-2 rounded-xl border border-sky-300/60 bg-sky-50/75 px-3 py-2 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-100/75 dark:border-sky-800/50 dark:bg-sky-950/35 dark:text-cyan-300"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Gem className="h-4 w-4" aria-hidden="true" />
+                <span>Giá trị & Cách kiếm MLD</span>
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openInfoModal('overview')}
               className="flex min-h-[40px] items-center justify-between gap-2 rounded-xl border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-100/70 dark:border-amber-800/50 dark:bg-amber-950/35 dark:text-amber-300"
             >
               <span className="inline-flex items-center gap-2">
@@ -357,7 +394,11 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
           </div>
         </div>
       )}
-      <EconomyInfoModal open={infoModalOpen} onClose={() => setInfoModalOpen(false)} />
+      <EconomyInfoModal
+        open={infoModalOpen}
+        initialTab={infoModalTab}
+        onClose={() => setInfoModalOpen(false)}
+      />
     </div>
   );
 };

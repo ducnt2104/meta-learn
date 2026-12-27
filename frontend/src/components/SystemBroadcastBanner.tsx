@@ -59,19 +59,10 @@ export const SystemBroadcastBanner: React.FC = () => {
   }, []);
 
   const visibleBroadcasts = broadcasts.filter((b) => b.is_active && !dismissedIds.has(b.id));
-  if (!maintenance.enabled && visibleBroadcasts.length === 0) return null;
+  if (visibleBroadcasts.length === 0) return null;
 
   return (
     <div className="space-y-1.5 px-3 pt-2 sm:px-6">
-      {maintenance.enabled && (
-        <div className="flex items-center gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/45 dark:text-rose-200">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
-          <span className="font-bold">Chế độ Bảo trì:</span>
-          <span className="min-w-0 flex-1">
-            {maintenance.message || 'Hệ thống đang bảo trì nâng cấp trong ít phút.'}
-          </span>
-        </div>
-      )}
       {visibleBroadcasts.slice(0, 2).map((b) => {
         const tone =
           b.level === 'maintenance'

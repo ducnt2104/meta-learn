@@ -8,7 +8,7 @@ use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::now_iso;
 use crate::models_v3::{
     CanonicalExamLoadout, CoinLedgerEntry, EquippedLoadout, ExamEquippedLoadout, ExamShopItemDoc,
-    LoadoutPreset, RewardLedgerDoc, SyncOutboxMutation, UserWalletDoc,
+    LoadoutPreset, RewardLedgerDoc, ShopItemOverrideDoc, SyncOutboxMutation, UserWalletDoc,
 };
 use crate::pagination::compute_total_pages;
 use crate::routes::profile_radar::{apply_bonus_pct_i64, compute_pet_buffs_for_wallet};
@@ -85,8 +85,8 @@ pub fn compute_anti_inflation_award(
     (final_amt, factor, final_amt < after_dim)
 }
 
-/// Rare Ngọc Tri Thức (MLG) milestone award on major streak milestones (non-farmable).
-pub fn mlg_for_streak_milestone(streak: u32) -> i64 {
+/// Rare Kim Cương Tri Thức (MLD) milestone award on major streak milestones (non-farmable).
+pub fn mld_for_streak_milestone(streak: u32) -> i64 {
     match streak {
         7 => 3,
         14 => 6,
@@ -96,8 +96,8 @@ pub fn mlg_for_streak_milestone(streak: u32) -> i64 {
     }
 }
 
-/// Rare Ngọc Tri Thức (MLG) award for major achievement milestones.
-pub fn mlg_for_achievement_milestone(milestone_id: &str) -> i64 {
+/// Rare Kim Cương Tri Thức (MLD) award for major achievement milestones.
+pub fn mld_for_achievement_milestone(milestone_id: &str) -> i64 {
     match milestone_id.trim() {
         "streak_7" | "exams_10" | "modules_10" | "handbook_all" => 2,
         "streak_14" | "exams_25" | "modules_25" | "focus_50" => 4,
@@ -105,6 +105,17 @@ pub fn mlg_for_achievement_milestone(milestone_id: &str) -> i64 {
         _ => 0,
     }
 }
+
+/// Returns current Vietnam Standard Time (UTC+7) `YYYY-MM` month key for monthly perk caps.
+pub fn utc7_month_from_ms(ts_ms: i64) -> String {
+    let offset = chrono::FixedOffset::east_opt(7 * 3600).expect("valid UTC+7 offset");
+    let dt = chrono::DateTime::from_timestamp_millis(ts_ms)
+        .unwrap_or_else(chrono::Utc::now)
+        .with_timezone(&offset);
+    dt.format("%Y-%m").to_string()
+}
+
+pub const MAX_STREAK_SHIELDS_PER_MONTH: u32 = 3;
 
 fn extract_diminishing_target_key(reason: &str, metadata: &serde_json::Value) -> Option<String> {
     if !matches!(
@@ -152,6 +163,8 @@ const VALID_SHOP_CATEGORIES: &[&str] = &[
     "stickers",
     "pets",
     "bgm_packs",
+    "evolution_stones",
+    "mld_perks",
 ];
 
 const ALLOWED_AVATAR_DATA_PREFIXES: &[&str] = &[
@@ -719,12 +732,13 @@ fn is_duplicate_key_error(err: &mongodb::error::Error) -> bool {
 fn app_error_parts(err: &AppError) -> (&'static str, String, Option<String>) {
     match err {
         AppError::BadRequest { code, message }
+        | AppError::PaymentRequired { code, message }
         | AppError::Unauthorized { code, message }
         | AppError::Forbidden { code, message }
         | AppError::NotFound { code, message }
         | AppError::Conflict { code, message }
         | AppError::Gone { code, message }
-        | AppError::TooManyRequests { code, message }
+        | AppError::TooManyRequests { code, message, .. }
         | AppError::ServiceUnavailable { code, message }
         | AppError::Internal { code, message } => (*code, message.clone(), None),
         AppError::SlowMode { message, .. } => ("SLOW_MODE", message.clone(), None),
@@ -752,9 +766,9 @@ pub struct EarnRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct EarnResponse {
     pub awarded: i64,
-    pub awarded_mlg: i64,
+    pub awarded_mld: i64,
     pub balance: i64,
-    pub mlg_balance: i64,
+    pub mld_balance: i64,
     pub total_earned: i64,
     pub duplicate: bool,
     pub diminishing_factor: f64,
@@ -774,9 +788,9 @@ pub struct CheckinRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckinResponse {
     pub awarded: i64,
-    pub awarded_mlg: i64,
+    pub awarded_mld: i64,
     pub balance: i64,
-    pub mlg_balance: i64,
+    pub mld_balance: i64,
     pub daily_streak: u32,
     pub streak_multiplier: f64,
     pub already_checked_in: bool,
@@ -951,8 +965,8 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
             user_id: user_id.to_string(),
             balance: 0,
             total_earned: 0,
-            mlg_balance: 0,
-            mlg_total_earned: 0,
+            mld_balance: 0,
+            mld_total_earned: 0,
             exp: 0,
             daily_streak: 0,
             last_checkin_date: None,
@@ -968,6 +982,8 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
             daily_mlc_earned: 0,
             daily_target_counts: HashMap::new(),
             cosmetic_tiers: HashMap::new(),
+            streak_shields_month_key: String::new(),
+            streak_shields_bought_this_month: 0,
             arena_tickets: 0,
             mystery_pity: HashMap::new(),
             streak_freezes: 0,
@@ -978,7 +994,7 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
             daily_gift_sent_mlc: 0,
             pet_state: None,
             audio_prefs: None,
-            schema_version: 3,
+            schema_version: 5,
             version: 1,
             updated_at_ms: now_ms,
             created_at: now.clone(),
@@ -1057,9 +1073,9 @@ async fn process_earn(
             .await?;
         return Ok(EarnResponse {
             awarded: checkin.awarded,
-            awarded_mlg: checkin.awarded_mlg,
+            awarded_mld: checkin.awarded_mld,
             balance: wallet.balance,
-            mlg_balance: wallet.mlg_balance,
+            mld_balance: wallet.mld_balance,
             total_earned: wallet.total_earned,
             duplicate: checkin.already_checked_in,
             diminishing_factor: 1.0,
@@ -1085,9 +1101,9 @@ async fn process_earn(
     {
         return Ok(EarnResponse {
             awarded: 0,
-            awarded_mlg: 0,
+            awarded_mld: 0,
             balance: wallet.balance,
-            mlg_balance: wallet.mlg_balance,
+            mld_balance: wallet.mld_balance,
             total_earned: wallet.total_earned,
             duplicate: true,
             diminishing_factor: 1.0,
@@ -1117,17 +1133,17 @@ async fn process_earn(
         DAILY_REPEATABLE_MLC_CAP,
         is_repeatable,
     );
-    let awarded_mlg = milestone_id
+    let awarded_mld = milestone_id
         .as_deref()
-        .map(mlg_for_achievement_milestone)
+        .map(mld_for_achievement_milestone)
         .unwrap_or(0);
 
-    if awarded == 0 && awarded_mlg == 0 {
+    if awarded == 0 && awarded_mld == 0 {
         return Ok(EarnResponse {
             awarded: 0,
-            awarded_mlg: 0,
+            awarded_mld: 0,
             balance: wallet.balance,
-            mlg_balance: wallet.mlg_balance,
+            mld_balance: wallet.mld_balance,
             total_earned: wallet.total_earned,
             duplicate: false,
             diminishing_factor,
@@ -1166,9 +1182,9 @@ async fn process_earn(
             if wallet.claimed_milestones.iter().any(|m| m == mid) {
                 return Ok(EarnResponse {
                     awarded: 0,
-                    awarded_mlg: 0,
+                    awarded_mld: 0,
                     balance: wallet.balance,
-                    mlg_balance: wallet.mlg_balance,
+                    mld_balance: wallet.mld_balance,
                     total_earned: wallet.total_earned,
                     duplicate: true,
                     diminishing_factor: 1.0,
@@ -1199,9 +1215,9 @@ async fn process_earn(
                     if already_rewarded_chapter {
                         return Ok(EarnResponse {
                             awarded: 0,
-                            awarded_mlg: 0,
+                            awarded_mld: 0,
                             balance: wallet.balance,
-                            mlg_balance: wallet.mlg_balance,
+                            mld_balance: wallet.mld_balance,
                             total_earned: wallet.total_earned,
                             duplicate: true,
                             diminishing_factor: 1.0,
@@ -1263,9 +1279,9 @@ async fn process_earn(
             let current = get_or_init_wallet(db, user_id).await?;
             return Ok(EarnResponse {
                 awarded: 0,
-                awarded_mlg: 0,
+                awarded_mld: 0,
                 balance: current.balance,
-                mlg_balance: current.mlg_balance,
+                mld_balance: current.mld_balance,
                 total_earned: current.total_earned,
                 duplicate: true,
                 diminishing_factor: 1.0,
@@ -1318,9 +1334,9 @@ async fn process_earn(
         "total_earned": awarded,
         "version": 1_i64,
     };
-    if awarded_mlg > 0 {
-        inc_doc.insert("mlg_balance", awarded_mlg);
-        inc_doc.insert("mlg_total_earned", awarded_mlg);
+    if awarded_mld > 0 {
+        inc_doc.insert("mld_balance", awarded_mld);
+        inc_doc.insert("mld_total_earned", awarded_mld);
     }
     if is_repeatable {
         inc_doc.insert("daily_mlc_earned", awarded);
@@ -1375,9 +1391,9 @@ async fn process_earn(
                 let current = get_or_init_wallet(db, user_id).await?;
                 return Ok(EarnResponse {
                     awarded: 0,
-                    awarded_mlg: 0,
+                    awarded_mld: 0,
                     balance: current.balance,
-                    mlg_balance: current.mlg_balance,
+                    mld_balance: current.mld_balance,
                     total_earned: current.total_earned,
                     duplicate: true,
                     diminishing_factor: 1.0,
@@ -1413,16 +1429,16 @@ async fn process_earn(
         id: Uuid::new_v4().to_string(),
         user_id: user_id.to_string(),
         idempotency_key: format!("earn:{user_id}:{idempotency_key}"),
-        currency: if awarded_mlg > 0 {
+        currency: if awarded_mld > 0 {
             "DUAL".to_string()
         } else {
             "MLC".to_string()
         },
         delta_mlc: awarded,
-        delta_mlg: awarded_mlg,
+        delta_mld: awarded_mld,
         delta_exp: 0,
         balance_mlc_after: updated_wallet.balance,
-        balance_mlg_after: updated_wallet.mlg_balance,
+        balance_mld_after: updated_wallet.mld_balance,
         reason: reason.clone(),
         flow_type: "faucet".to_string(),
         diminishing_factor,
@@ -1441,9 +1457,9 @@ async fn process_earn(
 
     Ok(EarnResponse {
         awarded,
-        awarded_mlg,
+        awarded_mld,
         balance: updated_wallet.balance,
-        mlg_balance: updated_wallet.mlg_balance,
+        mld_balance: updated_wallet.mld_balance,
         total_earned: updated_wallet.total_earned,
         duplicate: false,
         diminishing_factor,
@@ -1463,9 +1479,9 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
     if already_checked_in {
         return Ok(CheckinResponse {
             awarded: 0,
-            awarded_mlg: 0,
+            awarded_mld: 0,
             balance: wallet.balance,
-            mlg_balance: wallet.mlg_balance,
+            mld_balance: wallet.mld_balance,
             daily_streak: wallet.daily_streak.max(1),
             streak_multiplier: compute_streak_multiplier(wallet.daily_streak.max(1)),
             already_checked_in: true,
@@ -1475,7 +1491,7 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
 
     let mult = compute_streak_multiplier(next_streak);
     let awarded = (DAILY_CHECKIN_BASE_MLC * mult).round() as i64;
-    let awarded_mlg = mlg_for_streak_milestone(next_streak);
+    let awarded_mld = mld_for_streak_milestone(next_streak);
     let idempotency_key = format!("checkin:{today}");
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1495,7 +1511,7 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
             "checkin_date": &today,
             "daily_streak": next_streak,
             "streak_multiplier": mult,
-            "awarded_mlg": awarded_mlg,
+            "awarded_mld": awarded_mld,
         }),
         created_at: now.clone(),
         created_at_ms: now_ms,
@@ -1506,9 +1522,9 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
             let current = get_or_init_wallet(db, user_id).await?;
             return Ok(CheckinResponse {
                 awarded: 0,
-                awarded_mlg: 0,
+                awarded_mld: 0,
                 balance: current.balance,
-                mlg_balance: current.mlg_balance,
+                mld_balance: current.mld_balance,
                 daily_streak: current.daily_streak.max(1),
                 streak_multiplier: compute_streak_multiplier(current.daily_streak.max(1)),
                 already_checked_in: true,
@@ -1524,9 +1540,9 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
         "version": 1_i64,
         "daily_caps_used.daily_checkin": 1_i32,
     };
-    if awarded_mlg > 0 {
-        checkin_inc.insert("mlg_balance", awarded_mlg);
-        checkin_inc.insert("mlg_total_earned", awarded_mlg);
+    if awarded_mld > 0 {
+        checkin_inc.insert("mld_balance", awarded_mld);
+        checkin_inc.insert("mld_total_earned", awarded_mld);
     }
 
     let updated = wallets_col
@@ -1556,9 +1572,9 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
             let current = get_or_init_wallet(db, user_id).await?;
             return Ok(CheckinResponse {
                 awarded: 0,
-                awarded_mlg: 0,
+                awarded_mld: 0,
                 balance: current.balance,
-                mlg_balance: current.mlg_balance,
+                mld_balance: current.mld_balance,
                 daily_streak: current.daily_streak.max(1),
                 streak_multiplier: compute_streak_multiplier(current.daily_streak.max(1)),
                 already_checked_in: true,
@@ -1586,16 +1602,16 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
             id: Uuid::new_v4().to_string(),
             user_id: user_id.to_string(),
             idempotency_key: format!("checkin:{user_id}:{today}"),
-            currency: if awarded_mlg > 0 {
+            currency: if awarded_mld > 0 {
                 "DUAL".to_string()
             } else {
                 "MLC".to_string()
             },
             delta_mlc: awarded,
-            delta_mlg: awarded_mlg,
+            delta_mld: awarded_mld,
             delta_exp: 0,
             balance_mlc_after: updated_wallet.balance,
-            balance_mlg_after: updated_wallet.mlg_balance,
+            balance_mld_after: updated_wallet.mld_balance,
             reason: "daily_checkin".to_string(),
             flow_type: "faucet".to_string(),
             diminishing_factor: 1.0,
@@ -1607,9 +1623,9 @@ async fn process_checkin(db: &Database, user_id: &str) -> AppResult<CheckinRespo
 
     Ok(CheckinResponse {
         awarded,
-        awarded_mlg,
+        awarded_mld,
         balance: updated_wallet.balance,
-        mlg_balance: updated_wallet.mlg_balance,
+        mld_balance: updated_wallet.mld_balance,
         daily_streak: next_streak,
         streak_multiplier: mult,
         already_checked_in: false,
@@ -1792,10 +1808,10 @@ async fn process_purchase(
             idempotency_key: format!("purchase:{user_id}:{idempotency_key}"),
             currency: "MLC".to_string(),
             delta_mlc: -authoritative_price,
-            delta_mlg: 0,
+            delta_mld: 0,
             delta_exp: 0,
             balance_mlc_after: updated_wallet.balance,
-            balance_mlg_after: updated_wallet.mlg_balance,
+            balance_mld_after: updated_wallet.mld_balance,
             reason: "shop_purchase".to_string(),
             flow_type: "sink".to_string(),
             diminishing_factor: 1.0,
@@ -2007,6 +2023,7 @@ pub async fn get_catalog(
         };
         let payload = catalog_registry::build_catalog_payload_filtered(&CatalogFilterOptions {
             tab: None,
+            shop_section: None,
             mega_group: q.mega_group.as_deref(),
             category: q.category.as_deref(),
             rarity: q.rarity.as_deref(),
@@ -2069,6 +2086,7 @@ pub async fn get_catalog(
         state.cache.record_miss();
         let built = catalog_registry::build_catalog_payload_filtered(&CatalogFilterOptions {
             tab: None,
+            shop_section: None,
             mega_group: q.mega_group.as_deref(),
             category: q.category.as_deref(),
             rarity: q.rarity.as_deref(),
@@ -2665,14 +2683,16 @@ pub async fn get_economy_info(
         let remaining_mlc = (DAILY_REPEATABLE_MLC_CAP - wallet.daily_mlc_earned).max(0);
         user_status = json!({
             "mlc_balance": wallet.balance,
-            "mlg_balance": wallet.mlg_balance,
+            "mld_balance": wallet.mld_balance,
             "total_earned_mlc": wallet.total_earned,
-            "total_earned_mlg": wallet.mlg_total_earned,
+            "total_earned_mld": wallet.mld_total_earned,
             "daily_mlc_earned": wallet.daily_mlc_earned,
             "daily_mlc_cap": DAILY_REPEATABLE_MLC_CAP,
             "daily_mlc_remaining": remaining_mlc,
             "daily_streak": wallet.daily_streak,
             "streak_freezes": wallet.streak_freezes,
+            "streak_shields_bought_this_month": wallet.streak_shields_bought_this_month,
+            "streak_shields_monthly_cap": MAX_STREAK_SHIELDS_PER_MONTH,
             "arena_tickets": wallet.arena_tickets,
             "cosmetic_tiers": wallet.cosmetic_tiers,
         });
@@ -2706,25 +2726,27 @@ pub async fn get_economy_info(
                 "uses": [
                     "Mở khóa ảnh đại diện, khung, chủ đề giao diện, thú cưng & âm thanh tại Cửa hàng",
                     "Mua vật phẩm xoay vòng giới hạn theo tuần",
-                    "Nâng cấp bậc hiệu ứng & khung đại diện (Bậc 1 → 2 → 3)",
+                    "Nâng cấp bậc hiệu ứng & khung đại diện (Bậc 1 → 2 → 3 → 4 Tối Thượng)",
                     "Vé vào Đấu trường Học thuật tuần (150 MLC) & Bảo vệ chuỗi ngày học (180 MLC)",
                     "Đóng góp nâng cấp không gian Nhóm học tập riêng"
                 ]
             },
             {
-                "code": "MLG",
-                "name": "Ngọc Tri Thức (Tinh thể Thành tựu)",
-                "description": "Đồng tiền hiếm KHÔNG thể cày lặp vô hạn; ghi nhận các cột mốc học thuật lớn và thành tích nổi bật.",
+                "code": "MLD",
+                "name": "Kim Cương Tri Thức (MLD)",
+                "description": "Đồng tiền hiếm KHÔNG thể cày lặp vô hạn; ghi nhận các cột mốc học thuật xuất sắc, Top 1–3 đề thi và chuỗi tập trung bền bỉ.",
                 "daily_cap": null,
                 "sources": [
-                    { "label": "Đạt mốc chuỗi 7 / 14 / 30 ngày học liên tiếp", "amount": "+3 / +6 / +15 MLG" },
-                    { "label": "Hoàn thành 100% nhiệm vụ ngày", "amount": "+2 MLG" },
-                    { "label": "Cột mốc thành tựu chuyên đề & Top BXH tuần", "amount": "+2 – +8 MLG" },
+                    { "label": "Top 1 / 2 / 3 BXH Đề thi hợp lệ", "amount": "+3 / +2 / +1 MLD" },
+                    { "label": "Đạt mốc chuỗi 7 / 14 / 30 ngày học liên tiếp", "amount": "+3 / +6 / +15 MLD" },
+                    { "label": "Chuỗi tập trung Pomodoro & Cột mốc Sổ tay câu sai", "amount": "+1 – +12 MLD" },
+                    { "label": "Hoàn thành 100% nhiệm vụ ngày & nhiệm vụ tuần", "amount": "+1 – +2 MLD" },
                     { "label": "Thưởng sự kiện từ Giáo viên / Quản trị viên", "amount": "Theo sự kiện" }
                 ],
                 "uses": [
-                    "Nâng cấp bậc hiệu ứng / khung đại diện hiếm (Bậc 2 & Bậc 3)",
-                    "Mở khóa vật phẩm giới hạn mùa trong Cửa hàng Xoay vòng",
+                    "Tiến hóa bậc hiệu ứng / khung đại diện (Bậc 1 → 2 → 3 → 4 Tối Thượng)",
+                    "Mở khóa 13 vật phẩm & đặc quyền độc quyền trong Kho Kim Cương (MLD Vault)",
+                    "Mua Đá Tiến Hóa & Khiên Bảo Vệ Chuỗi Kim Cương (tối đa 3/tháng)",
                     "Khẳng định đẳng cấp trên Hồ sơ & Bảng xếp hạng"
                 ]
             }
@@ -2768,7 +2790,7 @@ pub fn build_weekly_rotation_payload(now_ms: i64) -> serde_json::Value {
         for slot in 0..6usize {
             let idx = (week_seed + slot * 17) % rare_pool.len();
             let it = rare_pool[idx];
-            let mlg_bonus_cost = match it.rarity {
+            let mld_bonus_cost = match it.rarity {
                 "mythic" => 5,
                 "legendary" => 3,
                 _ => 1,
@@ -2781,7 +2803,7 @@ pub fn build_weekly_rotation_payload(now_ms: i64) -> serde_json::Value {
                 "original_price_mlc": it.price,
                 "rotation_price_mlc": ((it.price as f64) * 0.85).round() as i64,
                 "discount_pct": 15,
-                "mlg_cost": mlg_bonus_cost,
+                "mld_cost": mld_bonus_cost,
                 "limited_tag": format!("Xoay vòng tuần {week_key}"),
             }));
         }
@@ -2853,6 +2875,8 @@ pub async fn get_weekly_rotation(
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct UnifiedShopCatalogQuery {
     pub tab: Option<String>,
+    #[serde(alias = "shopSection", alias = "section")]
+    pub shop_section: Option<String>,
     #[serde(alias = "megaGroup")]
     pub mega_group: Option<String>,
     pub category: Option<String>,
@@ -2980,10 +3004,21 @@ fn filter_exam_items_for_unified_catalog(
     filtered
 }
 
-/// Pure unified catalog builder for `GET /api/shop/catalog` (1,080 Shop items + 21 Exam Room items).
+/// Pure unified catalog builder for `GET /api/shop/catalog` (Shop + MLD Vault + Exam Room + Admin live overrides).
+#[allow(dead_code)]
 pub fn build_unified_shop_catalog_payload(
     q: &UnifiedShopCatalogQuery,
     all_exam_items: &[ExamShopItemDoc],
+    wallet: Option<&UserWalletDoc>,
+    now_ms: i64,
+) -> serde_json::Value {
+    build_unified_shop_catalog_payload_with_overrides(q, all_exam_items, &[], wallet, now_ms)
+}
+
+pub fn build_unified_shop_catalog_payload_with_overrides(
+    q: &UnifiedShopCatalogQuery,
+    all_exam_items: &[ExamShopItemDoc],
+    overrides: &[ShopItemOverrideDoc],
     wallet: Option<&UserWalletDoc>,
     now_ms: i64,
 ) -> serde_json::Value {
@@ -2993,20 +3028,24 @@ pub fn build_unified_shop_catalog_payload(
     let equipped_ids: Option<HashSet<String>> = wallet.map(|w| collect_equipped_ids(&w.equipped));
     let exam_equipped_ref = wallet.map(|w| &w.exam_equipped);
 
-    let mut base = catalog_registry::build_catalog_payload_filtered(&CatalogFilterOptions {
-        tab: q.tab.as_deref(),
-        mega_group: q.mega_group.as_deref(),
-        category: q.category.as_deref(),
-        rarity: q.rarity.as_deref(),
-        style: q.style.as_deref(),
-        status: q.status.as_deref(),
-        query: q.q.as_deref(),
-        sort: q.sort.as_deref(),
-        page: q.page,
-        limit: q.limit,
-        owned_items: owned_slice,
-        equipped_ids: equipped_ids.as_ref(),
-    });
+    let mut base = catalog_registry::build_catalog_payload_with_overrides(
+        &CatalogFilterOptions {
+            tab: q.tab.as_deref(),
+            shop_section: q.shop_section.as_deref(),
+            mega_group: q.mega_group.as_deref(),
+            category: q.category.as_deref(),
+            rarity: q.rarity.as_deref(),
+            style: q.style.as_deref(),
+            status: q.status.as_deref(),
+            query: q.q.as_deref(),
+            sort: q.sort.as_deref(),
+            page: q.page,
+            limit: q.limit,
+            owned_items: owned_slice,
+            equipped_ids: equipped_ids.as_ref(),
+        },
+        overrides,
+    );
 
     let filtered_exam = filter_exam_items_for_unified_catalog(
         all_exam_items,
@@ -3019,7 +3058,11 @@ pub fn build_unified_shop_catalog_payload(
 
     let weekly_rotation = build_weekly_rotation_payload(now_ms);
     let tab_counts = catalog_registry::compute_shop_tab_counts(owned_slice, all_exam_items);
-    let shop_items_count = catalog_registry::all_items().len();
+    let shop_items_count = base
+        .get("total_items")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or_else(|| catalog_registry::all_items().len());
     let exam_items_count = all_exam_items.len();
     let combined_total_items = shop_items_count + exam_items_count;
 
@@ -3049,13 +3092,23 @@ pub fn build_unified_shop_catalog_payload(
                 json!(w.exam_equipped.to_canonical()),
             );
             obj.insert("balance".to_string(), json!(w.balance));
+            obj.insert("mld_balance".to_string(), json!(w.mld_balance));
+            obj.insert("cosmetic_tiers".to_string(), json!(w.cosmetic_tiers));
+            obj.insert(
+                "streak_shields_bought_this_month".to_string(),
+                json!(w.streak_shields_bought_this_month),
+            );
+            obj.insert(
+                "streak_shields_monthly_cap".to_string(),
+                json!(MAX_STREAK_SHIELDS_PER_MONTH),
+            );
         }
     }
 
     base
 }
 
-/// `GET /api/shop/catalog` — Unified Shop & Exam Room Single Source of Truth (Moka cached + Weak ETag 304).
+/// `GET /api/shop/catalog` — Unified Shop & Exam Room Single Source of Truth (Moka cached + live overrides + Weak ETag 304).
 pub async fn get_unified_shop_catalog(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
@@ -3064,12 +3117,21 @@ pub async fn get_unified_shop_catalog(
 ) -> AppResult<Response> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let all_exam_items = bounty::all_exam_shop_items();
+    let overrides = match state.db.get().await {
+        Ok(db) => crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await,
+        Err(_) => std::sync::Arc::new(Vec::new()),
+    };
 
     if let Some(ref user) = opt_auth.0 {
         let db = state.db.get().await?;
         let wallet = get_or_init_wallet(&db, &user.id).await?;
-        let payload =
-            build_unified_shop_catalog_payload(&q, all_exam_items, Some(&wallet), now_ms);
+        let payload = build_unified_shop_catalog_payload_with_overrides(
+            &q,
+            all_exam_items,
+            &overrides,
+            Some(&wallet),
+            now_ms,
+        );
         return Ok(json_response_with_etag(
             &headers,
             &payload,
@@ -3081,6 +3143,11 @@ pub async fn get_unified_shop_catalog(
     let (_, week_key, _, _) = crate::routes::quests::current_utc7_periods(now_ms);
     let tab_key = q
         .tab
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let sec_key = q
+        .shop_section
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
@@ -3120,8 +3187,8 @@ pub async fn get_unified_shop_catalog(
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
     let cache_key = format!(
-        "v4shop|wk={week_key}|t={tab_key}|mg={mg_key}|c={cat_key}|r={rarity_key}|st={style_key}|s={status_key}|q={q_key}|o={sort_key}|p={:?}|l={:?}",
-        q.page, q.limit
+        "v5shop|wk={week_key}|ov={}|t={tab_key}|sec={sec_key}|mg={mg_key}|c={cat_key}|r={rarity_key}|st={style_key}|s={status_key}|q={q_key}|o={sort_key}|p={:?}|l={:?}",
+        overrides.len(), q.page, q.limit
     );
 
     let (payload, hit) = if let Some(cached) = state.cache.shop_catalog.get(&cache_key).await {
@@ -3129,7 +3196,13 @@ pub async fn get_unified_shop_catalog(
         (cached, true)
     } else {
         state.cache.record_miss();
-        let built = build_unified_shop_catalog_payload(&q, all_exam_items, None, now_ms);
+        let built = build_unified_shop_catalog_payload_with_overrides(
+            &q,
+            all_exam_items,
+            &overrides,
+            None,
+            now_ms,
+        );
         state.cache.shop_catalog.insert(cache_key, built.clone()).await;
         (built, false)
     };
@@ -3147,7 +3220,7 @@ pub struct UnifiedShopPurchaseRequest {
     pub item_id: String,
     #[serde(default)]
     pub category: Option<String>,
-    /// Ignored by server (price is ALWAYS resolved from server-side registry).
+    /// Ignored by server (price is ALWAYS resolved from server-side registry + live overrides).
     #[serde(default)]
     #[allow(dead_code)]
     pub price: Option<i64>,
@@ -3166,6 +3239,8 @@ pub enum UnifiedPurchaseValidation {
         category: String,
         item_keys: Vec<String>,
         authoritative_price: i64,
+        authoritative_price_mld: i64,
+        is_consumable: bool,
     },
     AlreadyOwned {
         item_id: String,
@@ -3175,16 +3250,43 @@ pub enum UnifiedPurchaseValidation {
         balance: i64,
         price: i64,
     },
+    InsufficientMld {
+        mld_balance: i64,
+        price_mld: i64,
+    },
+    MonthlyLimitReached {
+        item_id: String,
+        limit: u32,
+    },
 }
 
-/// Validates a unified purchase request against BOTH Exam Room Shop (21 items) and Main Shop Catalog (1,080 items).
-/// Strictly uses server-side pricing (never trusts client `price`).
+/// Validates a unified purchase request against Exam Room Shop, Main Shop + MLD Vault, and live Admin overrides.
+/// Strictly uses server-side dual-currency pricing (`price_mlc` + `price_mld`) and enforces monthly caps!
+#[allow(dead_code)]
 pub fn validate_unified_shop_purchase(
     wallet: &UserWalletDoc,
     item_id: &str,
     requested_category: Option<&str>,
     use_weekly_rotation: bool,
     now_ms: i64,
+) -> AppResult<UnifiedPurchaseValidation> {
+    validate_unified_shop_purchase_with_overrides(
+        wallet,
+        item_id,
+        requested_category,
+        use_weekly_rotation,
+        now_ms,
+        &[],
+    )
+}
+
+pub fn validate_unified_shop_purchase_with_overrides(
+    wallet: &UserWalletDoc,
+    item_id: &str,
+    requested_category: Option<&str>,
+    use_weekly_rotation: bool,
+    now_ms: i64,
+    overrides: &[ShopItemOverrideDoc],
 ) -> AppResult<UnifiedPurchaseValidation> {
     let clean_item = item_id.trim();
     if clean_item.is_empty()
@@ -3197,7 +3299,19 @@ pub fn validate_unified_shop_purchase(
         ));
     }
 
-    // 1. Check authoritative Exam Room Shop registry first (`exam_theme_*`, `ans_fx_*`, `trans_fx_*`, `timer_skin_*`, `celeb_fx_*`)
+    let live_override = overrides
+        .iter()
+        .find(|ov| ov.id.eq_ignore_ascii_case(clean_item));
+    if let Some(ov) = live_override {
+        if !ov.is_active || ov.is_deleted {
+            return Err(AppError::validation(
+                "ITEM_UNAVAILABLE",
+                "Vật phẩm này hiện đã ngừng mở bán.",
+            ));
+        }
+    }
+
+    // 1. Check authoritative Exam Room Shop registry first
     if let Some(exam_item) = bounty::lookup_exam_shop_item(clean_item) {
         if let Some(req_cat) = requested_category.map(str::trim).filter(|s| !s.is_empty()) {
             if !bounty::exam_shop_category_matches(exam_item, req_cat) {
@@ -3213,70 +3327,166 @@ pub fn validate_unified_shop_purchase(
                 item_kind: "exam_room",
             });
         }
-        if wallet.balance < exam_item.price_mlc {
+        let price_mlc = live_override
+            .map(|ov| ov.price_mlc.max(0))
+            .unwrap_or(exam_item.price_mlc);
+        let price_mld = live_override.map(|ov| ov.price_mld.max(0)).unwrap_or(0);
+        if wallet.balance < price_mlc {
             return Ok(UnifiedPurchaseValidation::InsufficientCoins {
                 balance: wallet.balance,
-                price: exam_item.price_mlc,
+                price: price_mlc,
+            });
+        }
+        if wallet.mld_balance < price_mld {
+            return Ok(UnifiedPurchaseValidation::InsufficientMld {
+                mld_balance: wallet.mld_balance,
+                price_mld,
             });
         }
         return Ok(UnifiedPurchaseValidation::Proceed {
             item_id: exam_item.id.clone(),
-            item_name: exam_item.name.clone(),
+            item_name: live_override
+                .filter(|ov| !ov.name.trim().is_empty())
+                .map(|ov| ov.name.clone())
+                .unwrap_or_else(|| exam_item.name.clone()),
             item_kind: "exam_room",
             category: exam_item.category.clone(),
             item_keys: vec![exam_item.id.clone()],
-            authoritative_price: exam_item.price_mlc,
+            authoritative_price: price_mlc,
+            authoritative_price_mld: price_mld,
+            is_consumable: false,
         });
     }
 
-    // 2. Check authoritative Main Shop Catalog registry (1,080 items)
-    let catalog_item = catalog_registry::lookup_item(clean_item).ok_or_else(|| {
-        AppError::validation(
-            "UNKNOWN_ITEM",
-            format!("Vật phẩm '{clean_item}' không tồn tại trong danh mục cửa hàng."),
-        )
-    })?;
-
-    if let Some(req_cat) = requested_category.map(str::trim).filter(|s| !s.is_empty()) {
-        if !catalog_registry::category_matches(catalog_item, req_cat) {
-            return Err(AppError::validation(
-                "INVALID_CATEGORY",
-                "Danh mục vật phẩm không khớp với danh mục trên máy chủ.",
-            ));
+    // 2. Check authoritative Main Shop + MLD Vault Catalog (or custom Admin-created override item)
+    if let Some(catalog_item) = catalog_registry::lookup_item(clean_item) {
+        if let Some(req_cat) = requested_category.map(str::trim).filter(|s| !s.is_empty()) {
+            if !catalog_registry::category_matches(catalog_item, req_cat) {
+                return Err(AppError::validation(
+                    "INVALID_CATEGORY",
+                    "Danh mục vật phẩm không khớp với danh mục trên máy chủ.",
+                ));
+            }
         }
-    }
 
-    if catalog_item.free || catalog_registry::is_item_owned(&wallet.owned_items, catalog_item.id) {
-        return Ok(UnifiedPurchaseValidation::AlreadyOwned {
+        let is_consumable = catalog_registry::is_consumable_item(catalog_item.id);
+        let base_price_mld = catalog_registry::price_mld_for_item(catalog_item.id);
+
+        // Monthly cap check for `perk_streak_shield` (max 3/month UTC+7)
+        if let Some(limit) = catalog_registry::monthly_limit_for_item(catalog_item.id) {
+            let month_key = utc7_month_from_ms(now_ms);
+            let bought = if wallet.streak_shields_month_key == month_key {
+                wallet.streak_shields_bought_this_month
+            } else {
+                0
+            };
+            if bought >= limit {
+                return Ok(UnifiedPurchaseValidation::MonthlyLimitReached {
+                    item_id: catalog_item.id.to_string(),
+                    limit,
+                });
+            }
+        }
+
+        if !is_consumable
+            && ((catalog_item.free && base_price_mld == 0 && live_override.is_none())
+                || catalog_registry::is_item_owned(&wallet.owned_items, catalog_item.id))
+        {
+            return Ok(UnifiedPurchaseValidation::AlreadyOwned {
+                item_id: catalog_item.id.to_string(),
+                item_kind: "shop",
+            });
+        }
+
+        let base_mlc = live_override
+            .map(|ov| ov.price_mlc.max(0))
+            .unwrap_or(catalog_item.price);
+        let authoritative_price = if use_weekly_rotation && live_override.is_none() {
+            lookup_weekly_rotation_price(catalog_item.id, now_ms).unwrap_or(base_mlc)
+        } else {
+            base_mlc
+        };
+        let authoritative_price_mld = live_override
+            .map(|ov| ov.price_mld.max(0))
+            .unwrap_or(base_price_mld);
+
+        if wallet.balance < authoritative_price {
+            return Ok(UnifiedPurchaseValidation::InsufficientCoins {
+                balance: wallet.balance,
+                price: authoritative_price,
+            });
+        }
+        if wallet.mld_balance < authoritative_price_mld {
+            return Ok(UnifiedPurchaseValidation::InsufficientMld {
+                mld_balance: wallet.mld_balance,
+                price_mld: authoritative_price_mld,
+            });
+        }
+
+        return Ok(UnifiedPurchaseValidation::Proceed {
             item_id: catalog_item.id.to_string(),
-            item_kind: "shop",
+            item_name: live_override
+                .filter(|ov| !ov.name.trim().is_empty())
+                .map(|ov| ov.name.clone())
+                .unwrap_or_else(|| catalog_item.name.to_string()),
+            item_kind: if catalog_registry::shop_section_for_item(catalog_item) == "mld_vault" {
+                "mld_vault"
+            } else {
+                "shop"
+            },
+            category: catalog_item.category.to_string(),
+            item_keys: if is_consumable {
+                Vec::new()
+            } else {
+                catalog_registry::canonical_ownership_keys(catalog_item)
+            },
+            authoritative_price,
+            authoritative_price_mld,
+            is_consumable,
         });
     }
 
-    let authoritative_price = if use_weekly_rotation {
-        lookup_weekly_rotation_price(catalog_item.id, now_ms).unwrap_or(catalog_item.price)
-    } else {
-        catalog_item.price
-    };
-
-    if wallet.balance < authoritative_price {
-        return Ok(UnifiedPurchaseValidation::InsufficientCoins {
-            balance: wallet.balance,
-            price: authoritative_price,
+    // 3. Check custom live Admin-created item in `shop_item_overrides`
+    if let Some(ov) = live_override {
+        if wallet.owned_items.iter().any(|o| o == &ov.id) {
+            return Ok(UnifiedPurchaseValidation::AlreadyOwned {
+                item_id: ov.id.clone(),
+                item_kind: "custom",
+            });
+        }
+        let price_mlc = ov.price_mlc.max(0);
+        let price_mld = ov.price_mld.max(0);
+        if wallet.balance < price_mlc {
+            return Ok(UnifiedPurchaseValidation::InsufficientCoins {
+                balance: wallet.balance,
+                price: price_mlc,
+            });
+        }
+        if wallet.mld_balance < price_mld {
+            return Ok(UnifiedPurchaseValidation::InsufficientMld {
+                mld_balance: wallet.mld_balance,
+                price_mld,
+            });
+        }
+        return Ok(UnifiedPurchaseValidation::Proceed {
+            item_id: ov.id.clone(),
+            item_name: ov.name.clone(),
+            item_kind: "custom",
+            category: ov.category.clone(),
+            item_keys: vec![ov.id.clone()],
+            authoritative_price: price_mlc,
+            authoritative_price_mld: price_mld,
+            is_consumable: false,
         });
     }
 
-    Ok(UnifiedPurchaseValidation::Proceed {
-        item_id: catalog_item.id.to_string(),
-        item_name: catalog_item.name.to_string(),
-        item_kind: "shop",
-        category: catalog_item.category.to_string(),
-        item_keys: catalog_registry::canonical_ownership_keys(catalog_item),
-        authoritative_price,
-    })
+    Err(AppError::validation(
+        "UNKNOWN_ITEM",
+        format!("Vật phẩm '{clean_item}' không tồn tại trong danh mục cửa hàng."),
+    ))
 }
 
-/// `POST /api/shop/purchase` — Unified atomic purchase for both Shop (1,080) and Exam Room (21) items.
+/// `POST /api/shop/purchase` — Unified dual-currency (MLC + MLD) atomic purchase for Shop, MLD Vault, Exam Room & Live Admin items.
 pub async fn unified_shop_purchase(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -3285,56 +3495,89 @@ pub async fn unified_shop_purchase(
     let db = state.db.get().await?;
     let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
 
-    let (item_id, item_name, item_kind, category, item_keys, authoritative_price) =
-        match validate_unified_shop_purchase(
-            &wallet,
-            &req.item_id,
-            req.category.as_deref(),
-            req.use_weekly_rotation,
-            now_ms,
-        )? {
-            UnifiedPurchaseValidation::AlreadyOwned { item_id, item_kind } => {
-                let canonical = wallet.exam_equipped.to_canonical();
-                return Ok(Json(json!({
-                    "ok": true,
-                    "purchased": false,
-                    "already_owned": true,
-                    "duplicate": true,
-                    "item_id": item_id,
-                    "item_kind": item_kind,
-                    "price_paid_mlc": 0,
-                    "balance": wallet.balance,
-                    "owned_items": wallet.owned_items,
-                    "equipped": wallet.equipped,
-                    "exam_equipped": wallet.exam_equipped,
-                    "equipped_exam_loadout": canonical,
-                })));
-            }
-            UnifiedPurchaseValidation::InsufficientCoins { balance, price } => {
-                return Err(AppError::validation(
-                    "INSUFFICIENT_COINS",
-                    format!(
-                        "Số dư MetaLearn Coin không đủ (cần {price} MLC, hiện có {balance} MLC)."
-                    ),
-                ));
-            }
-            UnifiedPurchaseValidation::Proceed {
-                item_id,
-                item_name,
-                item_kind,
-                category,
-                item_keys,
-                authoritative_price,
-            } => (
-                item_id,
-                item_name,
-                item_kind,
-                category,
-                item_keys,
-                authoritative_price,
-            ),
-        };
+    let (
+        item_id,
+        item_name,
+        item_kind,
+        category,
+        item_keys,
+        authoritative_price,
+        authoritative_price_mld,
+        is_consumable,
+    ) = match validate_unified_shop_purchase_with_overrides(
+        &wallet,
+        &req.item_id,
+        req.category.as_deref(),
+        req.use_weekly_rotation,
+        now_ms,
+        &overrides,
+    )? {
+        UnifiedPurchaseValidation::AlreadyOwned { item_id, item_kind } => {
+            let canonical = wallet.exam_equipped.to_canonical();
+            return Ok(Json(json!({
+                "ok": true,
+                "purchased": false,
+                "already_owned": true,
+                "duplicate": true,
+                "item_id": item_id,
+                "item_kind": item_kind,
+                "price_paid_mlc": 0,
+                "price_paid_mld": 0,
+                "balance": wallet.balance,
+                "mld_balance": wallet.mld_balance,
+                "owned_items": wallet.owned_items,
+                "equipped": wallet.equipped,
+                "exam_equipped": wallet.exam_equipped,
+                "equipped_exam_loadout": canonical,
+            })));
+        }
+        UnifiedPurchaseValidation::InsufficientCoins { balance, price } => {
+            return Err(AppError::validation(
+                "INSUFFICIENT_COINS",
+                format!(
+                    "Số dư MetaLearn Coin không đủ (cần {price} MLC, hiện có {balance} MLC)."
+                ),
+            ));
+        }
+        UnifiedPurchaseValidation::InsufficientMld {
+            mld_balance,
+            price_mld,
+        } => {
+            return Err(AppError::payment_required(
+                "INSUFFICIENT_MLD",
+                format!(
+                    "Số dư Kim Cương Tri Thức không đủ (cần {price_mld} MLD, hiện có {mld_balance} MLD)."
+                ),
+            ));
+        }
+        UnifiedPurchaseValidation::MonthlyLimitReached { limit, .. } => {
+            return Err(AppError::validation(
+                "MONTHLY_LIMIT_REACHED",
+                format!("Bạn đã đạt giới hạn mua tối đa {limit} Khiên Bảo Vệ Chuỗi trong tháng này."),
+            ));
+        }
+        UnifiedPurchaseValidation::Proceed {
+            item_id,
+            item_name,
+            item_kind,
+            category,
+            item_keys,
+            authoritative_price,
+            authoritative_price_mld,
+            is_consumable,
+        } => (
+            item_id,
+            item_name,
+            item_kind,
+            category,
+            item_keys,
+            authoritative_price,
+            authoritative_price_mld,
+            is_consumable,
+        ),
+    };
 
     let idemp = match req
         .idempotency_key
@@ -3343,37 +3586,108 @@ pub async fn unified_shop_purchase(
         .filter(|s| !s.is_empty())
     {
         Some(raw) => validate_idempotency_key(raw)?,
-        None => format!("shop_buy:{}:{}", auth.user.id, item_id),
+        None => {
+            if is_consumable {
+                format!("shop_buy:{}:{}:{}", auth.user.id, item_id, Uuid::new_v4())
+            } else {
+                format!("shop_buy:{}:{}", auth.user.id, item_id)
+            }
+        }
     };
 
     let title_vi = if item_kind == "exam_room" {
         format!("Mua giao diện phòng thi \"{item_name}\"")
+    } else if item_kind == "mld_vault" {
+        format!("Đổi vật phẩm Kho Kim Cương \"{item_name}\"")
     } else {
         format!("Mua vật phẩm cửa hàng \"{item_name}\"")
     };
 
-    let outcome = run_mlc_transaction(
+    let is_streak_shield = item_id.eq_ignore_ascii_case("perk_streak_shield");
+    let month_key = utc7_month_from_ms(now_ms);
+    if is_streak_shield {
+        // Atomic monthly cap reservation (`max 3/month`) before debiting MLD!
+        let wallets_col = db.col::<UserWalletDoc>("user_wallets");
+        let next_count = if wallet.streak_shields_month_key == month_key {
+            wallet.streak_shields_bought_this_month + 1
+        } else {
+            1
+        };
+        let reserved = wallets_col
+            .find_one_and_update(
+                doc! {
+                    "user_id": &auth.user.id,
+                    "$or": [
+                        { "streak_shields_month_key": { "$ne": &month_key } },
+                        { "streak_shields_bought_this_month": { "$lt": MAX_STREAK_SHIELDS_PER_MONTH as i64 } },
+                    ]
+                },
+                doc! {
+                    "$set": {
+                        "streak_shields_month_key": &month_key,
+                        "streak_shields_bought_this_month": next_count as i64,
+                    }
+                },
+            )
+            .await?;
+        if reserved.is_none() {
+            return Err(AppError::validation(
+                "MONTHLY_LIMIT_REACHED",
+                format!(
+                    "Bạn đã đạt giới hạn mua tối đa {} Khiên Bảo Vệ Chuỗi trong tháng này.",
+                    MAX_STREAK_SHIELDS_PER_MONTH
+                ),
+            ));
+        }
+    }
+
+    let tx_res = run_mlc_transaction(
         &db,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
             idempotency_key: idemp,
             kind: "SHOP_PURCHASE".to_string(),
             delta_mlc: -authoritative_price,
+            delta_mld: -authoritative_price_mld,
+            delta_streak_freezes: if is_streak_shield { 1 } else { 0 },
             grant_items: item_keys.clone(),
-            require_unowned_grant_items: true,
+            require_unowned_grant_items: !is_consumable && !item_keys.is_empty(),
             flow_type: Some("sink".to_string()),
             metadata: json!({
                 "item_id": &item_id,
                 "item_kind": item_kind,
                 "category": &category,
                 "price_mlc": authoritative_price,
+                "price_mld": authoritative_price_mld,
                 "item_keys": &item_keys,
+                "is_consumable": is_consumable,
                 "title_vi": title_vi,
             }),
             ..Default::default()
         },
     )
-    .await?;
+    .await;
+
+    let outcome = match tx_res {
+        Ok(o) => o,
+        Err(err) => {
+            if is_streak_shield {
+                // Compensate monthly shield counter on transaction failure
+                let _ = db
+                    .col::<UserWalletDoc>("user_wallets")
+                    .update_one(
+                        doc! {
+                            "user_id": &auth.user.id,
+                            "streak_shields_month_key": &month_key,
+                            "streak_shields_bought_this_month": { "$gt": 0_i64 }
+                        },
+                        doc! { "$inc": { "streak_shields_bought_this_month": -1_i64 } },
+                    )
+                    .await;
+            }
+            return Err(err);
+        }
+    };
 
     if !outcome.duplicate {
         state.cache.invalidate_user(&auth.user.id).await;
@@ -3393,7 +3707,11 @@ pub async fn unified_shop_purchase(
         "item_id": item_id,
         "item_kind": item_kind,
         "price_paid_mlc": if outcome.duplicate { 0 } else { authoritative_price },
+        "price_paid_mld": if outcome.duplicate { 0 } else { authoritative_price_mld },
         "balance": outcome.wallet.balance,
+        "mld_balance": outcome.wallet.mld_balance,
+        "streak_freezes": outcome.wallet.streak_freezes,
+        "streak_shields_bought_this_month": outcome.wallet.streak_shields_bought_this_month,
         "owned_items": outcome.wallet.owned_items,
         "equipped": outcome.wallet.equipped,
         "exam_equipped": outcome.wallet.exam_equipped,
@@ -3663,37 +3981,73 @@ pub struct UpgradeCosmeticRequest {
     pub idempotency_key: Option<String>,
 }
 
-/// `POST /api/economy/upgrade-cosmetic` — Hard Sink: upgrades an owned avatar frame/effect Tier 1 -> 2 -> 3.
+/// Pure v5.0 Evolution Tier 1 -> 4 Tối Thượng cost schedule & validation helper.
+/// - `1 -> 2`: `350 MLC + 2 MLD`
+/// - `2 -> 3`: `800 MLC + 5 MLD`
+/// - `3 -> 4`: `1800 MLC + 12 MLD`
+/// - `>= 4`: rejected with `400 MAX_TIER_REACHED`.
+pub fn cosmetic_upgrade_cost(current_tier: u8) -> AppResult<(u8, i64, i64, &'static str)> {
+    let cur = current_tier.max(1);
+    match cur {
+        1 => Ok((2, 350, 2, "Bậc 2 — Tinh Anh")),
+        2 => Ok((3, 800, 5, "Bậc 3 — Huyền Thoại")),
+        3 => Ok((4, 1800, 12, "Bậc 4 — Tối Thượng")),
+        _ => Err(AppError::validation(
+            "MAX_TIER_REACHED",
+            "Vật phẩm này đã đạt bậc tiến hóa Tối Thượng (Bậc 4).",
+        )),
+    }
+}
+
+/// Validates ownership, current tier (< 4), and dual-currency balance (`balance >= cost_mlc && mld_balance >= cost_mld`).
+pub fn validate_cosmetic_upgrade(
+    wallet: &UserWalletDoc,
+    item_id: &str,
+) -> AppResult<(u8, u8, i64, i64, &'static str)> {
+    let trimmed = item_id.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ITEM_ID_LEN {
+        return Err(AppError::validation("INVALID_ITEM_ID", "Mã vật phẩm không hợp lệ."));
+    }
+    if !catalog_registry::is_item_owned(&wallet.owned_items, trimmed) {
+        return Err(AppError::validation(
+            "ITEM_NOT_OWNED",
+            "Bạn cần sở hữu vật phẩm này trước khi tiến hóa bậc hiệu ứng.",
+        ));
+    }
+    let current_tier = wallet.cosmetic_tiers.get(trimmed).copied().unwrap_or(1).max(1);
+    let (next_tier, cost_mlc, cost_mld, label) = cosmetic_upgrade_cost(current_tier)?;
+    if wallet.balance < cost_mlc {
+        return Err(AppError::payment_required(
+            "INSUFFICIENT_COINS",
+            format!(
+                "Số dư MetaLearn Coin không đủ để tiến hóa {label} (cần {cost_mlc} MLC, hiện có {} MLC).",
+                wallet.balance
+            ),
+        ));
+    }
+    if wallet.mld_balance < cost_mld {
+        return Err(AppError::payment_required(
+            "INSUFFICIENT_MLD",
+            format!(
+                "Số dư Kim Cương Tri Thức (MLD) không đủ để tiến hóa {label} (cần {cost_mld} MLD, hiện có {} MLD).",
+                wallet.mld_balance
+            ),
+        ));
+    }
+    Ok((current_tier, next_tier, cost_mlc, cost_mld, label))
+}
+
+/// `POST /api/economy/upgrade-cosmetic` — Hard Sink: evolves an owned cosmetic Tier 1 -> 2 -> 3 -> 4 Tối Thượng.
 pub async fn upgrade_cosmetic_tier(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(req): Json<UpgradeCosmeticRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let item_id = req.item_id.trim();
-    if item_id.is_empty() || item_id.len() > MAX_ITEM_ID_LEN {
-        return Err(AppError::validation("INVALID_ITEM_ID", "Mã vật phẩm không hợp lệ."));
-    }
     let db = state.db.get().await?;
     let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
-    if !catalog_registry::is_item_owned(&wallet.owned_items, item_id) {
-        return Err(AppError::item_not_owned(
-            item_id.to_string(),
-            "Bạn cần sở hữu vật phẩm này trước khi nâng cấp bậc hiệu ứng.",
-        ));
-    }
-
-    let current_tier = wallet.cosmetic_tiers.get(item_id).copied().unwrap_or(1);
-    if current_tier >= 3 {
-        return Err(AppError::validation(
-            "MAX_TIER_REACHED",
-            "Vật phẩm này đã đạt bậc nâng cấp tối đa (Bậc 3).",
-        ));
-    }
-    let next_tier = current_tier + 1;
-    let (cost_mlc, cost_mlg) = match next_tier {
-        2 => (300_i64, 2_i64),
-        _ => (700_i64, 5_i64),
-    };
+    let (current_tier, next_tier, cost_mlc, cost_mld, tier_label) =
+        validate_cosmetic_upgrade(&wallet, item_id)?;
 
     let idemp = req
         .idempotency_key
@@ -3707,12 +4061,14 @@ pub async fn upgrade_cosmetic_tier(
             idempotency_key: idemp,
             kind: "cosmetic_upgrade".to_string(),
             delta_mlc: -cost_mlc,
-            delta_mlg: -cost_mlg,
+            delta_mld: -cost_mld,
             flow_type: Some("sink".to_string()),
             metadata: json!({
                 "item_id": item_id,
                 "from_tier": current_tier,
                 "to_tier": next_tier,
+                "tier_label": tier_label,
+                "title_vi": format!("Tiến hóa vật phẩm \"{item_id}\" lên {tier_label}"),
             }),
             ..Default::default()
         },
@@ -3735,6 +4091,7 @@ pub async fn upgrade_cosmetic_tier(
         .await?
         .unwrap_or(outcome.wallet);
 
+    state.cache.invalidate_user(&auth.user.id).await;
     state.realtime.push_user(
         &auth.user.id,
         crate::realtime::RealtimeEvent::new(
@@ -3748,8 +4105,11 @@ pub async fn upgrade_cosmetic_tier(
         "ok": true,
         "item_id": item_id,
         "tier": next_tier,
+        "tier_label": tier_label,
         "cost_mlc": cost_mlc,
-        "cost_mlg": cost_mlg,
+        "cost_mld": cost_mld,
+        "balance": updated.balance,
+        "mld_balance": updated.mld_balance,
         "wallet": updated,
     })))
 }
@@ -3771,8 +4131,8 @@ mod tests {
             user_id: "u-1".to_string(),
             balance,
             total_earned: balance,
-            mlg_balance: 0,
-            mlg_total_earned: 0,
+            mld_balance: 0,
+            mld_total_earned: 0,
             exp: 0,
             daily_streak: 2,
             last_checkin_date: Some("2026-12-23".to_string()),
@@ -3788,6 +4148,8 @@ mod tests {
             daily_mlc_earned: 0,
             daily_target_counts: HashMap::new(),
             cosmetic_tiers: HashMap::new(),
+            streak_shields_month_key: String::new(),
+            streak_shields_bought_this_month: 0,
             arena_tickets: 0,
             mystery_pity: HashMap::new(),
             streak_freezes: 0,
@@ -3798,7 +4160,7 @@ mod tests {
             daily_gift_sent_mlc: 0,
             pet_state: None,
             audio_prefs: None,
-            schema_version: 3,
+            schema_version: 5,
             version: 3,
             updated_at_ms: 1_700_000_000_000,
             created_at: "2026-12-20T00:00:00Z".to_string(),
@@ -4218,10 +4580,10 @@ mod tests {
         let (a_full, _, cap_full) = compute_anti_inflation_award(100, 0, 600, 600, true);
         assert_eq!((a_full, cap_full), (0, true));
 
-        // MLG rare currency only on major milestones
-        assert_eq!(mlg_for_streak_milestone(1), 0);
-        assert_eq!(mlg_for_streak_milestone(7), 3);
-        assert_eq!(mlg_for_streak_milestone(30), 15);
+        // MLD rare currency only on major milestones
+        assert_eq!(mld_for_streak_milestone(1), 0);
+        assert_eq!(mld_for_streak_milestone(7), 3);
+        assert_eq!(mld_for_streak_milestone(30), 15);
     }
 
     #[test]
@@ -4285,6 +4647,8 @@ mod tests {
                 category: "transition_effect".to_string(),
                 item_keys: vec!["trans_fx_smooth_slide".to_string()],
                 authoritative_price: 160,
+                authoritative_price_mld: 0,
+                is_consumable: false,
             }
         );
     }

@@ -165,8 +165,14 @@ pub fn verify_jwt(token: &str, secret: &str) -> AppResult<Claims> {
     .map_err(|_| AppError::unauthorized("Phiên đăng nhập không hợp lệ hoặc đã hết hạn."))
 }
 
-fn extract_bearer(parts: &Parts) -> Option<String> {
-    let header = parts.headers.get("authorization")?.to_str().ok()?;
+/// Alias for `verify_jwt` used by security/maintenance middleware.
+#[inline]
+pub fn decode_token(token: &str, secret: &str) -> AppResult<Claims> {
+    verify_jwt(token, secret)
+}
+
+pub fn extract_bearer_from_headers(headers: &HeaderMap) -> Option<String> {
+    let header = headers.get("authorization")?.to_str().ok()?;
     let mut iter = header.split_whitespace();
     let scheme = iter.next()?;
     if !scheme.eq_ignore_ascii_case("bearer") {
@@ -178,6 +184,10 @@ fn extract_bearer(parts: &Parts) -> Option<String> {
     } else {
         Some(token.to_string())
     }
+}
+
+fn extract_bearer(parts: &Parts) -> Option<String> {
+    extract_bearer_from_headers(&parts.headers)
 }
 
 pub fn extract_client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {

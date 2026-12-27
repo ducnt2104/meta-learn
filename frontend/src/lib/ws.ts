@@ -25,6 +25,8 @@ export type RealtimeEventType =
   | 'auth:session_revoked'
   | 'system:broadcast'
   | 'system:maintenance'
+  | 'system:maintenance_changed'
+  | 'system:maintenance_countdown'
   | 'group:message'
   | 'group:pomodoro'
   | 'community:request_created'

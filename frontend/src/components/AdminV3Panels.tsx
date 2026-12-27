@@ -3,21 +3,32 @@ import {
   Activity,
   AlertTriangle,
   BarChart3,
+  BellRing,
   CheckCircle2,
   Coins,
+  Cpu,
+  Database,
   Eye,
   EyeOff,
+  Gauge,
   Gem,
   History,
+  KeyRound,
+  Loader2,
   Lock,
   LogOut,
   Megaphone,
   MessageSquareOff,
+  Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
+  Save,
   Scale,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
   Trash2,
   VolumeX,
@@ -25,15 +36,21 @@ import {
   X,
 } from 'lucide-react';
 import {
+  broadcastMaintenanceWarning,
   createAdminBroadcast,
+  createAdminShopItem,
   deleteAdminBroadcast,
+  deleteAdminShopItem,
+  flushAdminCache,
   getAdminBroadcasts,
   getAdminContentModeration,
   getAdminEconomyHealth,
+  getAdminTelemetry,
   getAdminUserSnapshots,
   getAdminUserWalletLedger,
   getModerationFilterConfig,
   getModerationReports,
+  listAdminShopItems,
   modBulkDeleteChatMessages,
   modDeleteChatMessage,
   modMuteUser,
@@ -43,14 +60,24 @@ import {
   restoreAdminUserSnapshot,
   revokeAdminUserSessions,
   runAdminEconomyRebase,
-  setAdminMaintenanceMode,
+  setMaintenanceMode,
+  updateAdminShopItem,
   updateModerationFilterConfig,
 } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { getWasmSync } from '@/lib/wasmRuntime';
 import { formatCompactNumber, formatDateTime, formatExactNumber, roleLabel } from '@/lib/format';
-import type { ProfileSnapshotItem, RewardLedgerEntry, SystemBroadcastItem, User, UserWallet } from '@/types';
+import type {
+  AdminShopItemRecord,
+  AdminTelemetryResponse,
+  MaintenanceScope,
+  ProfileSnapshotItem,
+  RewardLedgerEntry,
+  SystemBroadcastItem,
+  User,
+  UserWallet,
+} from '@/types';
 
 // =========================================================================
 // 1. MODERATION CENTER PANEL (Delete, Bulk Delete, Timed Mute, Reports, Filter)
@@ -574,10 +601,10 @@ export const AdminEconomyHealthPanel: React.FC = () => {
         </div>
         <div className="card p-4">
           <p className="flex items-center gap-1.5 text-ink-muted">
-            <Gem className="h-4 w-4 text-violet-500" /> Tổng cung Ngọc Tri Thức (MLG)
+            <Gem className="h-4 w-4 text-sky-500" /> Tổng cung Kim Cương Tri Thức (MLD)
           </p>
-          <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-violet-600 dark:text-violet-400">
-            {loading ? '...' : formatExactNumber(health?.total_mlg_supply ?? 0)}
+          <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-sky-600 dark:text-cyan-400">
+            {loading ? '...' : formatExactNumber(health?.total_mld_supply ?? health?.total_mlg_supply ?? 0)}
           </p>
           <p className="text-[11px] text-ink-muted">Tiền tệ thành tựu hiếm không cày lặp</p>
         </div>
@@ -644,7 +671,7 @@ export const AdminEconomyHealthPanel: React.FC = () => {
                   <th className="py-2 pr-2">Tài khoản</th>
                   <th className="py-2 pr-2">Vai trò</th>
                   <th className="py-2 pr-2 text-right">MLC</th>
-                  <th className="py-2 text-right">MLG</th>
+                  <th className="py-2 text-right">MLD</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -665,8 +692,8 @@ export const AdminEconomyHealthPanel: React.FC = () => {
                     <td className="py-2 pr-2 text-right font-mono font-bold tabular-nums text-amber-600">
                       {formatExactNumber(acc.mlc_balance)}
                     </td>
-                    <td className="py-2 text-right font-mono font-bold tabular-nums text-violet-600">
-                      {formatExactNumber(acc.mlg_balance)}
+                    <td className="py-2 text-right font-mono font-bold tabular-nums text-sky-600 dark:text-cyan-400">
+                      {formatExactNumber(acc.mld_balance ?? acc.mlg_balance ?? 0)}
                     </td>
                   </tr>
                 ))}
@@ -761,14 +788,233 @@ export const AdminEconomyHealthPanel: React.FC = () => {
 };
 
 // =========================================================================
-// 3. SYSTEM OPERATIONS (BROADCAST BANNER, MAINTENANCE MODE & CONTENT GOVERNANCE)
+// 2B. LIVE RUST TELEMETRY PANEL (ZERO MOCK DATA — REAL SERVER TELEMETRY)
+// =========================================================================
+
+export const AdminLiveTelemetryPanel: React.FC = () => {
+  const toast = useToast();
+  const [telemetry, setTelemetry] = useState<AdminTelemetryResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [flushing, setFlushing] = useState(false);
+
+  const loadTelemetry = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    try {
+      const res = await getAdminTelemetry();
+      setTelemetry(res);
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Không thể kết nối máy chủ để đọc số liệu vận hành thực tế.'
+      );
+    } finally {
+      if (!quiet) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTelemetry(false);
+    const t = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadTelemetry(true);
+    }, 10_000);
+    return () => window.clearInterval(t);
+  }, [loadTelemetry]);
+
+  const handleFlushCache = async () => {
+    setFlushing(true);
+    try {
+      const res = await flushAdminCache();
+      toast.success(
+        res.message ||
+          `Đã xóa và làm mới bộ nhớ đệm L1${
+            typeof res.flushed_entries === 'number' ? ` (${res.flushed_entries} mục)` : ''
+          }!`
+      );
+      await loadTelemetry(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể làm mới bộ nhớ đệm lúc này.');
+    } finally {
+      setFlushing(false);
+    }
+  };
+
+  const rssMb = telemetry?.rss_mb ?? null;
+  const memLimit = telemetry?.memory_limit_mb || 256;
+  const rssPct = rssMb !== null ? Math.min(100, Math.round((rssMb / memLimit) * 100)) : 0;
+  const rssTone =
+    rssPct >= 85
+      ? 'bg-rose-500'
+      : rssPct >= 70
+      ? 'bg-amber-500'
+      : 'bg-emerald-500';
+
+  const fmtMs = (val: number | null | undefined) =>
+    typeof val === 'number' && Number.isFinite(val) ? `${val.toFixed(1)} ms` : '—';
+
+  const onlineTotal =
+    telemetry?.online_users ??
+    ((telemetry?.sse_connections ?? 0) + (telemetry?.ws_connections ?? 0));
+
+  return (
+    <section className="card space-y-4 p-5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+            <Cpu className="h-4 w-4" />
+          </span>
+          <div>
+            <h2 className="text-sm font-bold text-ink">
+              Giám sát Vận hành Thực tế (Live Rust Telemetry)
+            </h2>
+            <p className="text-[11px] text-ink-muted">
+              Số liệu đo trực tiếp từ máy chủ Rust — cập nhật mỗi 10 giây
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={flushing}
+            onClick={() => void handleFlushCache()}
+            className="btn-secondary min-h-[34px] px-3 text-xs font-semibold"
+          >
+            {flushing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Database className="h-3.5 w-3.5 text-amber-500" />
+            )}
+            Xóa & Làm mới Bộ nhớ đệm (Flush L1 Cache)
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadTelemetry(false)}
+            className="btn-ghost h-8 px-2"
+            title="Cập nhật ngay"
+            aria-label="Cập nhật số liệu vận hành"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </div>
+
+      {errorMsg && !telemetry ? (
+        <div className="rounded-xl border border-amber-400/50 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300">
+          {errorMsg}
+        </div>
+      ) : (
+        <>
+          {/* Memory RSS Progress Bar vs 256MB */}
+          <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-ink">Bộ nhớ Máy chủ (RSS RAM)</span>
+              <span className="font-mono font-bold tabular-nums text-ink">
+                {rssMb !== null ? `${rssMb.toFixed(1)} MB` : '—'} / {memLimit} MB ({rssPct}%)
+              </span>
+            </div>
+            <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-surface-muted">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${rssTone}`}
+                style={{ width: `${rssPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* 4 Real Telemetry KPI Cards */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Gauge className="h-3.5 w-3.5 text-indigo-500" /> Độ trễ API (P50 / P95)
+              </p>
+              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+                {fmtMs(telemetry?.api_p50_ms)} / {fmtMs(telemetry?.api_p95_ms)}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Activity className="h-3.5 w-3.5 text-emerald-500" /> Nộp bài thi (P50 / P95)
+              </p>
+              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+                {fmtMs(telemetry?.exam_submit_p50_ms)} / {fmtMs(telemetry?.exam_submit_p95_ms)}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Database className="h-3.5 w-3.5 text-amber-500" /> Tỷ lệ trúng L1 Cache
+              </p>
+              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+                {typeof telemetry?.l1_cache_hit_rate_pct === 'number'
+                  ? `${telemetry.l1_cache_hit_rate_pct.toFixed(1)}%`
+                  : '—'}
+                {typeof telemetry?.l1_cache_entries === 'number' && (
+                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
+                    ({telemetry.l1_cache_entries} mục)
+                  </span>
+                )}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Radio className="h-3.5 w-3.5 text-sky-500" /> Người dùng Online (SSE / WS)
+              </p>
+              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+                {telemetry ? formatExactNumber(onlineTotal) : '—'}
+                {telemetry && (
+                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
+                    ({telemetry.sse_connections ?? 0} SSE · {telemetry.ws_connections ?? 0} WS)
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+
+          {/* Gemini Key Pool Live Status Badges */}
+          {telemetry?.gemini_pool && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-muted/35 px-3.5 py-2.5">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                <KeyRound className="h-3.5 w-3.5 text-accent-600" />
+                Nhóm Khóa Gemini AI ({telemetry.gemini_pool.total} khóa)
+              </span>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-bold text-emerald-700 dark:text-emerald-300">
+                  Hoạt động: {telemetry.gemini_pool.healthy}
+                </span>
+                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-bold text-amber-700 dark:text-amber-300">
+                  Tạm nghỉ: {telemetry.gemini_pool.cooldown}
+                </span>
+                <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 font-bold text-rose-700 dark:text-rose-300">
+                  Lỗi: {telemetry.gemini_pool.dead}
+                </span>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+};
+
+// =========================================================================
+// 3. SYSTEM OPERATIONS (TELEMETRY, BROADCAST, HARD MAINTENANCE & CONTENT)
 // =========================================================================
 
 export const AdminSystemOpsPanel: React.FC = () => {
   const toast = useToast();
   const [broadcasts, setBroadcasts] = useState<SystemBroadcastItem[]>([]);
   const [maintenance, setMaintenance] = useState(false);
+  const [maintenanceScope, setMaintenanceScope] = useState<MaintenanceScope>('all');
   const [maintenanceMsg, setMaintenanceMsg] = useState('');
+  const [estimatedEndAt, setEstimatedEndAt] = useState('');
+  const [graceMinutes, setGraceMinutes] = useState(10);
+  const [savingMaintenance, setSavingMaintenance] = useState(false);
+  const [sendingWarning, setSendingWarning] = useState(false);
 
   const [level, setLevel] = useState<'info' | 'maintenance' | 'event'>('info');
   const [title, setTitle] = useState('');
@@ -797,13 +1043,54 @@ export const AdminSystemOpsPanel: React.FC = () => {
     void loadOps();
   }, [loadOps]);
 
+  const applyDurationPreset = (minutes: number) => {
+    const dt = new Date(Date.now() + minutes * 60_000);
+    const localIso = new Date(dt.getTime() - dt.getTimezoneOffset() * 60_000)
+      .toISOString()
+      .slice(0, 16);
+    setEstimatedEndAt(localIso);
+  };
+
   const handleToggleMaintenance = async () => {
+    setSavingMaintenance(true);
     try {
-      const res = await setAdminMaintenanceMode(!maintenance, maintenanceMsg);
+      const nextEnabled = !maintenance;
+      const res = await setMaintenanceMode({
+        enabled: nextEnabled,
+        scope: maintenanceScope,
+        reason: maintenanceMsg.trim(),
+        estimated_end_at:
+          nextEnabled && estimatedEndAt ? new Date(estimatedEndAt).toISOString() : null,
+        allow_active_exam_grace_minutes: Math.max(0, Math.min(60, graceMinutes || 0)),
+      });
       setMaintenance(res.maintenance_mode);
-      toast.success(res.maintenance_mode ? 'Đã BẬT chế độ bảo trì.' : 'Đã TẮT chế độ bảo trì.');
+      toast.success(
+        res.maintenance_mode
+          ? 'Đã BẬT Chế độ Bảo trì Khóa Cứng — mọi người dùng không phải Quản trị viên đã được chuyển sang màn hình bảo trì!'
+          : 'Đã TẮT Chế độ Bảo trì — hệ thống hoạt động trở lại bình thường.'
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Lỗi cập nhật bảo trì.');
+    } finally {
+      setSavingMaintenance(false);
+    }
+  };
+
+  const handleBroadcast5MinWarning = async () => {
+    setSendingWarning(true);
+    try {
+      await broadcastMaintenanceWarning({
+        minutes: 5,
+        scope: maintenanceScope,
+        reason:
+          maintenanceMsg.trim() ||
+          'Hệ thống sẽ bảo trì nâng cấp sau 5 phút. Thí sinh đang làm bài vui lòng nộp bài trước giờ bảo trì!',
+      });
+      toast.success('Đã phát cảnh báo bảo trì 5 phút tới toàn bộ người dùng đang trực tuyến!');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể gửi cảnh báo bảo trì lúc này.');
+    } finally {
+      setSendingWarning(false);
     }
   };
 
@@ -846,9 +1133,11 @@ export const AdminSystemOpsPanel: React.FC = () => {
 
   return (
     <div className="space-y-5 text-xs">
+      <AdminLiveTelemetryPanel />
+
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Global Broadcast Banner Composer */}
-        <form onSubmit={handleCreateBroadcast} className="card space-y-3 p-5 lg:col-span-7">
+        <form onSubmit={handleCreateBroadcast} className="card space-y-3 p-5 lg:col-span-6">
           <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
             <Megaphone className="h-4 w-4 text-accent-600" />
             Thông báo toàn hệ thống (Global Broadcast Banner)
@@ -912,31 +1201,125 @@ export const AdminSystemOpsPanel: React.FC = () => {
           )}
         </form>
 
-        {/* Maintenance Mode Switch */}
-        <div className="card space-y-3 p-5 lg:col-span-5">
-          <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
-            <Wrench className="h-4 w-4 text-rose-500" />
-            Công tắc Chế độ Bảo trì
-          </h2>
+        {/* Hard Maintenance Lock Mode Panel */}
+        <div className="card space-y-3 p-5 lg:col-span-6">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+              <Wrench className="h-4 w-4 text-rose-500" />
+              Chế độ Bảo trì Khóa Cứng
+            </h2>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                maintenance
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {maintenance ? 'ĐANG KHÓA BẢO TRÌ' : 'Đang hoạt động'}
+            </span>
+          </div>
+
           <p className="text-[11px] text-ink-muted">
-            Khi bật, thanh cảnh báo bảo trì hiển thị ngay lập tức trên toàn hệ thống theo thời gian thực.
+            Khóa cứng toàn bộ truy cập người dùng (trừ Quản trị viên) với màn hình đếm ngược thời gian thực qua SSE.
           </p>
-          <textarea
-            rows={3}
-            className="input text-xs"
-            value={maintenanceMsg}
-            onChange={(e) => setMaintenanceMsg(e.target.value)}
-            placeholder="Thông điệp bảo trì hiển thị cho người học..."
-          />
-          <button
-            type="button"
-            onClick={() => void handleToggleMaintenance()}
-            className={`w-full rounded-xl px-4 py-2.5 text-xs font-bold text-white transition-colors ${
-              maintenance ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
-            }`}
-          >
-            {maintenance ? 'Đang BẬT Bảo trì — Bấm để TẮT' : 'Bật Chế độ Bảo trì toàn hệ thống'}
-          </button>
+
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="label">Phạm vi bảo trì</label>
+              <select
+                value={maintenanceScope}
+                onChange={(e) => setMaintenanceScope(e.target.value as MaintenanceScope)}
+                className="input text-xs"
+              >
+                <option value="all">Toàn hệ thống</option>
+                <option value="exams">Phòng thi</option>
+                <option value="shop">Cửa hàng</option>
+                <option value="community">Cộng đồng</option>
+              </select>
+            </div>
+            <div>
+              <label className="label">Ân hạn bài thi đang làm (phút)</label>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                value={graceMinutes}
+                onChange={(e) => setGraceMinutes(Number(e.target.value) || 0)}
+                className="input font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="label m-0">Thời điểm dự kiến mở lại</label>
+              <div className="flex items-center gap-1">
+                {[
+                  { label: '15p', mins: 15 },
+                  { label: '30p', mins: 30 },
+                  { label: '1h', mins: 60 },
+                  { label: '2h', mins: 120 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => applyDurationPreset(preset.mins)}
+                    className="rounded-md border border-line bg-surface-muted px-2 py-0.5 text-[10px] font-bold text-ink-secondary hover:bg-surface hover:text-ink"
+                  >
+                    +{preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              type="datetime-local"
+              value={estimatedEndAt}
+              onChange={(e) => setEstimatedEndAt(e.target.value)}
+              className="input text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="label">Lý do hiển thị trên Trang Bảo trì</label>
+            <textarea
+              rows={2}
+              className="input text-xs"
+              value={maintenanceMsg}
+              onChange={(e) => setMaintenanceMsg(e.target.value)}
+              placeholder="VD: Nâng cấp cơ sở dữ liệu & tối ưu tốc độ nộp bài thi..."
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              disabled={sendingWarning}
+              onClick={() => void handleBroadcast5MinWarning()}
+              className="btn-secondary flex-1 justify-center py-2 text-xs font-semibold text-amber-700 dark:text-amber-300"
+            >
+              {sendingWarning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <BellRing className="h-3.5 w-3.5" />
+              )}
+              Gửi cảnh báo bảo trì 5 phút
+            </button>
+
+            <button
+              type="button"
+              disabled={savingMaintenance}
+              onClick={() => void handleToggleMaintenance()}
+              className={`flex-1 rounded-xl px-4 py-2.5 text-xs font-bold text-white transition-colors disabled:opacity-60 ${
+                maintenance ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
+              }`}
+            >
+              {savingMaintenance
+                ? 'Đang cập nhật...'
+                : maintenance
+                ? 'Đang BẬT — Bấm để TẮT Bảo trì'
+                : 'Bật Bảo trì Khóa Cứng'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1129,9 +1512,9 @@ export const AdminUserSecurityModal: React.FC<{
                     </p>
                   </div>
                   <div className="rounded-xl border border-line bg-surface-muted/40 p-3">
-                    <p className="text-[11px] text-ink-muted">Ngọc Tri Thức</p>
-                    <p className="font-mono text-base font-bold text-violet-600">
-                      {formatExactNumber(wallet.mlg_balance ?? 0)} MLG
+                    <p className="text-[11px] text-ink-muted">Kim Cương Tri Thức</p>
+                    <p className="font-mono text-base font-bold text-sky-600 dark:text-cyan-400">
+                      {formatExactNumber(wallet.mld_balance ?? wallet.mlg_balance ?? 0)} MLD
                     </p>
                   </div>
                   <div className="rounded-xl border border-line bg-surface-muted/40 p-3">
@@ -1165,7 +1548,8 @@ export const AdminUserSecurityModal: React.FC<{
                             {formatDateTime(s.created_at)} · <span className="text-ink-muted">{s.trigger}</span>
                           </p>
                           <p className="text-[11px] text-ink-muted">
-                            {formatExactNumber(s.wallet_balance_mlc)} MLC · {formatExactNumber(s.wallet_balance_mlg)} MLG ·{' '}
+                            {formatExactNumber(s.wallet_balance_mlc)} MLC ·{' '}
+                            {formatExactNumber(s.wallet_balance_mld ?? s.wallet_balance_mlg)} MLD ·{' '}
                             {s.owned_items.length} vật phẩm · Chuỗi {s.daily_streak} ngày
                           </p>
                         </div>
@@ -1205,10 +1589,10 @@ export const AdminUserSecurityModal: React.FC<{
                             {formatExactNumber(row.delta_mlc)} MLC
                           </span>
                         )}
-                        {row.delta_mlg !== 0 && (
-                          <span className="ml-2 text-violet-600">
-                            {row.delta_mlg > 0 ? '+' : ''}
-                            {row.delta_mlg} MLG
+                        {(row.delta_mld ?? row.delta_mlg) !== 0 && (
+                          <span className="ml-2 text-sky-600 dark:text-cyan-400">
+                            {(row.delta_mld ?? row.delta_mlg) > 0 ? '+' : ''}
+                            {row.delta_mld ?? row.delta_mlg} MLD
                           </span>
                         )}
                       </div>
@@ -1218,6 +1602,428 @@ export const AdminUserSecurityModal: React.FC<{
               </div>
             </>
           )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// =========================================================================
+// 5. LIVE SHOP CRUD MANAGER PANEL (PRICE MLC/MLD, RARITY, SECTION, ACTIVE, TIER)
+// =========================================================================
+
+export const AdminShopCrudPanel: React.FC = () => {
+  const toast = useToast();
+  const [items, setItems] = useState<AdminShopItemRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState('');
+  const [sectionFilter, setSectionFilter] = useState('');
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, AdminShopItemRecord>>({});
+  const [showNewForm, setShowNewForm] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newItem, setNewItem] = useState<Omit<AdminShopItemRecord, 'updated_at'>>({
+    id: '',
+    name: '',
+    description: '',
+    category: 'avatar_frames',
+    shop_section: 'profile_prestige',
+    rarity: 'epic',
+    price_mlc: 350,
+    price_mld: 0,
+    max_tier: 4,
+    is_active: true,
+  });
+
+  const loadItems = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listAdminShopItems({
+        q: query.trim() || undefined,
+        section: sectionFilter || undefined,
+      });
+      const list = Array.isArray(res?.items) ? res.items : [];
+      setItems(list);
+      const map: Record<string, AdminShopItemRecord> = {};
+      for (const it of list) map[it.id] = { ...it };
+      setDrafts(map);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không tải được danh mục Cửa hàng.');
+    } finally {
+      setLoading(false);
+    }
+  }, [query, sectionFilter, toast]);
+
+  useEffect(() => {
+    void loadItems();
+  }, [loadItems]);
+
+  const updateDraft = (id: string, patch: Partial<AdminShopItemRecord>) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [id]: { ...(prev[id] || items.find((i) => i.id === id)!), ...patch },
+    }));
+  };
+
+  const handleSaveRow = async (id: string) => {
+    const draft = drafts[id];
+    if (!draft) return;
+    setSavingId(id);
+    try {
+      await updateAdminShopItem(id, {
+        price_mlc: Math.max(0, Math.round(draft.price_mlc || 0)),
+        price_mld: Math.max(0, Math.round(draft.price_mld || 0)),
+        rarity: draft.rarity,
+        shop_section: draft.shop_section,
+        is_active: Boolean(draft.is_active),
+        max_tier: Math.max(1, Math.min(4, Math.round(draft.max_tier || 1))),
+      });
+      setItems((prev) => prev.map((it) => (it.id === id ? { ...draft } : it)));
+      toast.success(`Đã lưu thay đổi cho vật phẩm "${draft.name}"!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể lưu vật phẩm.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleDeleteRow = async (item: AdminShopItemRecord) => {
+    if (!window.confirm(`Xóa vĩnh viễn vật phẩm "${item.name}" (${item.id}) khỏi cửa hàng?`)) {
+      return;
+    }
+    setDeletingId(item.id);
+    try {
+      await deleteAdminShopItem(item.id);
+      setItems((prev) => prev.filter((i) => i.id !== item.id));
+      toast.success(`Đã xóa vật phẩm "${item.name}".`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể xóa vật phẩm.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleCreateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newItem.id.trim() || !newItem.name.trim()) return;
+    setCreating(true);
+    try {
+      await createAdminShopItem({
+        ...newItem,
+        id: newItem.id.trim(),
+        name: newItem.name.trim(),
+        price_mlc: Math.max(0, Math.round(newItem.price_mlc || 0)),
+        price_mld: Math.max(0, Math.round(newItem.price_mld || 0)),
+        max_tier: Math.max(1, Math.min(4, Math.round(newItem.max_tier || 1))),
+      });
+      toast.success(`Đã thêm vật phẩm mới "${newItem.name}" vào Cửa hàng!`);
+      setShowNewForm(false);
+      setNewItem({
+        id: '',
+        name: '',
+        description: '',
+        category: 'avatar_frames',
+        shop_section: 'profile_prestige',
+        rarity: 'epic',
+        price_mlc: 350,
+        price_mld: 0,
+        max_tier: 4,
+        is_active: true,
+      });
+      await loadItems();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể tạo vật phẩm mới.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-ink-muted" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Tìm ID hoặc tên vật phẩm cửa hàng..."
+              className="input pl-8 text-xs"
+            />
+          </div>
+          <select
+            value={sectionFilter}
+            onChange={(e) => setSectionFilter(e.target.value)}
+            className="input w-48 text-xs"
+          >
+            <option value="">Tất cả 4 khu vực</option>
+            <option value="profile_prestige">Hồ sơ & Danh vọng</option>
+            <option value="vip_fx_themes">Giao diện & Hiệu ứng VIP</option>
+            <option value="audio_bgm">Âm thanh & Nhạc nền</option>
+            <option value="mld_vault">Kho Báu Kim Cương (MLD)</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadItems()}
+            className="btn-secondary h-9 px-3 text-xs"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowNewForm((v) => !v)}
+            className="btn-accent h-9 px-3.5 text-xs font-semibold"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Thêm vật phẩm
+          </button>
+        </div>
+      </div>
+
+      {showNewForm && (
+        <form onSubmit={handleCreateItem} className="card space-y-3 border-accent-500/40 p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+              <ShoppingBag className="h-4 w-4 text-accent-600" />
+              Tạo vật phẩm Cửa hàng mới (Live)
+            </h3>
+            <button type="button" onClick={() => setShowNewForm(false)} className="rounded p-1 hover:bg-surface-muted">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <input
+              className="input font-mono text-xs"
+              placeholder="ID duy nhất (vd: frame_vip_2026)"
+              value={newItem.id}
+              onChange={(e) => setNewItem({ ...newItem, id: e.target.value })}
+              required
+            />
+            <input
+              className="input text-xs"
+              placeholder="Tên vật phẩm hiển thị"
+              value={newItem.name}
+              onChange={(e) => setNewItem({ ...newItem, name: e.target.value })}
+              required
+            />
+            <select
+              className="input text-xs"
+              value={newItem.shop_section}
+              onChange={(e) => setNewItem({ ...newItem, shop_section: e.target.value })}
+            >
+              <option value="profile_prestige">Hồ sơ & Danh vọng</option>
+              <option value="vip_fx_themes">Giao diện & Hiệu ứng VIP</option>
+              <option value="audio_bgm">Âm thanh & Nhạc nền</option>
+              <option value="mld_vault">Kho Báu Kim Cương (MLD)</option>
+            </select>
+            <select
+              className="input text-xs"
+              value={newItem.rarity}
+              onChange={(e) => setNewItem({ ...newItem, rarity: e.target.value })}
+            >
+              <option value="common">Phổ thông</option>
+              <option value="rare">Hiếm</option>
+              <option value="epic">Sử thi</option>
+              <option value="legendary">Huyền thoại</option>
+              <option value="mythic">Thần thoại</option>
+            </select>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-4">
+            <div>
+              <label className="label">Giá MLC</label>
+              <input
+                type="number"
+                min={0}
+                className="input font-mono text-xs"
+                value={newItem.price_mlc}
+                onChange={(e) => setNewItem({ ...newItem, price_mlc: Number(e.target.value) || 0 })}
+              />
+            </div>
+            <div>
+              <label className="label">Giá MLD</label>
+              <input
+                type="number"
+                min={0}
+                className="input font-mono text-xs"
+                value={newItem.price_mld}
+                onChange={(e) => setNewItem({ ...newItem, price_mld: Number(e.target.value) || 0 })}
+              />
+            </div>
+            <div>
+              <label className="label">Bậc tối đa (1–4)</label>
+              <input
+                type="number"
+                min={1}
+                max={4}
+                className="input font-mono text-xs"
+                value={newItem.max_tier}
+                onChange={(e) => setNewItem({ ...newItem, max_tier: Number(e.target.value) || 1 })}
+              />
+            </div>
+            <div>
+              <label className="label">Danh mục con</label>
+              <input
+                className="input font-mono text-xs"
+                value={newItem.category}
+                onChange={(e) => setNewItem({ ...newItem, category: e.target.value })}
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowNewForm(false)} className="btn-secondary text-xs">
+              Hủy
+            </button>
+            <button type="submit" disabled={creating} className="btn-accent text-xs">
+              {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+              Lưu vật phẩm mới
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="card overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
+              <tr>
+                <th className="px-3 py-2.5 font-medium">Vật phẩm</th>
+                <th className="px-3 py-2.5 font-medium">Khu vực</th>
+                <th className="px-3 py-2.5 font-medium">Độ hiếm</th>
+                <th className="px-3 py-2.5 font-medium">Giá MLC</th>
+                <th className="px-3 py-2.5 font-medium">Giá MLD</th>
+                <th className="px-3 py-2.5 font-medium">Max Bậc</th>
+                <th className="px-3 py-2.5 font-medium">Mở bán</th>
+                <th className="px-3 py-2.5 text-right font-medium">Lưu</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {loading ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-ink-muted">
+                    Đang tải danh sách vật phẩm Cửa hàng...
+                  </td>
+                </tr>
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-ink-muted">
+                    Chưa có vật phẩm nào khớp bộ lọc.
+                  </td>
+                </tr>
+              ) : (
+                items.slice(0, 60).map((it) => {
+                  const d = drafts[it.id] || it;
+                  return (
+                    <tr key={it.id} className="hover:bg-surface-muted/25">
+                      <td className="px-3 py-2">
+                        <p className="font-semibold text-ink">{it.name}</p>
+                        <p className="font-mono text-[10px] text-ink-muted">
+                          {it.id} · {it.category}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2">
+                        <select
+                          value={d.shop_section}
+                          onChange={(e) => updateDraft(it.id, { shop_section: e.target.value })}
+                          className="input h-8 px-2 text-[11px]"
+                        >
+                          <option value="profile_prestige">Hồ sơ</option>
+                          <option value="vip_fx_themes">Giao diện VIP</option>
+                          <option value="audio_bgm">Âm thanh</option>
+                          <option value="mld_vault">Kho Báu MLD</option>
+                        </select>
+                      </td>
+                      <td className="px-3 py-2">
+                        <select
+                          value={d.rarity}
+                          onChange={(e) => updateDraft(it.id, { rarity: e.target.value })}
+                          className="input h-8 px-2 text-[11px]"
+                        >
+                          <option value="common">Phổ thông</option>
+                          <option value="rare">Hiếm</option>
+                          <option value="epic">Sử thi</option>
+                          <option value="legendary">Huyền thoại</option>
+                          <option value="mythic">Thần thoại</option>
+                        </select>
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={d.price_mlc}
+                          onChange={(e) =>
+                            updateDraft(it.id, { price_mlc: Number(e.target.value) || 0 })
+                          }
+                          className="input h-8 w-20 px-2 font-mono text-[11px]"
+                        />
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={d.price_mld}
+                          onChange={(e) =>
+                            updateDraft(it.id, { price_mld: Number(e.target.value) || 0 })
+                          }
+                          className="input h-8 w-16 px-2 font-mono text-[11px]"
+                        />
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="number"
+                          min={1}
+                          max={4}
+                          value={d.max_tier}
+                          onChange={(e) =>
+                            updateDraft(it.id, { max_tier: Number(e.target.value) || 1 })
+                          }
+                          className="input h-8 w-14 px-2 font-mono text-[11px]"
+                        />
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(d.is_active)}
+                          onChange={(e) => updateDraft(it.id, { is_active: e.target.checked })}
+                          aria-label={`Kích hoạt ${it.name}`}
+                          className="h-4 w-4 rounded accent-accent-600"
+                        />
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={savingId === it.id}
+                            onClick={() => void handleSaveRow(it.id)}
+                            className="btn-accent h-8 px-2.5 text-[11px]"
+                          >
+                            {savingId === it.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Save className="h-3 w-3" />
+                            )}
+                            Lưu
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingId === it.id}
+                            onClick={() => void handleDeleteRow(it)}
+                            className="btn-ghost h-8 px-2 text-rose-600"
+                            title="Xóa vật phẩm"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

@@ -259,11 +259,11 @@ pub struct UserWalletDoc {
     pub balance: i64,
     #[serde(default)]
     pub total_earned: i64,
-    /// v3.0 Ultra Dual-Currency: Ngọc Tri Thức (MLG — rare achievement crystal, non-farmable).
-    #[serde(default)]
-    pub mlg_balance: i64,
-    #[serde(default)]
-    pub mlg_total_earned: i64,
+    /// v5.0 Dual-Currency: Kim Cương Tri Thức (MLD — rare achievement diamond, non-farmable).
+    #[serde(default, alias = "mlg_balance")]
+    pub mld_balance: i64,
+    #[serde(default, alias = "mlg_total_earned")]
+    pub mld_total_earned: i64,
     #[serde(default)]
     pub exp: u64,
     #[serde(default)]
@@ -294,9 +294,14 @@ pub struct UserWalletDoc {
     /// Anti-inflation per-target repeat counts for diminishing returns (100% -> 25% -> 0% today).
     #[serde(default)]
     pub daily_target_counts: HashMap<String, u32>,
-    /// Hard-sink upgraded cosmetic tiers (`item_id -> tier 1..=3`).
+    /// Hard-sink upgraded cosmetic tiers (`item_id -> tier 1..=4`).
     #[serde(default)]
     pub cosmetic_tiers: HashMap<String, u8>,
+    /// Monthly cap tracker for `perk_streak_shield` (max 3/month, UTC+7 `YYYY-MM`).
+    #[serde(default)]
+    pub streak_shields_month_key: String,
+    #[serde(default)]
+    pub streak_shields_bought_this_month: u32,
     /// Hard-sink weekly academic arena tickets.
     #[serde(default)]
     pub arena_tickets: u32,
@@ -367,8 +372,8 @@ pub struct SyncOutboxMutation {
 pub struct RewardBundle {
     #[serde(default)]
     pub mlc: i64,
-    #[serde(default)]
-    pub mlg: i64,
+    #[serde(default, alias = "mlg")]
+    pub mld: i64,
     #[serde(default)]
     pub items: Vec<String>,
     #[serde(default)]
@@ -382,7 +387,7 @@ pub struct RewardBundle {
 impl RewardBundle {
     pub fn has_any(&self) -> bool {
         self.mlc > 0
-            || self.mlg > 0
+            || self.mld > 0
             || !self.items.is_empty()
             || self.exp > 0
             || self.ai_boost > 0
@@ -804,22 +809,22 @@ pub struct LabProgressDoc {
 // v3.0 ULTRA — REWARD LEDGER, PROFILE SNAPSHOTS, SYSTEM OPS & PRIVATE GROUPS
 // =========================================================================
 
-/// Authoritative idempotent Dual-Currency (MLC + MLG) reward & sink ledger stored in `reward_ledger`.
+/// Authoritative idempotent Dual-Currency (MLC + MLD) reward & sink ledger stored in `reward_ledger`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RewardLedgerDoc {
     pub id: String,
     pub user_id: String,
     pub idempotency_key: String,
-    /// "MLC" | "MLG" | "DUAL"
+    /// "MLC" | "MLD" | "DUAL"
     pub currency: String,
     pub delta_mlc: i64,
-    #[serde(default)]
-    pub delta_mlg: i64,
+    #[serde(default, alias = "delta_mlg")]
+    pub delta_mld: i64,
     #[serde(default)]
     pub delta_exp: u64,
     pub balance_mlc_after: i64,
-    #[serde(default)]
-    pub balance_mlg_after: i64,
+    #[serde(default, alias = "balance_mlg_after")]
+    pub balance_mld_after: i64,
     pub reason: String,
     /// "faucet" | "sink" | "transfer" | "admin" | "rebase"
     #[serde(default)]
@@ -853,8 +858,8 @@ pub struct ProfileSnapshotDoc {
     #[serde(default)]
     pub school_name: Option<String>,
     pub wallet_balance_mlc: i64,
-    #[serde(default)]
-    pub wallet_balance_mlg: i64,
+    #[serde(default, alias = "wallet_balance_mlg")]
+    pub wallet_balance_mld: i64,
     pub wallet_exp: u64,
     pub daily_streak: u32,
     #[serde(default)]
@@ -890,14 +895,32 @@ pub struct SystemBroadcastDoc {
     pub created_at_ms: i64,
 }
 
-/// Runtime Moderation, Maintenance Mode & Anti-Inflation Config stored in `system_runtime_config`.
+/// Runtime Moderation, Hard Maintenance Mode & Anti-Inflation Config stored in `system_runtime_config`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemRuntimeConfigDoc {
     pub id: String, // singleton "global"
     #[serde(default)]
     pub maintenance_mode: bool,
+    #[serde(default = "default_runtime_maint_scope")]
+    pub maintenance_scope: String,
     #[serde(default)]
     pub maintenance_message: String,
+    #[serde(default)]
+    pub maintenance_started_at: Option<String>,
+    #[serde(default)]
+    pub maintenance_started_at_ms: Option<i64>,
+    #[serde(default)]
+    pub maintenance_estimated_end_at: Option<String>,
+    #[serde(default)]
+    pub maintenance_estimated_end_at_ms: Option<i64>,
+    #[serde(default)]
+    pub maintenance_scheduled_start_at: Option<String>,
+    #[serde(default)]
+    pub maintenance_scheduled_start_at_ms: Option<i64>,
+    #[serde(default = "default_runtime_maint_grace")]
+    pub maintenance_allow_active_exam_grace_minutes: u32,
+    #[serde(default)]
+    pub maintenance_updated_by: Option<String>,
     #[serde(default)]
     pub custom_banned_words: Vec<String>,
     #[serde(default)]
@@ -914,6 +937,12 @@ pub struct SystemRuntimeConfigDoc {
     pub updated_at_ms: i64,
 }
 
+fn default_runtime_maint_scope() -> String {
+    "all".to_string()
+}
+fn default_runtime_maint_grace() -> u32 {
+    15
+}
 fn default_daily_mlc_cap() -> i64 {
     600
 }
@@ -932,7 +961,16 @@ impl Default for SystemRuntimeConfigDoc {
         Self {
             id: "global".to_string(),
             maintenance_mode: false,
+            maintenance_scope: default_runtime_maint_scope(),
             maintenance_message: "Hệ thống đang bảo trì nâng cấp trong ít phút. Vui lòng quay lại sau.".to_string(),
+            maintenance_started_at: None,
+            maintenance_started_at_ms: None,
+            maintenance_estimated_end_at: None,
+            maintenance_estimated_end_at_ms: None,
+            maintenance_scheduled_start_at: None,
+            maintenance_scheduled_start_at_ms: None,
+            maintenance_allow_active_exam_grace_minutes: default_runtime_maint_grace(),
+            maintenance_updated_by: None,
             custom_banned_words: Vec::new(),
             block_spam_links: true,
             daily_repeatable_mlc_cap: default_daily_mlc_cap(),
@@ -943,6 +981,47 @@ impl Default for SystemRuntimeConfigDoc {
             updated_at_ms: 0,
         }
     }
+}
+
+/// Live Admin Shop Item Override / Custom Item stored inside `economy_ledger` (`doc_kind: "shop_item_override"`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShopItemOverrideDoc {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub category: String,
+    /// "profile_prestige" | "vip_fx_themes" | "audio_bgm" | "mld_vault"
+    #[serde(default = "default_shop_section_v5")]
+    pub shop_section: String,
+    #[serde(default = "default_rarity_v5")]
+    pub rarity: String,
+    #[serde(default)]
+    pub price_mlc: i64,
+    #[serde(default)]
+    pub price_mld: i64,
+    #[serde(default = "default_true_v3")]
+    pub is_active: bool,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default)]
+    pub is_deleted: bool,
+    #[serde(default)]
+    pub preview_colors: Vec<String>,
+    #[serde(default)]
+    pub updated_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub updated_at_ms: i64,
+}
+
+fn default_shop_section_v5() -> String {
+    "profile_prestige".to_string()
+}
+
+fn default_rarity_v5() -> String {
+    "rare".to_string()
 }
 
 // =========================================================================

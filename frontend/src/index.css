@@ -102,6 +102,8 @@ html[data-theme='light'] {
   --status-danger: 225 29 72;
   --status-info: 37 99 235;
   --border-width-card: 1px;
+  --bg-primary: rgb(var(--color-canvas));
+  --border-subtle: rgb(var(--color-border));
 }
 
 /* 2. DARK — Tối OLED (Deep Obsidian / Indigo) */
@@ -1706,4 +1708,27 @@ html[data-ultra-smooth='true'] .ml-exam-ambient {
   border-color: rgba(236, 72, 153, 0.55);
   background-image: radial-gradient(circle at 20% 10%, rgba(236, 72, 153, 0.2), transparent 46%),
     radial-gradient(circle at 80% 10%, rgba(99, 102, 241, 0.22), transparent 48%);
+}
+
+/* =========================================================================
+   v5.0 Scrollbar Hygiene & Utility Classes
+   ========================================================================= */
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Global semantic aliases for theme-reactive translucent headers */
+html {
+  --bg-primary: rgb(var(--color-canvas));
+  --border-subtle: rgb(var(--color-border));
+}
+
+.ml-shop-sticky-bar {
+  background-color: rgb(var(--color-canvas) / 0.97);
+  border-bottom: 1px solid rgb(var(--color-border));
+  box-shadow: 0 6px 18px -12px rgba(15, 23, 42, 0.22);
 }
