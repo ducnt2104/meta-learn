@@ -1,5 +1,5 @@
 import type { EffectIntensity } from '../catalog/types';
-import { getWasmSync } from '../lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '../lib/wasmRuntime';
 
 export type DeviceTier = 'low' | 'mid' | 'high';
 
@@ -52,24 +52,40 @@ export function detectDeviceTier(): DevicePerformanceProfile {
   const touchPts = coarsePointer ? Math.max(1, navigator.maxTouchPoints || 1) : 0;
   const minPx = Math.min(window.innerWidth || 1024, window.innerHeight || 768);
 
-  const raw = JSON.parse(
-    getWasmSync().detect_device_tier_json(cores, memory, dpr, touchPts, reducedMotion, minPx),
-  ) as {
-    tier: 'low' | 'medium' | 'high';
-    recommendedIntensity: EffectIntensity;
-    maxDpr?: number;
-    dprCap?: number;
-    particleScale: number;
-    reducedMotion: boolean;
-    isSmallTouch: boolean;
-  };
+  if (isWasmMainReady()) {
+    try {
+      const raw = JSON.parse(
+        getWasmSync().detect_device_tier_json(cores, memory, dpr, touchPts, reducedMotion, minPx),
+      ) as {
+        tier: 'low' | 'medium' | 'high';
+        recommendedIntensity: EffectIntensity;
+        maxDpr?: number;
+        dprCap?: number;
+        particleScale: number;
+        reducedMotion: boolean;
+        isSmallTouch: boolean;
+      };
+      return {
+        tier: raw.tier === 'medium' ? 'mid' : raw.tier,
+        recommendedIntensity: raw.recommendedIntensity,
+        maxDpr: raw.maxDpr ?? raw.dprCap ?? 1.5,
+        particleScale: raw.particleScale,
+        reducedMotion: raw.reducedMotion,
+        isSmallTouch: raw.isSmallTouch,
+      };
+    } catch {
+      // fall through to JS fallback
+    }
+  }
+  const isSmallTouch = coarsePointer && minPx < 768;
+  const low = reducedMotion || cores <= 4 || memory <= 4 || isSmallTouch;
   return {
-    tier: raw.tier === 'medium' ? 'mid' : raw.tier,
-    recommendedIntensity: raw.recommendedIntensity,
-    maxDpr: raw.maxDpr ?? raw.dprCap ?? 1.5,
-    particleScale: raw.particleScale,
-    reducedMotion: raw.reducedMotion,
-    isSmallTouch: raw.isSmallTouch,
+    tier: low ? 'low' : cores >= 8 && memory >= 8 ? 'high' : 'mid',
+    recommendedIntensity: reducedMotion ? 'off' : low ? 'low' : 'normal',
+    maxDpr: Math.min(dpr, low ? 1.25 : 2),
+    particleScale: reducedMotion ? 0 : low ? 0.45 : 0.8,
+    reducedMotion,
+    isSmallTouch,
   };
 }
 

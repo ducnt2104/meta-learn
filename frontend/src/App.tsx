@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
+import '@/effects/effects.css';
 import { getLesson } from '@/lib/api';
 import type { InteractiveLesson } from '@/types';
 import { ThemeProvider } from '@/contexts/ThemeContext';

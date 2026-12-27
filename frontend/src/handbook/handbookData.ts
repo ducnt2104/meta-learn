@@ -1,4 +1,4 @@
-import { getWasmSync } from '@/lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 
 export type HandbookChapterId =
   | 'bat-dau-nhanh'
@@ -49,9 +49,16 @@ export interface HandbookSearchMatch {
   matchedFields: Array<'title' | 'summary' | 'keywords' | 'steps'>;
 }
 
-export const HANDBOOK_CHAPTERS: HandbookChapter[] = JSON.parse(
-  getWasmSync().handbook_chapters_json()
-) as HandbookChapter[];
+function loadHandbookChaptersSafe(): HandbookChapter[] {
+  if (!isWasmMainReady()) return [];
+  try {
+    return JSON.parse(getWasmSync().handbook_chapters_json()) as HandbookChapter[];
+  } catch {
+    return [];
+  }
+}
+
+export const HANDBOOK_CHAPTERS: HandbookChapter[] = loadHandbookChaptersSafe();
 
 export const TOTAL_HANDBOOK_CHAPTERS = HANDBOOK_CHAPTERS.length;
 
@@ -63,6 +70,10 @@ export function getHandbookChapterById(id: string): HandbookChapter | undefined 
 
 export function fuzzySearchHandbook(query: string): HandbookSearchMatch[] {
   const trimmed = (query || '').trim();
-  if (!trimmed) return [];
-  return JSON.parse(getWasmSync().handbook_search_json(trimmed)) as HandbookSearchMatch[];
+  if (!trimmed || !isWasmMainReady()) return [];
+  try {
+    return JSON.parse(getWasmSync().handbook_search_json(trimmed)) as HandbookSearchMatch[];
+  } catch {
+    return [];
+  }
 }

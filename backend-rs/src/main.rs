@@ -1030,7 +1030,12 @@ async fn async_main() {
     let index_html = static_dir.join("index.html");
     tracing::info!(static_dir = %static_dir.display(), "Serving pre-compressed SPA static assets");
 
-    // Serve build-time pre-compressed `.br` and `.gz` static files directly with 0% compression CPU
+    // Serve build-time pre-compressed `.br` and `.gz` static files directly with 0% compression CPU.
+    // CRITICAL: `/assets/*` and missing static files (`.js`, `.css`, `.wasm`, etc.) MUST return HTTP 404
+    // and NEVER fall through to `index.html` (which causes MIME errors and Service Worker cache poisoning).
+    let assets_service = ServeDir::new(static_dir.join("assets"))
+        .precompressed_br()
+        .precompressed_gzip();
     let spa = ServeDir::new(&static_dir)
         .precompressed_br()
         .precompressed_gzip()
@@ -1040,6 +1045,7 @@ async fn async_main() {
                 .precompressed_gzip(),
         );
     let spa_with_cache = Router::new()
+        .nest_service("/assets", assets_service)
         .fallback_service(spa)
         .layer(middleware::from_fn(static_cache_headers_middleware));
 
@@ -1093,6 +1099,50 @@ pub fn is_wasm_asset_path(path: &str) -> bool {
     path.trim().to_ascii_lowercase().ends_with(".wasm")
 }
 
+/// Returns `true` when the request path points to a JS/ES module file (`.js` / `.mjs`).
+pub fn is_js_asset_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".js") || lower.ends_with(".mjs")
+}
+
+/// Returns `true` when a path explicitly targets a static asset file that must NEVER receive an HTML SPA fallback.
+pub fn is_strict_static_asset_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    if lower.starts_with("/assets/") {
+        return true;
+    }
+    let last_segment = lower.rsplit('/').next().unwrap_or("");
+    if last_segment.is_empty() || !last_segment.contains('.') {
+        return false;
+    }
+    if matches!(lower.as_str(), "/index.html") || lower.ends_with(".html") || lower.ends_with(".htm") {
+        return false;
+    }
+    matches!(
+        last_segment.rsplit('.').next().unwrap_or(""),
+        "js" | "mjs"
+            | "css"
+            | "wasm"
+            | "map"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "avif"
+            | "gif"
+            | "ico"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "json"
+            | "webmanifest"
+            | "txt"
+            | "xml"
+    )
+}
+
 /// Classifies the HTTP `Cache-Control` header for static SPA assets & client-side fallback routes:
 /// - `/`, `/index.html`, `/sw.js`, `/manifest.webmanifest`, and extensionless non-`/api/*` SPA routes -> `no-cache`
 /// - `/assets/*` and immutable static extensions (`.wasm`, `.woff2`, `.avif`, `.webp`, `.png`, `.svg`) -> `public, max-age=31536000, immutable`
@@ -1142,24 +1192,37 @@ async fn static_cache_headers_middleware(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
 
     if resp.status().is_success() {
+        let is_html_body = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
+
+        // Never let SPA index.html swallow a missing static asset (e.g. /assets/*.js or /*.wasm)
+        if is_html_body && is_strict_static_asset_path(&path) {
+            return axum::response::IntoResponse::into_response((
+                axum::http::StatusCode::NOT_FOUND,
+                [(header::CACHE_CONTROL, HeaderValue::from_static(STATIC_NO_CACHE_CONTROL))],
+                "Static asset not found",
+            ));
+        }
+
         if let Some(cache_ctrl) = classify_static_cache_control(&path) {
             resp.headers_mut().insert(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static(cache_ctrl),
             );
         }
-        if is_wasm_asset_path(&path) {
-            let is_html_fallback = resp
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
-            if !is_html_fallback {
-                resp.headers_mut().insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/wasm"),
-                );
-            }
+        if is_wasm_asset_path(&path) && !is_html_body {
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/wasm"),
+            );
+        } else if is_js_asset_path(&path) && !is_html_body {
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            );
         }
     }
 
@@ -1363,6 +1426,96 @@ mod static_asset_cache_tests {
             .unwrap();
         assert_eq!(
             sw_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            STATIC_NO_CACHE_CONTROL
+        );
+    }
+
+    #[tokio::test]
+    async fn static_middleware_never_serves_html_for_missing_assets_and_sets_js_mime() {
+        assert!(is_strict_static_asset_path("/assets/index-abc.js"));
+        assert!(is_strict_static_asset_path("/assets/missing.js"));
+        assert!(is_strict_static_asset_path("/assets/wasm_core_bg.wasm"));
+        assert!(is_strict_static_asset_path("/foo.wasm"));
+        assert!(!is_strict_static_asset_path("/"));
+        assert!(!is_strict_static_asset_path("/index.html"));
+        assert!(!is_strict_static_asset_path("/exam/T7VVZ8FH"));
+        assert!(!is_strict_static_asset_path("/exam/r9hxx9"));
+
+        let app = Router::new()
+            .route(
+                "/assets/index-ok.js",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/plain")],
+                        "console.log('ok');",
+                    )
+                }),
+            )
+            // Simulate a leaked SPA HTML fallback hitting a missing asset path
+            .route(
+                "/assets/missing-chunk.js",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html></html>",
+                    )
+                }),
+            )
+            .route(
+                "/exam/T7VVZ8FH",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html></html>",
+                    )
+                }),
+            )
+            .layer(middleware::from_fn(static_cache_headers_middleware));
+
+        let ok_js = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/index-ok.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_js.status(), StatusCode::OK);
+        assert_eq!(
+            ok_js.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            ok_js.headers().get(header::CACHE_CONTROL).unwrap(),
+            STATIC_IMMUTABLE_CACHE_CONTROL
+        );
+
+        let missing_js = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/missing-chunk.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_js.status(), StatusCode::NOT_FOUND);
+
+        let exam_spa = app
+            .oneshot(
+                Request::builder()
+                    .uri("/exam/T7VVZ8FH?fbclid=test123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exam_spa.status(), StatusCode::OK);
+        assert_eq!(
+            exam_spa.headers().get(header::CACHE_CONTROL).unwrap(),
             STATIC_NO_CACHE_CONTROL
         );
     }

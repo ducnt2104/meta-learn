@@ -1,5 +1,5 @@
 import type { GlobalSearchResponse } from '@/lib/api';
-import { getWasmSync } from '@/lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 import type { LabManifestEntry } from '@/labs-catalog/types';
 import type { UserRole } from '@/types';
 
@@ -69,9 +69,17 @@ export const GROUP_LABELS: Record<PaletteGroupId, string> = {
   utilities: 'Tiện ích nhanh',
 };
 
-export const QUICK_NAV_DESTINATIONS: readonly PaletteNavDestination[] = JSON.parse(
-  getWasmSync().cmd_quick_nav_destinations_json()
-) as PaletteNavDestination[];
+function loadQuickNavDestinationsSafe(): PaletteNavDestination[] {
+  if (!isWasmMainReady()) return [];
+  try {
+    return JSON.parse(getWasmSync().cmd_quick_nav_destinations_json()) as PaletteNavDestination[];
+  } catch {
+    return [];
+  }
+}
+
+export const QUICK_NAV_DESTINATIONS: readonly PaletteNavDestination[] =
+  loadQuickNavDestinationsSafe();
 
 export function stripVnDiacritics(input: string): string {
   return input
@@ -83,16 +91,32 @@ export function stripVnDiacritics(input: string): string {
 }
 
 export function normalizeLabUrl(rawUrl: string): string {
-  return getWasmSync().cmd_normalize_lab_url_wasm(rawUrl);
+  if (!isWasmMainReady()) return rawUrl || '/library';
+  try {
+    return getWasmSync().cmd_normalize_lab_url_wasm(rawUrl);
+  } catch {
+    return rawUrl || '/library';
+  }
 }
 
 export function detectExamCodeShortcut(
   rawQuery: string
 ): { code: string; url: string } | null {
-  return JSON.parse(getWasmSync().cmd_detect_exam_code_json(rawQuery)) as {
-    code: string;
-    url: string;
-  } | null;
+  if (!isWasmMainReady()) {
+    const clean = (rawQuery || '').trim().split(/[?#]/)[0].trim();
+    if (/^[A-Za-z0-9_-]{4,24}$/.test(clean)) {
+      return { code: clean.toUpperCase(), url: `/exam/${encodeURIComponent(clean)}` };
+    }
+    return null;
+  }
+  try {
+    return JSON.parse(getWasmSync().cmd_detect_exam_code_json(rawQuery)) as {
+      code: string;
+      url: string;
+    } | null;
+  } catch {
+    return null;
+  }
 }
 
 export function filterQuickNavItems(
@@ -100,9 +124,14 @@ export function filterQuickNavItems(
   isAuthenticated: boolean,
   role?: UserRole | null
 ): PaletteNavDestination[] {
-  return JSON.parse(
-    getWasmSync().cmd_filter_quick_nav_json(query, isAuthenticated, role || '')
-  ) as PaletteNavDestination[];
+  if (!isWasmMainReady()) return [];
+  try {
+    return JSON.parse(
+      getWasmSync().cmd_filter_quick_nav_json(query, isAuthenticated, role || '')
+    ) as PaletteNavDestination[];
+  } catch {
+    return [];
+  }
 }
 
 export function buildGlobalSearchGroups(
@@ -110,11 +139,16 @@ export function buildGlobalSearchGroups(
   localLabs: readonly LabManifestEntry[],
   query: string
 ): PaletteGroupItem[] {
-  return JSON.parse(
-    getWasmSync().cmd_build_global_search_groups_json(
-      JSON.stringify(response),
-      JSON.stringify(localLabs),
-      query
-    )
-  ) as PaletteGroupItem[];
+  if (!isWasmMainReady()) return [];
+  try {
+    return JSON.parse(
+      getWasmSync().cmd_build_global_search_groups_json(
+        JSON.stringify(response),
+        JSON.stringify(localLabs),
+        query
+      )
+    ) as PaletteGroupItem[];
+  } catch {
+    return [];
+  }
 }

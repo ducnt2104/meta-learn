@@ -2158,9 +2158,18 @@ pub fn apply_student_theme_to_public_meta(
     meta.theme_locked_by_teacher = !meta.allow_student_theme;
 }
 
+/// Strips leaked query strings (`?fbclid=...`), fragments (`#...`), slashes, and whitespace
+/// from an exam share code or custom slug before lookup.
+pub fn sanitize_exam_lookup_code(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or("").trim();
+    without_query.trim_matches('/').trim().to_string()
+}
+
 /// Loads an exam by legacy 4-6 char code, new 8-12 char code, OR unlimited custom slug (case-insensitive).
 pub async fn load_exam_by_code_cached(state: &AppState, db: &mongodb::Database, raw_code: &str) -> AppResult<Exam> {
-    let trimmed = raw_code.trim();
+    let cleaned = sanitize_exam_lookup_code(raw_code);
+    let trimmed = cleaned.as_str();
     if trimmed.is_empty() {
         return Err(AppError::not_found("Không tìm thấy đề thi với mã này."));
     }
@@ -2177,8 +2186,8 @@ pub async fn load_exam_by_code_cached(state: &AppState, db: &mongodb::Database, 
     }
     state.cache.record_miss();
 
-    let exam = db
-        .col::<Exam>("exams")
+    let col = db.col::<Exam>("exams");
+    let found = col
         .find_one(doc! {
             "$or": [
                 { "share_code_normalized": &normalized },
@@ -2190,8 +2199,24 @@ pub async fn load_exam_by_code_cached(state: &AppState, db: &mongodb::Database, 
                 { "custom_slug": trimmed },
             ]
         })
-        .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi với mã này."))?;
+        .await?;
+
+    // Fallback case-insensitive anchored match for legacy mixed-case MongoDB records missing `share_code_normalized`
+    let exam = match found {
+        Some(e) => e,
+        None => {
+            let escaped = regex::escape(trimmed);
+            let pattern = format!("^{escaped}$");
+            col.find_one(doc! {
+                "$or": [
+                    { "share_code": { "$regex": &pattern, "$options": "i" } },
+                    { "custom_slug": { "$regex": &pattern, "$options": "i" } },
+                ]
+            })
+            .await?
+            .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi với mã này."))?
+        }
+    };
 
     if exam.deleted_at.is_some() {
         return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
@@ -2211,13 +2236,13 @@ pub async fn get_public_exam(
     headers: axum::http::HeaderMap,
     Path(share_code): Path<String>,
 ) -> AppResult<Response> {
-    let raw = share_code.trim();
-    let cache_key = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
+    let raw = sanitize_exam_lookup_code(&share_code);
+    let cache_key = normalize_custom_code(&raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
     let db = state.db.get().await?;
-    let mut exam = load_exam_by_code_cached(&state, &db, raw).await?;
+    let mut exam = load_exam_by_code_cached(&state, &db, &raw).await?;
     // Lazy settlement trigger if exam closeAt passed with an active bounty pool
     if maybe_lazy_settle_exam_bounty(&state, &db, &exam).await {
-        if let Ok(reloaded) = load_exam_by_code_cached(&state, &db, raw).await {
+        if let Ok(reloaded) = load_exam_by_code_cached(&state, &db, &raw).await {
             exam = reloaded;
         }
     }
@@ -5587,5 +5612,17 @@ mod tests {
         assert!(can_manage_exam(&exam, &owner));
         let admin = User { id: "admin-1".into(), role: Role::Admin, ..creator };
         assert!(can_manage_exam(&exam, &admin));
+    }
+
+    #[test]
+    fn sanitize_exam_lookup_code_strips_fbclid_hash_and_preserves_codes() {
+        assert_eq!(
+            sanitize_exam_lookup_code("T7VVZ8FH?fbclid=IwY2xjawWdaTdleHRuA2FlbQIx"),
+            "T7VVZ8FH"
+        );
+        assert_eq!(sanitize_exam_lookup_code(" r9hxx9 "), "r9hxx9");
+        assert_eq!(sanitize_exam_lookup_code("/abq6jb/#section"), "abq6jb");
+        assert_eq!(sanitize_exam_lookup_code("qp3wcu?utm_source=messenger"), "qp3wcu");
+        assert_eq!(sanitize_exam_lookup_code("   "), "");
     }
 }

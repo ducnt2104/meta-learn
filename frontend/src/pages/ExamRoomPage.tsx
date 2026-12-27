@@ -15,6 +15,7 @@ import {
   Coins,
   Eye,
   EyeOff,
+  Home,
   ImagePlus,
   Infinity as InfinityIcon,
   Lightbulb,
@@ -22,6 +23,7 @@ import {
   Lock,
   Maximize2,
   PenTool,
+  RotateCw,
   Save,
   Send,
   ShieldAlert,
@@ -90,7 +92,7 @@ import { enqueueOfflineSubmission } from '@/lib/offlineQueue';
 import { flushExamSessionOutbox } from '@/lib/outboxSync';
 import { formatDurationSeconds, formatScore, optionLetter } from '@/lib/format';
 import { compileExamThemeTokensWasm, examMonotonicTimerSyncWasm } from '@/lib/wasm';
-import { getWasmSync } from '@/lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 import type {
   ExamSessionSnapshot,
   ExamStartResponse,
@@ -142,17 +144,47 @@ const CONFETTI_PIECES = Array.from({ length: 22 }, (_, i) => ({
   delay: (i % 6) * 0.04,
 }));
 
+/**
+ * Sanitizes an exam route code parameter by safely URI-decoding, stripping any leaked
+ * query strings (e.g. `?fbclid=...`), fragments (`#...`), slashes, and surrounding whitespace.
+ */
+export function sanitizeExamShareCode(raw: string): string {
+  const input = String(raw || '');
+  let decoded = input;
+  try {
+    decoded = decodeURIComponent(input);
+  } catch {
+    decoded = input;
+  }
+  const withoutQuery = decoded.split(/[?#]/)[0] || '';
+  return withoutQuery.replace(/^\/+|\/+$/g, '').trim();
+}
+
 function buildAnswerPayload(state: AttemptAnswerState, questions: Question[]) {
-  return JSON.parse(
-    getWasmSync().exam_build_answer_payload_json(JSON.stringify(state), JSON.stringify(questions))
-  ) as Array<{
-    question_id: string;
-    selected_index: number | null;
-    tf_answers?: Record<string, boolean>;
-    short_answer?: string;
-    essay_text?: string;
-    essay_media_ids?: string[];
-  }>;
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(
+        getWasmSync().exam_build_answer_payload_json(JSON.stringify(state), JSON.stringify(questions))
+      ) as Array<{
+        question_id: string;
+        selected_index: number | null;
+        tf_answers?: Record<string, boolean>;
+        short_answer?: string;
+        essay_text?: string;
+        essay_media_ids?: string[];
+      }>;
+    } catch {
+      // fall through to JS fallback
+    }
+  }
+  return questions.map((q) => ({
+    question_id: q.id,
+    selected_index: typeof state.mcq[q.id] === 'number' ? state.mcq[q.id] : null,
+    tf_answers: state.tf[q.id],
+    short_answer: state.short[q.id],
+    essay_text: state.essayText[q.id],
+    essay_media_ids: (state.essayMedia[q.id] || []).map((m) => m.id),
+  }));
 }
 
 function isUnlimitedExam(durationMinutes?: number | null, expiresAtMs?: number | null): boolean {
@@ -162,15 +194,41 @@ function isUnlimitedExam(durationMinutes?: number | null, expiresAtMs?: number |
 }
 
 function canViewFullReview(result: SubmissionResult): boolean {
-  return getWasmSync().exam_can_view_full_review_wasm(JSON.stringify(result));
+  if (isWasmMainReady()) {
+    try {
+      return getWasmSync().exam_can_view_full_review_wasm(JSON.stringify(result));
+    } catch {
+      // fall through
+    }
+  }
+  const access = String(result.review_access || '').toUpperCase();
+  return access === 'FULL' || access === 'FULL_REVIEW' || access === 'IMMEDIATE';
 }
 
 function extractSseDelta(raw: string): { chunk: string; full?: string; done?: boolean } {
-  return JSON.parse(getWasmSync().exam_extract_sse_delta_json(raw || '')) as {
-    chunk: string;
-    full?: string;
-    done?: boolean;
-  };
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(getWasmSync().exam_extract_sse_delta_json(raw || '')) as {
+        chunk: string;
+        full?: string;
+        done?: boolean;
+      };
+    } catch {
+      // fall through
+    }
+  }
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed === '[DONE]') return { chunk: '', done: trimmed === '[DONE]' };
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (typeof obj.delta === 'string') return { chunk: obj.delta };
+    if (typeof obj.chunk === 'string') return { chunk: obj.chunk };
+    if (typeof obj.explanation_markdown === 'string') return { chunk: '', full: obj.explanation_markdown };
+    if (typeof obj.explanation === 'string') return { chunk: '', full: obj.explanation };
+    return { chunk: '' };
+  } catch {
+    return { chunk: trimmed };
+  }
 }
 
 interface ExamTimerAnchor {
@@ -313,14 +371,29 @@ const ExamTimerDisplay = memo(function ExamTimerDisplay({
 export function ExamRoomPage() {
   const { shareCode = '' } = useParams<{ shareCode: string }>();
   const navigate = useNavigate();
-  const examCode = useMemo(() => {
-    try {
-      return decodeURIComponent(shareCode).trim();
-    } catch {
-      return shareCode.trim();
-    }
-  }, [shareCode]);
+  const examCode = useMemo(() => sanitizeExamShareCode(shareCode), [shareCode]);
   const encodedCode = encodeURIComponent(examCode);
+
+  // Strip noisy Messenger/social tracking parameters (?fbclid=..., ?utm_*) cleanly without reload
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location.search) return;
+    try {
+      const url = new URL(window.location.href);
+      let mutated = false;
+      for (const key of Array.from(url.searchParams.keys())) {
+        if (/^(fbclid|gclid|igshid|utm_.+)$/i.test(key)) {
+          url.searchParams.delete(key);
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+        window.history.replaceState(window.history.state, '', cleanUrl);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, [examCode]);
 
   const { user, isAuthenticated } = useAuth();
   const { settings } = useTheme();
@@ -332,6 +405,8 @@ export function ExamRoomPage() {
   const [loading, setLoading] = useState(true);
   const [exam, setExam] = useState<PublicExamResponse | null>(null);
   const [loadError, setLoadError] = useState('');
+  const [loadErrorStatus, setLoadErrorStatus] = useState<number | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const [focusMode, setFocusMode] = useState<boolean>(() => {
     try {
@@ -743,6 +818,7 @@ export function ExamRoomPage() {
     (async () => {
       setLoading(true);
       setLoadError('');
+      setLoadErrorStatus(null);
       const localSnap = await loadExamSessionSnapshot(examCode);
 
       // Fast path when reloading mid-exam while completely offline
@@ -915,12 +991,23 @@ export function ExamRoomPage() {
           }
         }
       } catch (err) {
+        const errStatus = err instanceof ApiError ? err.status : null;
         const isNetFail =
-          (err instanceof ApiError && (err.status === 0 || err.status >= 502)) || !navigator.onLine;
+          (err instanceof ApiError && (err.status === 0 || err.status >= 502)) ||
+          (typeof navigator !== 'undefined' && !navigator.onLine);
         if (active && isNetFail && localSnap && restoreFromLocalSnapshot(localSnap, true)) {
           return;
         }
-        if (active) setLoadError(err instanceof Error ? err.message : 'Không tìm thấy đề thi.');
+        if (active) {
+          setLoadErrorStatus(errStatus);
+          if (isNetFail) {
+            setLoadError(
+              'Máy chủ đang khởi động hoặc kết nối tạm gián đoạn. Vui lòng chờ vài giây rồi bấm Thử tải lại.'
+            );
+          } else {
+            setLoadError(err instanceof Error ? err.message : 'Không tìm thấy đề thi với mã này.');
+          }
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -928,7 +1015,7 @@ export function ExamRoomPage() {
     return () => {
       active = false;
     };
-  }, [examCode, encodedCode, toast]);
+  }, [examCode, encodedCode, retryNonce, toast]);
 
   // Countdown until exam opens if `available_from` is in the future
   useEffect(() => {
@@ -1852,16 +1939,34 @@ export function ExamRoomPage() {
   }
 
   if (loadError || !exam) {
+    const isServerWaking = loadErrorStatus === 0 || (loadErrorStatus !== null && loadErrorStatus >= 502);
     return (
       <Layout>
         <EmptyState
           icon={AlertTriangle}
-          title="Không thể truy cập phòng thi"
-          description={loadError || 'Mã đề không tồn tại hoặc đã bị đóng.'}
+          title={isServerWaking ? 'Máy chủ đang khởi động lại' : 'Không thể truy cập phòng thi'}
+          description={
+            loadError ||
+            (examCode
+              ? `Không tìm thấy đề thi với mã "${examCode}" hoặc đề đã bị đóng.`
+              : 'Mã đề không tồn tại hoặc đã bị đóng.')
+          }
           action={
-            <Link to="/join" className="btn-primary">
-              <ArrowLeft className="h-4 w-4" /> Nhập mã khác
-            </Link>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="btn-accent"
+              >
+                <RotateCw className="h-4 w-4" /> Thử tải lại đề
+              </button>
+              <Link to="/join" className="btn-primary">
+                <ArrowLeft className="h-4 w-4" /> Nhập mã khác
+              </Link>
+              <Link to="/" className="btn-secondary">
+                <Home className="h-4 w-4" /> Về trang chủ
+              </Link>
+            </div>
           }
         />
       </Layout>

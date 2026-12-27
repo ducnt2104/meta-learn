@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Home, RotateCw } from 'lucide-react';
+import { AlertTriangle, Home, RotateCw, Trash2 } from 'lucide-react';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -10,6 +10,35 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+}
+
+async function resetBrowserCacheAndReload(): Promise<void> {
+  try {
+    localStorage.removeItem('metalearn_settings');
+    localStorage.removeItem('metalearn_theme');
+    localStorage.removeItem('metalearn_graphics_tier');
+    localStorage.removeItem('metalearn_graphics_tier_manual');
+    localStorage.removeItem('metalearn_ultra_smooth_mode');
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {
+    // ignore cache errors
+  }
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+  } catch {
+    // ignore SW errors
+  }
+  window.location.reload();
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -25,10 +54,8 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     };
   }
 
-  componentDidCatch(error: Error) {
-    if (import.meta.env.DEV) {
-      console.error('[ErrorBoundary]', error);
-    }
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('[ErrorBoundary]', error, info?.componentStack || '');
   }
 
   handleRetry = () => {
@@ -74,6 +101,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           <p className="mt-2 text-sm text-ink-muted">
             Trang gặp lỗi tạm thời. Dữ liệu làm bài của bạn vẫn được lưu an toàn trên thiết bị.
           </p>
+          {this.state.errorMessage && (
+            <p className="mt-3 rounded-lg border border-line bg-surface-muted px-3 py-2 text-xs text-ink-muted break-words">
+              {this.state.errorMessage.slice(0, 220)}
+            </p>
+          )}
           <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
@@ -82,6 +114,16 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             >
               <RotateCw className="h-4 w-4" />
               Tải lại trang
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void resetBrowserCacheAndReload();
+              }}
+              className="btn-secondary text-sm"
+            >
+              <Trash2 className="h-4 w-4" />
+              Xóa cache &amp; Tải lại
             </button>
             <a href="/" className="btn-secondary text-sm">
               <Home className="h-4 w-4" />

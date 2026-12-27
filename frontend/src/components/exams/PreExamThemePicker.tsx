@@ -59,8 +59,12 @@ export function buildInitialExamPresentation(
 ): ActiveExamPresentation {
   const allowed = allowStudentTheme !== false;
   const teacherPreset = resolveExamThemePreset(teacherThemeId);
-  const savedMode =
-    typeof localStorage !== 'undefined' ? localStorage.getItem(PREF_MODE_KEY) : null;
+  let savedMode: string | null = null;
+  try {
+    savedMode = typeof localStorage !== 'undefined' ? localStorage.getItem(PREF_MODE_KEY) : null;
+  } catch {
+    savedMode = null;
+  }
   const hasPersonalTheme = Boolean(
     examEquipped?.exam_theme && examEquipped.exam_theme !== 'exam_theme_default'
   );
