@@ -74,7 +74,7 @@ import {
   subscribeOutboxStatus,
 } from '@/lib/outboxSync';
 import { generateUuidV7 } from '@/lib/uuidv7';
-import { getWasmSync } from '@/lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 import {
   COIN_REWARD_RULES,
   computeStreakMultiplier,
@@ -263,7 +263,18 @@ export interface EconomyContextValue {
 // ============================================================
 
 export function getUtc7DateString(tsMs = Date.now()): string {
-  return getWasmSync().utc7_date_string_wasm(tsMs);
+  if (isWasmMainReady()) {
+    try {
+      return getWasmSync().utc7_date_string_wasm(tsMs);
+    } catch {
+      // fall through
+    }
+  }
+  const shifted = new Date(tsMs + 7 * 3600 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 function computeNextStreakLocal(
@@ -271,9 +282,19 @@ function computeNextStreakLocal(
   currentStreak: number,
   todayYmd: string
 ): { nextStreak: number; alreadyCheckedIn: boolean } {
-  return JSON.parse(
-    getWasmSync().compute_next_streak_json(lastCheckinDate || '', currentStreak, todayYmd)
-  ) as { nextStreak: number; alreadyCheckedIn: boolean };
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(
+        getWasmSync().compute_next_streak_json(lastCheckinDate || '', currentStreak, todayYmd)
+      ) as { nextStreak: number; alreadyCheckedIn: boolean };
+    } catch {
+      // fall through
+    }
+  }
+  if (lastCheckinDate === todayYmd) {
+    return { nextStreak: Math.max(1, currentStreak || 1), alreadyCheckedIn: true };
+  }
+  return { nextStreak: Math.max(1, (currentStreak || 0) + 1), alreadyCheckedIn: false };
 }
 
 function createDefaultWallet(): UserWallet {
@@ -341,26 +362,58 @@ export function mergeWalletPatch(
   if (!isPartialPatch) {
     return normalizeWallet(incoming);
   }
-  const merged = JSON.parse(
-    getWasmSync().merge_wallet_patch_json(JSON.stringify(prev), JSON.stringify(incoming))
-  ) as UserWallet;
+  if (isWasmMainReady()) {
+    try {
+      const merged = JSON.parse(
+        getWasmSync().merge_wallet_patch_json(JSON.stringify(prev), JSON.stringify(incoming))
+      ) as UserWallet;
+      return {
+        ...merged,
+        updated_at_ms: Math.max(prev.updated_at_ms, merged.updated_at_ms || 0, Date.now()),
+      };
+    } catch {
+      // fall through
+    }
+  }
   return {
-    ...merged,
-    updated_at_ms: Math.max(prev.updated_at_ms, merged.updated_at_ms || 0, Date.now()),
+    ...prev,
+    ...incoming,
+    equipped: { ...prev.equipped, ...(incoming.equipped || {}) },
+    owned_items: Array.from(
+      new Set([
+        ...(prev.owned_items || []),
+        ...(incoming.owned_items || []),
+        ...(incoming.items_granted || []),
+      ])
+    ),
+    updated_at_ms: Math.max(prev.updated_at_ms, incoming.updated_at_ms || 0, Date.now()),
   };
 }
 
 function normalizeWallet(raw: Partial<UserWallet> | null | undefined): UserWallet {
   const base = createDefaultWallet();
   if (!raw) return base;
-  return JSON.parse(
-    getWasmSync().normalize_full_wallet_json(
-      JSON.stringify(raw),
-      JSON.stringify(base.equipped),
-      JSON.stringify(base.owned_items),
-      Date.now()
-    )
-  ) as UserWallet;
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(
+        getWasmSync().normalize_full_wallet_json(
+          JSON.stringify(raw),
+          JSON.stringify(base.equipped),
+          JSON.stringify(base.owned_items),
+          Date.now()
+        )
+      ) as UserWallet;
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    ...base,
+    ...raw,
+    equipped: { ...base.equipped, ...(raw.equipped || {}) },
+    owned_items: Array.from(new Set([...base.owned_items, ...(raw.owned_items || [])])),
+    updated_at_ms: raw.updated_at_ms || Date.now(),
+  };
 }
 
 function defaultEffectsPrefs(): StoredEffectsPrefs {

@@ -107,6 +107,7 @@ function wasmPreloadPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: '/',
   plugins: [react(), wasmPreloadPlugin(), precompressStaticPlugin()],
   resolve: {
     alias: {
@@ -163,6 +164,13 @@ export default defineConfig({
           if (normalized.includes('node_modules/xlsx/')) return 'xlsx';
           if (normalized.includes('node_modules/pdfjs-dist/')) return 'pdfjs';
           if (normalized.includes('node_modules/tesseract.js/')) return 'tesseract';
+          if (normalized.endsWith('.css')) return undefined;
+          if (
+            normalized.includes('/src/wasm-pkg/') ||
+            normalized.includes('/src/lib/wasmRuntime')
+          ) {
+            return 'wasm-runtime';
+          }
           if (normalized.includes('/src/catalog/')) return 'shop-catalog';
           if (normalized.includes('/src/effects/')) return 'effects-engine';
         },

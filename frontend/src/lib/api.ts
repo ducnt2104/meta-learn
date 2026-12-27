@@ -5,7 +5,7 @@ import {
   isAbortError,
   setAiCachedValue,
 } from './aiLocalCache';
-import { getWasmSync } from './wasmRuntime';
+import { getWasmSync, isWasmMainReady } from './wasmRuntime';
 import type {
   AddStudentResponse,
   AdminAuditLogEntry,
@@ -117,6 +117,57 @@ export class ApiError extends Error {
   }
 }
 
+function formatFriendlyErrorJsFallback(
+  raw: string,
+  status: number,
+  retryAfterSec: number,
+  isApi: boolean,
+  fallback: string
+): string {
+  const clean = (raw || '').trim();
+  if (status === 404) {
+    return clean || 'Không tìm thấy nội dung hoặc mã đề yêu cầu.';
+  }
+  if (status === 429) {
+    return retryAfterSec > 0
+      ? `Thao tác quá nhanh. Vui lòng thử lại sau ${retryAfterSec} giây.`
+      : 'Bạn thao tác quá nhanh. Vui lòng thử lại sau giây lát.';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return 'Máy chủ đang khởi động lại hoặc quá tải tạm thời. Vui lòng chờ vài giây rồi thử lại.';
+  }
+  if (isApi && status === 0) {
+    return 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra mạng hoặc thử lại sau vài giây.';
+  }
+  if (clean && !/^<!doctype|<html/i.test(clean)) {
+    return clean;
+  }
+  return fallback || 'Đã xảy ra sự cố tạm thời. Vui lòng thử lại sau.';
+}
+
+function resolveFriendlyError(
+  raw: string,
+  status: number,
+  retryAfterSec: number,
+  isApi: boolean,
+  fallback: string
+): string {
+  if (isWasmMainReady()) {
+    try {
+      return getWasmSync().friendly_error_message_wasm(
+        raw,
+        status,
+        retryAfterSec,
+        isApi,
+        fallback
+      );
+    } catch {
+      // fall through
+    }
+  }
+  return formatFriendlyErrorJsFallback(raw, status, retryAfterSec, isApi, fallback);
+}
+
 export function toFriendlyErrorMessage(
   err: unknown,
   fallback = 'Đã xảy ra sự cố tạm thời. Vui lòng thử lại sau.'
@@ -124,7 +175,7 @@ export function toFriendlyErrorMessage(
   const isApi = err instanceof ApiError;
   const raw =
     err instanceof Error ? err.message || '' : typeof err === 'string' ? err : '';
-  return getWasmSync().friendly_error_message_wasm(
+  return resolveFriendlyError(
     raw,
     isApi ? err.status : 0,
     isApi ? err.retryAfterSec ?? 0 : 0,
@@ -223,19 +274,58 @@ export function normalizePageResponse<T>(
   fallbackLimit = 24,
   fallbackPage = 1
 ): PageResponse<T> {
-  return JSON.parse(
-    getWasmSync().normalize_page_envelope_json(
-      JSON.stringify(raw ?? null),
-      fallbackPage,
-      fallbackLimit
-    )
-  ) as PageResponse<T>;
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(
+        getWasmSync().normalize_page_envelope_json(
+          JSON.stringify(raw ?? null),
+          fallbackPage,
+          fallbackLimit
+        )
+      ) as PageResponse<T>;
+    } catch {
+      // fall through
+    }
+  }
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const items = Array.isArray(raw)
+    ? (raw as T[])
+    : Array.isArray(obj.items)
+    ? (obj.items as T[])
+    : [];
+  const limit = Number(obj.limit) || fallbackLimit;
+  const page = Number(obj.page) || fallbackPage;
+  const total = Number(obj.total) || items.length;
+  const totalPages = Math.max(1, Number(obj.totalPages ?? obj.total_pages) || Math.ceil(total / Math.max(1, limit)));
+  return { items, page, limit, total, totalPages, total_pages: totalPages };
 }
 
 export function normalizeCursorResponse<T>(raw: unknown): CursorResponse<T> {
-  return JSON.parse(
-    getWasmSync().normalize_cursor_envelope_json(JSON.stringify(raw ?? null))
-  ) as CursorResponse<T>;
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(
+        getWasmSync().normalize_cursor_envelope_json(JSON.stringify(raw ?? null))
+      ) as CursorResponse<T>;
+    } catch {
+      // fall through
+    }
+  }
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const items = Array.isArray(raw)
+    ? (raw as T[])
+    : Array.isArray(obj.items)
+    ? (obj.items as T[])
+    : Array.isArray(obj.messages)
+    ? (obj.messages as T[])
+    : [];
+  const nextBeforeId =
+    typeof obj.nextBeforeId === 'string'
+      ? obj.nextBeforeId
+      : typeof obj.next_cursor === 'string'
+      ? obj.next_cursor
+      : null;
+  const hasMore = Boolean(obj.hasMore ?? obj.has_more ?? nextBeforeId);
+  return { items, hasMore, has_more: hasMore, nextBeforeId, next_cursor: nextBeforeId };
 }
 
 export interface AiRequestOptions {
@@ -282,7 +372,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (isBlob) {
     if (!res.ok) {
       throw new ApiError(
-        getWasmSync().friendly_error_message_wasm('', res.status, 0, true, ''),
+        resolveFriendlyError('', res.status, 0, true, ''),
         res.status
       );
     }
@@ -313,7 +403,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       (typeof errObj.error === 'string' && errObj.error.trim()) ||
       (typeof errObj.message === 'string' && errObj.message.trim()) ||
       '';
-    const message = getWasmSync().friendly_error_message_wasm(
+    const message = resolveFriendlyError(
       rawServerMsg,
       res.status,
       retryAfterSec ?? 0,

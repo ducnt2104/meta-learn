@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'metalearn-shell-v2';
+const SHELL_CACHE = 'metalearn-shell-v3';
 const LIB_CACHE = 'metalearn-library-v2';
 const SHELL_URLS = ['/', '/index.html', '/icon.svg', '/manifest.webmanifest'];
 
@@ -57,13 +57,19 @@ self.addEventListener('fetch', (event) => {
   // Other API requests: network only (caller handles offline queue/fallback)
   if (url.pathname.startsWith('/api/')) return;
 
-  // Static assets (.wasm, .js, .css, fonts, icons): cache-first
+  // Static assets (.wasm, .js, .css, fonts, icons): cache-first, NEVER cache HTML fallbacks!
   if (/\.(?:js|mjs|css|wasm|woff2?|ttf|svg|png|jpg|webp|webmanifest)$/i.test(url.pathname)) {
     event.respondWith(
       caches.match(req).then((cached) => {
-        if (cached) return cached;
+        if (cached) {
+          const cachedCt = (cached.headers.get('content-type') || '').toLowerCase();
+          if (!cachedCt.startsWith('text/html')) {
+            return cached;
+          }
+        }
         return fetch(req).then((res) => {
-          if (res && res.ok) {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (res && res.ok && !ct.startsWith('text/html')) {
             const copy = res.clone();
             caches.open(SHELL_CACHE).then((cache) => cache.put(req, copy));
           }

@@ -4,7 +4,7 @@ import {
   resolvePhase2VisualMeta,
   subscribePhase2Expansion,
 } from '@/catalog/phase2ExpansionLoader';
-import { getWasmSync } from '@/lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 
 export type CanonicalThemeId =
   | 'light'
@@ -62,9 +62,22 @@ export function computeEffectBudget(
   mode: PerformanceMode,
   effectiveReducedMotion: boolean
 ): EffectBudget {
-  return JSON.parse(
-    getWasmSync().compute_effect_budget_json(mode, effectiveReducedMotion)
-  ) as EffectBudget;
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(
+        getWasmSync().compute_effect_budget_json(mode, effectiveReducedMotion)
+      ) as EffectBudget;
+    } catch {
+      // fall through
+    }
+  }
+  if (effectiveReducedMotion || mode === 'eco') {
+    return { maxParticles: 0, enable3D: false, enableHeavyShaders: false, targetFps: 30 };
+  }
+  if (mode === 'high') {
+    return { maxParticles: 160, enable3D: true, enableHeavyShaders: true, targetFps: 60 };
+  }
+  return { maxParticles: 48, enable3D: true, enableHeavyShaders: false, targetFps: 60 };
 }
 
 /** Backwards-compatible aliases */
@@ -104,9 +117,64 @@ export const BORDER_RADIUS_OPTIONS: BorderRadiusMeta[] = [
   { id: 'pill', label: 'Bo mềm', hint: 'Mềm mại, thân thiện (24px)' },
 ];
 
-export const THEME_CATALOG: ThemeMeta[] = JSON.parse(
-  getWasmSync().theme_catalog_json()
-) as ThemeMeta[];
+const FALLBACK_THEME_CATALOG: ThemeMeta[] = [
+  {
+    id: 'light',
+    label: 'Sáng Hiện đại',
+    shortLabel: 'Sáng',
+    description: 'Giao diện sáng tinh gọn, tương phản cao.',
+    category: 'basic',
+    free: true,
+    coinPrice: 0,
+    isDark: false,
+    swatches: ['#F8FAFC', '#FFFFFF', '#6366F1'],
+  },
+  {
+    id: 'dark',
+    label: 'Tối Sâu',
+    shortLabel: 'Tối',
+    description: 'Giao diện tối dịu mắt cho phiên học ban đêm.',
+    category: 'basic',
+    free: true,
+    coinPrice: 0,
+    isDark: true,
+    swatches: ['#05070D', '#0F172A', '#818CF8'],
+  },
+  {
+    id: 'paper',
+    label: 'Giấy Học Thuật',
+    shortLabel: 'Giấy',
+    description: 'Nền giấy ngà ấm áp dễ đọc đề dài.',
+    category: 'basic',
+    free: true,
+    coinPrice: 0,
+    isDark: false,
+    swatches: ['#F7F2E7', '#FFFDF8', '#B45309'],
+  },
+  {
+    id: 'high-contrast',
+    label: 'Tương phản cao',
+    shortLabel: 'Tương phản',
+    description: 'Tăng cường độ rõ chữ và viền khung.',
+    category: 'basic',
+    free: true,
+    coinPrice: 0,
+    isDark: false,
+    swatches: ['#FFFFFF', '#F4F4F5', '#1D4ED8'],
+  },
+];
+
+function loadThemeCatalogSafe(): ThemeMeta[] {
+  if (!isWasmMainReady()) return FALLBACK_THEME_CATALOG;
+  try {
+    const parsed = JSON.parse(getWasmSync().theme_catalog_json()) as ThemeMeta[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : FALLBACK_THEME_CATALOG;
+  } catch {
+    return FALLBACK_THEME_CATALOG;
+  }
+}
+
+export const THEME_CATALOG: ThemeMeta[] = loadThemeCatalogSafe();
 
 export const FREE_THEME_IDS: ReadonlySet<CanonicalThemeId> = new Set(
   THEME_CATALOG.filter((t) => t.free).map((t) => t.id)
@@ -139,11 +207,21 @@ export function resolveCanonicalThemeId(
     typeof theme === 'string' && isPhase2ThemeId(theme)
       ? resolvePhase2VisualMeta(normalizeThemeKey(theme)).isDark
       : false;
-  return getWasmSync().resolve_canonical_theme_id_wasm(
-    theme ?? '',
-    festiveVariant,
-    isP2Dark
-  ) as CanonicalThemeId;
+  if (isWasmMainReady()) {
+    try {
+      return getWasmSync().resolve_canonical_theme_id_wasm(
+        theme ?? '',
+        festiveVariant,
+        isP2Dark
+      ) as CanonicalThemeId;
+    } catch {
+      // fall through
+    }
+  }
+  if (!theme) return 'light';
+  if (theme === 'festive') return festiveVariant;
+  if (CANONICAL_THEME_SET.has(theme)) return theme as CanonicalThemeId;
+  return isP2Dark ? 'dark' : 'light';
 }
 
 export function isThemeDark(theme: ThemeId, highContrastDark = false, festiveVariant: FestiveVariant = 'tet'): boolean {
@@ -284,15 +362,60 @@ function getSystemReduceMotion(): boolean {
 }
 
 export function normalizeSettings(raw: Partial<AppearanceSettings>): AppearanceSettings {
-  return JSON.parse(
-    getWasmSync().normalize_theme_settings_json(
-      JSON.stringify({
-        ...raw,
-        _systemPrefersDark: getSystemPrefersDark(),
-        _systemReduceMotion: getSystemReduceMotion(),
-      })
-    )
-  ) as AppearanceSettings;
+  const prefersDark = getSystemPrefersDark();
+  const sysReduce = getSystemReduceMotion();
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(
+        getWasmSync().normalize_theme_settings_json(
+          JSON.stringify({
+            ...raw,
+            _systemPrefersDark: prefersDark,
+            _systemReduceMotion: sysReduce,
+          })
+        )
+      ) as AppearanceSettings;
+    } catch {
+      // fall through to JS fallback
+    }
+  }
+  const festiveVariant: FestiveVariant = raw.festiveVariant === 'xmas' ? 'xmas' : 'tet';
+  const colorMode: ColorMode =
+    raw.colorMode === 'light' || raw.colorMode === 'dark' || raw.colorMode === 'system'
+      ? raw.colorMode
+      : 'system';
+  const fallbackTheme: CanonicalThemeId =
+    colorMode === 'dark' || (colorMode === 'system' && prefersDark) ? 'dark' : 'light';
+  const theme: ThemeId = raw.theme
+    ? resolveCanonicalThemeId(raw.theme, festiveVariant)
+    : fallbackTheme;
+  const fontScale: FontScaleLevel =
+    raw.fontScale === 'sm' || raw.fontScale === 'md' || raw.fontScale === 'lg' || raw.fontScale === 'xl'
+      ? raw.fontScale
+      : typeof raw.fontSize === 'number'
+      ? pxToFontScale(raw.fontSize)
+      : 'md';
+  return {
+    theme,
+    customThemeId: raw.customThemeId ?? null,
+    festiveVariant,
+    highContrastDark: Boolean(raw.highContrastDark),
+    borderRadius:
+      raw.borderRadius === 'sharp' || raw.borderRadius === 'pill' ? raw.borderRadius : 'rounded',
+    fontScale,
+    fontFamily:
+      raw.fontFamily === 'lexend' || raw.fontFamily === 'serif' || raw.fontFamily === 'mono'
+        ? raw.fontFamily
+        : 'inter',
+    reduceMotion: typeof raw.reduceMotion === 'boolean' ? raw.reduceMotion : sysReduce,
+    lowSpecMode: Boolean(raw.lowSpecMode),
+    showFocusBar: Boolean(raw.showFocusBar),
+    colorMode,
+    themePack: raw.themePack === 'tet' || raw.themePack === 'xmas' ? raw.themePack : 'default',
+    fontSize: SCALE_TO_PX[fontScale],
+    lineHeight:
+      raw.lineHeight === 'compact' || raw.lineHeight === 'relaxed' ? raw.lineHeight : 'normal',
+  };
 }
 
 function defaultSettings(): AppearanceSettings {

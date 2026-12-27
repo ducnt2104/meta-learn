@@ -93,21 +93,39 @@ pub async fn get_exam_take(
     Path(id): Path<String>,
 ) -> AppResult<Json<crate::routes::exams::PublicExamMeta>> {
     let db = state.db.get().await?;
-    let raw = id.trim();
-    let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
-    let exam = db
-        .col::<Exam>("exams")
+    let cleaned = crate::routes::exams::sanitize_exam_lookup_code(&id);
+    let raw = cleaned.as_str();
+    let lower = raw.to_ascii_lowercase();
+    let upper = raw.to_ascii_uppercase();
+    let norm = normalize_custom_code(raw).unwrap_or_else(|_| lower.clone());
+    let col = db.col::<Exam>("exams");
+    let found = col
         .find_one(doc! {
             "$or": [
                 { "id": raw },
                 { "share_code": raw },
-                { "share_code": raw.to_ascii_uppercase() },
+                { "share_code": &upper },
+                { "share_code": &lower },
                 { "share_code_normalized": &norm },
+                { "share_code_normalized": &lower },
                 { "custom_slug": &norm },
             ]
         })
-        .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
+        .await?;
+    let exam = match found {
+        Some(e) => e,
+        None => {
+            let pattern = format!("^{}$", regex::escape(raw));
+            col.find_one(doc! {
+                "$or": [
+                    { "share_code": { "$regex": &pattern, "$options": "i" } },
+                    { "custom_slug": { "$regex": &pattern, "$options": "i" } },
+                ]
+            })
+            .await?
+            .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?
+        }
+    };
     if exam.deleted_at.is_some() {
         return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
     }
@@ -143,21 +161,39 @@ pub async fn start_exam_by_id(
     Json(req): Json<StartExamRequest>,
 ) -> AppResult<Json<crate::routes::exams::StartExamResponse>> {
     let db = state.db.get().await?;
-    let raw = id.trim();
-    let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
-    let exam = db
-        .col::<Exam>("exams")
+    let cleaned = crate::routes::exams::sanitize_exam_lookup_code(&id);
+    let raw = cleaned.as_str();
+    let lower = raw.to_ascii_lowercase();
+    let upper = raw.to_ascii_uppercase();
+    let norm = normalize_custom_code(raw).unwrap_or_else(|_| lower.clone());
+    let col = db.col::<Exam>("exams");
+    let found = col
         .find_one(doc! {
             "$or": [
                 { "id": raw },
                 { "share_code": raw },
-                { "share_code": raw.to_ascii_uppercase() },
+                { "share_code": &upper },
+                { "share_code": &lower },
                 { "share_code_normalized": &norm },
+                { "share_code_normalized": &lower },
                 { "custom_slug": &norm },
             ]
         })
-        .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
+        .await?;
+    let exam = match found {
+        Some(e) => e,
+        None => {
+            let pattern = format!("^{}$", regex::escape(raw));
+            col.find_one(doc! {
+                "$or": [
+                    { "share_code": { "$regex": &pattern, "$options": "i" } },
+                    { "custom_slug": { "$regex": &pattern, "$options": "i" } },
+                ]
+            })
+            .await?
+            .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?
+        }
+    };
     if exam.deleted_at.is_some() {
         return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
     }

@@ -166,16 +166,16 @@ export const FREE_STARTER_ITEM_IDS: string[] = ALL_SHOP_ITEMS.filter((i) => i.pr
 );
 
 export const DEFAULT_EQUIPPED_IDS: Record<EquipSlotKey, string> = {
-  title: TITLES_CATALOG[0].id,
-  badge: BADGES_CATALOG[0].id,
-  ui_effect: UI_EFFECTS_CATALOG[0].id,
-  sound_pack: SOUND_PACKS_CATALOG[0].id,
-  background: BACKGROUNDS_CATALOG[0].id,
-  task_effect: TASK_EFFECTS_CATALOG[0].id,
-  cursor_trail: CURSOR_TRAILS_CATALOG[0].id,
-  click_effect: CLICK_EFFECTS_CATALOG[0].id,
-  avatar: AVATARS_CATALOG[0].id,
-  avatar_frame: AVATAR_FRAMES_CATALOG[0].id,
+  title: TITLES_CATALOG[0]?.id ?? 'title_hoc_gia_tre',
+  badge: BADGES_CATALOG[0]?.id ?? 'badge_khoi_dau',
+  ui_effect: UI_EFFECTS_CATALOG[0]?.id ?? 'ui_none',
+  sound_pack: SOUND_PACKS_CATALOG[0]?.id ?? 'sound_classic',
+  background: BACKGROUNDS_CATALOG[0]?.id ?? 'bg_none',
+  task_effect: TASK_EFFECTS_CATALOG[0]?.id ?? 'task_confetti_classic',
+  cursor_trail: CURSOR_TRAILS_CATALOG[0]?.id ?? 'cursor_none',
+  click_effect: CLICK_EFFECTS_CATALOG[0]?.id ?? 'click_ripple_soft',
+  avatar: AVATARS_CATALOG[0]?.id ?? 'avatar_hoc_sinh_01',
+  avatar_frame: AVATAR_FRAMES_CATALOG[0]?.id ?? 'frame_none',
 };
 
 export const CATALOG_STATS: {

@@ -1,4 +1,4 @@
-import { getWasmSync } from '@/lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 import type {
   AnyShopItem,
   AvatarFrameItem,
@@ -244,16 +244,39 @@ interface RawBundlesPayload {
   canonical_theme_backdrop_presets: Record<string, AnimatedThemeConfig>;
 }
 
-const BUNDLES: RawBundlesPayload = JSON.parse(
-  getWasmSync().shop_export_full_bundles_json()
-) as RawBundlesPayload;
+function createEmptyFallbackBundles(): RawBundlesPayload {
+  return {
+    core: [],
+    v3: [],
+    phase2: [],
+    exam: [],
+    canonical_theme_backdrop_presets: {},
+  };
+}
+
+function loadRawBundlesSafe(): RawBundlesPayload {
+  if (!isWasmMainReady()) return createEmptyFallbackBundles();
+  try {
+    return JSON.parse(getWasmSync().shop_export_full_bundles_json()) as RawBundlesPayload;
+  } catch (err) {
+    console.warn('[MetaLearn] Shop catalog fallback active:', err);
+    return createEmptyFallbackBundles();
+  }
+}
+
+const BUNDLES: RawBundlesPayload = loadRawBundlesSafe();
 
 let cachedSummary: WasmShopSummaryItem[] | null = null;
 export function getShopSummaryCatalog(): WasmShopSummaryItem[] {
   if (!cachedSummary) {
-    cachedSummary = JSON.parse(
-      getWasmSync().shop_get_catalog_summary_json()
-    ) as WasmShopSummaryItem[];
+    if (!isWasmMainReady()) return [];
+    try {
+      cachedSummary = JSON.parse(
+        getWasmSync().shop_get_catalog_summary_json()
+      ) as WasmShopSummaryItem[];
+    } catch {
+      return [];
+    }
   }
   return cachedSummary;
 }

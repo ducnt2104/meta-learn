@@ -32,7 +32,7 @@ import type {
   WasmScoreDraftResult,
   WasmScoreExamSectionsResult,
 } from '@/types';
-import { getWasmSync, initWasmMain } from './wasmRuntime';
+import { getWasmSync, initWasmMain, isWasmMainReady } from './wasmRuntime';
 
 type BinaryMode = boolean | 'f32' | 'u8' | 'u32' | 'raw' | 'number' | 'void';
 
@@ -602,12 +602,36 @@ export function compileExamThemeTokensWasm(
   graphicsTier: number,
   ultraSmooth: boolean
 ): CompiledExamThemeResult {
-  const raw = getWasmSync().compile_exam_theme_tokens(
-    JSON.stringify(loadout),
-    graphicsTier,
-    ultraSmooth
-  );
-  return JSON.parse(raw) as CompiledExamThemeResult;
+  if (isWasmMainReady()) {
+    try {
+      const raw = getWasmSync().compile_exam_theme_tokens(
+        JSON.stringify(loadout),
+        graphicsTier,
+        ultraSmooth
+      );
+      return JSON.parse(raw) as CompiledExamThemeResult;
+    } catch {
+      // fall through to JS fallback
+    }
+  }
+  const themeId = (loadout.exam_theme || 'exam_theme_default').trim() || 'exam_theme_default';
+  const skinKey = themeId.replace(/^exam_theme_/, '') || 'default';
+  return {
+    skin_key: skinKey,
+    data_exam_skin: skinKey,
+    is_dark: skinKey === 'cyberpunk' || skinKey === 'galaxy',
+    answer_fx: loadout.answer_effect || 'default',
+    transition_fx: loadout.transition_effect || 'default',
+    timer_skin: loadout.timer_skin || 'default',
+    celebration_fx: loadout.celebration_effect || 'default',
+    graphics_tier: ultraSmooth ? 2 : graphicsTier,
+    ultra_smooth: ultraSmooth,
+    particle_budget: ultraSmooth ? 0 : 40,
+    enable_blur: false,
+    enable_transitions: !ultraSmooth,
+    enable_ambient: false,
+    css_vars: {},
+  };
 }
 
 export interface AdaptiveFpsGuardResult {
@@ -636,14 +660,39 @@ export function evaluateAdaptiveFpsGuardWasm(
   reducedMotion: boolean,
   ultraSmooth: boolean
 ): AdaptiveFpsGuardResult {
-  const raw = getWasmSync().evaluate_adaptive_fps_guard(
-    frameDeltas instanceof Float32Array ? frameDeltas : Float32Array.from(frameDeltas),
-    cores,
-    memoryGb,
-    reducedMotion,
-    ultraSmooth
-  );
-  return JSON.parse(raw) as AdaptiveFpsGuardResult;
+  if (isWasmMainReady()) {
+    try {
+      const raw = getWasmSync().evaluate_adaptive_fps_guard(
+        frameDeltas instanceof Float32Array ? frameDeltas : Float32Array.from(frameDeltas),
+        cores,
+        memoryGb,
+        reducedMotion,
+        ultraSmooth
+      );
+      return JSON.parse(raw) as AdaptiveFpsGuardResult;
+    } catch {
+      // fall through
+    }
+  }
+  const tier = ultraSmooth || reducedMotion ? 2 : 3;
+  return {
+    recommended_tier: tier,
+    hardware_baseline_tier: tier,
+    mode: tier <= 2 ? 'eco' : 'balanced',
+    should_downgrade: false,
+    should_upgrade: false,
+    sample_count: frameDeltas.length,
+    avg_delta_ms: 16.6,
+    p95_delta_ms: 16.6,
+    estimated_hz: 60,
+    jank_ratio: 0,
+    severe_jank_ratio: 0,
+    particle_budget: tier <= 2 ? 0 : 45,
+    enable_blur: false,
+    enable_transitions: true,
+    enable_ambient: false,
+    reason_vi: 'Cấu hình ổn định mặc định.',
+  };
 }
 
 export function particlesSpawnBurstWasm(
@@ -682,13 +731,36 @@ export function examMonotonicTimerSyncWasm(
   clientPerfAnchorMs: number,
   clientPerfNowMs: number
 ): MonotonicTimerSyncResult {
-  const raw = getWasmSync().exam_monotonic_timer_sync(
-    serverNowMs,
-    expiresAtMs,
-    clientPerfAnchorMs,
-    clientPerfNowMs
-  );
-  return JSON.parse(raw) as MonotonicTimerSyncResult;
+  if (isWasmMainReady()) {
+    try {
+      const raw = getWasmSync().exam_monotonic_timer_sync(
+        serverNowMs,
+        expiresAtMs,
+        clientPerfAnchorMs,
+        clientPerfNowMs
+      );
+      return JSON.parse(raw) as MonotonicTimerSyncResult;
+    } catch {
+      // fall through to JS monotonic fallback
+    }
+  }
+  const elapsed = Math.max(0, clientPerfNowMs - clientPerfAnchorMs);
+  const estServerNow = serverNowMs + elapsed;
+  const remainingMs = Math.max(0, expiresAtMs - estServerNow);
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const mins = Math.floor(remainingSeconds / 60);
+  const secs = remainingSeconds % 60;
+  return {
+    is_unlimited: expiresAtMs <= 0,
+    expired: expiresAtMs > 0 && remainingMs <= 0,
+    remaining_ms: remainingMs,
+    remaining_seconds: remainingSeconds,
+    elapsed_monotonic_ms: elapsed,
+    initial_remaining_ms: Math.max(0, expiresAtMs - serverNowMs),
+    estimated_server_now_ms: estServerNow,
+    urgency: remainingSeconds <= 0 ? 'expired' : remainingSeconds <= 120 ? 'critical' : 'normal',
+    formatted: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`,
+  };
 }
 
 export interface ShopActionValidationRequest {

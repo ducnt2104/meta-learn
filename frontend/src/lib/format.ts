@@ -1,8 +1,21 @@
 import type { UserRole, Difficulty } from '@/types';
-import { getWasmSync } from './wasmRuntime';
+import { getWasmSync, isWasmMainReady } from './wasmRuntime';
 
 export function formatDurationSeconds(totalSec: number): string {
-  return getWasmSync().format_duration_seconds_wasm(totalSec);
+  if (isWasmMainReady()) {
+    try {
+      return getWasmSync().format_duration_seconds_wasm(totalSec);
+    } catch {
+      // fall through
+    }
+  }
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSec) ? totalSec : 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return h > 0
+    ? `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export function formatDateTime(iso?: string | null): string {
@@ -80,12 +93,29 @@ export function cn(...classes: Array<string | false | null | undefined>): string
 
 export function formatExactNumber(value: number | null | undefined): string {
   if (value === null || value === undefined) return '0';
-  return getWasmSync().format_exact_number_vi_wasm(value);
+  if (isWasmMainReady()) {
+    try {
+      return getWasmSync().format_exact_number_vi_wasm(value);
+    } catch {
+      // fall through
+    }
+  }
+  return new Intl.NumberFormat('vi-VN').format(Math.round(Number(value) || 0));
 }
 
 export function formatCompactNumber(value: number | null | undefined): string {
   if (value === null || value === undefined) return '0';
-  return getWasmSync().format_compact_number_wasm(value);
+  if (isWasmMainReady()) {
+    try {
+      return getWasmSync().format_compact_number_wasm(value);
+    } catch {
+      // fall through
+    }
+  }
+  const n = Number(value) || 0;
+  if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (Math.abs(n) >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(Math.round(n));
 }
 
 export interface RpgLevelInfo {
@@ -100,5 +130,26 @@ export interface RpgLevelInfo {
 
 export function computeRpgLevel(rawExp: number | null | undefined): RpgLevelInfo {
   const exp = rawExp === null || rawExp === undefined ? 0 : rawExp;
-  return JSON.parse(getWasmSync().compute_rpg_level_json(exp)) as RpgLevelInfo;
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(getWasmSync().compute_rpg_level_json(exp)) as RpgLevelInfo;
+    } catch {
+      // fall through
+    }
+  }
+  const safeExp = Math.max(0, Math.floor(Number(exp) || 0));
+  const level = Math.max(1, Math.floor(Math.sqrt(safeExp / 100)) + 1);
+  const levelExpStart = (level - 1) * (level - 1) * 100;
+  const nextLevelExp = level * level * 100;
+  const expInLevel = safeExp - levelExpStart;
+  const expNeededInLevel = Math.max(1, nextLevelExp - levelExpStart);
+  return {
+    level,
+    exp: safeExp,
+    levelExpStart,
+    nextLevelExp,
+    expInLevel,
+    expNeededInLevel,
+    progressPct: Math.min(100, Math.round((expInLevel / expNeededInLevel) * 100)),
+  };
 }
