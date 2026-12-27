@@ -20,20 +20,6 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  PolarAngleAxis,
-  PolarGrid,
-  Radar,
-  RadarChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { Layout } from '@/components/Layout';
 import { MathText } from '@/components/MathText';
 import { LeaderboardPanel } from '@/components/LeaderboardPanel';
@@ -42,7 +28,9 @@ import { ExamVariantExportModal } from '@/components/exams/ExamVariantExportModa
 import { SkeletonDashboard } from '@/components/Skeleton';
 import { EmptyState } from '@/components/EmptyState';
 import { useAuth } from '@/contexts/AuthContext';
+import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import {
   api,
   buildProctorWsUrl,
@@ -63,6 +51,7 @@ export function ExamAnalyticsPage() {
   const { id = '' } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { isDark } = useTheme();
   const toast = useToast();
   const [activeTab, setActiveTab] = useState<AnalyticsTab>('overview');
   const [data, setData] = useState<ExamAnalytics | null>(null);
@@ -923,53 +912,51 @@ export function ExamAnalyticsPage() {
             <div className="grid gap-6 lg:grid-cols-2">
               <div className="card p-5">
                 <h2 className="mb-4 text-base font-semibold text-ink">Phổ điểm</h2>
-                <div className="h-64 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={data.histogram || []}
-                      margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(113,113,122,0.2)" />
-                      <XAxis dataKey="range" tick={{ fontSize: 12, fill: '#71717a' }} />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#71717a' }} />
-                      <Tooltip />
-                      <Bar dataKey="count" name="Số thí sinh" fill="#4f46e5" radius={[6, 6, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
+                <div
+                  className="h-64 w-full"
+                  dangerouslySetInnerHTML={{
+                    __html: getWasmSync().analytics_bar_chart_svg_wasm(
+                      JSON.stringify(
+                        (data.histogram || []).map((h) => ({
+                          label: h.range,
+                          value: h.count,
+                          color: '#4f46e5',
+                        }))
+                      ),
+                      520,
+                      256,
+                      isDark
+                    ),
+                  }}
+                />
               </div>
 
               <div className="card p-5">
                 <h2 className="mb-4 text-base font-semibold text-ink">
                   Tỉ lệ làm đúng từng câu
                 </h2>
-                <div className="h-64 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={itemChartData}
-                      margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(113,113,122,0.2)" />
-                      <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#71717a' }} />
-                      <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#71717a' }} />
-                      <Tooltip />
-                      <Bar dataKey="rate" name="Tỉ lệ đúng (%)" radius={[4, 4, 0, 0]}>
-                        {itemChartData.map((entry, idx) => (
-                          <Cell
-                            key={idx}
-                            fill={
-                              entry.rate < 40
-                                ? '#e11d48'
-                                : entry.rate < 70
-                                ? '#d97706'
-                                : '#059669'
-                            }
-                          />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
+                <div
+                  className="h-64 w-full"
+                  dangerouslySetInnerHTML={{
+                    __html: getWasmSync().analytics_bar_chart_svg_wasm(
+                      JSON.stringify(
+                        itemChartData.map((entry) => ({
+                          label: entry.label,
+                          value: entry.rate,
+                          color:
+                            entry.rate < 40
+                              ? '#e11d48'
+                              : entry.rate < 70
+                              ? '#d97706'
+                              : '#059669',
+                        }))
+                      ),
+                      520,
+                      256,
+                      isDark
+                    ),
+                  }}
+                />
               </div>
             </div>
 
@@ -978,22 +965,18 @@ export function ExamAnalyticsPage() {
                 <h2 className="mb-4 text-base font-semibold text-ink">
                   Biểu đồ năng lực theo Chủ đề & Mức độ nhận thức (%)
                 </h2>
-                <div className="h-72 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <RadarChart data={radarData}>
-                      <PolarGrid />
-                      <PolarAngleAxis dataKey="subject" tick={{ fontSize: 11, fill: '#71717a' }} />
-                      <Radar
-                        name="Tỉ lệ đạt (%)"
-                        dataKey="score"
-                        stroke="#4f46e5"
-                        fill="#4f46e5"
-                        fillOpacity={0.35}
-                      />
-                      <Tooltip />
-                    </RadarChart>
-                  </ResponsiveContainer>
-                </div>
+                <div
+                  className="mx-auto flex h-72 w-full max-w-md items-center justify-center"
+                  dangerouslySetInnerHTML={{
+                    __html: getWasmSync().radar_chart_svg_wasm(
+                      JSON.stringify(
+                        radarData.map((d) => ({ label: d.subject, score: d.score }))
+                      ),
+                      288,
+                      isDark
+                    ),
+                  }}
+                />
               </div>
             )}
 

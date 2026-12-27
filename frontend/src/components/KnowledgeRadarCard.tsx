@@ -9,17 +9,9 @@ import {
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
-import {
-  PolarAngleAxis,
-  PolarGrid,
-  PolarRadiusAxis,
-  Radar,
-  RadarChart,
-  ResponsiveContainer,
-  Tooltip,
-} from 'recharts';
 import { useAuth } from '@/contexts/AuthContext';
 import { getKnowledgeRadar, getPublicProfile } from '@/lib/api';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import type { KnowledgeRadarResponse, PublicProfileActivityDay } from '@/types';
 
 const NINE_SUBJECTS = [
@@ -165,35 +157,19 @@ export function KnowledgeRadarCard({
       </div>
 
       <div className="grid gap-5 lg:grid-cols-[1fr_1.15fr]">
-        {/* Recharts 9-Subject Mastery RadarChart */}
-        <div className="h-64 w-full rounded-xl border border-line bg-surface-muted/30 p-2">
-          <ResponsiveContainer width="100%" height="100%">
-            <RadarChart data={axes} outerRadius="70%">
-              <PolarGrid stroke="rgba(148,163,184,0.3)" />
-              <PolarAngleAxis dataKey="subject" tick={{ fontSize: 10, fill: 'currentColor' }} />
-              <PolarRadiusAxis
-                angle={30}
-                domain={[0, 100]}
-                tick={{ fontSize: 9, fill: 'currentColor' }}
-              />
-              <Tooltip
-                formatter={(value) => [`${value}%`, 'Thành thạo']}
-                contentStyle={{
-                  borderRadius: '12px',
-                  fontSize: '12px',
-                  border: '1px solid var(--color-line, #e4e4e7)',
-                }}
-              />
-              <Radar
-                name="Độ thành thạo"
-                dataKey="mastery_percent"
-                stroke="#4F46E5"
-                fill="#4F46E5"
-                fillOpacity={0.3}
-              />
-            </RadarChart>
-          </ResponsiveContainer>
-        </div>
+        {/* 9-Subject Mastery RadarChart (compiled in Rust) */}
+        <div
+          className="flex h-64 w-full items-center justify-center rounded-xl border border-line bg-surface-muted/30 p-2 [&_svg]:max-h-full [&_svg]:max-w-full"
+          dangerouslySetInnerHTML={{
+            __html: getWasmSync().radar_chart_svg_wasm(
+              JSON.stringify(
+                axes.map((a) => ({ label: a.subject, score: a.mastery_percent, max_score: 100 }))
+              ),
+              300,
+              typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+            ),
+          }}
+        />
 
         {/* Actionable "Hôm nay nên ôn gì" Recommendations */}
         <div className="space-y-2.5">

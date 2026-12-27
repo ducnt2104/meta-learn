@@ -87,6 +87,8 @@ export interface ExamEquippedLoadout {
   exam_theme?: string | null;
   answer_effect?: string | null;
   transition_effect?: string | null;
+  timer_skin?: string | null;
+  /** Legacy alias kept for backward compatibility */
   timer_style?: string | null;
   celebration_effect?: string | null;
 }
@@ -97,6 +99,7 @@ export interface ExamShopItem {
     | 'exam_theme'
     | 'answer_effect'
     | 'transition_effect'
+    | 'timer_skin'
     | 'timer_style'
     | 'celebration_effect'
     | string;
@@ -104,10 +107,145 @@ export interface ExamShopItem {
   description: string;
   price_mlc: number;
   rarity: string;
-  preview_tokens: string[];
-  css_key: string;
-  min_graphics_tier: number;
-  sort_order: number;
+  preview_colors?: string[];
+  preview_tokens?: string[];
+  skin_key?: string;
+  css_key?: string;
+  owned?: boolean;
+  equipped?: boolean;
+  min_graphics_tier?: number;
+  sort_order?: number;
+}
+
+export interface ExamThemePresetMeta {
+  id: string;
+  skinKey: 'default' | 'minimal-zen' | 'pastel' | 'classic-paper' | 'cyberpunk-neon' | 'galaxy';
+  name: string;
+  description: string;
+  colors: [string, string, string];
+  priceMlc: number;
+  rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
+  isDark: boolean;
+}
+
+export const EXAM_THEME_PRESETS: readonly ExamThemePresetMeta[] = [
+  {
+    id: 'exam_theme_default',
+    skinKey: 'default',
+    name: 'Phòng thi Tiêu chuẩn',
+    description: 'Sáng rõ, tối ưu đọc đề dài và chống mỏi mắt.',
+    colors: ['#F8FAFC', '#FFFFFF', '#4F46E5'],
+    priceMlc: 0,
+    rarity: 'common',
+    isDark: false,
+  },
+  {
+    id: 'exam_theme_minimal_zen',
+    skinKey: 'minimal-zen',
+    name: 'Minimalist Zen',
+    description: 'Tĩnh tâm tối giản, giảm nhiễu thị giác để tập trung sâu.',
+    colors: ['#F5F5F0', '#FFFFFF', '#0F766E'],
+    priceMlc: 500,
+    rarity: 'rare',
+    isDark: false,
+  },
+  {
+    id: 'exam_theme_pastel',
+    skinKey: 'pastel',
+    name: 'Pastel Dịu Mắt',
+    description: 'Tông oải hương và bạc hà nhẹ nhàng giảm áp lực phòng thi.',
+    colors: ['#FAF5FF', '#FFFFFF', '#9333EA'],
+    priceMlc: 650,
+    rarity: 'rare',
+    isDark: false,
+  },
+  {
+    id: 'exam_theme_classic_paper',
+    skinKey: 'classic-paper',
+    name: 'Giấy thi Cổ điển',
+    description: 'Giấy đề thi ngà ấm thanh lịch với kiểu chữ học thuật chuẩn mực.',
+    colors: ['#F7F1E3', '#FFFDF7', '#9A3412'],
+    priceMlc: 800,
+    rarity: 'epic',
+    isDark: false,
+  },
+  {
+    id: 'exam_theme_cyberpunk_neon',
+    skinKey: 'cyberpunk-neon',
+    name: 'Cyberpunk Neon',
+    description: 'Phòng thi tương lai với viền neon lam-hồng độ tương phản cao.',
+    colors: ['#090614', '#EC4899', '#06B6D4'],
+    priceMlc: 1200,
+    rarity: 'legendary',
+    isDark: true,
+  },
+  {
+    id: 'exam_theme_galaxy',
+    skinKey: 'galaxy',
+    name: 'Vũ trụ Galaxy',
+    description: 'Nền tinh vân sâu thẳm điểm ánh sao cực quang đầy cảm hứng.',
+    colors: ['#07091A', '#6366F1', '#22D3EE'],
+    priceMlc: 1500,
+    rarity: 'mythic',
+    isDark: true,
+  },
+] as const;
+
+export function normalizeExamThemeSkinKey(
+  rawIdOrKey?: string | null
+): ExamThemePresetMeta['skinKey'] {
+  const s = (rawIdOrKey || '').trim().toLowerCase();
+  if (!s || s === 'default' || s === 'exam_theme_default') return 'default';
+  if (s.includes('minimal') || s.includes('zen')) return 'minimal-zen';
+  if (s.includes('pastel')) return 'pastel';
+  if (s.includes('classic') || s.includes('paper')) return 'classic-paper';
+  if (s.includes('cyberpunk') || s.includes('neon')) return 'cyberpunk-neon';
+  if (s.includes('galaxy') || s.includes('cosmic')) return 'galaxy';
+  return 'default';
+}
+
+export function resolveExamThemePreset(rawIdOrKey?: string | null): ExamThemePresetMeta {
+  const key = normalizeExamThemeSkinKey(rawIdOrKey);
+  return EXAM_THEME_PRESETS.find((t) => t.skinKey === key) || EXAM_THEME_PRESETS[0];
+}
+
+export function normalizeAnswerFxKey(
+  raw?: string | null
+): 'default' | 'ripple' | 'neon-pulse' | 'starlight' {
+  const s = (raw || '').trim().toLowerCase();
+  if (s.includes('ripple')) return 'ripple';
+  if (s.includes('neon')) return 'neon-pulse';
+  if (s.includes('star')) return 'starlight';
+  return 'default';
+}
+
+export function normalizeTransitionFxKey(
+  raw?: string | null
+): 'default' | 'smooth-slide' | 'spotlight' {
+  const s = (raw || '').trim().toLowerCase();
+  if (s.includes('slide') || s.includes('smooth')) return 'smooth-slide';
+  if (s.includes('spot')) return 'spotlight';
+  return 'default';
+}
+
+export function normalizeTimerSkinKey(
+  raw?: string | null
+): 'default' | 'minimal' | 'flip' | 'neon-ring' {
+  const s = (raw || '').trim().toLowerCase();
+  if (s.includes('minimal')) return 'minimal';
+  if (s.includes('flip')) return 'flip';
+  if (s.includes('neon') || s.includes('ring')) return 'neon-ring';
+  return 'default';
+}
+
+export function normalizeCelebrationFxKey(
+  raw?: string | null
+): 'default' | 'gold-confetti' | 'aurora' | 'galaxy-fireworks' {
+  const s = (raw || '').trim().toLowerCase();
+  if (s.includes('gold')) return 'gold-confetti';
+  if (s.includes('aurora')) return 'aurora';
+  if (s.includes('galaxy') || s.includes('firework')) return 'galaxy-fireworks';
+  return 'default';
 }
 
 export interface MlcLedgerItem {
@@ -292,6 +430,8 @@ export interface ExamSettings {
   available_to?: string;
   anti_cheat_config?: AntiCheatConfig;
   scoring_rule?: ScoringRule;
+  exam_theme_id?: string | null;
+  allow_student_theme?: boolean;
 }
 
 export interface Exam {
@@ -343,6 +483,8 @@ export interface Exam {
   sub_exam_code?: string | null;
   dynamic_matrix_enabled?: boolean;
   bounty_pool?: ExamBountyPool | null;
+  exam_theme_id?: string | null;
+  allow_student_theme?: boolean;
   created_at?: string;
   updated_at?: string;
 }
@@ -390,6 +532,8 @@ export interface PublicExamResponse {
   scoring_rule?: ScoringRule;
   dynamic_matrix_enabled?: boolean;
   bounty_pool?: ExamBountyPool | null;
+  exam_theme_id?: string | null;
+  allow_student_theme?: boolean;
   creator_name?: string;
 }
 
@@ -418,6 +562,8 @@ export interface ExamStartResponse {
   option_orders?: Record<string, number[]>;
   guest_session_id?: string | null;
   attempt_seed?: string;
+  exam_theme_id?: string | null;
+  allow_student_theme?: boolean;
 }
 
 export interface ExamAnswerInput {

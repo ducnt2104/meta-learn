@@ -92,3 +92,15 @@ export function hasPrefetchedRoute(to: string): boolean {
 export function resetRoutePrefetchCache(): void {
   prefetchedPaths.clear();
 }
+
+/**
+ * Returns pointer/touch/focus event handlers that preload a route chunk smoothly
+ * across both desktop hover and mobile tap intent.
+ */
+export function routePrefetchHandlers(to: string) {
+  return {
+    onPointerEnter: () => prefetchRoute(to),
+    onTouchStart: () => prefetchRoute(to),
+    onFocus: () => prefetchRoute(to),
+  };
+}

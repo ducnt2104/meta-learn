@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::can_teacher_manage_student;
 use crate::auth::{
     generate_share_code_8_12, hash_password, normalize_custom_code, normalize_email,
@@ -87,7 +88,7 @@ pub async fn list_classes(
     auth: AuthUser,
 ) -> AppResult<Json<Vec<Classroom>>> {
     let db = state.db.get().await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let filter = match auth.user.role {
         Role::SuperAdmin | Role::Admin => doc! { "is_disbanded": { "$ne": true } },
         Role::Moderator | Role::Teacher => doc! {
@@ -120,7 +121,7 @@ pub async fn create_class(
     }
 
     let db = state.db.get().await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
 
     let custom_raw = req
         .custom_slug
@@ -185,7 +186,7 @@ pub async fn create_class(
     Ok(Json(classroom))
 }
 
-pub(crate) async fn unique_join_code(col: &mongodb::Collection<Classroom>) -> AppResult<String> {
+pub(crate) async fn unique_join_code(col: &crate::db_collections::ScopedCol<Classroom>) -> AppResult<String> {
     for _ in 0..16 {
         let code = generate_share_code_8_12(10);
         let norm = code.to_ascii_lowercase();
@@ -212,7 +213,7 @@ pub async fn get_class(
 ) -> AppResult<Json<ClassDetailResponse>> {
     let db = state.db.get().await?;
     let classroom = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find_one(doc! { "id": &id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -226,7 +227,7 @@ pub async fn get_class(
 
     let student_count = classroom.student_ids.len();
     let students = if (is_owner || is_admin) && !classroom.student_ids.is_empty() {
-        db.collection::<User>("users")
+        db.col::<User>("users")
             .find(doc! { "id": { "$in": &classroom.student_ids } })
             .await?
             .try_collect::<Vec<User>>()
@@ -253,7 +254,7 @@ pub async fn update_class(
 ) -> AppResult<Json<Classroom>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let existing = col
         .find_one(doc! { "id": &id })
         .await?
@@ -357,7 +358,7 @@ pub async fn delete_class(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let existing = col
         .find_one(doc! { "id": &id })
         .await?
@@ -368,15 +369,15 @@ pub async fn delete_class(
     col.delete_one(doc! { "id": &id }).await?;
     // Cascade cleanup orphaned classroom posts, assignments, and student submissions
     let _ = db
-        .collection::<ClassPost>("class_posts")
+        .col::<ClassPost>("class_posts")
         .delete_many(doc! { "class_id": &id })
         .await;
     let _ = db
-        .collection::<ClassAssignment>("class_assignments")
+        .col::<ClassAssignment>("class_assignments")
         .delete_many(doc! { "class_id": &id })
         .await;
     let _ = db
-        .collection::<ClassSubmission>("class_submissions")
+        .col::<ClassSubmission>("class_submissions")
         .delete_many(doc! { "class_id": &id })
         .await;
     state.cache.invalidate_public_classes().await;
@@ -395,7 +396,7 @@ pub async fn join_class(
     let upper = raw.to_ascii_uppercase();
     let norm = normalize_custom_code(raw).unwrap_or_else(|_| raw.to_ascii_lowercase());
     let db = state.db.get().await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let existing = col
         .find_one(doc! {
             "$or": [
@@ -450,7 +451,7 @@ pub async fn join_class(
         .await?;
 
         // Sync PENDING_APPROVAL into unified membership_requests collection if not already open
-        let req_col = db.collection::<crate::models_v3::MembershipRequestDoc>("membership_requests");
+        let req_col = db.col::<crate::models_v3::MembershipRequestDoc>("membership_requests");
         let existing_req = req_col
             .find_one(doc! {
                 "target_kind": "CLASS",
@@ -533,7 +534,7 @@ pub async fn remove_student(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<Classroom>("classes");
+    let col = db.col::<Classroom>("classes");
     let existing = col
         .find_one(doc! { "id": &class_id })
         .await?
@@ -571,7 +572,7 @@ pub async fn reset_student_password(
     }
     let db = state.db.get().await?;
     let classroom = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find_one(doc! { "id": &class_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lớp học."))?;
@@ -583,7 +584,7 @@ pub async fn reset_student_password(
         return Err(AppError::not_found("Học sinh không thuộc lớp học này."));
     }
 
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     let student = users
         .find_one(doc! { "id": &student_id })
         .await?
@@ -677,7 +678,7 @@ pub async fn list_question_bank(
         filter.insert("content", doc! { "$regex": escaped, "$options": "i" });
     }
 
-    let col = db.collection::<QuestionBankItem>("question_bank");
+    let col = db.col::<QuestionBankItem>("question_bank");
     if q.page.is_some() || q.limit.is_some() {
         let page = q.page.unwrap_or(1).max(1);
         let limit = q.limit.unwrap_or(50).clamp(1, 200);
@@ -759,7 +760,7 @@ pub async fn create_question_bank_item(
         updated_at: now,
     };
     let db = state.db.get().await?;
-    db.collection::<QuestionBankItem>("question_bank")
+    db.col::<QuestionBankItem>("question_bank")
         .insert_one(&item)
         .await?;
     Ok(Json(item))
@@ -773,7 +774,7 @@ pub async fn update_question_bank_item(
 ) -> AppResult<Json<QuestionBankItem>> {
     // Ownership checked below (TEACHER/STUDENT can only edit their own items; ADMIN can edit all).
     let db = state.db.get().await?;
-    let col = db.collection::<QuestionBankItem>("question_bank");
+    let col = db.col::<QuestionBankItem>("question_bank");
     let existing = col
         .find_one(doc! { "id": &id })
         .await?
@@ -840,7 +841,7 @@ pub async fn delete_question_bank_item(
 ) -> AppResult<Json<serde_json::Value>> {
     // Ownership checked below.
     let db = state.db.get().await?;
-    let col = db.collection::<QuestionBankItem>("question_bank");
+    let col = db.col::<QuestionBankItem>("question_bank");
     let existing = col
         .find_one(doc! { "id": &id })
         .await?
@@ -935,7 +936,7 @@ async fn load_managed_classes(db: &mongodb::Database, actor: &User) -> AppResult
         }
     };
     let classes = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find(filter)
         .sort(doc! { "created_at": -1 })
         .await?
@@ -963,7 +964,7 @@ pub async fn get_teacher_stats(
     let (total_students, active_students) = if sid_vec.is_empty() {
         (0usize, 0usize)
     } else {
-        let users_col = db.collection::<User>("users");
+        let users_col = db.col::<User>("users");
         let t = users_col
             .count_documents(doc! { "id": { "$in": &sid_vec }, "role": "STUDENT" })
             .await? as usize;
@@ -979,7 +980,7 @@ pub async fn get_teacher_stats(
         doc! { "creator_id": &auth.user.id, "deleted_at": null }
     };
     let exam_ids: Vec<String> = db
-        .collection::<mongodb::bson::Document>("exams")
+        .col::<mongodb::bson::Document>("exams")
         .find(exam_filter)
         .projection(doc! { "id": 1, "_id": 0 })
         .await?
@@ -991,13 +992,13 @@ pub async fn get_teacher_stats(
     let total_exams = exam_ids.len() as u64;
 
     let total_submissions = if auth.user.role == Role::Admin {
-        db.collection::<Submission>("submissions")
+        db.col::<Submission>("submissions")
             .count_documents(doc! {})
             .await?
     } else if exam_ids.is_empty() {
         0
     } else {
-        db.collection::<Submission>("submissions")
+        db.col::<Submission>("submissions")
             .count_documents(doc! { "exam_id": { "$in": &exam_ids } })
             .await?
     };
@@ -1008,7 +1009,7 @@ pub async fn get_teacher_stats(
         doc! { "teacher_id": &auth.user.id }
     };
     let total_bank_questions = db
-        .collection::<QuestionBankItem>("question_bank")
+        .col::<QuestionBankItem>("question_bank")
         .count_documents(bank_filter)
         .await?;
 
@@ -1078,7 +1079,7 @@ pub async fn list_my_students(
     }
 
     let users = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find(filter)
         .sort(doc! { "full_name": 1 })
         .await?
@@ -1109,7 +1110,7 @@ pub async fn create_class_student(
 ) -> AppResult<Json<UserPublic>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let classes_col = db.collection::<Classroom>("classes");
+    let classes_col = db.col::<Classroom>("classes");
     let classroom = classes_col
         .find_one(doc! { "id": &class_id })
         .await?
@@ -1150,7 +1151,7 @@ pub async fn create_class_student(
         return Err(AppError::validation("INVALID_EMAIL", "Email không hợp lệ."));
     }
 
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     if users.find_one(doc! { "username": &username }).await?.is_some() {
         return Err(AppError::conflict(
             "Tên đăng nhập đã tồn tại. Nếu học sinh đã có tài khoản, hãy gửi mã lớp để học sinh tự tham gia.",
@@ -1209,7 +1210,7 @@ pub async fn bulk_create_class_students(
         ));
     }
     let db = state.db.get().await?;
-    let classes_col = db.collection::<Classroom>("classes");
+    let classes_col = db.col::<Classroom>("classes");
     let classroom = classes_col
         .find_one(doc! { "id": &class_id })
         .await?
@@ -1227,7 +1228,7 @@ pub async fn bulk_create_class_students(
         ));
     }
 
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     let mut created = 0usize;
     let mut skipped = 0usize;
     let mut errors = Vec::new();
@@ -1356,7 +1357,7 @@ pub async fn update_my_student(
         .flat_map(|c| c.student_ids)
         .collect();
 
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     let target = users
         .find_one(doc! { "id": &student_id })
         .await?
@@ -1424,7 +1425,7 @@ pub async fn reset_my_student_password(
         .flat_map(|c| c.student_ids)
         .collect();
 
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     let target = users
         .find_one(doc! { "id": &student_id })
         .await?

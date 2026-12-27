@@ -4,7 +4,9 @@ import type { LabEngineProps } from '@/labs-catalog/types';
 import { simComputeSync } from '@/labs-catalog/wasmBridge';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useCanvasViewport, type CanvasFrameInfo } from '@/hooks/useCanvasViewport';
-import { clamp, safeDiv } from '../labMath';
+import { getWasmSync } from '@/lib/wasmRuntime';
+import { clamp } from '../labMath';
+import { renderWasmScene2D, type WasmScene2D } from '../wasmCanvasPresenter';
 
 type LangLabMode = 'ipa_acoustic' | 'tense_sentence';
 
@@ -13,8 +15,8 @@ interface VowelPoint {
   ipa: string;
   word: string;
   example: string;
-  x: number; // SVG x inside vowel quad
-  y: number; // SVG y inside vowel quad
+  x: number;
+  y: number;
   f1: number;
   f2: number;
   f3: number;
@@ -23,57 +25,64 @@ interface VowelPoint {
   backnessVi: string;
 }
 
-const IPA_VOWELS: VowelPoint[] = [
-  { key: 'i:', ipa: 'iː', word: 'see', example: 'see /siː/', x: 64, y: 36, f1: 270, f2: 2290, f3: 3010, rounded: false, heightVi: 'Khép (cao)', backnessVi: 'Hàng trước' },
-  { key: 'I', ipa: 'ɪ', word: 'sit', example: 'sit /sɪt/', x: 102, y: 62, f1: 390, f2: 1990, f3: 2550, rounded: false, heightVi: 'Gần khép', backnessVi: 'Trước-giữa' },
-  { key: 'e', ipa: 'e', word: 'bed', example: 'bed /bed/', x: 96, y: 108, f1: 530, f2: 1840, f3: 2480, rounded: false, heightVi: 'Nửa khép', backnessVi: 'Hàng trước' },
-  { key: 'ae', ipa: 'æ', word: 'cat', example: 'cat /kæt/', x: 126, y: 162, f1: 660, f2: 1720, f3: 2410, rounded: false, heightVi: 'Gần mở', backnessVi: 'Hàng trước' },
-  { key: 'schwa', ipa: 'ə', word: 'about', example: 'about /əˈbaʊt/', x: 182, y: 112, f1: 500, f2: 1500, f3: 2500, rounded: false, heightVi: 'Trung bình', backnessVi: 'Hàng giữa' },
-  { key: 'ʌ', ipa: 'ʌ', word: 'cup', example: 'cup /kʌp/', x: 214, y: 150, f1: 640, f2: 1190, f3: 2390, rounded: false, heightVi: 'Nửa mở', backnessVi: 'Giữa-sau' },
-  { key: 'a:', ipa: 'ɑː', word: 'father', example: 'father /ˈfɑːðə/', x: 262, y: 184, f1: 730, f2: 1090, f3: 2440, rounded: false, heightVi: 'Mở (thấp)', backnessVi: 'Hàng sau' },
-  { key: 'o:', ipa: 'ɔː', word: 'law', example: 'law /lɔː/', x: 274, y: 132, f1: 570, f2: 840, f3: 2410, rounded: true, heightVi: 'Nửa mở (tròn môi)', backnessVi: 'Hàng sau' },
-  { key: 'u:', ipa: 'uː', word: 'blue', example: 'blue /bluː/', x: 280, y: 38, f1: 300, f2: 870, f3: 2240, rounded: true, heightVi: 'Khép (tròn môi)', backnessVi: 'Hàng sau' },
-];
-
-const VN_TONES = [
-  { id: 'ngang', label: 'Ngang (ma)', sample: 'ma' },
-  { id: 'huyen', label: 'Huyền (mà)', sample: 'mà' },
-  { id: 'sac', label: 'Sắc (má)', sample: 'má' },
-  { id: 'hoi', label: 'Hỏi (mả)', sample: 'mả' },
-  { id: 'nga', label: 'Ngã (mã)', sample: 'mã' },
-  { id: 'nang', label: 'Nặng (mạ)', sample: 'mạ' },
-] as const;
-
 interface TenseSpec {
   id: string;
   name: string;
   formula: string;
   example: string;
   passive: string;
-  span: [number, number]; // 0..100 on timeline (50 = NOW)
+  span: [number, number];
   point?: number;
 }
 
-const TENSE_SPECS: TenseSpec[] = [
-  { id: 'past_simple', name: 'Past Simple', formula: 'S + V2/ed', example: 'She wrote an inspiring essay yesterday.', passive: 'An inspiring essay was written by her yesterday.', span: [18, 22], point: 20 },
-  { id: 'past_cont', name: 'Past Continuous', formula: 'S + was/were + V-ing', example: 'They were analyzing the data at 8 PM.', passive: 'The data was being analyzed at 8 PM.', span: [14, 34] },
-  { id: 'present_perf', name: 'Present Perfect', formula: 'S + have/has + V3/ed', example: 'We have completed three interactive labs.', passive: 'Three interactive labs have been completed by us.', span: [22, 50], point: 50 },
-  { id: 'present_simple', name: 'Present Simple', formula: 'S + V(s/es)', example: 'Water boils at 100 degrees Celsius.', passive: 'The experiment is conducted every Monday.', span: [36, 64], point: 50 },
-  { id: 'present_cont', name: 'Present Continuous', formula: 'S + am/is/are + V-ing', example: 'Students are building a neural model right now.', passive: 'A neural model is being built right now.', span: [44, 56] },
-  { id: 'future_simple', name: 'Future Simple', formula: 'S + will + V0', example: 'She will present her research tomorrow.', passive: 'Her research will be presented tomorrow.', span: [74, 78], point: 76 },
-  { id: 'future_perf', name: 'Future Perfect', formula: 'S + will have + V3', example: 'By June, we will have mastered all twelve tenses.', passive: 'By June, all twelve tenses will have been mastered.', span: [52, 86], point: 86 },
-];
-
-const SUBJECT_SLOTS = ['The students', 'Our team', 'She', 'The scientist'];
-const AUX_SLOTS = ['will', 'have', 'are', 'should'];
-const VERB_SLOTS: Record<string, string[]> = {
-  will: ['design', 'present', 'evaluate'],
-  have: ['designed', 'presented', 'evaluated'],
-  are: ['designing', 'presenting', 'evaluating'],
-  should: ['design', 'present', 'evaluate'],
+const RAW_LANG_CATALOG = JSON.parse(getWasmSync().lab_lang_ipa_catalog_json()) as {
+  vowels: Array<{
+    key: string;
+    ipa: string;
+    word: string;
+    example: string;
+    x: number;
+    y: number;
+    f1: number;
+    f2: number;
+    f3: number;
+    rounded: boolean;
+    height_vi: string;
+    backness_vi: string;
+  }>;
+  vn_tones: Array<{ id: string; label: string; sample: string }>;
+  tenses: TenseSpec[];
+  sentence_slots: {
+    subjects: string[];
+    auxiliaries: string[];
+    verbs: Record<string, string[]>;
+    objects: string[];
+    time_phrases: string[];
+  };
 };
-const OBJECT_SLOTS = ['the solar prototype', 'a concise hypothesis', 'the acoustic waveform'];
-const TIME_SLOTS = ['before Friday', 'during the seminar', 'for the final exam'];
+
+const IPA_VOWELS: VowelPoint[] = RAW_LANG_CATALOG.vowels.map((v) => ({
+  key: v.key,
+  ipa: v.ipa,
+  word: v.word,
+  example: v.example,
+  x: v.x,
+  y: v.y,
+  f1: v.f1,
+  f2: v.f2,
+  f3: v.f3,
+  rounded: v.rounded,
+  heightVi: v.height_vi,
+  backnessVi: v.backness_vi,
+}));
+
+const VN_TONES = RAW_LANG_CATALOG.vn_tones;
+const TENSE_SPECS: TenseSpec[] = RAW_LANG_CATALOG.tenses;
+const SUBJECT_SLOTS = RAW_LANG_CATALOG.sentence_slots.subjects;
+const AUX_SLOTS = RAW_LANG_CATALOG.sentence_slots.auxiliaries;
+const VERB_SLOTS: Record<string, string[]> = RAW_LANG_CATALOG.sentence_slots.verbs;
+const OBJECT_SLOTS = RAW_LANG_CATALOG.sentence_slots.objects;
+const TIME_SLOTS = RAW_LANG_CATALOG.sentence_slots.time_phrases;
 
 function pickParam(params: Record<string, number>, keys: string[], fallback: number): number {
   for (const k of keys) {
@@ -84,19 +93,7 @@ function pickParam(params: Record<string, number>, keys: string[], fallback: num
 }
 
 function fallbackF0Contour(tone: string, f0Base: number): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < 32; i++) {
-    const u = i / 31;
-    let f = f0Base;
-    if (tone === 'huyen') f = f0Base * (0.95 - 0.25 * u);
-    else if (tone === 'sac') f = f0Base * (0.98 + 0.45 * u * u);
-    else if (tone === 'hoi') f = f0Base * (0.9 - 0.35 * Math.sin(Math.PI * u) + 0.12 * u);
-    else if (tone === 'nga') f = f0Base * (0.95 - 0.18 * (1 - u) + 0.48 * u * u);
-    else if (tone === 'nang') f = f0Base * (0.88 - 0.36 * u);
-    else f = f0Base * (1.02 - 0.04 * u);
-    out.push(f);
-  }
-  return out;
+  return Array.from(getWasmSync().lab_lang_vn_tone_f0_f32(tone, f0Base, 32));
 }
 
 export const LangIpaSentenceLabEngine: React.FC<LabEngineProps> = ({
@@ -199,70 +196,26 @@ export const LangIpaSentenceLabEngine: React.FC<LabEngineProps> = ({
     };
   }, [selectedVowel, toneId, f0Base]);
 
-  // Draw Acoustic Waveform + 6-Tone F0 Pitch Contour managed by useCanvasViewport (zero getBoundingClientRect in rAF)
   const drawAcousticFrame = useCallback(
     (ctx: CanvasRenderingContext2D, frame: CanvasFrameInfo) => {
       if (mode !== 'ipa_acoustic') return;
-      const W = Math.max(280, frame.width);
-      const H = Math.max(150, frame.height);
-      const phase = frame.time * 3;
-
-      ctx.fillStyle = isDark ? '#020617' : '#f8fafc';
-      ctx.fillRect(0, 0, W, H);
-
-      const midX = W * 0.52;
-
-      // Left half: Acoustic Waveform
-      ctx.fillStyle = isDark ? '#94a3b8' : '#475569';
-      ctx.font = '700 10px ui-sans-serif, system-ui';
-      ctx.fillText(`Sóng âm thanh /${selectedVowel.ipa}/ (F1=${acousticData.formants[0]}Hz · F2=${acousticData.formants[1]}Hz)`, 10, 16);
-
-      const wy = H * 0.56;
-      ctx.strokeStyle = isDark ? '#1e293b' : '#cbd5e1';
-      ctx.beginPath();
-      ctx.moveTo(10, wy);
-      ctx.lineTo(midX - 10, wy);
-      ctx.stroke();
-
-      ctx.strokeStyle = '#f43f5e';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      const wArr = acousticData.wave;
-      const wDen = Math.max(1, wArr.length - 1);
-      for (let i = 0; i < wArr.length; i++) {
-        const idx = wArr.length > 0 ? (i + (frame.isAnimating && !reduceMotion ? Math.floor(phase * 16) : 0)) % wArr.length : 0;
-        const x = 10 + safeDiv(i, wDen, 0) * Math.max(40, midX - 20);
-        const y = wy - (wArr[idx] ?? 0) * (H * 0.34);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-
-      // Right half: Vietnamese 6-Tone F0 Pitch Contour
-      const rx = midX + 12;
-      const rw = Math.max(60, W - rx - 12);
-      ctx.fillStyle = isDark ? '#94a3b8' : '#475569';
-      ctx.fillText(`Đường nét cao độ F0 (${acousticData.toneDesc || toneId})`, rx, 16);
-
-      ctx.strokeStyle = isDark ? '#1e293b' : '#cbd5e1';
-      ctx.strokeRect(rx, 26, rw, Math.max(40, H - 40));
-
-      const minF = f0Base * 0.45;
-      const maxF = f0Base * 1.65;
-      const fDen = Math.max(1, acousticData.f0.length - 1);
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      acousticData.f0.forEach((f, i) => {
-        const x = rx + safeDiv(i, fDen, 0) * rw;
-        const norm = clamp(safeDiv(f - minF, maxF - minF, 0.5), 0, 1);
-        const y = 26 + Math.max(40, H - 40) - norm * Math.max(40, H - 40);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
+      const raw = getWasmSync().lab_lang_acoustic_frame_json(
+        JSON.stringify({
+          width: Math.max(280, frame.width),
+          height: Math.max(150, frame.height),
+          time: frame.isAnimating && !reduceMotion ? frame.time : 0,
+          is_dark: isDark,
+          ipa: selectedVowel.ipa,
+          tone_desc: acousticData.toneDesc || toneId,
+          f0_base: f0Base,
+          formants: acousticData.formants,
+          wave: acousticData.wave,
+          f0: acousticData.f0,
+        })
+      );
+      renderWasmScene2D(ctx, JSON.parse(raw) as WasmScene2D);
     },
-    [mode, isDark, reduceMotion, acousticData, selectedVowel, toneId, f0Base],
+    [mode, isDark, reduceMotion, acousticData, selectedVowel, toneId, f0Base]
   );
 
   const viewport = useCanvasViewport({

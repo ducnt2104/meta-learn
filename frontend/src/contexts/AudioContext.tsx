@@ -17,6 +17,7 @@ import {
   type SfxEventName,
 } from '@/effects/soundEngine';
 import { api, getAuthToken } from '@/lib/api';
+import { audioValidateUriWasm } from '@/lib/wasm';
 
 export const AUDIO_PREFS_STORAGE_KEY = 'metalearn_audio_prefs_v3';
 export const DEFAULT_MAX_PLAYLISTS = 3;
@@ -132,37 +133,21 @@ export interface AudioContextValue {
   voiceSpeaking: boolean;
 }
 
-const DIRECT_AUDIO_EXT_RE = /\.(mp3|ogg|oga|m4a|wav|aac|flac|opus|webm)(\?.*)?$/i;
-const BLOCKED_HOST_RE =
-  /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0|\[::1\]|172\.(1[6-9]|2\d|3[0-1])\.)/i;
-
 export function validateAudioUriFormat(rawUrl: string): {
   valid: boolean;
   normalized?: string;
   isDirectAudio?: boolean;
   error?: string;
 } {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    return { valid: false, error: 'Vui lòng nhập đường dẫn âm thanh hợp lệ.' };
+  const res = audioValidateUriWasm(rawUrl || '');
+  if (!res.valid) {
+    return { valid: false, error: res.reason || 'Đường dẫn âm thanh không hợp lệ.' };
   }
-  if (trimmed.length > 1024) {
-    return { valid: false, error: 'Đường dẫn quá dài (tối đa 1024 ký tự).' };
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return { valid: false, error: 'Đường dẫn không đúng định dạng URL (cần bắt đầu bằng https://).' };
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return { valid: false, error: 'Chỉ hỗ trợ giao thức http:// hoặc https://.' };
-  }
-  if (BLOCKED_HOST_RE.test(parsed.hostname)) {
-    return { valid: false, error: 'Không hỗ trợ địa chỉ nội bộ vì lý do bảo mật.' };
-  }
-  const isDirectAudio = DIRECT_AUDIO_EXT_RE.test(parsed.pathname + parsed.search);
-  return { valid: true, normalized: parsed.toString(), isDirectAudio };
+  return {
+    valid: true,
+    normalized: res.normalized_uri || rawUrl.trim(),
+    isDirectAudio: Boolean(res.is_direct_audio),
+  };
 }
 
 function createDefaultPrefs(): AudioPrefsSnapshot {

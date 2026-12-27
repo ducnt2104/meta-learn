@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { api, getAuthToken, getCommunityRequests, getInbox } from '@/lib/api';
+import { fetchAppBootstrap } from '@/lib/bootstrap';
 import { realtimeWs, type RealtimeConnectionStatus } from '@/lib/ws';
 
 export interface NotificationItem {
@@ -40,7 +41,6 @@ interface NotificationContextValue {
 const NotificationContext = createContext<NotificationContextValue | null>(null);
 
 const MIN_FETCH_GAP_MS = 5_000;
-const DISCONNECTED_FALLBACK_POLL_MS = 65_000;
 
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, user } = useAuth();
@@ -133,9 +133,31 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     }
   }, []);
 
-  // Singleton WebSocket connection per authenticated session — ZERO polling while WS connected!
+  // Singleton WebSocket connection per authenticated session — ZERO background HTTP polling!
   useEffect(() => {
-    const unsubStatus = realtimeWs.subscribeStatus(setWsStatus);
+    let alive = true;
+    let prevWsStatus: RealtimeConnectionStatus = realtimeWs.getStatus();
+    let hasConnectedOnce = realtimeWs.isConnected();
+    let needsReconnectSync = false;
+
+    const unsubStatus = realtimeWs.subscribeStatus((nextStatus) => {
+      setWsStatus(nextStatus);
+      if (nextStatus === 'connected') {
+        if (needsReconnectSync && isAuthenticated && user?.id) {
+          needsReconnectSync = false;
+          void refresh({ force: true });
+          void refreshInboxBadges();
+          void refreshCommunityBadges();
+        }
+        hasConnectedOnce = true;
+      } else if (
+        nextStatus === 'disconnected' &&
+        (hasConnectedOnce || prevWsStatus === 'connecting')
+      ) {
+        needsReconnectSync = true;
+      }
+      prevWsStatus = nextStatus;
+    });
 
     if (!isAuthenticated || !user?.id) {
       realtimeWs.disconnect();
@@ -146,6 +168,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       setPendingCommunityRequestCount(0);
       lastFetchedMsRef.current = 0;
       return () => {
+        alive = false;
         unsubStatus();
       };
     }
@@ -153,10 +176,35 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     const token = getAuthToken();
     realtimeWs.connect(token);
 
-    // Exactly 1 initial deduplicated fetch on login
-    void refresh({ force: true });
-    void refreshInboxBadges();
-    void refreshCommunityBadges();
+    // Hydrate from deduplicated /api/bootstrap first; fall back to legacy endpoints only when unavailable
+    void fetchAppBootstrap().then((boot) => {
+      if (!alive) return;
+      if (boot && boot.authenticated) {
+        const list = Array.isArray(boot.notifications?.items) ? boot.notifications.items : [];
+        setItems(list);
+        setUnreadCount(
+          typeof boot.notifications?.unread_count === 'number'
+            ? boot.notifications.unread_count
+            : list.filter((n) => !n.is_read).length
+        );
+        setUnreadMailCount(
+          typeof boot.inbox?.unread_count === 'number' ? boot.inbox.unread_count : 0
+        );
+        setUnclaimedMailCount(
+          typeof boot.inbox?.unclaimed_count === 'number' ? boot.inbox.unclaimed_count : 0
+        );
+        setPendingCommunityRequestCount(
+          typeof boot.pending_community_requests === 'number'
+            ? boot.pending_community_requests
+            : 0
+        );
+        lastFetchedMsRef.current = Date.now();
+        return;
+      }
+      void refresh({ force: true });
+      void refreshInboxBadges();
+      void refreshCommunityBadges();
+    });
 
     const unsubNotif = realtimeWs.on<NotificationItem>('notification:new', (payload) => {
       if (payload && payload.id) {
@@ -204,33 +252,26 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       }
     );
 
-    // Fallback slow poll ONLY if WS has stayed disconnected for >60s
-    const fallbackTimer = window.setInterval(() => {
-      if (
-        !realtimeWs.isConnected() &&
-        realtimeWs.getDisconnectedDurationMs() >= 60_000 &&
-        !document.hidden
-      ) {
-        void refresh();
-        void refreshInboxBadges();
-        void refreshCommunityBadges();
-      }
-    }, DISCONNECTED_FALLBACK_POLL_MS);
-
+    // Event-driven resume when returning to a visible tab (ZERO background HTTP polling)
     const onVisibility = () => {
       if (!document.hidden && !realtimeWs.isConnected()) {
         realtimeWs.connect(getAuthToken());
+        if (realtimeWs.getDisconnectedDurationMs() >= 60_000) {
+          void refresh();
+          void refreshInboxBadges();
+          void refreshCommunityBadges();
+        }
       }
     };
 
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      alive = false;
       unsubStatus();
       unsubNotif();
       unsubMail();
       unsubReqCreated();
       unsubReqUpdated();
-      window.clearInterval(fallbackTimer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [

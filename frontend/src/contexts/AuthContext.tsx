@@ -8,6 +8,7 @@ import {
   setAuthToken,
   updateProfile as apiUpdateProfile,
 } from '@/lib/api';
+import { fetchAppBootstrap, invalidateAppBootstrap } from '@/lib/bootstrap';
 import { realtimeWs } from '@/lib/ws';
 import type {
   AuthResponse,
@@ -82,7 +83,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshMe();
+    let alive = true;
+    const existing = getAuthToken();
+    if (!existing) {
+      setUser(null);
+      setTokenState(null);
+      setLoading(false);
+      return;
+    }
+
+    void fetchAppBootstrap().then((boot) => {
+      if (!alive) return;
+      if (boot) {
+        if (boot.authenticated && boot.user) {
+          const normalized = boot.user;
+          setUser((prev) =>
+            prev && prev.id === normalized.id ? { ...prev, ...normalized } : normalized
+          );
+          setTokenState(existing);
+        } else {
+          setAuthToken(null);
+          invalidateAppBootstrap();
+          setUser(null);
+          setTokenState(null);
+        }
+        setLoading(false);
+        return;
+      }
+      // Graceful fallback to legacy /api/auth/me when /api/bootstrap is unavailable
+      void refreshMe();
+    });
+
+    return () => {
+      alive = false;
+    };
   }, [refreshMe]);
 
   const login = useCallback(async (identifier: string, password: string): Promise<User> => {
@@ -93,6 +127,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       { skipAuth: true }
     );
     setAuthToken(res.token);
+    invalidateAppBootstrap();
     setTokenState(res.token);
     setUser(res.user);
     return res.user;
@@ -111,6 +146,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       role: payload.role || 'STUDENT',
     });
     setAuthToken(res.token);
+    invalidateAppBootstrap();
     setTokenState(res.token);
     setUser(res.user);
     return res.user;
@@ -137,6 +173,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(() => {
     setAuthToken(null);
+    invalidateAppBootstrap();
     setTokenState(null);
     setUser(null);
   }, []);

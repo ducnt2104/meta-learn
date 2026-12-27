@@ -1,3 +1,4 @@
+import { getWasmSync } from '@/lib/wasmRuntime';
 import {
   LAB_SUBJECTS,
   toManifestEntry,
@@ -10,114 +11,61 @@ import { buildLabsWasmSearchIndex } from './wasmBridge';
 import { searchIndexBuild } from '@/lib/wasm';
 
 const SUBJECT_CACHE = new Map<LabSubjectId, LabCatalogItem[]>();
-const SUBJECT_INFLIGHT = new Map<LabSubjectId, Promise<LabCatalogItem[]>>();
 const ITEM_CACHE = new Map<string, LabCatalogItem>();
 let allLoadedPromise: Promise<LabCatalogItem[]> | null = null;
 let wasmIndexBuilt = false;
 
-/** Static approximate subject counts (exact count refreshed once each subject chunk loads). */
 export const SUBJECT_DEFAULT_COUNTS: Record<LabSubjectId, number> = {
-  toan: 50,
-  vat_li: 50,
-  hoa_hoc: 50,
-  sinh_hoc: 50,
-  tin_hoc: 50,
-  lich_su: 50,
-  dia_li: 50,
-  ngu_van: 50,
-  tieng_anh: 50,
+  toan: 54,
+  vat_li: 54,
+  hoa_hoc: 54,
+  sinh_hoc: 54,
+  tin_hoc: 54,
+  lich_su: 54,
+  dia_li: 54,
+  ngu_van: 56,
+  tieng_anh: 54,
 };
 
-/**
- * Dynamic per-subject code-splitting loader with IndexedDB Stale-While-Revalidate cache.
- */
+export function getSubjectCatalogSync(subject: LabSubjectId): LabCatalogItem[] {
+  const hit = SUBJECT_CACHE.get(subject);
+  if (hit) return hit;
+  try {
+    const raw = getWasmSync().labs_get_subject_json(subject);
+    const loaded = JSON.parse(raw) as LabCatalogItem[];
+    if (Array.isArray(loaded) && loaded.length > 0) {
+      SUBJECT_CACHE.set(subject, loaded);
+      for (const item of loaded) ITEM_CACHE.set(item.id, item);
+      return loaded;
+    }
+  } catch {
+    // fall through
+  }
+  return [];
+}
+
 export async function loadSubjectCatalog(subject: LabSubjectId): Promise<LabCatalogItem[]> {
   const hit = SUBJECT_CACHE.get(subject);
   if (hit) return hit;
-
-  const pending = SUBJECT_INFLIGHT.get(subject);
-  if (pending) return pending;
-
-  const task = (async () => {
-    let loaded: LabCatalogItem[] = [];
-    try {
-      switch (subject) {
-        case 'toan': {
-          const mod = await import('./toan');
-          loaded = mod.TOAN_LABS;
-          break;
-        }
-        case 'vat_li': {
-          const mod = await import('./vatLi');
-          loaded = mod.VAT_LI_LABS;
-          break;
-        }
-        case 'hoa_hoc': {
-          const mod = await import('./hoaHoc');
-          loaded = mod.HOA_HOC_LABS;
-          break;
-        }
-        case 'sinh_hoc': {
-          const mod = await import('./sinhHoc');
-          loaded = mod.SINH_HOC_LABS;
-          break;
-        }
-        case 'tin_hoc': {
-          const mod = await import('./tinHoc');
-          loaded = mod.TIN_HOC_LABS;
-          break;
-        }
-        case 'lich_su': {
-          const mod = await import('./lichSu');
-          loaded = mod.LICH_SU_LABS;
-          break;
-        }
-        case 'dia_li': {
-          const mod = await import('./diaLi');
-          loaded = mod.DIA_LI_LABS;
-          break;
-        }
-        case 'ngu_van': {
-          const mod = await import('./nguVan');
-          loaded = mod.NGU_VAN_LABS;
-          break;
-        }
-        case 'tieng_anh': {
-          const mod = await import('./tiengAnh');
-          loaded = mod.TIENG_ANH_LABS;
-          break;
-        }
-      }
-    } catch {
-      const offline = await getCachedSubjectCatalog(subject);
-      if (offline) loaded = offline;
+  let loaded = getSubjectCatalogSync(subject);
+  if (loaded.length === 0) {
+    const offline = await getCachedSubjectCatalog(subject);
+    if (offline) {
+      loaded = offline;
+      SUBJECT_CACHE.set(subject, loaded);
+      for (const item of loaded) ITEM_CACHE.set(item.id, item);
     }
-
-    SUBJECT_CACHE.set(subject, loaded);
-    for (const item of loaded) {
-      ITEM_CACHE.set(item.id, item);
-    }
+  } else {
     void cacheSubjectCatalogOffline(subject, loaded);
-    SUBJECT_INFLIGHT.delete(subject);
-    return loaded;
-  })();
-
-  SUBJECT_INFLIGHT.set(subject, task);
-  return task;
+  }
+  return loaded;
 }
 
-/**
- * Loads ONLY a single subject's lightweight manifest entries (zero eager download of other 8 chunks!).
- */
 export async function loadSubjectManifest(subject: LabSubjectId): Promise<LabManifestEntry[]> {
   const items = await loadSubjectCatalog(subject);
   return items.map(toManifestEntry);
 }
 
-/**
- * Loads a subset of subjects lazily (e.g. first 2 core subjects on initial `/library` visit,
- * then additional subjects on demand when paginating or searching across "Tất cả môn").
- */
 export async function loadSubjectsManifest(
   subjects: readonly LabSubjectId[]
 ): Promise<LabManifestEntry[]> {
@@ -134,9 +82,7 @@ export function getLoadedManifestEntries(): LabManifestEntry[] {
   for (const s of LAB_SUBJECTS) {
     const items = SUBJECT_CACHE.get(s.id);
     if (items) {
-      for (const it of items) {
-        out.push(toManifestEntry(it));
-      }
+      for (const it of items) out.push(toManifestEntry(it));
     }
   }
   return out;
@@ -174,10 +120,6 @@ export async function loadLabsManifest(): Promise<LabManifestEntry[]> {
   return all.map(toManifestEntry);
 }
 
-/**
- * Infers subject chunk from canonical lab ID prefix (`toan-*`, `vat_li-*`, `vl-*`, etc.)
- * to avoid downloading all 9 chunks on a deep link like `/library?lab=toan-12-...`.
- */
 export function inferSubjectFromLabId(labId: string): LabSubjectId | undefined {
   const lower = labId.trim().toLowerCase();
   const prefixes: Array<[string, LabSubjectId]> = [
@@ -222,9 +164,25 @@ export function inferSubjectFromLabId(labId: string): LabSubjectId | undefined {
   return undefined;
 }
 
-export async function loadLabById(labId: string, subjectHint?: LabSubjectId): Promise<LabCatalogItem | null> {
+export async function loadLabById(
+  labId: string,
+  subjectHint?: LabSubjectId
+): Promise<LabCatalogItem | null> {
   const direct = ITEM_CACHE.get(labId);
   if (direct) return direct;
+
+  try {
+    const raw = getWasmSync().labs_get_item_json(labId);
+    if (raw && raw !== 'null') {
+      const parsed = JSON.parse(raw) as LabCatalogItem & { error?: string };
+      if (parsed && parsed.id && !parsed.error) {
+        ITEM_CACHE.set(parsed.id, parsed);
+        return parsed;
+      }
+    }
+  } catch {
+    // fall through
+  }
 
   const targetSubject = subjectHint ?? inferSubjectFromLabId(labId);
   if (targetSubject) {
@@ -244,7 +202,7 @@ export async function loadLabById(labId: string, subjectHint?: LabSubjectId): Pr
 }
 
 export function getSubjectCountsFromManifest(
-  entries: LabManifestEntry[],
+  entries: LabManifestEntry[]
 ): Record<LabSubjectId, number> {
   const counts: Record<LabSubjectId, number> = {
     toan: 0,

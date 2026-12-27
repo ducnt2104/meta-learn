@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Rotate3d, Sparkles } from 'lucide-react';
 import type { Rarity } from '@/catalog/types';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 export interface Shop3DPreviewProps {
   itemId: string;
@@ -260,39 +261,17 @@ export const Shop3DPreview: React.FC<Shop3DPreviewProps> = ({
         className={`h-full w-full transition-opacity duration-200 ${webglReady && !failed ? 'opacity-100' : 'opacity-0'}`}
       />
       {(!webglReady || failed) && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <svg viewBox="0 0 120 120" className="h-24 w-24 drop-shadow-lg" aria-hidden="true">
-            <defs>
-              <linearGradient id={`g3d-${itemId}`} x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor={c0} />
-                <stop offset="55%" stopColor={c1} />
-                <stop offset="100%" stopColor={c2} />
-              </linearGradient>
-            </defs>
-            <ellipse
-              cx="60"
-              cy="60"
-              rx="42"
-              ry="16"
-              fill="none"
-              stroke={c2}
-              strokeWidth="2.5"
-              transform="rotate(-18 60 60)"
-              opacity="0.85"
-            />
-            <polygon
-              points="60,20 92,46 80,88 40,88 28,46"
-              fill={`url(#g3d-${itemId})`}
-              stroke="rgba(255,255,255,0.55)"
-              strokeWidth="2"
-            />
-            <polygon points="60,20 75,54 45,54" fill="rgba(255,255,255,0.28)" />
-          </svg>
-        </div>
+        <div
+          className="pointer-events-none absolute inset-0 flex items-center justify-center drop-shadow-lg"
+          aria-hidden="true"
+          dangerouslySetInnerHTML={{
+            __html: getWasmSync().shop_3d_emblem_svg_wasm(itemId, c0, c1, c2),
+          }}
+        />
       )}
-      <span className="pointer-events-none absolute bottom-1.5 right-2 inline-flex items-center gap-1 rounded-md bg-black/50 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+      <span className="pointer-events-none absolute bottom-1.5 right-2 inline-flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 text-[10px] font-semibold text-white">
         {webglReady ? <Rotate3d className="h-3 w-3 text-cyan-300" /> : <Sparkles className="h-3 w-3 text-amber-300" />}
-        {webglReady ? 'WebGL2 3D' : '3D / SVG'}
+        Mô hình 3D
       </span>
     </div>
   );

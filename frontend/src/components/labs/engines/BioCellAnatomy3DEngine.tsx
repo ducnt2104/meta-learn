@@ -10,7 +10,9 @@ import {
   useCanvasViewport,
   type CanvasFrameInfo,
 } from '@/hooks/useCanvasViewport';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { clamp, safeDiv, safeMod } from '../labMath';
+import { renderWasmScene2D, type WasmScene2D } from '../wasmCanvasPresenter';
 
 type BioAnatomyMode = 'cell' | 'dna' | 'mitosis' | 'circulation';
 
@@ -24,30 +26,41 @@ interface OrganelleSpec {
   prokaryote?: boolean;
 }
 
-const EUKARYOTE_ORGANELLES: OrganelleSpec[] = [
-  { id: 'nucleus', name: 'Nhân tế bào', desc: 'Chứa DNA nhiễm sắc thể, điều khiển mọi hoạt động sống của tế bào.', pos: [0, 0.15, 0], color: '#8b5cf6', radius: 0.72 },
-  { id: 'mito1', name: 'Ti thể (ATP)', desc: 'Nhà máy năng lượng hô hấp tế bào, tổng hợp ATP qua chu trình Krebs & chuỗi chuyền e⁻.', pos: [1.15, -0.35, 0.45], color: '#f97316', radius: 0.36 },
-  { id: 'mito2', name: 'Ti thể 2', desc: 'Màng trong gấp nếp tạo mào (cristae) làm tăng diện tích tổng hợp ATP.', pos: [-1.05, 0.52, -0.4], color: '#f97316', radius: 0.32 },
-  { id: 'golgi', name: 'Bộ máy Golgi', desc: 'Đóng gói, biến đổi và phân phối protein, lipid qua các túi tiết.', pos: [0.85, 0.72, -0.52], color: '#10b981', radius: 0.34 },
-  { id: 'er', name: 'Lưới nội chất hạt', desc: 'Đính ribosome tổng hợp protein tiết và protein màng.', pos: [-0.82, -0.62, 0.55], color: '#06b6d4', radius: 0.35 },
-  { id: 'lysosome', name: 'Lizôxôm', desc: 'Chứa enzyme thủy phân tiêu hóa nội bào và phân hủy bào quan già.', pos: [0.35, -1.05, -0.45], color: '#ec4899', radius: 0.26 },
-  { id: 'chloroplast', name: 'Lục lạp (Thực vật)', desc: 'Chứa sắc tố diệp lục thực hiện quang hợp chuyển quang năng thành hóa năng.', pos: [-1.18, -0.1, -0.6], color: '#22c55e', radius: 0.35 },
-];
+interface RawBioCellPayload {
+  organelles: Array<{
+    id: string;
+    name: string;
+    function_vi: string;
+    pos: [number, number, number];
+    color: string;
+    radius: number;
+  }>;
+}
 
-const PROKARYOTE_ORGANELLES: OrganelleSpec[] = [
-  { id: 'nucleoid', name: 'Vùng nhân (DNA vòng)', desc: 'DNA kép dạng vòng trần không có màng nhân bao bọc.', pos: [0, 0, 0], color: '#a855f7', radius: 0.62, prokaryote: true },
-  { id: 'plasmid', name: 'Plasmid', desc: 'Phân tử DNA vòng nhỏ nằm ngoài vùng nhân, mang gen kháng kháng sinh.', pos: [0.95, 0.42, 0.3], color: '#38bdf8', radius: 0.25, prokaryote: true },
-  { id: 'ribosome', name: 'Ribosome 70S', desc: 'Nơi diễn ra dịch mã tổng hợp chuỗi polypeptide.', pos: [-0.88, -0.35, 0.4], color: '#f59e0b', radius: 0.22, prokaryote: true },
-  { id: 'pili', name: 'Lông nhung & Roi', desc: 'Giúp vi khuẩn bám dính bề mặt và di chuyển trong môi trường lỏng.', pos: [1.55, -0.1, 0], color: '#10b981', radius: 0.24, prokaryote: true },
-];
+const mapOrganelles = (mode: string, prokaryote?: boolean): OrganelleSpec[] => {
+  const raw = JSON.parse(getWasmSync().lab_bio_anatomy_json(mode, 0)) as RawBioCellPayload;
+  return (raw.organelles || []).map((o) => ({
+    id: o.id,
+    name: o.name,
+    desc: o.function_vi,
+    pos: o.pos,
+    color: o.color,
+    radius: o.radius,
+    prokaryote,
+  }));
+};
 
-const MITOSIS_PHASES = [
-  { key: 'interphase', name: 'Kì trung gian (G1–S–G2)', desc: 'DNA nhân đôi tạo nhiễm sắc thể kép; trung tử nhân đôi chuẩn bị phân bào.' },
-  { key: 'prophase', name: 'Kì đầu (Prophase)', desc: 'NST kép đóng xoắn co ngắn; màng nhân tiêu biến; thoi phân bào hình thành.' },
-  { key: 'metaphase', name: 'Kì giữa (Metaphase)', desc: 'NST kép co xoắn cực đại và xếp thành 1 hàng ngang trên mặt phẳng xích đạo.' },
-  { key: 'anaphase', name: 'Kì sau (Anaphase)', desc: 'Mỗi NST kép tách tâm động thành 2 NST đơn phân li đồng đều về 2 cực tế bào.' },
-  { key: 'telophase', name: 'Kì cuối & Phân chia TB chất', desc: 'Màng nhân tái lập, NST giãn xoắn; tạo 2 tế bào con giống hệt nhau (2n).' },
-];
+const EUKARYOTE_ORGANELLES: OrganelleSpec[] = mapOrganelles('plant_cell');
+const PROKARYOTE_ORGANELLES: OrganelleSpec[] = mapOrganelles('prokaryote', true);
+
+const MITOSIS_PHASES = [0.05, 0.25, 0.45, 0.7, 0.95].map((p) => {
+  const raw = JSON.parse(getWasmSync().lab_bio_anatomy_json('mitosis', p)) as {
+    phase_key: string;
+    phase_name: string;
+    phase_desc: string;
+  };
+  return { key: raw.phase_key, name: raw.phase_name, desc: raw.phase_desc };
+});
 
 function pickParam(params: Record<string, number>, keys: string[], fallback: number): number {
   for (const k of keys) {
@@ -423,101 +436,16 @@ export const BioCellAnatomy3DEngine: React.FC<LabEngineProps> = ({
         }
         ctx.lineCap = 'butt';
       } else {
-        // HUMAN HEART & DOUBLE CIRCULATION + LIVE ECG
-        const freq = safeDiv(bpm, 60, 1.2);
-        const beatPhase = safeMod(timeSec * freq, 1);
-        const pulse = Math.exp(-Math.pow((beatPhase - 0.18) / 0.07, 2)) * 0.12;
-        const cx = W * 0.33;
-        const cy = H * 0.46;
-
-        ctx.lineWidth = 6;
-        ctx.strokeStyle = 'rgba(239, 68, 68, 0.55)';
-        ctx.beginPath();
-        ctx.ellipse(cx + 8, cy + 48, 108, 62, 0, 0, Math.PI);
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(59, 130, 246, 0.55)';
-        ctx.beginPath();
-        ctx.ellipse(cx, cy - 52, 86, 46, 0, Math.PI, Math.PI * 2);
-        ctx.stroke();
-
-        for (let i = 0; i < 12; i++) {
-          const u = safeMod(i / 12 + timeSec * freq * 0.32, 1);
-          const ang = u * Math.PI * 2;
-          const bx = cx + Math.cos(ang) * 102;
-          const by = cy + Math.sin(ang) * 84;
-          ctx.fillStyle = Math.cos(ang) > 0 ? '#ef4444' : '#3b82f6';
-          ctx.beginPath();
-          ctx.arc(bx, by, 4.5, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        const sc = 1 + (!animateStep ? 0 : pulse);
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.scale(sc, sc);
-        ctx.fillStyle = '#2563eb';
-        ctx.beginPath();
-        ctx.roundRect(-34, -30, 32, 62, 12);
-        ctx.fill();
-        ctx.fillStyle = '#dc2626';
-        ctx.beginPath();
-        ctx.roundRect(2, -30, 34, 66, 12);
-        ctx.fill();
-        ctx.strokeStyle = isDark ? '#f8fafc' : '#0f172a';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(0, -30);
-        ctx.lineTo(0, 34);
-        ctx.moveTo(-34, 0);
-        ctx.lineTo(36, 0);
-        ctx.stroke();
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '700 10px ui-sans-serif, system-ui';
-        ctx.fillText('NP', -25, -10);
-        ctx.fillText('TP', -25, 20);
-        ctx.fillText('NT', 12, -10);
-        ctx.fillText('TT', 12, 20);
-        ctx.restore();
-
-        const ex0 = W * 0.56;
-        const ew = Math.max(80, W - ex0 - 18);
-        const ey = H * 0.48;
-
-        ctx.fillStyle = isDark ? '#0f172a' : '#ffffff';
-        ctx.strokeStyle = isDark ? '#1e293b' : '#cbd5e1';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.roundRect(ex0, 26, ew, H - 56, 12);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#10b981';
-        ctx.font = '700 12px ui-monospace, monospace';
-        ctx.fillText(`ECG · ${Math.round(bpm)} BPM`, ex0 + 12, 48);
-
-        ctx.strokeStyle = '#10b981';
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        const samples = 120;
-        for (let i = 0; i < samples; i++) {
-          const u = safeDiv(i, samples - 1, 0);
-          const cyc = safeMod(u * 2.2 - timeSec * freq * 0.45, 1);
-          const pWave = 0.14 * Math.exp(-Math.pow((cyc - 0.18) / 0.035, 2));
-          const qWave = -0.16 * Math.exp(-Math.pow((cyc - 0.30) / 0.014, 2));
-          const rWave = 1.0 * Math.exp(-Math.pow((cyc - 0.33) / 0.015, 2));
-          const sWave = -0.28 * Math.exp(-Math.pow((cyc - 0.36) / 0.015, 2));
-          const tWave = 0.28 * Math.exp(-Math.pow((cyc - 0.54) / 0.055, 2));
-          const amp = pWave + qWave + rWave + sWave + tWave;
-          const x = ex0 + 10 + u * (ew - 20);
-          const y = ey + 28 - amp * 86;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-
-        ctx.fillStyle = isDark ? '#94a3b8' : '#475569';
-        ctx.font = '10px ui-sans-serif, system-ui';
-        ctx.fillText('Vòng tuần hoàn phổi (Phổi ↔ Tim) & Vòng tuần hoàn lớn', ex0 + 12, H - 40);
+        const raw = getWasmSync().lab_bio_circulation_frame_json(
+          JSON.stringify({
+            width: W,
+            height: H,
+            time: animateStep ? timeSec : 0,
+            is_dark: isDark,
+            heart_rate_bpm: bpm,
+          })
+        );
+        renderWasmScene2D(ctx, JSON.parse(raw) as WasmScene2D);
       }
     },
     [mode, isDark, reduceMotion, playing, paramProgress, bpm],

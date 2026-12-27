@@ -49,7 +49,12 @@ import {
   type PaletteNavDestination,
 } from '@/lib/commandPaletteHelpers';
 import { getCachedLibraryManifest } from '@/lib/indexedDb';
-import { searchIndexBuild, searchIndexQuery } from '@/lib/wasm';
+import {
+  cmdPaletteQueryWorker,
+  searchIndexBuild,
+  searchIndexQuery,
+  type CmdPaletteWasmResult,
+} from '@/lib/wasm';
 import { launchOnboardingTour } from './OnboardingTour';
 import { openHandbook } from './HandbookCornerWidget';
 import type { LibraryManifestItem, PublicExamCard } from '@/types';
@@ -129,6 +134,7 @@ export function CommandPalette({ open, onClose, onOpenSettings }: CommandPalette
   const [localBm25Hits, setLocalBm25Hits] = useState<
     Array<{ id: string; label: string; meta?: string; url: string }>
   >([]);
+  const [wasmCmdHits, setWasmCmdHits] = useState<CmdPaletteWasmResult | null>(null);
   const [searching, setSearching] = useState(false);
 
   const go = useCallback(
@@ -269,6 +275,27 @@ export function CommandPalette({ open, onClose, onOpenSettings }: CommandPalette
     }
   }, [open, localLabs, cachedManifest, cachedPublicExams]);
 
+  // Instant (<1ms) off-main-thread unified global search across shop, labs, handbook & shortcuts
+  useEffect(() => {
+    if (!open) return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setWasmCmdHits(null);
+      return;
+    }
+    let alive = true;
+    void cmdPaletteQueryWorker(trimmed, isAuthenticated, user?.role || '', 6)
+      .then((res) => {
+        if (alive) setWasmCmdHits(res);
+      })
+      .catch(() => {
+        if (alive) setWasmCmdHits(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, query, isAuthenticated, user?.role]);
+
   // Instant (<10ms) local BM25 query on every keystroke (works seamlessly offline & before server returns)
   useEffect(() => {
     if (!open) return;
@@ -339,6 +366,36 @@ export function CommandPalette({ open, onClose, onOpenSettings }: CommandPalette
           icon: FlaskConical,
           action: () => go(hit.url),
         });
+      }
+
+      // Merge instant off-main-thread CmdPalette hits (shop items, labs, handbook)
+      if (wasmCmdHits?.groups) {
+        for (const [grpKey, entries] of Object.entries(wasmCmdHits.groups)) {
+          if (grpKey === 'navigation' || !Array.isArray(entries)) continue;
+          const mappedGroup: PaletteGroupId =
+            grpKey === 'shop_items'
+              ? 'shop_items'
+              : grpKey === 'public_exams'
+                ? 'public_exams'
+                : grpKey === 'lessons'
+                  ? 'lessons'
+                  : 'utilities';
+          for (const hit of entries) {
+            const normUrl = normalizeLabUrl(hit.url);
+            if (seenUrls.has(normUrl)) continue;
+            seenUrls.add(normUrl);
+            out.push({
+              id: `wasm-${hit.id}`,
+              groupId: mappedGroup,
+              groupLabel: GROUP_LABELS[mappedGroup],
+              label: hit.label,
+              meta: hit.meta,
+              badge: hit.badge,
+              icon: GROUP_ICON[mappedGroup],
+              action: () => go(normUrl),
+            });
+          }
+        }
       }
 
       // Offline fallback for cached community library manifest when backend search returned no lessons
@@ -471,7 +528,7 @@ export function CommandPalette({ open, onClose, onOpenSettings }: CommandPalette
     }
 
     return out;
-  }, [query, serverSearch, localLabs, localBm25Hits, cachedManifest, isAuthenticated, user?.role, go, onClose]);
+  }, [query, serverSearch, localLabs, localBm25Hits, wasmCmdHits, cachedManifest, isAuthenticated, user?.role, go, onClose]);
 
   useEffect(() => {
     setSelectedIndex(0);

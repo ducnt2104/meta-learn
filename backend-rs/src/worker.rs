@@ -4,10 +4,11 @@ use crate::db::DbManager;
 use crate::gemini::GeminiPool;
 use crate::labs::sanitize_virtual_lab_html;
 use crate::matching::{extract_keywords, normalize_vn};
+use crate::db_collections::ConsolidatedDbExt;
 use crate::models::{
-    build_tf_comparisons, now_iso, AttemptSnapshot, AuditEvent, ExamMedia, GradingStatus,
-    MindmapNode, MistakeNotebookEntry, Question, QuestionSnapshot, QuestionType, SharedLabItem,
-    Submission, SubmissionDetail,
+    build_tf_comparisons, now_iso, AttemptSnapshot, AuditEvent, ExamAttempt, ExamMedia,
+    GradingStatus, MindmapNode, MistakeNotebookEntry, Question, QuestionSnapshot, QuestionType,
+    SharedLabItem, Submission, SubmissionDetail,
 };
 use crate::scoring::{centi_to_points, recompute_submission_totals};
 use mongodb::bson::doc;
@@ -65,6 +66,11 @@ pub enum BgJob {
     },
     RecordMistakes {
         submission_id: String,
+        attempt_id: String,
+    },
+    /// Unsets heavy embedded `snapshot`, `draft_answers`, `draft_timings` from `exam_attempts`
+    /// right after submission grading & mistake recording finish so Atlas M0 512MB stays lean.
+    PruneAttemptSnapshot {
         attempt_id: String,
     },
 }
@@ -187,7 +193,7 @@ async fn run_worker(
             BgJob::IncrementLibraryUsage { id } => {
                 if let Ok(database) = db.get().await {
                     let _ = database
-                        .collection::<mongodb::bson::Document>("shared_library")
+                        .col::<mongodb::bson::Document>("shared_library")
                         .update_one(
                             doc! { "$or": [{ "id": &id }, { "slug": &id }] },
                             doc! { "$inc": { "usage_count": 1 } },
@@ -201,7 +207,7 @@ async fn run_worker(
             BgJob::RecomputeExamStats { exam_id } => {
                 if let Ok(database) = db.get().await {
                     let count = database
-                        .collection::<mongodb::bson::Document>("submissions")
+                        .col::<mongodb::bson::Document>("submissions")
                         .count_documents(doc! { "exam_id": &exam_id })
                         .await
                         .unwrap_or(0);
@@ -233,7 +239,7 @@ async fn run_worker(
                         continue;
                     };
                     let source_hash = compute_archive_source_hash(&payload);
-                    let col = database.collection::<SharedLabItem>("shared_library");
+                    let col = database.col::<SharedLabItem>("shared_library");
 
                     // Deduplicate by SHA-256 source_hash first
                     if let Ok(Some(existing_hash_doc)) =
@@ -367,14 +373,23 @@ async fn run_worker(
                 question_id,
             } => {
                 if let Ok(database) = db.get().await {
-                    let subs_col = database.collection::<Submission>("submissions");
-                    let snaps_col = database.collection::<AttemptSnapshot>("attempt_snapshots");
-                    let media_col = database.collection::<ExamMedia>("exam_media");
+                    let subs_col = database.col::<Submission>("submissions");
+                    let att_col = database.col::<ExamAttempt>("exam_attempts");
+                    let snaps_col = database.col::<AttemptSnapshot>("attempt_snapshots");
+                    let media_col = database.col::<ExamMedia>("exam_media");
 
                     let Ok(Some(mut sub)) = subs_col.find_one(doc! { "id": &submission_id }).await else {
                         continue;
                     };
-                    let Ok(Some(snap)) = snaps_col.find_one(doc! { "attempt_id": &attempt_id }).await else {
+                    let snap_opt = match att_col.find_one(doc! { "attempt_id": &attempt_id }).await {
+                        Ok(Some(att)) if att.snapshot.is_some() => att.snapshot,
+                        _ => snaps_col
+                            .find_one(doc! { "attempt_id": &attempt_id })
+                            .await
+                            .ok()
+                            .flatten(),
+                    };
+                    let Some(snap) = snap_opt else {
                         continue;
                     };
                     let Some(q_snap) = snap.questions.iter().find(|q| q.id == question_id) else {
@@ -466,20 +481,46 @@ async fn run_worker(
             } => {
                 if let Ok(database) = db.get().await {
                     let Ok(Some(sub)) = database
-                        .collection::<Submission>("submissions")
+                        .col::<Submission>("submissions")
                         .find_one(doc! { "id": &submission_id })
                         .await
                     else {
                         continue;
                     };
-                    let Ok(Some(snap)) = database
-                        .collection::<AttemptSnapshot>("attempt_snapshots")
+                    let snap_opt = match database
+                        .col::<ExamAttempt>("exam_attempts")
                         .find_one(doc! { "attempt_id": &attempt_id })
                         .await
-                    else {
+                    {
+                        Ok(Some(att)) if att.snapshot.is_some() => att.snapshot,
+                        _ => database
+                            .col::<AttemptSnapshot>("attempt_snapshots")
+                            .find_one(doc! { "attempt_id": &attempt_id })
+                            .await
+                            .ok()
+                            .flatten(),
+                    };
+                    let Some(snap) = snap_opt else {
                         continue;
                     };
                     let _ = tx_mistake_record(&database, &sub, &snap).await;
+                }
+            }
+            BgJob::PruneAttemptSnapshot { attempt_id } => {
+                if let Ok(database) = db.get().await {
+                    let _ = database
+                        .col::<ExamAttempt>("exam_attempts")
+                        .update_one(
+                            doc! { "attempt_id": &attempt_id, "submitted": true },
+                            doc! {
+                                "$unset": {
+                                    "snapshot": "",
+                                    "draft_answers": "",
+                                    "draft_timings": "",
+                                }
+                            },
+                        )
+                        .await;
                 }
             }
         }
@@ -551,7 +592,7 @@ async fn tx_mistake_record_one(
         return Ok(());
     }
 
-    let col = db.collection::<MistakeNotebookEntry>("mistake_notebook");
+    let col = db.col::<MistakeNotebookEntry>("mistake_notebook");
     let now_ms = chrono::Utc::now().timestamp_millis();
     let now_str = now_iso();
 

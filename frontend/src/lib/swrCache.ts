@@ -1,13 +1,22 @@
 /**
- * Lightweight Local-First Stale-While-Revalidate (SWR) Cache + Hover Prefetcher.
- * Delivers instant <16ms transitions by serving fresh/stale L1 memory + sessionStorage data
- * while revalidating transparently in the background.
+ * Local-First Stale-While-Revalidate (SWR) Cache with Persistent IndexedDB (`kv_swr_cache`)
+ * and HTTP ETag (`If-None-Match` / 304 Not Modified) revalidation.
+ *
+ * Delivers instant 0ms transitions from L1 memory / L2 sessionStorage / L3 IndexedDB
+ * while syncing updates silently in the background.
  */
+
+import {
+  deleteSwrIdbByPrefix,
+  getSwrIdbRecord,
+  putSwrIdbRecord,
+} from '@/lib/indexedDb';
 
 interface CacheRecord<T> {
   data: T;
   fetchedAt: number;
   staleTimeMs: number;
+  etag?: string | null;
 }
 
 const memoryCache = new Map<string, CacheRecord<unknown>>();
@@ -42,7 +51,7 @@ function writePersisted<T>(key: string, rec: CacheRecord<T>): void {
   }
 }
 
-export function getSwrCached<T>(key: string): { data: T; isStale: boolean } | null {
+export function getSwrCached<T>(key: string): { data: T; isStale: boolean; etag?: string | null } | null {
   let rec = memoryCache.get(key) as CacheRecord<T> | undefined;
   if (!rec) {
     const persisted = readPersisted<T>(key);
@@ -56,13 +65,57 @@ export function getSwrCached<T>(key: string): { data: T; isStale: boolean } | nu
   return {
     data: rec.data,
     isStale: age > rec.staleTimeMs,
+    etag: rec.etag ?? null,
   };
 }
 
-export function setSwrCached<T>(key: string, data: T, staleTimeMs = 60_000): void {
-  const rec: CacheRecord<T> = { data, fetchedAt: Date.now(), staleTimeMs };
+export function setSwrCached<T>(
+  key: string,
+  data: T,
+  staleTimeMs = 60_000,
+  options?: { persistIdb?: boolean; etag?: string | null }
+): void {
+  const rec: CacheRecord<T> = {
+    data,
+    fetchedAt: Date.now(),
+    staleTimeMs,
+    etag: options?.etag ?? null,
+  };
   memoryCache.set(key, rec);
   writePersisted(key, rec);
+  if (options?.persistIdb) {
+    void putSwrIdbRecord({
+      key,
+      data,
+      fetchedAt: rec.fetchedAt,
+      staleTimeMs,
+      etag: rec.etag,
+    });
+  }
+}
+
+export async function getPersistentSwrCached<T>(
+  key: string
+): Promise<{ data: T; isStale: boolean; etag?: string | null } | null> {
+  const syncHit = getSwrCached<T>(key);
+  if (syncHit) return syncHit;
+
+  const idbRec = await getSwrIdbRecord<T>(key);
+  if (!idbRec) return null;
+
+  const rec: CacheRecord<T> = {
+    data: idbRec.data,
+    fetchedAt: idbRec.fetchedAt,
+    staleTimeMs: idbRec.staleTimeMs,
+    etag: idbRec.etag ?? null,
+  };
+  memoryCache.set(key, rec);
+  writePersisted(key, rec);
+  return {
+    data: rec.data,
+    isStale: Date.now() - rec.fetchedAt > rec.staleTimeMs,
+    etag: rec.etag ?? null,
+  };
 }
 
 export function invalidateSwrCache(prefix: string): void {
@@ -81,6 +134,7 @@ export function invalidateSwrCache(prefix: string): void {
       // ignore
     }
   }
+  void deleteSwrIdbByPrefix(prefix);
 }
 
 /**
@@ -90,17 +144,27 @@ export function invalidateSwrCache(prefix: string): void {
 export async function fetchWithSwr<T>(
   key: string,
   fetcher: () => Promise<T>,
-  options?: { staleTimeMs?: number; onRevalidated?: (fresh: T) => void; force?: boolean }
+  options?: {
+    staleTimeMs?: number;
+    onRevalidated?: (fresh: T) => void;
+    force?: boolean;
+    persistIdb?: boolean;
+  }
 ): Promise<T> {
   const staleTimeMs = options?.staleTimeMs ?? 60_000;
-  const cached = !options?.force ? getSwrCached<T>(key) : null;
+  const persistIdb = Boolean(options?.persistIdb);
+  const cached = !options?.force
+    ? persistIdb
+      ? await getPersistentSwrCached<T>(key)
+      : getSwrCached<T>(key)
+    : null;
 
   const triggerFetch = (): Promise<T> => {
     const existing = inflightMap.get(key) as Promise<T> | undefined;
     if (existing) return existing;
     const p = fetcher()
       .then((fresh) => {
-        setSwrCached(key, fresh, staleTimeMs);
+        setSwrCached(key, fresh, staleTimeMs, { persistIdb });
         options?.onRevalidated?.(fresh);
         return fresh;
       })
@@ -121,9 +185,76 @@ export async function fetchWithSwr<T>(
   return triggerFetch();
 }
 
+export interface EtagFetcherResult<T> {
+  notModified: boolean;
+  data?: T;
+  etag?: string | null;
+}
+
+/**
+ * Persistent IndexedDB SWR fetcher with HTTP `If-None-Match` ETag support.
+ * Serves cached data immediately on hit and silently revalidates with `etag` in background.
+ */
+export async function fetchWithSwrEtag<T>(
+  key: string,
+  fetcher: (etag: string | null) => Promise<EtagFetcherResult<T>>,
+  options?: {
+    staleTimeMs?: number;
+    onRevalidated?: (fresh: T) => void;
+    force?: boolean;
+  }
+): Promise<T> {
+  const staleTimeMs = options?.staleTimeMs ?? 120_000;
+  const cached = !options?.force ? await getPersistentSwrCached<T>(key) : null;
+
+  const triggerFetch = (etag: string | null, fallbackData?: T): Promise<T> => {
+    const existing = inflightMap.get(key) as Promise<T> | undefined;
+    if (existing) return existing;
+    const p = fetcher(etag)
+      .then((res) => {
+        if (res.notModified && fallbackData !== undefined) {
+          setSwrCached(key, fallbackData, staleTimeMs, {
+            persistIdb: true,
+            etag: res.etag ?? etag,
+          });
+          return fallbackData;
+        }
+        if (res.data !== undefined) {
+          setSwrCached(key, res.data, staleTimeMs, {
+            persistIdb: true,
+            etag: res.etag ?? null,
+          });
+          options?.onRevalidated?.(res.data);
+          return res.data;
+        }
+        if (fallbackData !== undefined) return fallbackData;
+        throw new Error('Không có dữ liệu phản hồi.');
+      })
+      .finally(() => {
+        inflightMap.delete(key);
+      });
+    inflightMap.set(key, p);
+    return p;
+  };
+
+  if (cached) {
+    if (cached.isStale || options?.force) {
+      void triggerFetch(cached.etag ?? null, cached.data).catch(() => {});
+    }
+    return cached.data;
+  }
+
+  return triggerFetch(null);
+}
+
 /** Hover-intent prefetch helper (safe no-op on error). */
-export function prefetchSwr<T>(key: string, fetcher: () => Promise<T>, staleTimeMs = 60_000): void {
+export function prefetchSwr<T>(
+  key: string,
+  fetcher: () => Promise<T>,
+  staleTimeMs = 60_000,
+  persistIdb = false
+): void {
   const cached = getSwrCached<T>(key);
   if (cached && !cached.isStale) return;
-  void fetchWithSwr(key, fetcher, { staleTimeMs }).catch(() => {});
+  void fetchWithSwr(key, fetcher, { staleTimeMs, persistIdb }).catch(() => {});
 }

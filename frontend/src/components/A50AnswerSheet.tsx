@@ -1,5 +1,5 @@
 import { Bookmark, CheckCircle2 } from 'lucide-react';
-import { optionLetter } from '@/lib/format';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import type { AttemptAnswerState, ExamSection, Question } from '@/types';
 import { SECTION_SHORT_LABELS } from '@/types/v2';
 
@@ -17,19 +17,21 @@ interface A50AnswerSheetProps {
 }
 
 export function isQuestionAnswered(q: Question, state: AttemptAnswerState): boolean {
-  const qt = q.question_type || 'MCQ_SINGLE';
-  if (qt === 'MCQ_SINGLE') {
-    return state.mcq[q.id] !== undefined;
-  }
-  if (qt === 'TRUE_FALSE_GROUP') {
-    const map = state.tf[q.id] || {};
-    const total = q.true_false_items?.length || 4;
-    return Object.keys(map).length >= total;
-  }
-  if (qt === 'SHORT_ANSWER') {
-    return Boolean(state.short[q.id]?.trim());
-  }
-  return Boolean(state.essayText[q.id]?.trim()) || (state.essayMedia[q.id]?.length || 0) > 0;
+  return getWasmSync().a50_is_question_answered_wasm(JSON.stringify(q), JSON.stringify(state));
+}
+
+interface CompiledSheetGroup {
+  section: ExamSection;
+  items: Array<{
+    idx: number;
+    localIdx: number;
+    displayNumber: number;
+    id: string;
+    done: boolean;
+    flagged: boolean;
+    letter: string;
+    shortVal: string;
+  }>;
 }
 
 export function A50AnswerSheet({
@@ -44,25 +46,21 @@ export function A50AnswerSheet({
   onSubmit,
   submitting,
 }: A50AnswerSheetProps) {
-  const defaultSections: ExamSection[] = ['PART_I', 'PART_II', 'PART_III', 'PART_IV'];
-  const orderedSections: ExamSection[] = [
-    ...(sectionOrder && sectionOrder.length > 0 ? sectionOrder : defaultSections),
-  ];
-  for (const s of defaultSections) {
-    if (!orderedSections.includes(s)) orderedSections.push(s);
-  }
-  const grouped = orderedSections
-    .map((sec) => ({
-      section: sec,
-      items: questions
-        .map((q, idx) => ({ q, idx }))
-        .filter(({ q }) => (q.section || 'PART_I') === sec),
-    }))
-    .filter((g) => g.items.length > 0);
+  const sheet = JSON.parse(
+    getWasmSync().a50_build_answer_sheet_groups_json(
+      JSON.stringify(questions),
+      JSON.stringify(answerState),
+      JSON.stringify(flaggedMap),
+      JSON.stringify(sectionOrder || []),
+      restartNumberingPerPart
+    )
+  ) as { answeredCount: number; groups: CompiledSheetGroup[] };
 
-  const answeredCount = questions.filter((q) => isQuestionAnswered(q, answerState)).length;
-  const displayNumber = (localIdx: number, globalIdx: number) =>
-    restartNumberingPerPart ? localIdx + 1 : globalIdx + 1;
+  const grouped = sheet.groups.map((g) => ({
+    section: g.section,
+    items: g.items.map((it) => ({ ...it, q: questions[it.idx] })),
+  }));
+  const answeredCount = sheet.answeredCount;
 
   return (
     <div className="space-y-4">
@@ -105,46 +103,35 @@ export function A50AnswerSheet({
 
             {section === 'PART_I' && (
               <div className="grid grid-cols-5 gap-1.5">
-                {items.map(({ q, idx }, localIdx) => {
-                  const done = isQuestionAnswered(q, answerState);
-                  const flagged = Boolean(flaggedMap[q.id]);
-                  const origSel = answerState.mcq[q.id];
-                  const dispSel =
-                    origSel !== undefined && q.option_order
-                      ? q.option_order.indexOf(origSel)
-                      : origSel;
-                  const letter = dispSel !== undefined && dispSel >= 0 ? optionLetter(dispSel) : '';
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => onJump(idx)}
-                      className={`relative flex h-9 flex-col items-center justify-center rounded-lg border font-mono text-[11px] font-semibold transition-colors ${
-                        flagged
-                          ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                          : done
-                          ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : 'border-line bg-surface text-ink-secondary hover:border-line-strong'
-                      } ${idx === focusedIdx ? 'ring-2 ring-accent-500/70' : ''}`}
-                    >
-                      <span>
-                        {displayNumber(localIdx, idx)}
-                        {letter ? `:${letter}` : ''}
-                      </span>
-                      {flagged && (
-                        <Bookmark className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 fill-amber-500 text-amber-500" />
-                      )}
-                    </button>
-                  );
-                })}
+                {items.map(({ q, idx, displayNumber, done, flagged, letter }) => (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => onJump(idx)}
+                    className={`relative flex h-9 flex-col items-center justify-center rounded-lg border font-mono text-[11px] font-semibold transition-colors ${
+                      flagged
+                        ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                        : done
+                        ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                        : 'border-line bg-surface text-ink-secondary hover:border-line-strong'
+                    } ${idx === focusedIdx ? 'ring-2 ring-accent-500/70' : ''}`}
+                  >
+                    <span>
+                      {displayNumber}
+                      {letter ? `:${letter}` : ''}
+                    </span>
+                    {flagged && (
+                      <Bookmark className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                    )}
+                  </button>
+                ))}
               </div>
             )}
 
             {section === 'PART_II' && (
               <div className="space-y-1.5">
-                {items.map(({ q, idx }, localIdx) => {
+                {items.map(({ q, idx, displayNumber, flagged }) => {
                   const tfMap = answerState.tf[q.id] || {};
-                  const flagged = Boolean(flaggedMap[q.id]);
                   const subItems = q.true_false_items || [];
                   return (
                     <button
@@ -160,7 +147,7 @@ export function A50AnswerSheet({
                       }`}
                     >
                       <div className="mb-1 flex items-center justify-between font-mono font-semibold text-ink">
-                        <span>Câu {displayNumber(localIdx, idx)}</span>
+                        <span>Câu {displayNumber}</span>
                         {flagged && <Bookmark className="h-3 w-3 fill-amber-500 text-amber-500" />}
                       </div>
                       <div className="grid grid-cols-4 gap-1 text-center font-mono text-[10px]">
@@ -191,57 +178,48 @@ export function A50AnswerSheet({
 
             {section === 'PART_III' && (
               <div className="grid grid-cols-2 gap-1.5">
-                {items.map(({ q, idx }, localIdx) => {
-                  const val = (answerState.short[q.id] || '').trim().replace(/\./g, ',').slice(0, 4);
-                  const done = Boolean(val);
-                  const flagged = Boolean(flaggedMap[q.id]);
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => onJump(idx)}
-                      className={`relative flex items-center justify-between rounded-lg border px-2 py-1.5 font-mono text-[11px] transition-colors ${
-                        flagged
-                          ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                          : done
-                          ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : 'border-line bg-surface text-ink-secondary'
-                      } ${idx === focusedIdx ? 'ring-2 ring-accent-500/70' : ''}`}
-                    >
-                      <span className="font-semibold">C{displayNumber(localIdx, idx)}</span>
-                      <span className="tracking-widest font-bold">{val || '____'}</span>
-                      {flagged && (
-                        <Bookmark className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 fill-amber-500 text-amber-500" />
-                      )}
-                    </button>
-                  );
-                })}
+                {items.map(({ q, idx, displayNumber, done, flagged, shortVal }) => (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => onJump(idx)}
+                    className={`relative flex items-center justify-between rounded-lg border px-2 py-1.5 font-mono text-[11px] transition-colors ${
+                      flagged
+                        ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                        : done
+                        ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                        : 'border-line bg-surface text-ink-secondary'
+                    } ${idx === focusedIdx ? 'ring-2 ring-accent-500/70' : ''}`}
+                  >
+                    <span className="font-semibold">C{displayNumber}</span>
+                    <span className="tracking-widest font-bold">{shortVal || '____'}</span>
+                    {flagged && (
+                      <Bookmark className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                    )}
+                  </button>
+                ))}
               </div>
             )}
 
             {section === 'PART_IV' && (
               <div className="grid grid-cols-4 gap-1.5">
-                {items.map(({ q, idx }, localIdx) => {
-                  const done = isQuestionAnswered(q, answerState);
-                  const flagged = Boolean(flaggedMap[q.id]);
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => onJump(idx)}
-                      className={`flex h-9 items-center justify-center gap-0.5 rounded-lg border font-mono text-[11px] font-semibold transition-colors ${
-                        flagged
-                          ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                          : done
-                          ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : 'border-line bg-surface text-ink-secondary'
-                      } ${idx === focusedIdx ? 'ring-2 ring-accent-500/70' : ''}`}
-                    >
-                      {displayNumber(localIdx, idx)}
-                      {done && !flagged && <CheckCircle2 className="h-3 w-3" />}
-                    </button>
-                  );
-                })}
+                {items.map(({ q, idx, displayNumber, done, flagged }) => (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => onJump(idx)}
+                    className={`flex h-9 items-center justify-center gap-0.5 rounded-lg border font-mono text-[11px] font-semibold transition-colors ${
+                      flagged
+                        ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                        : done
+                        ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                        : 'border-line bg-surface text-ink-secondary'
+                    } ${idx === focusedIdx ? 'ring-2 ring-accent-500/70' : ''}`}
+                  >
+                    {displayNumber}
+                    {done && !flagged && <CheckCircle2 className="h-3 w-3" />}
+                  </button>
+                ))}
               </div>
             )}
           </div>

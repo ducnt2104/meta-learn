@@ -1,5 +1,6 @@
 import type { Rarity, ShopCategoryId } from './types';
 import type { V3ExtensionCategoryId } from './index';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 export type MegaGroupId =
   | 'profile_identity'
@@ -158,58 +159,15 @@ export const ENGINE_LABELS: Record<RenderEngineId, string> = {
 };
 
 export function inferStyleTagFromText(raw: string): StyleTagId {
-  const s = (raw || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd');
-  if (/ngan ha|tinh van|vu tru|sao|thien ha|galaxy|cosmic|aurora|cuc quang/.test(s)) return 'galaxy';
-  if (/cyber|neon|glitch|hacker|luong tu|laser|scifi|mecha|robot/.test(s)) return 'cyberpunk';
-  if (/dai duong|bien|nuoc|song|ocean|mua/.test(s)) return 'ocean';
-  if (/lua|phuong hoang|thai duong|mat troi|fire|nhiet/.test(s)) return 'fire';
-  if (/pha le|kim cuong|bang|tuyet|crystal|ice|prism|lang kinh/.test(s)) return 'crystal';
-  if (/rung|la|hoa|anh dao|sen|thien nhien|cat tien|xuan|nature|tre/.test(s)) return 'nature';
-  if (/pixel|8-bit|8bit|retro|arcade|synthwave|co dien/.test(s)) return 'retro';
-  if (/chibi|meo|cao|tho|ky lan|anime|cu/.test(s)) return 'anime';
-  if (/toi gian|minimal|giay|don gian|tinh khiet/.test(s)) return 'minimal';
-  return 'classic';
+  return (JSON.parse(getWasmSync().shop_taxonomy_op_json('infer_style', raw || '')) as { value: StyleTagId }).value;
 }
 
 export function inferEngineForCategory(category: string): RenderEngineId {
-  switch (category) {
-    case 'backgrounds':
-    case 'animated_themes':
-    case 'cursor_trails':
-    case 'click_effects':
-    case 'task_effects':
-      return 'canvas2d';
-    case 'sound_packs':
-      return 'webaudio';
-    case 'bgm_packs':
-      return 'audio_stream';
-    case 'avatar_frames':
-    case 'pets':
-    case 'badges':
-      return 'svg';
-    default:
-      return 'svg';
-  }
+  return (JSON.parse(getWasmSync().shop_taxonomy_op_json('infer_engine', category || '')) as { value: RenderEngineId }).value;
 }
 
 export function normalizeRarityId(raw: string | undefined | null): Rarity {
-  switch ((raw || '').toLowerCase()) {
-    case 'rare':
-      return 'rare';
-    case 'epic':
-      return 'epic';
-    case 'legendary':
-      return 'legendary';
-    case 'unique':
-    case 'mythic':
-      return 'mythic';
-    default:
-      return 'common';
-  }
+  return (JSON.parse(getWasmSync().shop_taxonomy_op_json('normalize_rarity', raw || '')) as { value: Rarity }).value;
 }
 
 export type Phase2ExpansionItem = {
@@ -231,10 +189,7 @@ export type Phase2ExpansionItem = {
 };
 
 export function resolveMegaGroupForCategory(category: string): MegaGroupId {
-  if (category in SUB_TAB_TO_MEGA) {
-    return SUB_TAB_TO_MEGA[category as ShopSubTabId];
-  }
-  return 'effects_fx';
+  return (JSON.parse(getWasmSync().shop_taxonomy_op_json('resolve_mega', category || '')) as { value: MegaGroupId }).value;
 }
 
 export function getMegaGroupLabel(id: MegaGroupId): string {

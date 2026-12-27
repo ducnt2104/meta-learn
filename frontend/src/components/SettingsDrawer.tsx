@@ -18,8 +18,10 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import { useEconomy } from '@/contexts/EconomyContext';
+import { useGraphics } from '@/contexts/GraphicsContext';
 import {
   BORDER_RADIUS_OPTIONS,
   FONT_SCALE_OPTIONS,
@@ -99,6 +101,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
     soundMuted,
     setSoundMuted,
   } = useEconomy();
+  const { ultraSmoothMode, setUltraSmoothMode, autoThrottled } = useGraphics();
 
   const [mixer, setMixer] = useState<LocalAudioMixerPrefs>(() => readAudioMixerPrefs());
 
@@ -154,6 +157,37 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
 
         {/* Body */}
         <div className="flex-1 space-y-6 p-5">
+          {/* Ultra-Smooth Battery Saver Toggle (Top of Appearance Drawer) */}
+          <section className="space-y-2">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-accent-500/35 bg-accent-50/50 p-3.5 dark:bg-accent-950/30">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-600/15 text-accent-600">
+                  <Zap className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-xs font-bold text-ink">
+                    Chế độ Siêu mượt (Tiết kiệm pin)
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-ink-muted">
+                    Giảm tối đa hiệu ứng nặng, giữ đủ màu sắc và độ tương phản để cuộn & làm bài luôn tức thì.
+                  </p>
+                  {autoThrottled && !ultraSmoothMode && (
+                    <p className="mt-1 text-[10px] font-semibold text-accent-700 dark:text-accent-300">
+                      Hệ thống đang tự tối ưu nhẹ hiệu ứng nền để giữ trải nghiệm mượt.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={ultraSmoothMode}
+                onChange={(e) => setUltraSmoothMode(e.target.checked)}
+                aria-label="Chế độ Siêu mượt (Tiết kiệm pin)"
+                className="h-5 w-5 shrink-0 accent-accent-600"
+              />
+            </label>
+          </section>
+
           {/* Quick Light / Dark Mode Switch */}
           <section className="space-y-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">

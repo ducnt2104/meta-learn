@@ -1,12 +1,15 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::parse_public_register_role;
 use crate::auth::{
-    constant_time_eq, generate_otp_6, hash_otp, hash_password, is_valid_email, normalize_email,
-    normalize_username, sign_jwt, verify_password, AuthUser, ClientIp,
+    constant_time_eq, generate_otp_6, hash_otp, hash_password_async, is_valid_email,
+    normalize_email, normalize_username, sign_jwt, verify_password_async, AuthUser, ClientIp,
 };
 use crate::email::OtpPurpose;
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::{now_iso, EmailOtpDoc, User, UserPublic};
+use crate::models_v3::{CanonicalExamLoadout, ExamEquippedLoadout};
+use crate::routes::economy::load_user_exam_loadout_readonly;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -84,6 +87,8 @@ pub struct AuthResponse {
 #[derive(Serialize)]
 pub struct MeResponse {
     pub user: UserPublic,
+    pub exam_equipped: ExamEquippedLoadout,
+    pub equipped_exam_loadout: CanonicalExamLoadout,
 }
 
 #[derive(Deserialize)]
@@ -123,7 +128,7 @@ async fn verify_and_consume_otp(
     purpose: OtpPurpose,
     otp_code: &str,
 ) -> AppResult<()> {
-    let col = db.collection::<EmailOtpDoc>("email_otps");
+    let col = db.col::<EmailOtpDoc>("email_otps");
     let now_ms = chrono::Utc::now().timestamp_millis();
 
     let Some(otp_doc) = col
@@ -235,8 +240,8 @@ pub async fn request_otp(
     }
 
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
-    let otps = db.collection::<EmailOtpDoc>("email_otps");
+    let users = db.col::<User>("users");
+    let otps = db.col::<EmailOtpDoc>("email_otps");
 
     // 2. Also verify MongoDB-backed 60s cooldown so restarts cannot bypass cooldown
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -393,7 +398,7 @@ pub async fn register(
         .filter(|s| !s.is_empty());
 
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
 
     // Pre-check duplicates BEFORE consuming OTP so a taken username doesn't waste a valid OTP
     if users.find_one(doc! { "username": &username }).await?.is_some() {
@@ -413,6 +418,7 @@ pub async fn register(
     )
     .await?;
 
+    let password_hash = hash_password_async(req.password.clone()).await?;
     let now = now_iso();
     let user = User {
         id: Uuid::new_v4().to_string(),
@@ -420,7 +426,7 @@ pub async fn register(
         email,
         full_name,
         role,
-        password_hash: hash_password(&req.password)?,
+        password_hash,
         is_active: true,
         email_verified: true,
         education_level,
@@ -463,7 +469,7 @@ pub async fn reset_password(
     }
 
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     let user = users
         .find_one(doc! { "email": &email })
         .await?
@@ -485,7 +491,7 @@ pub async fn reset_password(
     )
     .await?;
 
-    let new_hash = hash_password(&req.new_password)?;
+    let new_hash = hash_password_async(req.new_password.clone()).await?;
     users
         .update_one(
             doc! { "id": &user.id },
@@ -562,7 +568,7 @@ pub async fn update_profile(
     }
 
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     users
         .update_one(doc! { "id": &auth.user.id }, doc! { "$set": set_doc })
         .await?;
@@ -588,7 +594,7 @@ pub async fn login(
     }
 
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     let user = users
         .find_one(doc! {
             "$or": [
@@ -599,7 +605,7 @@ pub async fn login(
         .await?
         .ok_or_else(|| AppError::unauthorized("Sai tên đăng nhập hoặc mật khẩu."))?;
 
-    if !verify_password(&req.password, &user.password_hash) {
+    if !verify_password_async(req.password.clone(), user.password_hash.clone()).await {
         return Err(AppError::unauthorized("Sai tên đăng nhập hoặc mật khẩu."));
     }
     if !user.is_active {
@@ -616,9 +622,20 @@ pub async fn login(
     }))
 }
 
-pub async fn me(auth: AuthUser, headers: HeaderMap) -> Response {
+pub async fn me(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> Response {
+    let exam_equipped = match state.db.get().await {
+        Ok(db) => load_user_exam_loadout_readonly(&db, &auth.user.id).await,
+        Err(_) => ExamEquippedLoadout::default(),
+    };
+    let equipped_exam_loadout = exam_equipped.to_canonical();
     let body = MeResponse {
         user: UserPublic::from(auth.user),
+        exam_equipped,
+        equipped_exam_loadout,
     };
     json_response_with_etag(&headers, &body, CachePolicy::PRIVATE_REVALIDATE, None)
 }
@@ -628,7 +645,7 @@ pub async fn change_password(
     auth: AuthUser,
     Json(req): Json<ChangePasswordRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    if !verify_password(&req.current_password, &auth.user.password_hash) {
+    if !verify_password_async(req.current_password.clone(), auth.user.password_hash.clone()).await {
         return Err(AppError::bad_request("Mật khẩu hiện tại không chính xác."));
     }
     if req.new_password.len() < 6 {
@@ -639,8 +656,8 @@ pub async fn change_password(
     }
 
     let db = state.db.get().await?;
-    let new_hash = hash_password(&req.new_password)?;
-    db.collection::<User>("users")
+    let new_hash = hash_password_async(req.new_password.clone()).await?;
+    db.col::<User>("users")
         .update_one(
             doc! { "id": &auth.user.id },
             doc! { "$set": { "password_hash": new_hash, "updated_at": now_iso() } },

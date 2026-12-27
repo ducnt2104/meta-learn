@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{hash_password, normalize_email, normalize_username, AuthUser};
 use crate::cache::CacheStats;
 use crate::error::{AppError, AppResult};
@@ -143,13 +144,13 @@ pub async fn get_stats(
 ) -> AppResult<Json<AdminStatsResponse>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    let users = db.collection::<Document>("users");
-    let classes_col = db.collection::<Document>("classes");
-    let exams_col = db.collection::<Document>("exams");
-    let subs_col = db.collection::<Document>("submissions");
-    let paths_col = db.collection::<Document>("learning_paths");
-    let lib_col = db.collection::<Document>("shared_library");
-    let feedback_col = db.collection::<Document>("feedbacks");
+    let users = db.col::<Document>("users");
+    let classes_col = db.col::<Document>("classes");
+    let exams_col = db.col::<Document>("exams");
+    let subs_col = db.col::<Document>("submissions");
+    let paths_col = db.col::<Document>("learning_paths");
+    let lib_col = db.col::<Document>("shared_library");
+    let feedback_col = db.col::<Document>("feedbacks");
 
     let lib_agg_pipeline = vec![doc! {
         "$group": {
@@ -277,7 +278,7 @@ pub async fn list_users(
 ) -> AppResult<Json<ListUsersResponse>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    let users_col = db.collection::<User>("users");
+    let users_col = db.col::<User>("users");
 
     let mut filter = doc! {};
     if let Some(role_str) = q
@@ -353,7 +354,7 @@ pub async fn create_user(
     };
 
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     if users.find_one(doc! { "username": &username }).await?.is_some() {
         return Err(AppError::conflict("Tên đăng nhập đã tồn tại."));
     }
@@ -399,7 +400,7 @@ pub async fn bulk_create_users(
     }
 
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     let mut created = 0usize;
     let mut skipped = 0usize;
     let mut errors = Vec::new();
@@ -503,7 +504,7 @@ pub async fn update_user(
 ) -> AppResult<Json<UserPublic>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
 
     let target = users
         .find_one(doc! { "id": &id })
@@ -598,7 +599,7 @@ pub async fn reset_user_password(
         return Err(AppError::bad_request("Mật khẩu mới phải từ 6 ký tự."));
     }
     let db = state.db.get().await?;
-    let users = db.collection::<User>("users");
+    let users = db.col::<User>("users");
     let res = users
         .update_one(
             doc! { "id": &id },
@@ -634,7 +635,7 @@ pub async fn delete_user(
     }
     let db = state.db.get().await?;
     let res = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .delete_one(doc! { "id": &id })
         .await?;
     if res.deleted_count == 0 {

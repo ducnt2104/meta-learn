@@ -17,7 +17,7 @@ import type {
 } from '@/types';
 
 const DB_NAME = 'metalearn_ai_local';
-export const DB_VERSION = 4;
+export const DB_VERSION = 5;
 
 const STORE_META = 'meta';
 const STORE_PATHS = 'learning_paths';
@@ -38,7 +38,11 @@ const STORE_HANDBOOK_PROGRESS = 'handbook_progress';
 // v4.0 Local-First Exam Session Snapshots
 const STORE_EXAM_SESSIONS = 'exam_sessions';
 
+// v5.0 Persistent SWR + ETag Cache Store (Shop Catalog, Dashboard Overview, etc.)
+const STORE_SWR_CACHE = 'kv_swr_cache';
+
 const LS_WALLET_STATE_PREFIX = 'ml_v3_wallet_state_';
+const LS_SWR_IDB_PREFIX = 'ml_swr_idb_v5:';
 const LS_COIN_LEDGER_KEY = 'ml_v3_coin_ledger';
 const LS_SYNC_OUTBOX_KEY = 'ml_v3_sync_outbox';
 const LS_AI_LOCAL_CACHE_KEY = 'ml_v3_ai_local_cache';
@@ -107,6 +111,10 @@ function openDb(): Promise<IDBDatabase | null> {
             keyPath: 'share_code',
           });
           examSessStore.createIndex('by_updated_at_ms', 'updated_at_ms', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORE_SWR_CACHE)) {
+          const swrStore = db.createObjectStore(STORE_SWR_CACHE, { keyPath: 'key' });
+          swrStore.createIndex('by_fetched_at', 'fetchedAt', { unique: false });
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -732,4 +740,58 @@ export async function getCachedPublicExam<T = unknown>(
   if (idbHit && idbHit.data) return idbHit;
   const lsHit = lsGet<CachedPublicExamRecord<T> | null>(key, null);
   return lsHit && lsHit.data ? lsHit : null;
+}
+
+// ============================================================
+// v5.0 Persistent Key-Value SWR + ETag Cache (`kv_swr_cache`)
+// ============================================================
+
+export interface SwrIdbRecord<T = unknown> {
+  key: string;
+  data: T;
+  fetchedAt: number;
+  staleTimeMs: number;
+  etag?: string | null;
+}
+
+export async function getSwrIdbRecord<T = unknown>(key: string): Promise<SwrIdbRecord<T> | null> {
+  if (!key) return null;
+  const idbHit = await idbGet<SwrIdbRecord<T>>(STORE_SWR_CACHE, key);
+  if (idbHit && typeof idbHit.fetchedAt === 'number' && 'data' in idbHit) {
+    return idbHit;
+  }
+  const lsHit = lsGet<SwrIdbRecord<T> | null>(`${LS_SWR_IDB_PREFIX}${key}`, null);
+  return lsHit && typeof lsHit.fetchedAt === 'number' && 'data' in lsHit ? lsHit : null;
+}
+
+export async function putSwrIdbRecord<T = unknown>(record: SwrIdbRecord<T>): Promise<void> {
+  if (!record?.key) return;
+  await idbPut(STORE_SWR_CACHE, record);
+  try {
+    const json = JSON.stringify(record);
+    if (json.length < 180_000) {
+      lsSet(`${LS_SWR_IDB_PREFIX}${record.key}`, record);
+    }
+  } catch {
+    // skip localStorage mirror for oversized payloads; IndexedDB retains full record
+  }
+}
+
+export async function deleteSwrIdbByPrefix(prefix: string): Promise<void> {
+  const all = await idbGetAll<SwrIdbRecord>(STORE_SWR_CACHE, '');
+  const matching = all.filter((r) => r?.key && r.key.startsWith(prefix)).map((r) => r.key);
+  if (matching.length > 0) {
+    await idbDeleteMany(STORE_SWR_CACHE, matching);
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const lsPrefix = `${LS_SWR_IDB_PREFIX}${prefix}`;
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(lsPrefix)) localStorage.removeItem(k);
+      }
+    } catch {
+      // ignore
+    }
+  }
 }

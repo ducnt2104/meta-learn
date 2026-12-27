@@ -1,9 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
+import { evaluateAdaptiveFpsGuardWasm } from '@/lib/wasm';
 import type { GraphicsTier } from '@/types';
 
 export const GRAPHICS_TIER_STORAGE_KEY = 'metalearn_graphics_tier';
 export const GRAPHICS_TIER_MANUAL_KEY = 'metalearn_graphics_tier_manual';
+export const ULTRA_SMOOTH_STORAGE_KEY = 'metalearn_ultra_smooth_mode';
 
 export interface GraphicsTierSpec {
   tier: GraphicsTier;
@@ -24,7 +26,8 @@ export const GRAPHICS_TIER_SPECS: Record<GraphicsTier, GraphicsTierSpec> = {
     tier: 1,
     name: 'Mức 1 — Siêu nhẹ',
     shortLabel: 'Siêu nhẹ',
-    description: 'Tắt hoàn toàn kính mờ, đổ bóng động, hạt nền và chuyển động. Tối ưu cho máy cấu hình thấp hoặc tiết kiệm pin tối đa.',
+    description:
+      'Tắt hoàn toàn kính mờ, đổ bóng động, hạt nền và chuyển động. Tối ưu cho máy cấu hình thấp hoặc tiết kiệm pin tối đa.',
     maxParticles: 0,
     enableBlur: false,
     enableTransitions: false,
@@ -37,7 +40,8 @@ export const GRAPHICS_TIER_SPECS: Record<GraphicsTier, GraphicsTierSpec> = {
     tier: 2,
     name: 'Mức 2 — Nhẹ',
     shortLabel: 'Nhẹ',
-    description: 'Giữ chuyển đổi nút gọn nhẹ (150ms), tắt kính mờ nặng và các hạt nền để phản hồi nhanh.',
+    description:
+      'Giữ chuyển đổi nút gọn nhẹ, tắt kính mờ nặng và các hạt nền để phản hồi tức thì.',
     maxParticles: 0,
     enableBlur: false,
     enableTransitions: true,
@@ -50,7 +54,8 @@ export const GRAPHICS_TIER_SPECS: Record<GraphicsTier, GraphicsTierSpec> = {
     tier: 3,
     name: 'Mức 3 — Cân bằng',
     shortLabel: 'Cân bằng',
-    description: 'Chuyển động mượt mà, phản hồi chọn đáp án tinh tế và pháo giấy nhẹ khi nộp bài.',
+    description:
+      'Chuyển động mượt mà, phản hồi chọn đáp án tinh tế và pháo giấy nhẹ khi nộp bài.',
     maxParticles: 45,
     enableBlur: false,
     enableTransitions: true,
@@ -63,7 +68,8 @@ export const GRAPHICS_TIER_SPECS: Record<GraphicsTier, GraphicsTierSpec> = {
     tier: 4,
     name: 'Mức 4 — Cao',
     shortLabel: 'Cao',
-    description: 'Hiệu ứng kính mờ tinh tế, chuyển câu mượt, nền chuyển sắc nhẹ và khung ánh kim Top 1–3.',
+    description:
+      'Hiệu ứng chuyển câu mượt, nền chuyển sắc nhẹ và khung ánh kim nổi bật cho Top 1–3.',
     maxParticles: 120,
     enableBlur: true,
     enableTransitions: true,
@@ -76,7 +82,8 @@ export const GRAPHICS_TIER_SPECS: Record<GraphicsTier, GraphicsTierSpec> = {
     tier: 5,
     name: 'Mức 5 — Tối đa',
     shortLabel: 'Tối đa',
-    description: 'Đầy đủ hiệu ứng đồ họa cao cấp 120FPS, hạt nền tự động tạm dừng khi chuyển tab và hào quang Top 1–3 rực rỡ.',
+    description:
+      'Đầy đủ hiệu ứng đồ họa cao cấp siêu mượt, hạt nền tự động tạm dừng khi chuyển tab và hào quang Top 1–3 rực rỡ.',
     maxParticles: 240,
     enableBlur: true,
     enableTransitions: true,
@@ -128,7 +135,7 @@ export function evaluateHardwareGraphicsTier(input: HardwareProbeInput): {
   if (renderer && SOFTWARE_RENDERER_REGEX.test(renderer)) {
     return {
       recommendedTier: 2,
-      reason: 'Thiết bị dùng đồ họa phần mềm — tự động chọn Mức 2 (Nhẹ) để giữ khung hình ổn định.',
+      reason: 'Thiết bị dùng đồ họa cơ bản — tự động chọn Mức 2 (Nhẹ) để giữ thao tác ổn định.',
     };
   }
   const cores = Number.isFinite(input.hardwareConcurrency) ? input.hardwareConcurrency : 4;
@@ -144,10 +151,17 @@ export function evaluateHardwareGraphicsTier(input: HardwareProbeInput): {
     };
   }
 
+  if (cores <= 4) {
+    return {
+      recommendedTier: 3,
+      reason: 'Cấu hình cân bằng — đề xuất Mức 3 để duy trì độ mượt ổn định.',
+    };
+  }
+
   if (cores >= 8 && (mem === null || mem >= 8) && renderer && HIGH_END_GPU_REGEX.test(renderer)) {
     return {
       recommendedTier: 5,
-      reason: 'Thiết bị đồ họa mạnh — sẵn sàng cho Mức 5 (Tối đa 120FPS).',
+      reason: 'Thiết bị đồ họa mạnh — sẵn sàng cho Mức 5 (Tối đa siêu mượt).',
     };
   }
 
@@ -171,7 +185,10 @@ function detectWebglRendererQuick(): string | null {
     canvas.width = 1;
     canvas.height = 1;
     const gl =
-      (canvas.getContext('webgl2', { powerPreference: 'low-power', failIfMajorPerformanceCaveat: false }) as WebGLRenderingContext | null) ||
+      (canvas.getContext('webgl2', {
+        powerPreference: 'low-power',
+        failIfMajorPerformanceCaveat: false,
+      }) as WebGLRenderingContext | null) ||
       (canvas.getContext('webgl', { powerPreference: 'low-power' }) as WebGLRenderingContext | null);
     if (!gl) return null;
     const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
@@ -247,12 +264,26 @@ function readStoredTier(): { tier: GraphicsTier; isManual: boolean } {
   return { tier: prefersReduce ? 1 : 3, isManual: false };
 }
 
+function readStoredUltraSmooth(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(ULTRA_SMOOTH_STORAGE_KEY) === '1';
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 interface GraphicsContextValue {
   tier: GraphicsTier;
   spec: GraphicsTierSpec;
   isManualDefault: boolean;
   probeResult: HardwareProbeResult | null;
   savingDefault: boolean;
+  ultraSmoothMode: boolean;
+  autoThrottled: boolean;
+  setUltraSmoothMode: (enabled: boolean) => void;
   setTierPreview: (tier: GraphicsTier) => void;
   saveAsDefaultTier: (tier: GraphicsTier) => Promise<void>;
   reDetectDeviceTier: () => void;
@@ -267,16 +298,111 @@ export function GraphicsProvider({ children }: { children: React.ReactNode }) {
   const [isManualDefault, setIsManualDefault] = useState<boolean>(initial.isManual);
   const [probeResult, setProbeResult] = useState<HardwareProbeResult | null>(null);
   const [savingDefault, setSavingDefault] = useState(false);
+  const [ultraSmoothMode, setUltraSmoothModeState] = useState<boolean>(readStoredUltraSmooth);
+  const [autoThrottled, setAutoThrottled] = useState<boolean>(false);
+  const previousTierRef = useRef<GraphicsTier>(initial.tier);
 
-  // Sync root data-graphics-tier attribute & CSS variables synchronously on change
+  const effectiveTier: GraphicsTier = useMemo(() => {
+    if (ultraSmoothMode) return 2;
+    if (autoThrottled && tier > 2) return (tier - 1) as GraphicsTier;
+    return tier;
+  }, [ultraSmoothMode, autoThrottled, tier]);
+
+  // Sync root attributes & CSS variables synchronously on change
   useEffect(() => {
     const root = document.documentElement;
-    root.setAttribute('data-graphics-tier', String(tier));
-    const spec = GRAPHICS_TIER_SPECS[tier];
-    root.style.setProperty('--ml-graphics-tier', String(tier));
-    root.style.setProperty('--ml-transition-ms', spec.enableTransitions ? (tier === 2 ? '150ms' : '200ms') : '0ms');
-    root.style.setProperty('--ml-blur-strength', spec.enableBlur ? (tier >= 5 ? '16px' : '12px') : '0px');
-  }, [tier]);
+    root.setAttribute('data-graphics-tier', String(effectiveTier));
+    root.setAttribute('data-ultra-smooth', ultraSmoothMode ? 'true' : 'false');
+    const spec = GRAPHICS_TIER_SPECS[effectiveTier];
+    root.style.setProperty('--ml-graphics-tier', String(effectiveTier));
+    root.style.setProperty(
+      '--ml-transition-ms',
+      spec.enableTransitions ? (effectiveTier <= 2 ? '140ms' : '180ms') : '0ms'
+    );
+    root.style.setProperty('--ml-blur-strength', spec.enableBlur && !ultraSmoothMode ? '10px' : '0px');
+  }, [effectiveTier, ultraSmoothMode]);
+
+  // Lightweight Adaptive Performance Guard: rolling requestAnimationFrame delta monitor
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof requestAnimationFrame === 'undefined') return;
+    if (ultraSmoothMode || tier <= 2) return;
+
+    const prefersReduced = Boolean(
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+    const cores =
+      typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+        ? navigator.hardwareConcurrency
+        : 4;
+    const navMem =
+      typeof navigator !== 'undefined' && 'deviceMemory' in navigator
+        ? Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory)
+        : 4;
+    const memGb = Number.isFinite(navMem) && navMem > 0 ? navMem : 4;
+
+    if (prefersReduced) {
+      setAutoThrottled(true);
+      return;
+    }
+
+    let rafId = 0;
+    let active = true;
+    let lastTs = performance.now();
+    const frameDeltas: number[] = [];
+    let samples = 0;
+    const maxSamples = 90;
+
+    const sampleFrame = (now: number) => {
+      if (!active) return;
+      if (document.hidden) {
+        lastTs = now;
+        rafId = requestAnimationFrame(sampleFrame);
+        return;
+      }
+      const delta = now - lastTs;
+      lastTs = now;
+      samples += 1;
+
+      if (delta > 1 && delta < 250) {
+        frameDeltas.push(delta);
+        if (frameDeltas.length > 24) frameDeltas.shift();
+      }
+
+      if (frameDeltas.length >= 12 && samples % 6 === 0) {
+        try {
+          const guard = evaluateAdaptiveFpsGuardWasm(
+            frameDeltas,
+            cores,
+            memGb,
+            prefersReduced,
+            ultraSmoothMode
+          );
+          if (guard.should_downgrade) {
+            setAutoThrottled(true);
+            return;
+          }
+        } catch {
+          // ignore if runtime not ready
+        }
+      }
+
+      if (samples < maxSamples) {
+        rafId = requestAnimationFrame(sampleFrame);
+      }
+    };
+
+    const startTimer = window.setTimeout(() => {
+      if (!active) return;
+      lastTs = performance.now();
+      rafId = requestAnimationFrame(sampleFrame);
+    }, 900);
+
+    return () => {
+      active = false;
+      window.clearTimeout(startTimer);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [tier, ultraSmoothMode]);
 
   // Hydrate server-saved default tier on login if user hasn't set a manual local tier
   useEffect(() => {
@@ -331,12 +457,34 @@ export function GraphicsProvider({ children }: { children: React.ReactNode }) {
     };
   }, [isManualDefault]);
 
+  const setUltraSmoothMode = useCallback(
+    (enabled: boolean) => {
+      setUltraSmoothModeState(enabled);
+      try {
+        localStorage.setItem(ULTRA_SMOOTH_STORAGE_KEY, enabled ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      if (enabled) {
+        previousTierRef.current = tier;
+      } else {
+        setAutoThrottled(false);
+        if (previousTierRef.current >= 1 && previousTierRef.current <= 5) {
+          setTier(previousTierRef.current);
+        }
+      }
+    },
+    [tier]
+  );
+
   const setTierPreview = useCallback((nextTier: GraphicsTier) => {
+    setAutoThrottled(false);
     setTier(nextTier);
   }, []);
 
   const saveAsDefaultTier = useCallback(
     async (nextTier: GraphicsTier) => {
+      setAutoThrottled(false);
       setTier(nextTier);
       setIsManualDefault(true);
       try {
@@ -362,6 +510,7 @@ export function GraphicsProvider({ children }: { children: React.ReactNode }) {
   const reDetectDeviceTier = useCallback(() => {
     const result = runDeviceHardwareProbe();
     setProbeResult(result);
+    setAutoThrottled(false);
     setTier(result.recommendedTier);
     setIsManualDefault(false);
     try {
@@ -372,18 +521,44 @@ export function GraphicsProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const computedSpec = useMemo<GraphicsTierSpec>(() => {
+    const base = GRAPHICS_TIER_SPECS[effectiveTier];
+    if (!ultraSmoothMode && !autoThrottled) return base;
+    return {
+      ...base,
+      maxParticles: ultraSmoothMode ? 0 : Math.min(base.maxParticles, 24),
+      enableBlur: false,
+      enableCanvasAmbient: false,
+    };
+  }, [effectiveTier, ultraSmoothMode, autoThrottled]);
+
   const value = useMemo<GraphicsContextValue>(
     () => ({
-      tier,
-      spec: GRAPHICS_TIER_SPECS[tier],
+      tier: effectiveTier,
+      spec: computedSpec,
       isManualDefault,
       probeResult,
       savingDefault,
+      ultraSmoothMode,
+      autoThrottled,
+      setUltraSmoothMode,
       setTierPreview,
       saveAsDefaultTier,
       reDetectDeviceTier,
     }),
-    [tier, isManualDefault, probeResult, savingDefault, setTierPreview, saveAsDefaultTier, reDetectDeviceTier]
+    [
+      effectiveTier,
+      computedSpec,
+      isManualDefault,
+      probeResult,
+      savingDefault,
+      ultraSmoothMode,
+      autoThrottled,
+      setUltraSmoothMode,
+      setTierPreview,
+      saveAsDefaultTier,
+      reDetectDeviceTier,
+    ]
   );
 
   return <GraphicsContext.Provider value={value}>{children}</GraphicsContext.Provider>;
@@ -398,6 +573,9 @@ export function useGraphics(): GraphicsContextValue {
       isManualDefault: false,
       probeResult: null,
       savingDefault: false,
+      ultraSmoothMode: false,
+      autoThrottled: false,
+      setUltraSmoothMode: () => {},
       setTierPreview: () => {},
       saveAsDefaultTier: async () => {},
       reDetectDeviceTier: () => {},

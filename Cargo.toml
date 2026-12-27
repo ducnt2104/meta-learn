@@ -1,0 +1,14 @@
+[workspace]
+members = ["wasm-core", "backend-rs"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.release.package.wasm-core]
+opt-level = "z"
+codegen-units = 1
+strip = false

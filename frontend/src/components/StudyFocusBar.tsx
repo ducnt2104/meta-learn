@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -17,6 +17,7 @@ import { api, getAuthToken } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
 import { awardMetaLearnCoin } from '@/contexts/EconomyContext';
 import { formatDurationSeconds } from '@/lib/format';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 type AmbientTrack = 'off' | 'rain' | 'forest' | 'lofi';
 
@@ -81,7 +82,7 @@ function loadSavedState() {
 }
 
 export interface StudyFocusBarProps {
-  variant?: 'sidebar' | 'floating' | 'embedded' | 'topbar';
+  variant?: 'sidebar' | 'floating' | 'embedded' | 'topbar' | 'topbar-pill';
   onToggleZen?: () => void;
   zenMode?: boolean;
   /** When `variant="floating"`, keeps mobile clear of bottom navigation unless explicitly opted in. */
@@ -89,7 +90,171 @@ export interface StudyFocusBarProps {
   className?: string;
 }
 
-export function StudyFocusBar({
+interface StudyFocusPanelBodyProps {
+  cycles: number;
+  goalTopic: string;
+  presetId: string;
+  guardEnabled: boolean;
+  track: AmbientTrack;
+  volume: number;
+  zenMode: boolean;
+  onResetTimer: () => void;
+  onGoalTopicChange: (val: string) => void;
+  onApplyPreset: (p: FocusPreset) => void;
+  onGuardEnabledChange: (checked: boolean) => void;
+  onToggleZen?: () => void;
+  onSelectTrack: (track: AmbientTrack) => void;
+  onVolumeChange: (val: number) => void;
+}
+
+const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
+  cycles,
+  goalTopic,
+  presetId,
+  guardEnabled,
+  track,
+  volume,
+  zenMode,
+  onResetTimer,
+  onGoalTopicChange,
+  onApplyPreset,
+  onGuardEnabledChange,
+  onToggleZen,
+  onSelectTrack,
+  onVolumeChange,
+}: StudyFocusPanelBodyProps) {
+  return (
+    <>
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="font-semibold text-ink">Chế độ Học tập trung</p>
+          <p className="text-[11px] text-ink-muted">
+            Chu kỳ xong: <strong className="font-mono tabular-nums text-ink">{cycles}</strong>
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onResetTimer}
+          className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-muted hover:text-ink"
+          title="Đặt lại đồng hồ"
+          aria-label="Đặt lại đồng hồ"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <input
+        className="input py-1.5 text-xs"
+        placeholder="Mục tiêu phiên học (tùy chọn)..."
+        value={goalTopic}
+        onChange={(e) => onGoalTopicChange(e.target.value)}
+      />
+
+      {/* Pomodoro presets */}
+      <div className="grid grid-cols-4 gap-1.5">
+        {PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            onClick={() => onApplyPreset(p)}
+            className={`rounded-lg border py-1.5 font-mono text-[11px] font-semibold transition-colors ${
+              presetId === p.id
+                ? 'border-accent-500 bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300'
+                : 'border-line text-ink-secondary hover:bg-surface-muted'
+            }`}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+
+      <label className="flex cursor-pointer items-center justify-between rounded-lg border border-line bg-surface-muted/40 px-2.5 py-2 text-[11px] text-ink-secondary">
+        <span>Nhắc nhẹ khi rời tab học</span>
+        <input
+          type="checkbox"
+          checked={guardEnabled}
+          onChange={(e) => onGuardEnabledChange(e.target.checked)}
+          className="h-3.5 w-3.5 rounded accent-accent-600"
+        />
+      </label>
+
+      {onToggleZen && (
+        <button
+          type="button"
+          onClick={() => onToggleZen()}
+          className={`flex w-full items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[11px] font-semibold transition-colors ${
+            zenMode
+              ? 'border-accent-500 bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300'
+              : 'border-line text-ink-secondary hover:bg-surface-muted'
+          }`}
+        >
+          <Maximize2 className="h-3.5 w-3.5" />
+          {zenMode ? 'Hiện lại thanh điều hướng' : 'Chế độ Tập trung sâu'}
+        </button>
+      )}
+
+      {/* Opt-in Ambient Sound (OFF by default) */}
+      <div className="space-y-2 border-t border-line pt-2.5">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-ink">Âm thanh nền</span>
+          {track !== 'off' ? (
+            <button
+              type="button"
+              onClick={() => onSelectTrack('off')}
+              className="inline-flex items-center gap-1 rounded-md bg-status-danger/10 px-2 py-0.5 text-[11px] font-semibold text-status-danger hover:opacity-85"
+            >
+              <VolumeX className="h-3 w-3" />
+              Tắt âm
+            </button>
+          ) : (
+            <span className="text-[11px] text-ink-muted">Đang tắt</span>
+          )}
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {AMBIENT_TRACKS.map((opt) => {
+            const Icon = opt.icon;
+            const active = track === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onSelectTrack(active ? 'off' : opt.id)}
+                className={`flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center text-[10px] font-medium transition-colors ${
+                  active
+                    ? 'border-status-success bg-status-success/10 text-status-success'
+                    : 'border-line text-ink-secondary hover:bg-surface-muted'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span className="leading-tight">{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        {track !== 'off' && (
+          <div className="flex items-center gap-2 pt-0.5">
+            <Volume2 className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={volume}
+              onChange={(e) => onVolumeChange(Number(e.target.value))}
+              className="w-full accent-accent-600"
+              aria-label="Âm lượng âm thanh nền"
+            />
+            <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
+              {Math.round(volume * 100)}%
+            </span>
+          </div>
+        )}
+      </div>
+    </>
+  );
+});
+
+export const StudyFocusBar = memo(function StudyFocusBar({
   variant = 'floating',
   onToggleZen,
   zenMode = false,
@@ -127,22 +292,53 @@ export function StudyFocusBar({
   const effectiveRef = useRef<number>(0);
   const totalRef = useRef<number>(0);
   const distractionsRef = useRef<DistractionEvent[]>([]);
+  const secondsLeftRef = useRef<number>(secondsLeft);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   effectiveRef.current = effectiveFocusSec;
   totalRef.current = totalElapsedSec;
   distractionsRef.current = distractions;
+  secondsLeftRef.current = secondsLeft;
 
-  useEffect(() => {
+  const persistLocalPrefs = useCallback(() => {
     try {
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ mode, presetId, focusMinutes, breakMinutes, goalTopic, secondsLeft, cycles, guardEnabled })
+        JSON.stringify({
+          mode,
+          presetId,
+          focusMinutes,
+          breakMinutes,
+          goalTopic,
+          secondsLeft: secondsLeftRef.current,
+          cycles,
+          guardEnabled,
+        })
       );
     } catch {
       // ignore
     }
-  }, [mode, presetId, focusMinutes, breakMinutes, goalTopic, secondsLeft, cycles, guardEnabled]);
+  }, [mode, presetId, focusMinutes, breakMinutes, goalTopic, cycles, guardEnabled]);
+
+  // Persist settings on meaningful changes or pause (never hammer localStorage every 1s tick)
+  useEffect(() => {
+    persistLocalPrefs();
+  }, [persistLocalPrefs, running]);
+
+  useEffect(() => {
+    if (!running) {
+      persistLocalPrefs();
+    }
+  }, [running, secondsLeft, persistLocalPrefs]);
+
+  useEffect(() => {
+    const onHide = () => persistLocalPrefs();
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      persistLocalPrefs();
+    };
+  }, [persistLocalPrefs]);
 
   const stopAmbientAudio = useCallback(() => {
     for (const fn of stopFnsRef.current) {
@@ -207,18 +403,9 @@ export function StudyFocusBar({
 
         if (next === 'rain') {
           const sampleRate = ctx.sampleRate;
-          const buffer = ctx.createBuffer(1, sampleRate * 3, sampleRate);
-          const data = buffer.getChannelData(0);
-          let b0 = 0;
-          let b1 = 0;
-          let b2 = 0;
-          for (let i = 0; i < data.length; i++) {
-            const w = Math.random() * 2 - 1;
-            b0 = 0.996 * b0 + w * 0.032;
-            b1 = 0.985 * b1 + w * 0.03;
-            b2 = 0.94 * b2 + w * 0.045;
-            data[i] = (b0 + b1 + b2) * 1.2;
-          }
+          const length = sampleRate * 3;
+          const buffer = ctx.createBuffer(1, length, sampleRate);
+          buffer.getChannelData(0).set(getWasmSync().audio_generate_noise_bed_f32('rain_soft', length, sampleRate, 13n));
           const src = ctx.createBufferSource();
           src.buffer = buffer;
           src.loop = true;
@@ -234,17 +421,10 @@ export function StudyFocusBar({
             filter.disconnect();
           });
         } else if (next === 'forest') {
-          // Gentle night forest breeze + soft distant harmonic shimmer
           const sampleRate = ctx.sampleRate;
-          const buffer = ctx.createBuffer(1, sampleRate * 4, sampleRate);
-          const data = buffer.getChannelData(0);
-          let last = 0;
-          for (let i = 0; i < data.length; i++) {
-            const w = Math.random() * 2 - 1;
-            last = (last + 0.018 * w) / 1.018;
-            const sway = 0.72 + 0.28 * Math.sin((i / sampleRate) * 0.45);
-            data[i] = last * 2.4 * sway;
-          }
+          const length = sampleRate * 4;
+          const buffer = ctx.createBuffer(1, length, sampleRate);
+          buffer.getChannelData(0).set(getWasmSync().audio_generate_noise_bed_f32('forest_breeze', length, sampleRate, 29n));
           const src = ctx.createBufferSource();
           src.buffer = buffer;
           src.loop = true;
@@ -409,7 +589,7 @@ export function StudyFocusBar({
       return;
     }
     if (endTimeRef.current === null) {
-      endTimeRef.current = Date.now() + secondsLeft * 1000;
+      endTimeRef.current = Date.now() + secondsLeftRef.current * 1000;
     }
     if (!sessionStartIsoRef.current) {
       sessionStartIsoRef.current = new Date().toISOString();
@@ -442,6 +622,7 @@ export function StudyFocusBar({
     const t = window.setInterval(() => {
       if (endTimeRef.current === null) return;
       const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
+      secondsLeftRef.current = remaining;
       setSecondsLeft(remaining);
       if (mode === 'focus') {
         setTotalElapsedSec((prev) => prev + 1);
@@ -455,7 +636,7 @@ export function StudyFocusBar({
       window.clearInterval(t);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [running, mode, guardEnabled, secondsLeft, playAlertChime]);
+  }, [running, mode, guardEnabled, playAlertChime]);
 
   useEffect(() => {
     if (!running || secondsLeft > 0) return;
@@ -485,35 +666,40 @@ export function StudyFocusBar({
     }
   }, [running, secondsLeft, mode, focusMinutes, breakMinutes, persistSession, playAlertChime, toast]);
 
-  const applyPreset = (p: FocusPreset) => {
+  const applyPreset = useCallback((p: FocusPreset) => {
     endTimeRef.current = null;
     setRunning(false);
     setPresetId(p.id);
     setFocusMinutes(p.focus);
     setBreakMinutes(p.brk);
     setMode('focus');
+    secondsLeftRef.current = p.focus * 60;
     setSecondsLeft(p.focus * 60);
     setEffectiveFocusSec(0);
     setTotalElapsedSec(0);
     setDistractions([]);
-  };
+  }, []);
 
-  const toggleRunning = () => {
+  const toggleRunning = useCallback(() => {
     setRunning((prev) => {
       if (!prev) {
-        const base = secondsLeft > 0 ? secondsLeft : (mode === 'focus' ? focusMinutes : breakMinutes) * 60;
-        if (secondsLeft <= 0) setSecondsLeft(base);
-        if (totalElapsedSec === 0) sessionStartIsoRef.current = new Date().toISOString();
+        const curSec = secondsLeftRef.current;
+        const base = curSec > 0 ? curSec : (mode === 'focus' ? focusMinutes : breakMinutes) * 60;
+        if (curSec <= 0) {
+          secondsLeftRef.current = base;
+          setSecondsLeft(base);
+        }
+        if (totalRef.current === 0) sessionStartIsoRef.current = new Date().toISOString();
         endTimeRef.current = Date.now() + base * 1000;
         return true;
       }
       endTimeRef.current = null;
       return false;
     });
-  };
+  }, [mode, focusMinutes, breakMinutes]);
 
-  const resetTimer = () => {
-    if (totalElapsedSec >= 60 && mode === 'focus') {
+  const resetTimer = useCallback(() => {
+    if (totalRef.current >= 60 && mode === 'focus') {
       persistSession(false);
     }
     endTimeRef.current = null;
@@ -521,137 +707,28 @@ export function StudyFocusBar({
     setEffectiveFocusSec(0);
     setTotalElapsedSec(0);
     setDistractions([]);
-    setSecondsLeft((mode === 'focus' ? focusMinutes : breakMinutes) * 60);
-  };
+    const nextSec = (mode === 'focus' ? focusMinutes : breakMinutes) * 60;
+    secondsLeftRef.current = nextSec;
+    setSecondsLeft(nextSec);
+  }, [mode, focusMinutes, breakMinutes, persistSession]);
 
   const panelBody = (
-    <>
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="font-semibold text-ink">Chế độ Học tập trung</p>
-          <p className="text-[11px] text-ink-muted">
-            Chu kỳ xong: <strong className="font-mono tabular-nums text-ink">{cycles}</strong>
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={resetTimer}
-          className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-muted hover:text-ink"
-          title="Đặt lại đồng hồ"
-          aria-label="Đặt lại đồng hồ"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      <input
-        className="input py-1.5 text-xs"
-        placeholder="Mục tiêu phiên học (tùy chọn)..."
-        value={goalTopic}
-        onChange={(e) => setGoalTopic(e.target.value)}
-      />
-
-      {/* Pomodoro presets */}
-      <div className="grid grid-cols-4 gap-1.5">
-        {PRESETS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            onClick={() => applyPreset(p)}
-            className={`rounded-lg border py-1.5 font-mono text-[11px] font-semibold transition-colors ${
-              presetId === p.id
-                ? 'border-accent-500 bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300'
-                : 'border-line text-ink-secondary hover:bg-surface-muted'
-            }`}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-
-      <label className="flex cursor-pointer items-center justify-between rounded-lg border border-line bg-surface-muted/40 px-2.5 py-2 text-[11px] text-ink-secondary">
-        <span>Nhắc nhẹ khi rời tab học</span>
-        <input
-          type="checkbox"
-          checked={guardEnabled}
-          onChange={(e) => setGuardEnabled(e.target.checked)}
-          className="h-3.5 w-3.5 rounded accent-accent-600"
-        />
-      </label>
-
-      {onToggleZen && (
-        <button
-          type="button"
-          onClick={() => onToggleZen()}
-          className={`flex w-full items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[11px] font-semibold transition-colors ${
-            zenMode
-              ? 'border-accent-500 bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300'
-              : 'border-line text-ink-secondary hover:bg-surface-muted'
-          }`}
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-          {zenMode ? 'Hiện lại thanh điều hướng' : 'Chế độ Tập trung sâu'}
-        </button>
-      )}
-
-      {/* Opt-in Ambient Sound (OFF by default) */}
-      <div className="space-y-2 border-t border-line pt-2.5">
-        <div className="flex items-center justify-between">
-          <span className="font-semibold text-ink">Âm thanh nền</span>
-          {track !== 'off' ? (
-            <button
-              type="button"
-              onClick={() => selectTrack('off')}
-              className="inline-flex items-center gap-1 rounded-md bg-status-danger/10 px-2 py-0.5 text-[11px] font-semibold text-status-danger hover:opacity-85"
-            >
-              <VolumeX className="h-3 w-3" />
-              Tắt âm
-            </button>
-          ) : (
-            <span className="text-[11px] text-ink-muted">Đang tắt</span>
-          )}
-        </div>
-        <div className="grid grid-cols-3 gap-1.5">
-          {AMBIENT_TRACKS.map((opt) => {
-            const Icon = opt.icon;
-            const active = track === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => selectTrack(active ? 'off' : opt.id)}
-                className={`flex flex-col items-center gap-1 rounded-lg border px-1.5 py-2 text-center text-[10px] font-medium transition-colors ${
-                  active
-                    ? 'border-status-success bg-status-success/10 text-status-success'
-                    : 'border-line text-ink-secondary hover:bg-surface-muted'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="leading-tight">{opt.label}</span>
-              </button>
-            );
-          })}
-        </div>
-        {track !== 'off' && (
-          <div className="flex items-center gap-2 pt-0.5">
-            <Volume2 className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-            <input
-              type="range"
-              min={0.05}
-              max={1}
-              step={0.05}
-              value={volume}
-              onChange={(e) => setVolume(Number(e.target.value))}
-              className="w-full accent-accent-600"
-              aria-label="Âm lượng âm thanh nền"
-            />
-            <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
-              {Math.round(volume * 100)}%
-            </span>
-          </div>
-        )}
-      </div>
-    </>
+    <StudyFocusPanelBody
+      cycles={cycles}
+      goalTopic={goalTopic}
+      presetId={presetId}
+      guardEnabled={guardEnabled}
+      track={track}
+      volume={volume}
+      zenMode={zenMode}
+      onResetTimer={resetTimer}
+      onGoalTopicChange={setGoalTopic}
+      onApplyPreset={applyPreset}
+      onGuardEnabledChange={setGuardEnabled}
+      onToggleZen={onToggleZen}
+      onSelectTrack={selectTrack}
+      onVolumeChange={setVolume}
+    />
   );
 
   const popoverPanel = expanded && (
@@ -659,7 +736,7 @@ export function StudyFocusBar({
       className={`card w-72 max-w-[calc(100vw-24px)] space-y-3 p-4 text-xs shadow-2xl ${
         variant === 'sidebar'
           ? 'absolute bottom-0 left-full z-[70] ml-2'
-          : variant === 'topbar'
+          : variant === 'topbar' || variant === 'topbar-pill'
           ? 'absolute right-0 top-full z-[70] mt-2'
           : 'absolute bottom-full left-0 z-[70] mb-2'
       }`}
@@ -700,24 +777,31 @@ export function StudyFocusBar({
     );
   }
 
-  if (variant === 'topbar') {
+  if (variant === 'topbar' || variant === 'topbar-pill') {
     return (
       <div ref={containerRef} data-tour-id="focus-study-bar" className={`relative ${className}`}>
-        <div className="flex items-center gap-1.5 rounded-full border border-line bg-surface-muted/70 px-2 py-1">
+        <div
+          className={`flex items-center gap-1 rounded-full border bg-surface px-1.5 py-1 transition-colors ${
+            running
+              ? 'border-accent-500/70 bg-accent-50/60 dark:bg-accent-950/35'
+              : 'border-line hover:border-line-strong'
+          }`}
+        >
           <button
             type="button"
             onClick={toggleRunning}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-600 text-white hover:bg-accent-700"
-            title={running ? 'Tạm dừng Pomodoro' : 'Bắt đầu Pomodoro'}
-            aria-label={running ? 'Tạm dừng Pomodoro' : 'Bắt đầu Pomodoro'}
+            title={running ? 'Tạm dừng đồng hồ tập trung' : 'Bắt đầu đồng hồ tập trung'}
+            aria-label={running ? 'Tạm dừng đồng hồ tập trung' : 'Bắt đầu đồng hồ tập trung'}
           >
             {running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
           </button>
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            className="flex items-center gap-1 pr-1 text-xs font-medium text-ink"
+            className="flex min-h-[26px] items-center gap-1 px-1 text-xs font-medium text-ink"
             aria-expanded={expanded}
+            title="Đồng hồ tập trung Pomodoro & Âm thanh nền"
           >
             <Timer className="h-3.5 w-3.5 text-accent-600" />
             <span className="font-mono font-semibold tabular-nums">{formatDurationSeconds(secondsLeft)}</span>
@@ -806,4 +890,4 @@ export function StudyFocusBar({
       </div>
     </div>
   );
-}
+});

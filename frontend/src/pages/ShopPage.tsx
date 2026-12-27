@@ -1,41 +1,38 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowUpCircle,
+  Backpack,
   BookmarkPlus,
+  CalendarCheck2,
   Check,
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
   Clock,
   Coins,
-  Crown,
   Eye,
   EyeOff,
-  Gem,
-  Heart,
-  Image as ImageIcon,
+  Gift,
+  History,
   Layers,
+  Loader2,
   Lock,
-  MessageSquare,
-  MousePointerClick,
   Music2,
-  PackageOpen,
   Palette,
-  PartyPopper,
   Pencil,
   RotateCcw,
   Search,
-  Shield,
   ShoppingBag,
+  SlidersHorizontal,
   Sparkles,
-  Ticket,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   UserCircle2,
   Volume2,
-  Wand2,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   ALL_SHOP_ITEMS,
@@ -49,133 +46,410 @@ import {
   type V3ExtensionCategoryId,
 } from '@/catalog';
 import {
-  SHOP_MEGA_GROUPS,
   STYLE_TAG_LABELS,
-  STYLE_TAG_LIST,
-  SUB_TAB_TO_MEGA,
   inferStyleTagFromText,
-  type MegaGroupId,
   type Phase2ExpansionItem,
-  type ShopSubTabId,
   type StyleTagId,
 } from '@/catalog/shopTaxonomy';
 import { loadPhase2ExpansionItems } from '@/catalog/phase2ExpansionLoader';
 import type { AnyShopItem, Rarity, ShopCategoryId } from '@/catalog/types';
 import { Layout } from '@/components/Layout';
-import { PaginationBar } from '@/components/PaginationBar';
 import { GlobalAudioPlayer } from '@/components/audio/GlobalAudioPlayer';
 import { ShopExtrasPanel } from '@/components/shop/ShopExtrasPanel';
-import { ExamRoomShopAndLedgerPanel } from '@/components/shop/ExamRoomShopAndLedgerPanel';
 import { StudyPetWidget } from '@/components/shop/StudyPetWidget';
 import { V3ShopItemCard } from '@/components/shop/V3ShopItemCard';
 import { Phase2ExpansionCard } from '@/components/shop/Phase2ExpansionCard';
+import { ExamThemeLivePreviewModal } from '@/components/shop/ExamThemeLivePreviewModal';
+import {
+  ShopFilterBottomSheet,
+  type ShopOwnershipFilter,
+  type ShopSortOption,
+} from '@/components/shop/ShopFilterBottomSheet';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useAuth } from '@/contexts/AuthContext';
-import {
-  MAX_NEW_LOADOUT_PRESETS,
-  useEconomy,
-  useRollingNumber,
-} from '@/contexts/EconomyContext';
+import { MAX_NEW_LOADOUT_PRESETS, useEconomy } from '@/contexts/EconomyContext';
 import { THEME_CATALOG, useTheme, type ThemeMeta } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
 import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
 import { previewCustomSynthVoice, previewSoundPack } from '@/effects/soundEngine';
 import { dispatchTaskEffect } from '@/effects/canvasEngine';
 import { AnimatedThemeCanvas } from '@/effects/AnimatedThemeCanvas';
-import { usePagination } from '@/hooks/usePagination';
 import { useInViewport } from '@/hooks/useInViewport';
-import { formatCompactNumber, formatExactNumber } from '@/lib/format';
-import { searchCatalogItemsWorker } from '@/lib/wasm';
-import { getWeeklyShopRotation, upgradeCosmeticTier } from '@/lib/api';
-import { EconomyInfoModal } from '@/components/EconomyInfoModal';
+import { getShopSummaryCatalog } from '@/catalog/wasmCatalog';
+import { formatExactNumber } from '@/lib/format';
+import { shopFilterIndicesSync, shopFilterIndicesWorker } from '@/lib/wasm';
+import { getWasmSync } from '@/lib/wasmRuntime';
+import {
+  equipExamShopItem,
+  getMlcLedger,
+  getUnifiedShopCatalogWithEtag,
+  getWeeklyShopRotation,
+  purchaseExamShopItem,
+  upgradeCosmeticTier,
+} from '@/lib/api';
+import { fetchWithSwrEtag, invalidateSwrCache } from '@/lib/swrCache';
+import {
+  EXAM_THEME_PRESETS,
+  type ExamEquippedLoadout,
+  type ExamShopItem,
+  type MlcLedgerItem,
+} from '@/types';
 
 type ShopRotationData = Awaited<ReturnType<typeof getWeeklyShopRotation>>;
 
+type MainShopTab = 'exam_room' | 'profile' | 'space_audio' | 'inventory';
+type ExtrasDrawerTab = 'mystery' | 'utilities' | 'giftcode';
+
 const MAX_SHOP_PRESETS = MAX_NEW_LOADOUT_PRESETS;
 
-const MEGA_ICON: Record<MegaGroupId, React.ComponentType<{ className?: string }>> = {
-  profile_identity: UserCircle2,
-  effects_fx: Sparkles,
-  spaces_bg: Palette,
-  audio_focus: Music2,
-  social_chat: MessageSquare,
-  treasures_utils: PackageOpen,
+const RARITY_VI_LABEL: Record<Rarity, string> = {
+  common: 'Phổ thông',
+  rare: 'Hiếm',
+  epic: 'Sử thi',
+  legendary: 'Huyền thoại',
+  mythic: 'Thần thoại',
 };
 
-const SUBTAB_LABELS: Record<ShopSubTabId, string> = {
-  avatars: 'Ảnh đại diện',
-  avatar_frames: 'Khung đại diện',
-  banners: 'Ảnh bìa hồ sơ',
-  titles: 'Danh hiệu',
-  badges: 'Huy hiệu',
-  pets: 'Thú cưng học tập',
-  ui_effects: 'Hiệu ứng giao diện',
-  animated_themes: 'Hiệu ứng nền chủ đề',
-  cursor_trails: 'Vệt con trỏ',
-  click_effects: 'Hiệu ứng bấm chạm',
-  task_effects: 'Hiệu ứng hoàn thành',
-  themes: 'Chủ đề giao diện',
-  backgrounds: 'Hình nền động',
-  bgm_packs: 'Nhạc nền tập trung',
-  sound_packs: 'Gói âm thanh',
-  audio_studio: 'Phòng âm thanh',
-  chat_bubbles: 'Khung tin nhắn',
-  stickers: 'Bộ nhãn dán',
-  mystery: 'Rương kho báu',
-  utilities: 'Tiện ích hỗ trợ',
-  giftcode: 'Nhập Giftcode',
+const MAIN_TABS: Array<{
+  id: MainShopTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'exam_room', label: 'Phòng thi', icon: ClipboardCheck },
+  { id: 'profile', label: 'Hồ sơ', icon: UserCircle2 },
+  { id: 'space_audio', label: 'Không gian & Âm thanh', icon: Palette },
+  { id: 'inventory', label: 'Túi đồ của tôi', icon: Backpack },
+];
+
+const SUB_CHIPS_BY_MAIN: Record<MainShopTab, Array<{ id: string; label: string }>> = {
+  exam_room: [
+    { id: 'all', label: 'Tất cả' },
+    { id: 'exam_theme', label: 'Chủ đề phòng thi' },
+    { id: 'answer_effect', label: 'Chọn đáp án' },
+    { id: 'transition_effect', label: 'Chuyển câu' },
+    { id: 'timer_skin', label: 'Đồng hồ đếm ngược' },
+    { id: 'celebration_effect', label: 'Ăn mừng nộp bài' },
+  ],
+  profile: [
+    { id: 'all', label: 'Tất cả' },
+    { id: 'avatars', label: 'Ảnh đại diện' },
+    { id: 'avatar_frames', label: 'Khung đại diện' },
+    { id: 'banners', label: 'Ảnh bìa' },
+    { id: 'titles', label: 'Danh hiệu' },
+    { id: 'badges', label: 'Huy hiệu' },
+    { id: 'chat_bubbles', label: 'Khung chat' },
+    { id: 'stickers', label: 'Nhãn dán' },
+  ],
+  space_audio: [
+    { id: 'all', label: 'Tất cả' },
+    { id: 'themes', label: 'Chủ đề ứng dụng' },
+    { id: 'backgrounds', label: 'Hình nền động' },
+    { id: 'animated_themes', label: 'Hiệu ứng nền' },
+    { id: 'ui_effects', label: 'Hiệu ứng giao diện' },
+    { id: 'cursor_trails', label: 'Vệt con trỏ' },
+    { id: 'click_effects', label: 'Bấm chạm' },
+    { id: 'task_effects', label: 'Hoàn thành' },
+    { id: 'bgm_packs', label: 'Nhạc nền' },
+    { id: 'sound_packs', label: 'Âm thanh' },
+    { id: 'pets', label: 'Thú cưng' },
+    { id: 'audio_studio', label: 'Phòng âm thanh' },
+  ],
+  inventory: [
+    { id: 'all', label: 'Tất cả đã sở hữu' },
+    { id: 'exam_room', label: 'Phòng thi' },
+    { id: 'profile', label: 'Hồ sơ' },
+    { id: 'space_audio', label: 'Không gian & Âm thanh' },
+  ],
 };
 
-const SUBTAB_ICON: Record<ShopSubTabId, React.ComponentType<{ className?: string }>> = {
-  avatars: UserCircle2,
-  avatar_frames: Shield,
-  banners: ImageIcon,
-  titles: Crown,
-  badges: Shield,
-  pets: Heart,
-  ui_effects: Sparkles,
-  animated_themes: Sparkles,
-  cursor_trails: Wand2,
-  click_effects: MousePointerClick,
-  task_effects: PartyPopper,
-  themes: Palette,
-  backgrounds: ImageIcon,
-  bgm_packs: Music2,
-  sound_packs: Volume2,
-  audio_studio: Music2,
-  chat_bubbles: MessageSquare,
-  stickers: MessageSquare,
-  mystery: PackageOpen,
-  utilities: Zap,
-  giftcode: Ticket,
+const LEDGER_FILTERS = [
+  { id: '', label: 'Tất cả' },
+  { id: 'EXAM_SCORE_REWARD', label: 'Thưởng điểm thi' },
+  { id: 'BOUNTY_TOP1_MILESTONE', label: 'Thưởng Top 1' },
+  { id: 'BOUNTY_FINAL_JACKPOT', label: 'Thưởng chung cuộc' },
+  { id: 'SHOP_PURCHASE', label: 'Mua vật phẩm' },
+] as const;
+
+const FALLBACK_EXAM_ITEMS: ExamShopItem[] = EXAM_THEME_PRESETS.map((t, idx) => ({
+  id: t.id,
+  category: 'exam_theme',
+  name: t.name,
+  description: t.description,
+  price_mlc: t.priceMlc,
+  rarity: t.rarity,
+  preview_colors: [...t.colors],
+  preview_tokens: [...t.colors],
+  skin_key: t.skinKey,
+  css_key: t.skinKey,
+  owned: t.priceMlc === 0,
+  sort_order: idx + 1,
+}));
+
+const EXAM_CAT_LABEL: Record<string, string> = {
+  exam_theme: 'Chủ đề phòng thi',
+  answer_effect: 'Hiệu ứng chọn đáp án',
+  transition_effect: 'Hiệu ứng chuyển câu',
+  timer_skin: 'Đồng hồ đếm ngược',
+  timer_style: 'Đồng hồ đếm ngược',
+  celebration_effect: 'Ăn mừng nộp bài',
 };
 
 type UnifiedEntry =
-  | { kind: 'core'; id: string; category: string; name: string; description: string; rarity: Rarity; price: number; style: StyleTagId; item: AnyShopItem }
-  | { kind: 'v3'; id: string; category: string; name: string; description: string; rarity: Rarity; price: number; style: StyleTagId; item: AnyV3ExtensionItem }
-  | { kind: 'theme'; id: string; category: 'themes'; name: string; description: string; rarity: Rarity; price: number; style: StyleTagId; item: ThemeMeta }
-  | { kind: 'expansion'; id: string; category: string; name: string; description: string; rarity: Rarity; price: number; style: StyleTagId; item: Phase2ExpansionItem };
+  | {
+      kind: 'exam';
+      id: string;
+      mainTab: 'exam_room';
+      category: string;
+      name: string;
+      description: string;
+      rarity: Rarity;
+      price: number;
+      style: StyleTagId;
+      item: ExamShopItem;
+    }
+  | {
+      kind: 'core';
+      id: string;
+      mainTab: 'profile' | 'space_audio';
+      category: ShopCategoryId;
+      name: string;
+      description: string;
+      rarity: Rarity;
+      price: number;
+      style: StyleTagId;
+      item: AnyShopItem;
+    }
+  | {
+      kind: 'v3';
+      id: string;
+      mainTab: 'profile' | 'space_audio';
+      category: V3ExtensionCategoryId;
+      name: string;
+      description: string;
+      rarity: Rarity;
+      price: number;
+      style: StyleTagId;
+      item: AnyV3ExtensionItem;
+    }
+  | {
+      kind: 'theme';
+      id: string;
+      mainTab: 'space_audio';
+      category: 'themes';
+      name: string;
+      description: string;
+      rarity: Rarity;
+      price: number;
+      style: StyleTagId;
+      item: ThemeMeta;
+    }
+  | {
+      kind: 'expansion';
+      id: string;
+      mainTab: 'profile' | 'space_audio';
+      category: string;
+      name: string;
+      description: string;
+      rarity: Rarity;
+      price: number;
+      style: StyleTagId;
+      item: Phase2ExpansionItem;
+    };
 
-type OwnershipFilter = 'all' | 'owned' | 'unowned' | 'equipped';
-type SortOption = 'popular' | 'price_asc' | 'price_desc' | 'newest';
-
-function resolveInitialSubTab(rawTab: string | null, rawMega?: string | null): ShopSubTabId {
-  if (rawTab) {
-    const cleaned = rawTab.trim().toLowerCase();
-    if (cleaned in SUBTAB_LABELS) return cleaned as ShopSubTabId;
-    if (cleaned === 'theme') return 'themes';
-  }
-  if (rawMega) {
-    const cleanedMega = rawMega.trim().toLowerCase() as MegaGroupId;
-    const group = SHOP_MEGA_GROUPS.find((g) => g.id === cleanedMega);
-    if (group) return group.defaultSubTab;
-  }
-  return 'avatars';
+function normalizeRarity(raw?: string): Rarity {
+  if (raw === 'rare' || raw === 'epic' || raw === 'legendary' || raw === 'mythic') return raw;
+  return 'common';
 }
 
-function isV3Cat(tab: ShopSubTabId): tab is V3ExtensionCategoryId {
-  return tab in V3_CATEGORY_META;
+function resolveTabFromParams(
+  rawTab: string | null,
+  rawMega: string | null
+): { mainTab: MainShopTab; subChip: string; openExtras: ExtrasDrawerTab | null } {
+  return JSON.parse(
+    getWasmSync().shop_resolve_tab_params_json(rawTab || '', rawMega || '')
+  ) as { mainTab: MainShopTab; subChip: string; openExtras: ExtrasDrawerTab | null };
 }
+
+function categoryToMainTab(cat: string): 'profile' | 'space_audio' {
+  if (
+    cat === 'avatars' ||
+    cat === 'avatar_frames' ||
+    cat === 'banners' ||
+    cat === 'titles' ||
+    cat === 'badges' ||
+    cat === 'chat_bubbles' ||
+    cat === 'stickers'
+  ) {
+    return 'profile';
+  }
+  return 'space_audio';
+}
+
+const ExamRoomShopCard: React.FC<{
+  item: ExamShopItem;
+  owned: boolean;
+  equipped: boolean;
+  busy: boolean;
+  onPreview: () => void;
+  onBuy: () => void;
+  onEquip: () => void;
+}> = ({ item, owned, equipped, busy, onPreview, onBuy, onEquip }) => {
+  const rarity = normalizeRarity(item.rarity);
+  const rarityMeta = RARITY_META[rarity];
+  const colors =
+    item.preview_colors && item.preview_colors.length >= 2
+      ? item.preview_colors
+      : ['#F8FAFC', '#FFFFFF', '#4F46E5'];
+  const c0 = colors[0] || '#F8FAFC';
+  const c1 = colors[1] || '#FFFFFF';
+  const c2 = colors[2] || c1;
+  const isTimer = item.category === 'timer_skin' || item.category === 'timer_style';
+  const isTheme = item.category === 'exam_theme';
+
+  return (
+    <article
+      className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-colors ${
+        equipped ? 'ring-2 ring-status-success/80' : 'hover:border-line-strong'
+      }`}
+      style={{ borderColor: equipped ? undefined : rarityMeta.borderColor }}
+    >
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <span
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
+            style={{ backgroundColor: rarityMeta.bgTint, color: rarityMeta.color }}
+          >
+            <span
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: rarityMeta.color }}
+            />
+            {RARITY_VI_LABEL[rarity]}
+          </span>
+          <span className="truncate text-[10px] font-medium text-ink-muted">
+            {EXAM_CAT_LABEL[item.category] || 'Phòng thi'}
+          </span>
+        </div>
+
+        {/* Visual Mini-Exam Preview Stage */}
+        <div
+          className="relative flex h-24 w-full flex-col justify-between overflow-hidden rounded-xl border border-black/10 p-2.5"
+          style={{
+            background: isTheme
+              ? `linear-gradient(135deg, ${c0} 0%, ${c1} 58%, ${c2} 100%)`
+              : `radial-gradient(circle at 25% 25%, ${c0}40, transparent 60%), linear-gradient(135deg, ${c0}22, ${c1}35)`,
+          }}
+        >
+          {isTheme ? (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="h-2 w-16 rounded-full bg-white/75" />
+                <span
+                  className="rounded-md px-1.5 py-0.5 font-mono text-[9px] font-bold text-white"
+                  style={{ backgroundColor: c2 }}
+                >
+                  45:00
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <span className="h-4 rounded-md border border-white/50 bg-white/35" />
+                <span
+                  className="h-4 rounded-md border border-white/80"
+                  style={{ backgroundColor: `${c2}cc` }}
+                />
+              </div>
+            </>
+          ) : isTimer ? (
+            <div className="flex h-full items-center justify-center">
+              <span
+                className="inline-flex items-center gap-1.5 rounded-lg border-2 px-3 py-1 font-mono text-sm font-bold shadow-sm"
+                style={{ backgroundColor: c0, color: c1, borderColor: c1 }}
+              >
+                <Clock className="h-3.5 w-3.5" />
+                44:59
+              </span>
+            </div>
+          ) : (
+            <div className="flex h-full items-center justify-center gap-2">
+              <span
+                className="inline-flex items-center gap-1 rounded-xl border-2 px-3 py-1.5 text-[11px] font-bold shadow-sm"
+                style={{
+                  borderColor: c0,
+                  backgroundColor: `${c0}22`,
+                  color: c0,
+                }}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {item.category === 'answer_effect'
+                  ? 'A · Đáp án chọn'
+                  : item.category === 'transition_effect'
+                  ? 'Câu 1 → Câu 2'
+                  : 'Nộp bài · 10đ'}
+              </span>
+            </div>
+          )}
+
+          {!owned && item.price_mlc > 0 && (
+            <span className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-white">
+              <Lock className="h-3 w-3" />
+            </span>
+          )}
+        </div>
+
+        <div>
+          <h3 className="truncate text-sm font-bold text-ink" title={item.name}>
+            {item.name}
+          </h3>
+          <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-muted">
+            {item.description}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-3 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onPreview}
+          className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-muted/70 px-2.5 text-[11px] font-semibold text-ink-secondary hover:bg-surface-muted hover:text-ink"
+        >
+          <Eye className="h-3.5 w-3.5 text-accent-600" />
+          <span>Xem thử</span>
+        </button>
+
+        {equipped ? (
+          <span className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2.5 text-xs font-bold text-status-success">
+            <Check className="h-3.5 w-3.5" />
+            Đang dùng
+          </span>
+        ) : owned ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onEquip}
+            className="btn-secondary min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
+          >
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Trang bị'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onBuy}
+            className="btn-accent min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
+          >
+            {busy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <>
+                <Coins className="h-3.5 w-3.5" />
+                <span className="tabular-nums">{item.price_mlc.toLocaleString('vi-VN')}</span>
+              </>
+            )}
+          </button>
+        )}
+      </div>
+    </article>
+  );
+};
 
 const CoreShopCard: React.FC<{
   item: AnyShopItem;
@@ -186,10 +460,9 @@ const CoreShopCard: React.FC<{
   cosmeticTier?: number;
   upgradingTier?: boolean;
   heroAvatarId?: string | null;
-  heroFrameId?: string | null;
   onBuy: () => void;
   onEquip: () => void;
-  onPreview: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onPreview: () => void;
   onPlayAudio?: () => void;
   onUpgradeTier?: () => void;
 }> = ({
@@ -201,7 +474,6 @@ const CoreShopCard: React.FC<{
   cosmeticTier = 1,
   upgradingTier = false,
   heroAvatarId,
-  heroFrameId,
   onBuy,
   onEquip,
   onPreview,
@@ -220,16 +492,14 @@ const CoreShopCard: React.FC<{
   return (
     <article
       ref={ref}
-      className={`card ${reduceMotion ? '' : 'ml-card-3d-tilt'} flex flex-col justify-between p-3.5 transition-all ${
+      className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-colors ${
         isPreviewing
-          ? 'ring-2 ring-accent-500 shadow-lg'
+          ? 'ring-2 ring-accent-500 shadow-md'
           : equipped
           ? 'ring-2 ring-status-success/80'
           : 'hover:border-line-strong'
       }`}
-      style={{
-        borderColor: isPreviewing ? undefined : rarityMeta.borderColor,
-      }}
+      style={{ borderColor: isPreviewing ? undefined : rarityMeta.borderColor }}
     >
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-1.5">
@@ -238,7 +508,7 @@ const CoreShopCard: React.FC<{
               className="rounded-full px-2 py-0.5 text-[10px] font-bold"
               style={{ backgroundColor: rarityMeta.bgTint, color: rarityMeta.color }}
             >
-              {rarityMeta.label}
+              {RARITY_VI_LABEL[item.rarity]}
             </span>
             {owned && cosmeticTier >= 2 && (
               <span
@@ -274,8 +544,8 @@ const CoreShopCard: React.FC<{
             <TitleRenderer titleId={item.id} size="md" />
           ) : item.category === 'sound_packs' ? (
             <div className="flex flex-col items-center gap-1.5 text-center">
-              <Volume2 className={`h-7 w-7 text-accent-600 ${inView && isPreviewing && !reduceMotion ? 'animate-pulse' : ''}`} />
-              <span className="text-[11px] font-semibold text-ink-secondary">Âm thanh tổng hợp</span>
+              <Volume2 className="h-7 w-7 text-accent-600" />
+              <span className="text-[11px] font-semibold text-ink-secondary">Âm thanh tương tác</span>
             </div>
           ) : item.category === 'backgrounds' && 'palette' in item.config ? (
             <div
@@ -305,7 +575,7 @@ const CoreShopCard: React.FC<{
                 className="rounded-md px-2.5 py-1 text-[10px] font-bold text-white"
                 style={{ backgroundColor: String(item.config.primary) }}
               >
-                Nút UI
+                Phong cách nút
               </span>
             </div>
           ) : (
@@ -345,7 +615,7 @@ const CoreShopCard: React.FC<{
               }`}
             >
               {isPreviewing ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              <span>{isPreviewing ? 'Đang thử' : 'Thử'}</span>
+              <span>{isPreviewing ? 'Đang thử' : 'Xem thử'}</span>
             </button>
           )}
 
@@ -379,7 +649,6 @@ const CoreShopCard: React.FC<{
             disabled={upgradingTier}
             onClick={onUpgradeTier}
             className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-fuchsia-500/35 bg-fuchsia-500/10 px-2 text-[11px] font-semibold text-fuchsia-700 transition-colors hover:bg-fuchsia-500/20 disabled:opacity-50 dark:text-fuchsia-300"
-            title={`Nâng cấp lên Bậc ${cosmeticTier + 1} để mở khóa hào quang đặc biệt`}
           >
             <ArrowUpCircle className="h-3.5 w-3.5" />
             {upgradingTier
@@ -395,7 +664,7 @@ const CoreShopCard: React.FC<{
 };
 
 export function ShopPage() {
-  const { user } = useAuth();
+  const { isAuthenticated } = useAuth();
   const audio = useAudioOptional();
   const toast = useToast();
   const {
@@ -426,54 +695,80 @@ export function ShopPage() {
     applyPreset,
     deletePreset,
     setPreviewOverride,
-    effectToggles,
     effectIntensity,
+    updateExamEquipped,
     refreshWallet,
+    syncNow,
   } = useEconomy();
 
-  const [economyModalOpen, setEconomyModalOpen] = useState(false);
-  const [rotation, setRotation] = useState<ShopRotationData | null>(null);
-  const [upgradingItemId, setUpgradingItemId] = useState<string | null>(null);
-  const [virtualMode, setVirtualMode] = useState(false);
-  const megaTabsRef = useRef<HTMLDivElement | null>(null);
-  const virtualGridRef = useRef<HTMLDivElement | null>(null);
-
-  const rollingBalance = useRollingNumber(wallet.balance, 420);
   const [searchParams, setSearchParams] = useSearchParams();
-
   const urlTabParam = searchParams.get('tab');
   const urlMegaParam = searchParams.get('mega');
   const urlQueryParam = searchParams.get('q') || '';
 
-  const activeSubTab = resolveInitialSubTab(urlTabParam, urlMegaParam);
-  const activeMegaGroup: MegaGroupId = SUB_TAB_TO_MEGA[activeSubTab];
-  const activeMegaMeta = SHOP_MEGA_GROUPS.find((g) => g.id === activeMegaGroup)!;
+  const resolvedUrl = useMemo(
+    () => resolveTabFromParams(urlTabParam, urlMegaParam),
+    [urlTabParam, urlMegaParam]
+  );
 
-  // Lazy-loaded Phase 2 expansion catalog (478 distinct items -> grand total 1,080!)
-  const [expansionItems, setExpansionItems] = useState<Phase2ExpansionItem[]>([]);
-  const [loadingExpansion, setLoadingExpansion] = useState(true);
+  const [mainTab, setMainTab] = useState<MainShopTab>(resolvedUrl.mainTab);
+  const [subChip, setSubChip] = useState<string>(resolvedUrl.subChip);
 
+  // Sync tab changes triggered externally via URL deep links
   useEffect(() => {
-    let alive = true;
-    void loadPhase2ExpansionItems().then((list) => {
-      if (alive) {
-        setExpansionItems(list);
-        setLoadingExpansion(false);
-      }
-    });
-    void getWeeklyShopRotation()
-      .then((rot) => {
-        if (alive) setRotation(rot);
-      })
-      .catch(() => {});
-    void syncPresetsFromServer();
-    return () => {
-      alive = false;
-    };
-  }, [syncPresetsFromServer]);
+    setMainTab(resolvedUrl.mainTab);
+    setSubChip(resolvedUrl.subChip);
+    if (resolvedUrl.openExtras) {
+      setExtrasTab(resolvedUrl.openExtras);
+      setExtrasDrawerOpen(true);
+    }
+  }, [resolvedUrl]);
 
-  // Multi-dimensional filters (sync ?q= deep links from Ctrl+K global search cleanly on mount & change)
+  // Unified Exam Room Shop State (SWR + IndexedDB + ETag)
+  const [examItems, setExamItems] = useState<ExamShopItem[]>(FALLBACK_EXAM_ITEMS);
+  const [examOwnedIds, setExamOwnedIds] = useState<string[]>(['exam_theme_default']);
+  const [examEquipped, setExamEquipped] = useState<ExamEquippedLoadout>(
+    () => wallet.exam_equipped || {}
+  );
+  const [busyExamItemId, setBusyExamItemId] = useState<string | null>(null);
+  const [livePreviewExamItem, setLivePreviewExamItem] = useState<ExamShopItem | null>(null);
+
+  // Weekly Rotation + Expansion Items
+  const [rotation, setRotation] = useState<ShopRotationData | null>(null);
+  const [rotationCollapsed, setRotationCollapsed] = useState(false);
+  const [expansionItems, setExpansionItems] = useState<Phase2ExpansionItem[]>([]);
+  const [upgradingItemId, setUpgradingItemId] = useState<string | null>(null);
+
+  // Slide-over Drawers (MLC Ledger & Mystery/Utilities/Giftcode)
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [ledgerKind, setLedgerKind] = useState('');
+  const [ledgerItems, setLedgerItems] = useState<MlcLedgerItem[]>([]);
+  const [ledgerCursor, setLedgerCursor] = useState<string | null>(null);
+  const [ledgerHasMore, setLedgerHasMore] = useState(false);
+  const [loadingLedger, setLoadingLedger] = useState(false);
+
+  const [extrasDrawerOpen, setExtrasDrawerOpen] = useState(false);
+  const [extrasTab, setExtrasTab] = useState<ExtrasDrawerTab>('mystery');
+
+  // Filter Bar + Mobile Filter Bottom Sheet
   const [searchQuery, setSearchQuery] = useState(() => urlQueryParam);
+  const [rarityFilter, setRarityFilter] = useState<'all' | Rarity>('all');
+  const [ownershipFilter, setOwnershipFilter] = useState<ShopOwnershipFilter>('all');
+  const [sortBy, setSortBy] = useState<ShopSortOption>('popular');
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [workerIndices, setWorkerIndices] = useState<Uint32Array | null>(null);
+
+  // Live previews for non-exam items
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [previewItemId, setPreviewItemId] = useState<string | null>(null);
+  const [previewAnimatedId, setPreviewAnimatedId] = useState<string | null>(null);
+
+  // Saved Loadout Presets inside Inventory tab
+  const [presetName, setPresetName] = useState('');
+  const [renamingPresetId, setRenamingPresetId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  // Sync ?q= from global search
   const prevUrlQueryRef = useRef(urlQueryParam);
   useEffect(() => {
     if (urlQueryParam !== prevUrlQueryRef.current) {
@@ -481,57 +776,80 @@ export function ShopPage() {
       setSearchQuery(urlQueryParam);
     }
   }, [urlQueryParam]);
-  const [rarityFilter, setRarityFilter] = useState<'all' | Rarity>('all');
-  const [styleFilter, setStyleFilter] = useState<'all' | StyleTagId>('all');
-  const [ownershipFilter, setOwnershipFilter] = useState<OwnershipFilter>('all');
-  const [sortBy, setSortBy] = useState<SortOption>('popular');
 
-  // Single heavy live-preview lock (at most 1 WebGL2/3D card active at once)
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [previewItemId, setPreviewItemId] = useState<string | null>(null);
-  const [previewAnimatedId, setPreviewAnimatedId] = useState<string | null>(null);
-  const [profilePreview, setProfilePreview] = useState<{
-    avatar?: string;
-    avatar_frame?: string;
-    title?: string;
-    badge?: string;
-  }>({});
+  // Initial SWR + ETag catalog load + Phase 2 lazy catalog + Weekly rotation
+  useEffect(() => {
+    let alive = true;
 
-  // 5 Loadout Presets UI
-  const [presetName, setPresetName] = useState('');
-  const [renamingPresetId, setRenamingPresetId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-
-  // Async Vietnamese Worker search IDs
-  const [workerMatchedIds, setWorkerMatchedIds] = useState<string[] | null>(null);
-
-  const selectSubTab = useCallback(
-    (next: ShopSubTabId) => {
-      setSearchParams(
-        (prev) => {
-          const params = new URLSearchParams(prev);
-          params.set('tab', next);
-          params.delete('mega');
-          params.delete('page');
-          return params;
+    void fetchWithSwrEtag(
+      'shop:unified:catalog',
+      (etag) => getUnifiedShopCatalogWithEtag(etag),
+      {
+        staleTimeMs: 120_000,
+        onRevalidated: (fresh) => {
+          if (!alive) return;
+          if (fresh.items.length > 0) setExamItems(fresh.items);
+          setExamOwnedIds(fresh.owned_items || []);
+          setExamEquipped(fresh.exam_equipped || {});
+          updateExamEquipped(fresh.exam_equipped || {}, { ownedItems: fresh.owned_items });
         },
-        { replace: true }
-      );
+      }
+    )
+      .then((res) => {
+        if (!alive) return;
+        if (res.items.length > 0) setExamItems(res.items);
+        setExamOwnedIds(res.owned_items || []);
+        setExamEquipped(res.exam_equipped || {});
+        updateExamEquipped(res.exam_equipped || {}, { ownedItems: res.owned_items });
+      })
+      .catch(() => {});
+
+    void loadPhase2ExpansionItems().then((list) => {
+      if (alive) setExpansionItems(list);
+    });
+    void getWeeklyShopRotation()
+      .then((rot) => {
+        if (alive) setRotation(rot);
+      })
+      .catch(() => {});
+    void syncPresetsFromServer();
+
+    return () => {
+      alive = false;
+    };
+  }, [syncPresetsFromServer, updateExamEquipped]);
+
+  // Load MLC Ledger when drawer opens
+  const loadLedger = useCallback(
+    async (cursor?: string | null) => {
+      if (!isAuthenticated) return;
+      setLoadingLedger(true);
+      try {
+        const res = await getMlcLedger({
+          cursor: cursor || undefined,
+          limit: 20,
+          kind: ledgerKind || undefined,
+        });
+        setLedgerItems((prev) => (cursor ? [...prev, ...(res.items || [])] : res.items || []));
+        setLedgerCursor(res.next_cursor || null);
+        setLedgerHasMore(Boolean(res.has_more));
+      } catch {
+        // ignore offline
+      } finally {
+        setLoadingLedger(false);
+      }
     },
-    [setSearchParams]
+    [isAuthenticated, ledgerKind]
   );
 
-  const selectMegaGroup = useCallback(
-    (groupId: MegaGroupId) => {
-      const meta = SHOP_MEGA_GROUPS.find((g) => g.id === groupId);
-      if (meta) selectSubTab(meta.defaultSubTab);
-    },
-    [selectSubTab]
-  );
+  useEffect(() => {
+    if (ledgerOpen) {
+      void loadLedger(null);
+    }
+  }, [ledgerOpen, loadLedger]);
 
   const clearAllPreviews = useCallback(() => {
     setPreviewOverride(null);
-    setProfilePreview({});
     setPreviewItemId(null);
     setPreviewAnimatedId(null);
     stopThemePreview();
@@ -545,139 +863,187 @@ export function ShopPage() {
     };
   }, [setPreviewOverride, stopThemePreview]);
 
-  // Unified items for the active sub-tab (or full active Mega Group when searching via `?mega=...&q=...`)
-  const isMegaWideSearch = Boolean(urlMegaParam && !urlTabParam && searchQuery.trim());
+  const handleSelectMainTab = (next: MainShopTab) => {
+    setMainTab(next);
+    setSubChip('all');
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
+        params.set('tab', next);
+        params.delete('mega');
+        params.delete('page');
+        return params;
+      },
+      { replace: true }
+    );
+  };
 
-  const rawTabItems = useMemo<UnifiedEntry[]>(() => {
-    const targetTabs: ShopSubTabId[] = isMegaWideSearch
-      ? activeMegaMeta.subTabs.filter(
-          (sub) =>
-            sub !== 'mystery' &&
-            sub !== 'utilities' &&
-            sub !== 'giftcode' &&
-            sub !== 'audio_studio'
-        )
-      : [activeSubTab];
+  const handleSelectSubChip = (chipId: string) => {
+    setSubChip(chipId);
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
+        if (chipId === 'all') {
+          params.set('tab', mainTab);
+        } else if (mainTab === 'inventory') {
+          params.set('tab', 'inventory');
+        } else {
+          params.set('tab', chipId);
+        }
+        params.delete('mega');
+        return params;
+      },
+      { replace: true }
+    );
+  };
 
+  // Build unified catalog entries across all 4 categories
+  const allUnifiedEntries = useMemo<UnifiedEntry[]>(() => {
     const out: UnifiedEntry[] = [];
-    const seenIds = new Set<string>();
+    const seen = new Set<string>();
 
-    for (const tab of targetTabs) {
-      if (
-        tab === 'mystery' ||
-        tab === 'utilities' ||
-        tab === 'giftcode' ||
-        tab === 'audio_studio'
-      ) {
-        continue;
-      }
+    // 1. Exam Room items
+    for (const ex of examItems) {
+      if (seen.has(ex.id)) continue;
+      seen.add(ex.id);
+      const normCat = ex.category === 'timer_style' ? 'timer_skin' : ex.category;
+      out.push({
+        kind: 'exam',
+        id: ex.id,
+        mainTab: 'exam_room',
+        category: normCat,
+        name: ex.name,
+        description: ex.description,
+        rarity: normalizeRarity(ex.rarity),
+        price: ex.price_mlc,
+        style: inferStyleTagFromText(`${ex.name} ${ex.description}`),
+        item: ex,
+      });
+    }
 
-      if (tab === 'themes') {
-        for (const t of THEME_CATALOG) {
-          if (seenIds.has(t.id)) continue;
-          seenIds.add(t.id);
-          out.push({
-            kind: 'theme',
-            id: t.id,
-            category: 'themes',
-            name: t.label,
-            description: t.description,
-            rarity: t.coinPrice >= 500 ? 'legendary' : t.coinPrice >= 350 ? 'epic' : t.free ? 'common' : 'rare',
-            price: t.coinPrice,
-            style: inferStyleTagFromText(`${t.label} ${t.description}`),
-            item: t,
-          });
-        }
-      } else if (isV3Cat(tab)) {
-        for (const v of V3_CATALOG_BY_CATEGORY[tab]) {
-          if (seenIds.has(v.id)) continue;
-          seenIds.add(v.id);
-          out.push({
-            kind: 'v3',
-            id: v.id,
-            category: v.category,
-            name: v.name,
-            description: v.description,
-            rarity: v.rarity,
-            price: v.price,
-            style: inferStyleTagFromText(`${v.name} ${v.description}`),
-            item: v,
-          });
-        }
-      } else {
-        for (const c of CATALOG_BY_CATEGORY[tab]) {
-          if (seenIds.has(c.id)) continue;
-          seenIds.add(c.id);
-          out.push({
-            kind: 'core',
-            id: c.id,
-            category: c.category,
-            name: c.name,
-            description: c.description,
-            rarity: c.rarity,
-            price: c.price,
-            style: inferStyleTagFromText(`${c.name} ${c.description}`),
-            item: c,
-          });
-        }
-      }
+    // 2. App Themes
+    for (const t of THEME_CATALOG) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      out.push({
+        kind: 'theme',
+        id: t.id,
+        mainTab: 'space_audio',
+        category: 'themes',
+        name: t.label,
+        description: t.description,
+        rarity:
+          t.coinPrice >= 500 ? 'legendary' : t.coinPrice >= 350 ? 'epic' : t.free ? 'common' : 'rare',
+        price: t.coinPrice,
+        style: inferStyleTagFromText(`${t.label} ${t.description}`),
+        item: t,
+      });
+    }
 
-      for (const ex of expansionItems) {
-        if (ex.category === tab && !seenIds.has(ex.id)) {
-          seenIds.add(ex.id);
-          out.push({
-            kind: 'expansion',
-            id: ex.id,
-            category: ex.category,
-            name: ex.name,
-            description: ex.description,
-            rarity: ex.rarity,
-            price: ex.price,
-            style: ex.style,
-            item: ex,
-          });
-        }
+    // 3. Core catalog items
+    for (const cat of Object.keys(CATALOG_BY_CATEGORY) as ShopCategoryId[]) {
+      for (const c of CATALOG_BY_CATEGORY[cat]) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        out.push({
+          kind: 'core',
+          id: c.id,
+          mainTab: categoryToMainTab(c.category),
+          category: c.category,
+          name: c.name,
+          description: c.description,
+          rarity: c.rarity,
+          price: c.price,
+          style: inferStyleTagFromText(`${c.name} ${c.description}`),
+          item: c,
+        });
       }
+    }
+
+    // 4. V3 extension items
+    for (const cat of Object.keys(V3_CATALOG_BY_CATEGORY) as V3ExtensionCategoryId[]) {
+      for (const v of V3_CATALOG_BY_CATEGORY[cat]) {
+        if (seen.has(v.id)) continue;
+        seen.add(v.id);
+        out.push({
+          kind: 'v3',
+          id: v.id,
+          mainTab: categoryToMainTab(v.category),
+          category: v.category,
+          name: v.name,
+          description: v.description,
+          rarity: v.rarity,
+          price: v.price,
+          style: inferStyleTagFromText(`${v.name} ${v.description}`),
+          item: v,
+        });
+      }
+    }
+
+    // 5. Phase 2 Expansion items
+    for (const ex of expansionItems) {
+      if (seen.has(ex.id)) continue;
+      seen.add(ex.id);
+      out.push({
+        kind: 'expansion',
+        id: ex.id,
+        mainTab: categoryToMainTab(ex.category),
+        category: ex.category,
+        name: ex.name,
+        description: ex.description,
+        rarity: ex.rarity,
+        price: ex.price,
+        style: ex.style,
+        item: ex,
+      });
     }
 
     return out;
-  }, [activeSubTab, activeMegaMeta.subTabs, isMegaWideSearch, expansionItems]);
+  }, [examItems, expansionItems]);
 
-  // Run off-main-thread Worker VN search whenever query changes
-  useEffect(() => {
-    const q = searchQuery.trim();
-    if (!q) {
-      setWorkerMatchedIds(null);
-      return;
-    }
-    let alive = true;
-    const payload = rawTabItems.map((e) => ({
-      id: e.id,
-      name: e.name,
-      description: e.description,
-      category: e.category,
-      rarity: e.rarity,
-      tags: [e.style, STYLE_TAG_LABELS[e.style]],
-    }));
-    void searchCatalogItemsWorker(payload, q).then((res) => {
-      if (alive) setWorkerMatchedIds(res.ids);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [rawTabItems, searchQuery]);
+  const checkExamOwned = useCallback(
+    (item: ExamShopItem): boolean => {
+      if (item.price_mlc <= 0 || item.owned) return true;
+      return examOwnedIds.includes(item.id) || (wallet.owned_items || []).includes(item.id);
+    },
+    [examOwnedIds, wallet.owned_items]
+  );
+
+  const checkExamEquipped = useCallback(
+    (item: ExamShopItem): boolean => {
+      const cat = item.category === 'timer_style' ? 'timer_skin' : item.category;
+      const eq = examEquipped;
+      const map: Record<string, string | null | undefined> = {
+        exam_theme: eq.exam_theme || wallet.exam_equipped?.exam_theme,
+        answer_effect: eq.answer_effect || wallet.exam_equipped?.answer_effect,
+        transition_effect: eq.transition_effect || wallet.exam_equipped?.transition_effect,
+        timer_skin:
+          eq.timer_skin ??
+          eq.timer_style ??
+          wallet.exam_equipped?.timer_skin ??
+          wallet.exam_equipped?.timer_style,
+        celebration_effect: eq.celebration_effect || wallet.exam_equipped?.celebration_effect,
+      };
+      const val = map[cat];
+      if (!val && item.price_mlc <= 0) return true;
+      return val === item.id;
+    },
+    [examEquipped, wallet.exam_equipped]
+  );
 
   const checkEntryOwned = useCallback(
     (entry: UnifiedEntry): boolean => {
+      if (entry.kind === 'exam') return checkExamOwned(entry.item);
       if (entry.kind === 'theme') return isThemeOwned(entry.item.id);
       if (entry.category === 'themes') return entry.price === 0 || isThemeOwned(entry.id);
       return entry.price === 0 || isOwned(entry.id);
     },
-    [isOwned, isThemeOwned]
+    [checkExamOwned, isThemeOwned, isOwned]
   );
 
   const checkEntryEquipped = useCallback(
     (entry: UnifiedEntry): boolean => {
+      if (entry.kind === 'exam') return checkExamEquipped(entry.item);
       if (entry.kind === 'theme') {
         return !persistedCustomThemeId && persistedTheme === entry.item.id;
       }
@@ -698,118 +1064,239 @@ export function ShopPage() {
       if (entry.category === 'stickers') {
         return Array.isArray(wallet.equipped.stickers) && wallet.equipped.stickers.includes(entry.id);
       }
-      if (entry.category === 'animated_themes') {
-        return wallet.equipped.animated_theme === entry.id;
-      }
-      if (entry.category === 'backgrounds') {
-        return wallet.equipped.background === entry.id;
-      }
+      if (entry.category === 'animated_themes') return wallet.equipped.animated_theme === entry.id;
+      if (entry.category === 'backgrounds') return wallet.equipped.background === entry.id;
       if (entry.category in CATEGORY_META) {
         const slot = CATEGORY_META[entry.category as ShopCategoryId].equipSlot;
         return wallet.equipped[slot] === entry.id;
       }
       return false;
     },
-    [persistedCustomThemeId, persistedTheme, isEquipped, wallet.equipped]
+    [
+      checkExamEquipped,
+      persistedCustomThemeId,
+      persistedTheme,
+      isEquipped,
+      wallet.equipped,
+    ]
   );
 
-  const filteredItems = useMemo<UnifiedEntry[]>(() => {
-    const idSet = workerMatchedIds ? new Set(workerMatchedIds) : null;
-    const list = rawTabItems.filter((entry) => {
-      if (idSet && !idSet.has(entry.id)) return false;
-      if (rarityFilter !== 'all' && entry.rarity !== rarityFilter) return false;
-      if (styleFilter !== 'all') {
-        if (entry.kind === 'expansion' && Array.isArray(entry.item.styles)) {
-          if (!entry.item.styles.includes(styleFilter)) return false;
-        } else if (entry.style !== styleFilter) {
-          return false;
-        }
+  const wasmSummary = useMemo(() => getShopSummaryCatalog(), []);
+  const entryById = useMemo(() => {
+    const map = new Map<string, UnifiedEntry>();
+    for (const e of allUnifiedEntries) map.set(e.id, e);
+    return map;
+  }, [allUnifiedEntries]);
+
+  const ownedIdsForWasm = useMemo(() => {
+    const set = new Set<string>(['exam_theme_default']);
+    for (const id of wallet.owned_items || []) set.add(id);
+    for (const id of examOwnedIds) set.add(id);
+    for (const t of THEME_CATALOG) {
+      if (isThemeOwned(t.id)) {
+        set.add(t.id);
+        set.add(`theme:${t.id}`);
       }
-      if (ownershipFilter === 'owned' && !checkEntryOwned(entry)) return false;
-      if (ownershipFilter === 'unowned' && checkEntryOwned(entry)) return false;
-      if (ownershipFilter === 'equipped' && !checkEntryEquipped(entry)) return false;
-      return true;
+    }
+    return Array.from(set);
+  }, [wallet.owned_items, examOwnedIds, isThemeOwned]);
+
+  const equippedIdsForWasm = useMemo(() => {
+    const set = new Set<string>();
+    const eq = wallet.equipped;
+    for (const val of Object.values(eq)) {
+      if (typeof val === 'string' && val) set.add(val);
+      else if (Array.isArray(val)) val.forEach((s) => typeof s === 'string' && s && set.add(s));
+    }
+    const exEq = { ...(wallet.exam_equipped || {}), ...(examEquipped || {}) };
+    for (const val of Object.values(exEq)) {
+      if (typeof val === 'string' && val) set.add(val);
+    }
+    if (persistedCustomThemeId) set.add(persistedCustomThemeId);
+    else if (persistedTheme) {
+      set.add(persistedTheme);
+      set.add(`theme:${persistedTheme}`);
+    }
+    return Array.from(set);
+  }, [wallet.equipped, wallet.exam_equipped, examEquipped, persistedCustomThemeId, persistedTheme]);
+
+  // Off-main-thread TypedArray (Uint32Array) Vietnamese filter & sort worker (< 0.5ms over 1,101 items)
+  useEffect(() => {
+    if (subChip === 'audio_studio') {
+      setWorkerIndices(new Uint32Array(0));
+      return;
+    }
+    let alive = true;
+    void shopFilterIndicesWorker({
+      mainTab,
+      subCat: subChip,
+      rarity: rarityFilter,
+      status: ownershipFilter,
+      sort: sortBy,
+      query: searchQuery.trim(),
+      ownedIds: ownedIdsForWasm,
+      equippedIds: equippedIdsForWasm,
+    }).then((indices) => {
+      if (alive) setWorkerIndices(indices);
     });
+    return () => {
+      alive = false;
+    };
+  }, [
+    mainTab,
+    subChip,
+    rarityFilter,
+    ownershipFilter,
+    sortBy,
+    searchQuery,
+    ownedIdsForWasm,
+    equippedIdsForWasm,
+  ]);
 
-    if (sortBy === 'price_asc') return [...list].sort((a, b) => a.price - b.price);
-    if (sortBy === 'price_desc') return [...list].sort((a, b) => b.price - a.price);
-    if (sortBy === 'newest') return [...list].sort((a, b) => (a.kind === 'expansion' ? -1 : 1) - (b.kind === 'expansion' ? -1 : 1));
-    return [...list].sort(
-      (a, b) => RARITY_META[b.rarity].order - RARITY_META[a.rarity].order || a.price - b.price
-    );
-  }, [rawTabItems, workerMatchedIds, rarityFilter, styleFilter, ownershipFilter, sortBy, checkEntryOwned, checkEntryEquipped]);
+  const filteredItems = useMemo<UnifiedEntry[]>(() => {
+    if (subChip === 'audio_studio') return [];
+    const activeIndices =
+      workerIndices ??
+      shopFilterIndicesSync({
+        mainTab,
+        subCat: subChip,
+        rarity: rarityFilter,
+        status: ownershipFilter,
+        sort: sortBy,
+        query: searchQuery.trim(),
+        ownedIds: ownedIdsForWasm,
+        equippedIds: equippedIdsForWasm,
+      });
 
-  const pagination = usePagination({
-    totalItems: filteredItems.length,
-    defaultLimit: 24,
-    isLoading: loadingExpansion && rawTabItems.length === 0,
+    const out: UnifiedEntry[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < activeIndices.length; i += 1) {
+      const sum = wasmSummary[activeIndices[i]];
+      if (!sum) continue;
+      const entry = entryById.get(sum.id);
+      if (entry && !seen.has(entry.id)) {
+        seen.add(entry.id);
+        out.push(entry);
+      }
+    }
+    return out;
+  }, [
+    subChip,
+    workerIndices,
+    mainTab,
+    rarityFilter,
+    ownershipFilter,
+    sortBy,
+    searchQuery,
+    ownedIdsForWasm,
+    equippedIdsForWasm,
+    wasmSummary,
+    entryById,
+  ]);
+
+  // Responsive Virtual Grid (ResizeObserver + useWindowVirtualizer — max ~12–20 cards in DOM!)
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const [cols, setCols] = useState<number>(() => {
+    if (typeof window === 'undefined') return 3;
+    if (window.innerWidth < 520) return 1;
+    if (window.innerWidth < 960) return 2;
+    if (window.innerWidth < 1240) return 3;
+    return 4;
   });
 
-  const pagedItems = useMemo(() => pagination.sliceItems(filteredItems), [pagination, filteredItems]);
+  useEffect(() => {
+    const el = gridContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width || 0;
+      if (w < 520) setCols(1);
+      else if (w < 780) setCols(2);
+      else if (w < 1040) setCols(3);
+      else setCols(4);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  // Virtualized 4-column rows for smooth 60FPS browsing of 1,000+ items without DOM bloat
   const virtualRows = useMemo(() => {
-    const cols = 4;
     const rows: UnifiedEntry[][] = [];
     for (let i = 0; i < filteredItems.length; i += cols) {
       rows.push(filteredItems.slice(i, i + cols));
     }
     return rows;
-  }, [filteredItems]);
+  }, [filteredItems, cols]);
 
-  const rowVirtualizer = useVirtualizer({
-    count: virtualMode ? virtualRows.length : 0,
-    getScrollElement: () => virtualGridRef.current,
-    estimateSize: () => 286,
+  const rowVirtualizer = useWindowVirtualizer({
+    count: virtualRows.length,
+    estimateSize: () => 284,
     overscan: 3,
+    scrollMargin: gridContainerRef.current?.offsetTop ?? 0,
   });
 
-  const handleUpgradeCosmetic = useCallback(
-    async (itemId: string, itemName: string) => {
-      if (upgradingItemId) return;
-      setUpgradingItemId(itemId);
+  // Buy & Equip Handlers for Exam Room Items
+  const handleBuyExamItem = useCallback(
+    async (item: ExamShopItem) => {
+      if (!isAuthenticated) {
+        toast.info('Vui lòng đăng nhập để mở khóa vật phẩm phòng thi bằng MLC.');
+        return;
+      }
+      setBusyExamItemId(item.id);
       try {
-        const res = await upgradeCosmeticTier(itemId);
-        audio?.playSfx('levelup');
-        dispatchTaskEffect();
-        await refreshWallet();
-        toast.success(`Đã nâng cấp "${itemName}" lên Bậc ${res.tier}!`);
+        const res = await purchaseExamShopItem(item.id);
+        const nextOwned = Array.from(
+          new Set([...examOwnedIds, item.id, ...(res.owned_items || [])])
+        );
+        setExamOwnedIds(nextOwned);
+        if (res.exam_equipped) setExamEquipped(res.exam_equipped);
+        updateExamEquipped(res.exam_equipped || examEquipped, {
+          ownedItems: nextOwned,
+          balance: res.balance,
+        });
+        invalidateSwrCache('shop:unified:catalog');
+        audio?.playSfx('unlock');
+        void syncNow();
+        toast.success(`Đã mở khóa "${item.name}"!`);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Chưa đủ MLC/MLG để nâng cấp bậc.');
+        toast.error(err instanceof Error ? err.message : 'Chưa thể mua vật phẩm lúc này.');
       } finally {
-        setUpgradingItemId(null);
+        setBusyExamItemId(null);
       }
     },
-    [upgradingItemId, audio, refreshWallet, toast]
+    [isAuthenticated, examOwnedIds, examEquipped, updateExamEquipped, audio, syncNow, toast]
   );
 
-  const scrollMegaTabs = (dir: -1 | 1) => {
-    megaTabsRef.current?.scrollBy({ left: dir * 240, behavior: 'smooth' });
-  };
-
-  const totalCatalogCount =
-    ALL_SHOP_ITEMS.length + ALL_V3_EXTENSION_ITEMS.length + THEME_CATALOG.length + expansionItems.length;
-
-  const getSubTabCount = useCallback(
-    (tab: ShopSubTabId): number | null => {
-      if (tab === 'mystery' || tab === 'utilities' || tab === 'giftcode' || tab === 'audio_studio') {
-        return null;
+  const handleEquipExamItem = useCallback(
+    async (item: ExamShopItem) => {
+      if (!isAuthenticated) {
+        toast.info('Vui lòng đăng nhập để trang bị giao diện phòng thi.');
+        return;
       }
-      const base =
-        tab === 'themes'
-          ? THEME_CATALOG.length
-          : isV3Cat(tab)
-          ? V3_CATALOG_BY_CATEGORY[tab].length
-          : CATALOG_BY_CATEGORY[tab].length;
-      const extra = expansionItems.filter((x) => x.category === tab).length;
-      return base + extra;
+      setBusyExamItemId(item.id);
+      try {
+        const res = await equipExamShopItem(item.id, item.category);
+        if (res.exam_equipped) {
+          setExamEquipped(res.exam_equipped);
+          updateExamEquipped(res.exam_equipped);
+        }
+        invalidateSwrCache('shop:unified:catalog');
+        audio?.playSfx('click');
+        toast.success(`Đã trang bị "${item.name}" cho phòng thi của bạn!`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Không thể trang bị vật phẩm lúc này.');
+      } finally {
+        setBusyExamItemId(null);
+      }
     },
-    [expansionItems]
+    [isAuthenticated, updateExamEquipped, audio, toast]
   );
 
-  // Equip / Buy / Preview handlers
+  // Buy / Equip / Preview Handlers for Profile & Space/Audio items
   const handleEquipEntry = useCallback(
     (entry: UnifiedEntry) => {
+      if (entry.kind === 'exam') {
+        void handleEquipExamItem(entry.item);
+        return;
+      }
       let ok = false;
       if (entry.kind === 'theme') {
         stopThemePreview();
@@ -843,11 +1330,26 @@ export function ShopPage() {
         toast.success(`Đã trang bị "${entry.name}".`);
       }
     },
-    [stopThemePreview, equipItem, equipV3Slot, setEquippedStickers, wallet.equipped.stickers, previewItemId, clearAllPreviews, audio, toast]
+    [
+      handleEquipExamItem,
+      stopThemePreview,
+      equipItem,
+      equipV3Slot,
+      setEquippedStickers,
+      wallet.equipped.stickers,
+      previewItemId,
+      clearAllPreviews,
+      audio,
+      toast,
+    ]
   );
 
   const handleBuyEntry = useCallback(
     (entry: UnifiedEntry) => {
+      if (entry.kind === 'exam') {
+        void handleBuyExamItem(entry.item);
+        return;
+      }
       if (entry.kind === 'theme') {
         const res = purchaseTheme(entry.item.id, entry.price);
         if (res.purchased) handleEquipEntry(entry);
@@ -866,11 +1368,15 @@ export function ShopPage() {
         });
       }
     },
-    [purchaseTheme, purchaseItem, handleEquipEntry, audio, toast]
+    [handleBuyExamItem, purchaseTheme, purchaseItem, handleEquipEntry, audio, toast]
   );
 
   const handlePreviewEntry = useCallback(
     (entry: UnifiedEntry) => {
+      if (entry.kind === 'exam') {
+        setLivePreviewExamItem(entry.item);
+        return;
+      }
       if (entry.kind === 'v3' && entry.category === 'bgm_packs') {
         const playingThis =
           audio?.sourceMode === 'bgm' && audio.activeBgmPackId === entry.id && audio.isPlaying;
@@ -884,7 +1390,6 @@ export function ShopPage() {
       }
       stopThemePreview();
       setPreviewOverride(null);
-      setProfilePreview({});
       setPreviewAnimatedId(null);
 
       if (entry.kind === 'theme') {
@@ -903,21 +1408,59 @@ export function ShopPage() {
         setPreviewOverride({ uiEffectId: entry.id });
       } else if (entry.category === 'animated_themes') {
         setPreviewAnimatedId(entry.id);
-      } else if (entry.category === 'avatars') {
-        setProfilePreview({ avatar: entry.id });
-      } else if (entry.category === 'avatar_frames') {
-        setProfilePreview({ avatar_frame: entry.id });
-      } else if (entry.category === 'titles') {
-        setProfilePreview({ title: entry.id });
-      } else if (entry.category === 'badges') {
-        setProfilePreview({ badge: entry.id });
       }
       setPreviewItemId(entry.id);
     },
     [audio, previewItemId, clearAllPreviews, stopThemePreview, setPreviewOverride, startThemePreview]
   );
 
-  // 5 Loadout Presets Handlers (single authoritative EconomyContext -> /api/economy/presets flow)
+  const handleUpgradeCosmetic = useCallback(
+    async (itemId: string, itemName: string) => {
+      if (upgradingItemId) return;
+      setUpgradingItemId(itemId);
+      try {
+        const res = await upgradeCosmeticTier(itemId);
+        audio?.playSfx('levelup');
+        dispatchTaskEffect();
+        await refreshWallet();
+        toast.success(`Đã nâng cấp "${itemName}" lên Bậc ${res.tier}!`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Chưa đủ MLC/MLG để nâng cấp bậc.');
+      } finally {
+        setUpgradingItemId(null);
+      }
+    },
+    [upgradingItemId, audio, refreshWallet, toast]
+  );
+
+  const activeFilterCount =
+    (rarityFilter !== 'all' ? 1 : 0) +
+    (ownershipFilter !== 'all' ? 1 : 0) +
+    (sortBy !== 'popular' ? 1 : 0);
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setRarityFilter('all');
+    setOwnershipFilter('all');
+    setSortBy('popular');
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('q');
+        next.delete('mega');
+        return next;
+      },
+      { replace: true }
+    );
+  };
+
+  const totalCatalogCount =
+    examItems.length +
+    ALL_SHOP_ITEMS.length +
+    ALL_V3_EXTENSION_ITEMS.length +
+    THEME_CATALOG.length +
+    expansionItems.length;
+
   const visiblePresets = wallet.presets.slice(0, MAX_SHOP_PRESETS);
 
   const handleSavePreset = async (e: React.FormEvent) => {
@@ -925,9 +1468,7 @@ export function ShopPage() {
     const name = presetName.trim();
     if (!name) return;
     const saved = await savePreset(name);
-    if (saved) {
-      setPresetName('');
-    }
+    if (saved) setPresetName('');
   };
 
   const handleRenamePreset = async (id: string) => {
@@ -937,171 +1478,502 @@ export function ShopPage() {
     await renamePreset(id, nextName);
   };
 
-  const handleDeletePreset = async (id: string) => {
-    await deletePreset(id);
-  };
+  const renderUnifiedCard = (entry: UnifiedEntry) => {
+    const owned = checkEntryOwned(entry);
+    const equipped = checkEntryEquipped(entry);
+    const isPreviewing =
+      previewItemId === entry.id ||
+      (entry.kind === 'theme' && previewTheme === entry.item.id) ||
+      (entry.category === 'themes' && previewCustomThemeId === entry.id);
 
-  const isSpecialMode =
-    activeSubTab === 'mystery' ||
-    activeSubTab === 'utilities' ||
-    activeSubTab === 'giftcode' ||
-    activeSubTab === 'audio_studio';
+    if (entry.kind === 'exam') {
+      return (
+        <ExamRoomShopCard
+          key={entry.id}
+          item={entry.item}
+          owned={owned}
+          equipped={equipped}
+          busy={busyExamItemId === entry.id}
+          onPreview={() => setLivePreviewExamItem(entry.item)}
+          onBuy={() => void handleBuyExamItem(entry.item)}
+          onEquip={() => void handleEquipExamItem(entry.item)}
+        />
+      );
+    }
 
-  const hasFilters =
-    Boolean(searchQuery.trim()) ||
-    rarityFilter !== 'all' ||
-    styleFilter !== 'all' ||
-    ownershipFilter !== 'all' ||
-    sortBy !== 'popular';
+    if (entry.kind === 'core') {
+      return (
+        <CoreShopCard
+          key={entry.id}
+          item={entry.item}
+          owned={owned}
+          equipped={equipped}
+          isPreviewing={isPreviewing}
+          reduceMotion={effectiveReducedMotion}
+          cosmeticTier={wallet.cosmetic_tiers?.[entry.id] ?? 1}
+          upgradingTier={upgradingItemId === entry.id}
+          heroAvatarId={wallet.equipped.avatar}
+          onBuy={() => handleBuyEntry(entry)}
+          onEquip={() => handleEquipEntry(entry)}
+          onPreview={() => handlePreviewEntry(entry)}
+          onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name)}
+          onPlayAudio={
+            entry.category === 'sound_packs' ? () => previewSoundPack(entry.id) : undefined
+          }
+        />
+      );
+    }
 
-  const resetFilters = () => {
-    setSearchQuery('');
-    setRarityFilter('all');
-    setStyleFilter('all');
-    setOwnershipFilter('all');
-    setSortBy('popular');
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete('q');
-        next.delete('mega');
-        next.delete('page');
-        return next;
-      },
-      { replace: true }
+    if (entry.kind === 'v3') {
+      return (
+        <V3ShopItemCard
+          key={entry.id}
+          item={entry.item}
+          owned={owned}
+          equipped={equipped}
+          isPreviewing={isPreviewing}
+          reduceMotion={effectiveReducedMotion}
+          isPlayingBgm={
+            entry.category === 'bgm_packs' &&
+            audio?.sourceMode === 'bgm' &&
+            audio.activeBgmPackId === entry.id &&
+            audio.isPlaying
+          }
+          onBuy={() => handleBuyEntry(entry)}
+          onEquip={() => handleEquipEntry(entry)}
+          onPreview={() => handlePreviewEntry(entry)}
+        />
+      );
+    }
+
+    if (entry.kind === 'theme') {
+      const t = entry.item;
+      return (
+        <article
+          key={t.id}
+          className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-colors ${
+            isPreviewing
+              ? 'ring-2 ring-accent-500 shadow-md'
+              : equipped
+              ? 'ring-2 ring-status-success/80'
+              : 'hover:border-line-strong'
+          }`}
+        >
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="badge-neutral text-[10px]">
+                {t.isDark ? 'Nền tối' : 'Nền sáng'}
+              </span>
+              {t.free && (
+                <span className="rounded-full bg-status-success/10 px-1.5 py-0.5 text-[10px] font-semibold text-status-success">
+                  Miễn phí
+                </span>
+              )}
+            </div>
+            <div
+              className="relative flex h-24 items-end justify-between rounded-xl border border-black/10 p-2.5"
+              style={{
+                background: `linear-gradient(135deg, ${t.swatches[0]}, ${t.swatches[1]} 55%, ${t.swatches[2]})`,
+              }}
+            >
+              <div className="flex gap-1">
+                {t.swatches.map((hex, idx) => (
+                  <span
+                    key={idx}
+                    className="h-4 w-4 rounded-full border border-white/70"
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </div>
+              {!owned && <Lock className="h-4 w-4 text-white drop-shadow" />}
+            </div>
+            <div>
+              <h3 className="truncate text-sm font-bold text-ink">{t.label}</h3>
+              <p className="mt-0.5 line-clamp-2 text-[11px] text-ink-muted">{t.description}</p>
+            </div>
+          </div>
+          <div className="mt-3 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handlePreviewEntry(entry)}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-muted/70 px-2.5 text-[11px] font-semibold text-ink-secondary hover:bg-surface-muted"
+            >
+              {isPreviewing ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              <span>{isPreviewing ? 'Đang thử' : 'Xem thử'}</span>
+            </button>
+            {equipped ? (
+              <span className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2.5 text-xs font-bold text-status-success">
+                <Check className="h-3.5 w-3.5" />
+                Đang dùng
+              </span>
+            ) : owned ? (
+              <button
+                type="button"
+                onClick={() => handleEquipEntry(entry)}
+                className="btn-secondary min-h-[38px] flex-1 text-xs font-semibold"
+              >
+                Trang bị
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleBuyEntry(entry)}
+                className="btn-accent min-h-[38px] flex-1 text-xs font-semibold"
+              >
+                <Coins className="h-3.5 w-3.5" />
+                {t.coinPrice.toLocaleString('vi-VN')}
+              </button>
+            )}
+          </div>
+        </article>
+      );
+    }
+
+    return (
+      <Phase2ExpansionCard
+        key={entry.id}
+        item={entry.item}
+        owned={owned}
+        equipped={equipped}
+        isPreviewing={isPreviewing}
+        reduceMotion={effectiveReducedMotion}
+        allowHeavyPreview={hoveredId === entry.id || previewItemId === entry.id}
+        onHoverStart={(id) => setHoveredId(id)}
+        onHoverEnd={() => setHoveredId((cur) => (cur === entry.id ? null : cur))}
+        onBuy={() => handleBuyEntry(entry)}
+        onEquip={() => handleEquipEntry(entry)}
+        onPreview={() => handlePreviewEntry(entry)}
+        onPlayAudio={
+          entry.category === 'sound_packs' || entry.category === 'bgm_packs'
+            ? (it) => previewCustomSynthVoice(it.wave ?? 'sine', it.base_freq ?? 440)
+            : undefined
+        }
+      />
     );
-    pagination.resetPage();
   };
-
-  const heroAvatar = profilePreview.avatar ?? wallet.equipped.avatar;
-  const heroFrame = profilePreview.avatar_frame ?? wallet.equipped.avatar_frame;
-  const heroTitle = profilePreview.title ?? wallet.equipped.title;
-  const heroBadge = profilePreview.badge ?? wallet.equipped.badge;
 
   return (
     <Layout>
-      <div className="space-y-5 pb-10">
-        {/* Compact Hero + Balance + 5 Loadout Presets */}
-        <section className="grid gap-4 lg:grid-cols-12">
-          <div className="card flex flex-col justify-between gap-4 p-4 sm:p-5 lg:col-span-7">
-            <div className="flex flex-wrap items-center gap-4">
-              <div
-                className="shrink-0"
-                title="Ảnh đại diện & Khung đại diện hiển thị trên Hồ sơ, Lớp học và Phòng Chat. Mở khóa thêm tại nhóm Hồ sơ & Danh xưng."
-              >
-                <AvatarRenderer
-                  avatarId={heroAvatar}
-                  frameId={heroFrame}
-                  customAvatarUrl={profilePreview.avatar ? null : wallet.equipped.custom_avatar_url}
-                  size={76}
-                  showFrame={effectToggles.avatarFrames}
-                  alt={user?.full_name || 'Ảnh đại diện'}
-                />
-              </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="truncate text-lg font-extrabold text-ink sm:text-xl">
-                    Cửa hàng MetaLearn
-                  </h1>
-                  {heroBadge && (
-                    <span title="Huy hiệu cá nhân hiển thị cạnh tên bạn trên toàn hệ thống">
-                      <BadgeRenderer badgeId={heroBadge} size={22} />
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {heroTitle && (
-                    <span title="Danh hiệu sưu tầm hiển thị trên Hồ sơ và Phòng Chat">
-                      <TitleRenderer titleId={heroTitle} size="sm" />
-                    </span>
-                  )}
-                  <span
-                    className="badge-neutral text-[11px]"
-                    title={`Tổng cộng ${formatExactNumber(totalCatalogCount)} vật phẩm độc bản có thể sưu tầm trong Cửa hàng MetaLearn`}
-                  >
-                    {formatExactNumber(totalCatalogCount)} vật phẩm
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEconomyModalOpen(true)}
-                className="rounded-xl border border-line/70 bg-surface-muted/40 px-3 py-2 text-right transition-colors hover:border-accent-500/60 hover:bg-surface-muted"
-                title="Bấm xem bảng minh bạch giá trị MLC & MLG và lịch sử giao dịch"
-              >
-                <p className="text-[11px] font-medium text-ink-muted">Ví học tập · Xem giá trị</p>
-                <div className="mt-0.5 flex items-center justify-end gap-3">
-                  <span className="inline-flex items-center gap-1 font-mono text-lg font-extrabold tabular-nums text-amber-600 dark:text-amber-400">
-                    <Coins className="h-4 w-4" />
-                    {formatCompactNumber(rollingBalance)}
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-mono text-base font-extrabold tabular-nums text-fuchsia-600 dark:text-fuchsia-400">
-                    <Gem className="h-4 w-4" />
-                    {formatCompactNumber(wallet.mlg_balance ?? 0)}
-                  </span>
-                </div>
-              </button>
-            </div>
+      <div className="space-y-4 pb-10">
+        {/* Clean Minimal Shop Header — NO duplicate MLC balance (Topbar owns CoinWalletBadge) */}
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <h1 className="flex items-center gap-2 text-2xl font-bold text-ink">
+              <ShoppingBag className="h-6 w-6 text-accent-600" />
+              Cửa hàng
+            </h1>
+            <span className="badge-neutral text-[11px] tabular-nums">
+              {formatExactNumber(totalCatalogCount)} vật phẩm
+            </span>
+          </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-              <p className="text-xs text-ink-muted">
-                6 nhóm danh mục gọn gàng · Xem trước trực tiếp không tốn xu
-              </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {!checkedInToday && (
               <button
                 type="button"
-                disabled={checkedInToday}
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   dailyCheckin({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
                 }}
-                className={checkedInToday ? 'btn-secondary min-h-[36px] text-xs opacity-75' : 'btn-accent min-h-[36px] text-xs'}
+                className="btn-accent min-h-[38px] px-3 py-1.5 text-xs font-semibold"
               >
-                {checkedInToday ? 'Đã điểm danh hôm nay' : `Điểm danh +${nextCheckinReward} MLC`}
+                <CalendarCheck2 className="h-3.5 w-3.5" />
+                Điểm danh +{nextCheckinReward} MLC
               </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLedgerOpen(true)}
+              className="btn-secondary min-h-[38px] px-3 py-1.5 text-xs font-semibold"
+            >
+              <History className="h-3.5 w-3.5 text-accent-600" />
+              Sổ cái MLC
+            </button>
+            <button
+              type="button"
+              onClick={() => setExtrasDrawerOpen(true)}
+              className="btn-secondary min-h-[38px] px-3 py-1.5 text-xs font-semibold"
+            >
+              <Gift className="h-3.5 w-3.5 text-amber-500" />
+              Rương & Mã quà tặng
+            </button>
+          </div>
+        </header>
+
+        {/* Compact Weekly Rotation Strip (Horizontal 1-Row + Collapse Toggle) */}
+        {rotation && rotation.items.length > 0 && (
+          <section className="card border-amber-500/30 bg-gradient-to-r from-amber-500/5 via-surface to-fuchsia-500/5 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Clock className="h-4 w-4 shrink-0 text-amber-600" />
+                <p className="truncate text-xs font-bold text-ink">
+                  Xoay vòng Tuần · Làm mới {new Date(rotation.resets_at_ms).toLocaleDateString('vi-VN')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRotationCollapsed((c) => !c)}
+                className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11px] font-semibold text-ink-secondary hover:bg-surface-muted"
+              >
+                {rotationCollapsed ? (
+                  <>
+                    Mở rộng <ChevronDown className="h-3.5 w-3.5" />
+                  </>
+                ) : (
+                  <>
+                    Thu gọn <ChevronUp className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </button>
+            </div>
+
+            {!rotationCollapsed && (
+              <div className="mt-2.5 flex items-stretch gap-2.5 overflow-x-auto pb-0.5 scrollbar-none">
+                {rotation.items.slice(0, 6).map((rotItem) => {
+                  const ownedRot = isOwned(rotItem.id);
+                  const discountPct =
+                    rotItem.original_price_mlc > 0
+                      ? Math.max(
+                          0,
+                          Math.round(
+                            ((rotItem.original_price_mlc - rotItem.rotation_price_mlc) /
+                              rotItem.original_price_mlc) *
+                              100
+                          )
+                        )
+                      : 0;
+                  return (
+                    <div
+                      key={rotItem.id}
+                      className="flex min-w-[220px] shrink-0 items-center justify-between gap-2.5 rounded-xl border border-line bg-surface p-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="inline-block rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                          {discountPct > 0 ? `-${discountPct}% · ` : ''}
+                          {rotItem.limited_tag}
+                        </span>
+                        <p className="mt-0.5 truncate font-bold text-ink">{rotItem.name}</p>
+                        <p className="font-mono text-[11px] font-semibold text-amber-600">
+                          {rotItem.rotation_price_mlc.toLocaleString('vi-VN')} MLC
+                        </p>
+                      </div>
+                      {ownedRot ? (
+                        <span className="shrink-0 rounded-lg bg-status-success/10 px-2 py-1 text-[10px] font-bold text-status-success">
+                          Đã có
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = purchaseItem(
+                              rotItem.id,
+                              rotItem.category as ShopCategoryId,
+                              rotItem.rotation_price_mlc
+                            );
+                            if (res.purchased) {
+                              audio?.playSfx('unlock');
+                              toast.success(`Đã sở hữu "${rotItem.name}"!`);
+                            }
+                          }}
+                          className="btn-accent min-h-[32px] shrink-0 px-2.5 py-1 text-[11px]"
+                        >
+                          Mua
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 4 Clean Main Category Tabs (`data-tour-id="shop-categories"`) */}
+        <div
+          data-tour-id="shop-categories"
+          role="tablist"
+          aria-label="Danh mục Cửa hàng"
+          className="flex items-center gap-1.5 overflow-x-auto rounded-2xl border border-line bg-surface-muted/60 p-1.5 text-xs font-semibold scrollbar-none sm:flex-wrap"
+        >
+          {MAIN_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = mainTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => handleSelectMainTab(tab.id)}
+                className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 transition-colors ${
+                  active
+                    ? 'bg-accent-600 text-white shadow-sm'
+                    : 'text-ink-secondary hover:bg-surface hover:text-ink'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Sticky 1-Row Filter Bar (Desktop) + Search & Filter Sheet Trigger (Mobile) */}
+        <section className="sticky top-14 z-20 space-y-2 rounded-2xl border border-line bg-surface/95 p-3 shadow-sm">
+          <div className="flex items-center gap-2">
+            {/* Search Input */}
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm nhanh vật phẩm (không cần dấu)..."
+                className="input min-h-[42px] pl-9 pr-8 text-xs"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Xóa từ khóa"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-ink-muted hover:text-ink"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Mobile Filter Bottom Sheet Button (< 768px) */}
+            <button
+              type="button"
+              onClick={() => setMobileFilterOpen(true)}
+              className="btn-secondary relative min-h-[42px] shrink-0 px-3 text-xs font-semibold md:hidden"
+            >
+              <SlidersHorizontal className="h-4 w-4 text-accent-600" />
+              <span>Bộ lọc</span>
+              {activeFilterCount > 0 && (
+                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-accent-600 px-1 font-mono text-[10px] font-bold text-white">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+
+            {/* Desktop Compact Pill Selectors (>= 768px) */}
+            <div className="hidden items-center gap-1.5 md:flex">
+              <select
+                value={rarityFilter}
+                onChange={(e) => setRarityFilter(e.target.value as 'all' | Rarity)}
+                aria-label="Lọc độ hiếm"
+                className="h-[42px] cursor-pointer rounded-xl border border-line bg-surface-muted/60 px-3 text-xs font-semibold text-ink focus:border-accent-500 focus:outline-none"
+              >
+                <option value="all">Độ hiếm: Tất cả</option>
+                <option value="common">Phổ thông</option>
+                <option value="rare">Hiếm</option>
+                <option value="epic">Sử thi</option>
+                <option value="legendary">Huyền thoại</option>
+                <option value="mythic">Thần thoại</option>
+              </select>
+
+              {mainTab !== 'inventory' && (
+                <select
+                  value={ownershipFilter}
+                  onChange={(e) => setOwnershipFilter(e.target.value as ShopOwnershipFilter)}
+                  aria-label="Lọc trạng thái"
+                  className="h-[42px] cursor-pointer rounded-xl border border-line bg-surface-muted/60 px-3 text-xs font-semibold text-ink focus:border-accent-500 focus:outline-none"
+                >
+                  <option value="all">Trạng thái: Tất cả</option>
+                  <option value="unowned">Chưa sở hữu</option>
+                  <option value="owned">Đã sở hữu</option>
+                  <option value="equipped">Đang dùng</option>
+                </select>
+              )}
+
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as ShopSortOption)}
+                aria-label="Sắp xếp"
+                className="h-[42px] cursor-pointer rounded-xl border border-line bg-surface-muted/60 px-3 text-xs font-semibold text-ink focus:border-accent-500 focus:outline-none"
+              >
+                <option value="popular">Sắp xếp: Nổi bật</option>
+                <option value="price_asc">Giá tăng dần</option>
+                <option value="price_desc">Giá giảm dần</option>
+                <option value="newest">Mới nhất</option>
+              </select>
+
+              {(activeFilterCount > 0 || searchQuery.trim()) && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-line bg-surface text-ink-muted hover:bg-surface-muted hover:text-ink"
+                  title="Đặt lại bộ lọc"
+                  aria-label="Đặt lại bộ lọc"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Prominent 5 Loadout Presets Card */}
-          <div className="card space-y-3 p-4 sm:p-5 lg:col-span-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2
-                className="flex items-center gap-1.5 text-sm font-bold text-ink"
-                title="Lưu tối đa 5 bộ phối đồ (Avatar, Khung, Danh hiệu, Hiệu ứng, Chủ đề) để chuyển đổi nhanh chỉ với 1 lần bấm"
-              >
+          {/* Single Horizontal Sub-Category Chip Row */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+            {SUB_CHIPS_BY_MAIN[mainTab].map((chip) => {
+              const active = subChip === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => handleSelectSubChip(chip.id)}
+                  className={`inline-flex min-h-[34px] shrink-0 items-center whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300'
+                      : 'border-line bg-surface-muted/40 text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                  }`}
+                >
+                  {chip.id === 'audio_studio' && <Music2 className="mr-1 h-3.5 w-3.5" />}
+                  {chip.label}
+                </button>
+              );
+            })}
+            <span className="ml-auto hidden shrink-0 pl-2 text-[11px] font-medium text-ink-muted sm:inline">
+              {filteredItems.length} mục
+            </span>
+          </div>
+        </section>
+
+        {/* Saved Loadout Presets Bar inside `Túi đồ của tôi` */}
+        {mainTab === 'inventory' && (
+          <section className="card space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
                 <Layers className="h-4 w-4 text-accent-600" />
-                Bộ trang bị nhanh ({visiblePresets.length}/{MAX_SHOP_PRESETS})
+                Bộ phối lưu sẵn ({visiblePresets.length}/{MAX_SHOP_PRESETS})
               </h2>
+              <form onSubmit={(e) => void handleSavePreset(e)} className="flex min-w-0 gap-2">
+                <input
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  maxLength={40}
+                  placeholder="Tên bộ phối hiện tại..."
+                  className="input min-h-[36px] w-48 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={!presetName.trim() || visiblePresets.length >= MAX_SHOP_PRESETS}
+                  className="btn-accent min-h-[36px] shrink-0 px-3 text-xs font-semibold"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5" />
+                  Lưu bộ
+                </button>
+              </form>
             </div>
 
-            <form onSubmit={(e) => void handleSavePreset(e)} className="flex min-w-0 gap-2">
-              <input
-                type="text"
-                value={presetName}
-                onChange={(e) => setPresetName(e.target.value)}
-                maxLength={40}
-                placeholder="Lưu phối đồ hiện tại..."
-                className="input min-h-[38px] min-w-0 flex-1 text-xs"
-              />
-              <button
-                type="submit"
-                disabled={!presetName.trim() || visiblePresets.length >= MAX_SHOP_PRESETS}
-                className="btn-accent min-h-[38px] shrink-0 px-3 text-xs font-semibold"
-              >
-                <BookmarkPlus className="h-3.5 w-3.5" />
-                Lưu
-              </button>
-            </form>
-
-            {visiblePresets.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-line bg-surface-muted/40 py-4 text-center text-xs text-ink-muted">
-                Chưa có bộ trang bị. Phối đồ rồi lưu tối đa {MAX_SHOP_PRESETS} bộ!
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 gap-1.5">
+            {visiblePresets.length > 0 && (
+              <div className="flex flex-wrap gap-2">
                 {visiblePresets.map((preset) => (
                   <div
                     key={preset.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-muted/35 px-2.5 py-1.5"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface-muted/45 px-2.5 py-1.5 text-xs"
                   >
                     {renamingPresetId === preset.id ? (
                       <form
@@ -1109,723 +1981,128 @@ export function ShopPage() {
                           e.preventDefault();
                           void handleRenamePreset(preset.id);
                         }}
-                        className="flex flex-1 items-center gap-1"
+                        className="flex items-center gap-1"
                       >
                         <input
                           value={renameDraft}
                           onChange={(e) => setRenameDraft(e.target.value)}
                           autoFocus
-                          className="input h-7 flex-1 px-2 text-xs"
+                          className="input h-7 w-32 px-2 text-xs"
                         />
                         <button type="submit" className="btn-accent h-7 px-2 text-[11px]">
-                          OK
+                          Lưu
                         </button>
                       </form>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => void applyPreset(preset.id)}
-                        className="min-w-0 flex-1 truncate text-left text-xs font-semibold text-ink hover:text-accent-600"
-                        title="Áp dụng bộ trang bị"
-                      >
-                        {preset.name}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void applyPreset(preset.id)}
+                          className="font-semibold text-ink hover:text-accent-600"
+                        >
+                          {preset.name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingPresetId(preset.id);
+                            setRenameDraft(preset.name);
+                          }}
+                          className="rounded p-1 text-ink-muted hover:text-ink"
+                          aria-label={`Đổi tên ${preset.name}`}
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deletePreset(preset.id)}
+                          className="rounded p-1 text-ink-muted hover:text-status-danger"
+                          aria-label={`Xóa ${preset.name}`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </>
                     )}
-
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => void applyPreset(preset.id)}
-                        className="rounded-md bg-surface px-2 py-1 text-[10px] font-semibold text-accent-600 hover:bg-accent-50"
-                      >
-                        Dùng
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenamingPresetId(preset.id);
-                          setRenameDraft(preset.name);
-                        }}
-                        className="rounded p-1 text-ink-muted hover:text-ink"
-                        aria-label={`Đổi tên ${preset.name}`}
-                      >
-                        <Pencil className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeletePreset(preset.id)}
-                        className="rounded p-1 text-ink-muted hover:text-status-danger"
-                        aria-label={`Xóa ${preset.name}`}
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </div>
                   </div>
                 ))}
               </div>
             )}
-          </div>
-        </section>
-
-        {/* DB-Backed Exam Room Skins, Effects & Unified Cursor MLC Ledger */}
-        <ExamRoomShopAndLedgerPanel />
-
-        {/* Weekly Rotating Limited Shop (Anti-Inflation Seasonal Sink) */}
-        {rotation && rotation.items.length > 0 && !isSpecialMode && (
-          <section className="card space-y-2.5 border-amber-500/35 bg-gradient-to-r from-amber-500/5 via-surface to-fuchsia-500/5 p-3.5 sm:p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600">
-                  <Clock className="h-4 w-4" />
-                </span>
-                <div>
-                  <h2 className="text-sm font-bold text-ink">
-                    Xoay vòng Tuần — Bộ sưu tập Giới hạn ({rotation.week_key})
-                  </h2>
-                  <p className="text-[11px] text-ink-muted">
-                    Làm mới mỗi thứ Hai · Ưu đãi đặc biệt dành cho học sinh chăm chỉ
-                  </p>
-                </div>
-              </div>
-              <span className="badge-neutral text-[11px]">
-                Đổi đợt sau: {new Date(rotation.resets_at_ms).toLocaleDateString('vi-VN')}
-              </span>
-            </div>
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              {rotation.items.slice(0, 4).map((rotItem) => {
-                const ownedRot = isOwned(rotItem.id);
-                const discountPct =
-                  rotItem.original_price_mlc > 0
-                    ? Math.max(
-                        0,
-                        Math.round(
-                          ((rotItem.original_price_mlc - rotItem.rotation_price_mlc) /
-                            rotItem.original_price_mlc) *
-                            100
-                        )
-                      )
-                    : 0;
-                return (
-                  <div
-                    key={rotItem.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface/90 p-2.5 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <span className="inline-block rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                        {discountPct > 0 ? `-${discountPct}% · ` : ''}
-                        {rotItem.limited_tag}
-                      </span>
-                      <p className="mt-1 truncate font-bold text-ink">{rotItem.name}</p>
-                      <p className="font-mono text-[11px] text-amber-600">
-                        {rotItem.rotation_price_mlc.toLocaleString('vi-VN')} MLC{' '}
-                        {rotItem.original_price_mlc > rotItem.rotation_price_mlc && (
-                          <span className="text-ink-muted line-through">
-                            {rotItem.original_price_mlc.toLocaleString('vi-VN')}
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                    {ownedRot ? (
-                      <span className="shrink-0 rounded-lg bg-status-success/10 px-2 py-1 text-[10px] font-bold text-status-success">
-                        Đã có
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const res = purchaseItem(
-                            rotItem.id,
-                            rotItem.category as ShopCategoryId,
-                            rotItem.rotation_price_mlc
-                          );
-                          if (res.purchased) {
-                            audio?.playSfx('unlock');
-                            toast.success(`Đã sở hữu vật phẩm giới hạn "${rotItem.name}"!`);
-                          }
-                        }}
-                        className="btn-accent shrink-0 px-2.5 py-1.5 text-[11px]"
-                      >
-                        Mua
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
           </section>
         )}
 
-        {/* 6 Mega Tabs — wraps cleanly on desktop with scroll arrows on mobile so zero text is ever clipped */}
-        <section className="space-y-2.5">
-          <div className="relative flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => scrollMegaTabs(-1)}
-              aria-label="Cuộn danh mục sang trái"
-              className="flex h-9 w-8 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-ink-secondary hover:bg-surface-muted lg:hidden"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <div
-              ref={megaTabsRef}
-              data-tour-id="shop-categories"
-              role="tablist"
-              aria-label="6 nhóm danh mục Cửa hàng"
-              className="flex flex-1 items-center gap-2 overflow-x-auto pb-1 scrollbar-none lg:flex-wrap lg:overflow-visible"
-            >
-              {SHOP_MEGA_GROUPS.map((group) => {
-                const Icon = MEGA_ICON[group.id];
-                const active = group.id === activeMegaGroup;
-                return (
-                  <button
-                    key={group.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    title={group.description}
-                    onClick={() => selectMegaGroup(group.id)}
-                    className={`relative inline-flex min-h-[42px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all ${
-                      active
-                        ? 'border-accent-600 bg-accent-600 text-white shadow-sm'
-                        : 'border-line bg-surface text-ink-secondary hover:border-line-strong hover:bg-surface-muted hover:text-ink'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{group.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              onClick={() => scrollMegaTabs(1)}
-              aria-label="Cuộn danh mục sang phải"
-              className="flex h-9 w-8 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-ink-secondary hover:bg-surface-muted lg:hidden"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-
-          {/* Sub-Category Chips inside active Mega Tab — wraps neatly on desktop */}
-          <div
-            role="tablist"
-            aria-label={`Danh mục con trong ${activeMegaMeta.label}`}
-            className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none sm:flex-wrap sm:overflow-visible"
-          >
-            {activeMegaMeta.subTabs.map((sub) => {
-              const Icon = SUBTAB_ICON[sub];
-              const active = sub === activeSubTab;
-              const count = getSubTabCount(sub);
-              return (
-                <button
-                  key={sub}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => selectSubTab(sub)}
-                  className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
-                    active
-                      ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300'
-                      : 'border-line bg-surface-muted/50 text-ink-secondary hover:bg-surface-muted hover:text-ink'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{SUBTAB_LABELS[sub]}</span>
-                  {count !== null && (
-                    <span className="rounded-full bg-surface px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-ink-muted">
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Multi-Dimensional Filter Bar */}
-        {!isSpecialMode && (
-          <section className="card space-y-2.5 p-3 sm:p-3.5">
-            <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    pagination.resetPage();
-                  }}
-                  placeholder={
-                    isMegaWideSearch
-                      ? `Tìm trong nhóm ${activeMegaMeta.label} (không cần dấu)...`
-                      : `Tìm trong ${SUBTAB_LABELS[activeSubTab]} (không cần dấu)...`
-                  }
-                  className="input min-h-[40px] pl-9 pr-8 text-xs"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery('');
-                      setSearchParams(
-                        (prev) => {
-                          const next = new URLSearchParams(prev);
-                          next.delete('q');
-                          next.delete('page');
-                          return next;
-                        },
-                        { replace: true }
-                      );
-                    }}
-                    aria-label="Xóa từ khóa"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-ink-muted hover:text-ink"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-                <select
-                  value={rarityFilter}
-                  onChange={(e) => {
-                    setRarityFilter(e.target.value as 'all' | Rarity);
-                    pagination.resetPage();
-                  }}
-                  aria-label="Lọc độ hiếm"
-                  className="input min-h-[40px] text-xs"
-                >
-                  <option value="all">Mọi độ hiếm</option>
-                  <option value="common">Thường</option>
-                  <option value="rare">Hiếm</option>
-                  <option value="epic">Sử Thi</option>
-                  <option value="legendary">Huyền Thoại</option>
-                  <option value="mythic">Độc Bản / Thần Thoại</option>
-                </select>
-
-                <select
-                  value={styleFilter}
-                  onChange={(e) => {
-                    setStyleFilter(e.target.value as 'all' | StyleTagId);
-                    pagination.resetPage();
-                  }}
-                  aria-label="Lọc phong cách"
-                  className="input min-h-[40px] text-xs"
-                >
-                  <option value="all">Mọi phong cách</option>
-                  {STYLE_TAG_LIST.map((st) => (
-                    <option key={st} value={st}>
-                      {STYLE_TAG_LABELS[st]}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={ownershipFilter}
-                  onChange={(e) => {
-                    setOwnershipFilter(e.target.value as OwnershipFilter);
-                    pagination.resetPage();
-                  }}
-                  aria-label="Lọc trạng thái sở hữu"
-                  className="input min-h-[40px] text-xs"
-                >
-                  <option value="all">Tất cả trạng thái</option>
-                  <option value="unowned">Chưa sở hữu</option>
-                  <option value="owned">Đã sở hữu</option>
-                  <option value="equipped">Đang dùng</option>
-                </select>
-
-                <select
-                  value={sortBy}
-                  onChange={(e) => {
-                    setSortBy(e.target.value as SortOption);
-                    pagination.resetPage();
-                  }}
-                  aria-label="Sắp xếp"
-                  className="input min-h-[40px] text-xs"
-                >
-                  <option value="popular">Sắp xếp: Phổ biến</option>
-                  <option value="price_asc">Giá tăng dần</option>
-                  <option value="price_desc">Giá giảm dần</option>
-                  <option value="newest">Mới nhất</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-              <span>
-                Hiển thị <strong className="text-ink">{filteredItems.length}</strong> vật phẩm trong{' '}
-                <strong className="text-ink">
-                  {isMegaWideSearch ? activeMegaMeta.label : SUBTAB_LABELS[activeSubTab]}
-                </strong>
-              </span>
-              <div className="flex items-center gap-2">
-                {filteredItems.length > 24 && (
-                  <button
-                    type="button"
-                    onClick={() => setVirtualMode((v) => !v)}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                      virtualMode
-                        ? 'border-accent-600 bg-accent-600/15 text-accent-600'
-                        : 'border-line bg-surface text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    {virtualMode ? 'Đang bật: Cuộn mượt toàn bộ' : `Xem toàn bộ (${filteredItems.length})`}
-                  </button>
-                )}
-                {hasFilters && (
-                  <button
-                    type="button"
-                    onClick={resetFilters}
-                    className="inline-flex items-center gap-1 font-semibold text-accent-600 hover:underline"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Đặt lại bộ lọc
-                  </button>
-                )}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* Active Content Area */}
-        {activeSubTab === 'mystery' ? (
-          <ShopExtrasPanel mode="mystery" />
-        ) : activeSubTab === 'utilities' ? (
-          <ShopExtrasPanel mode="utilities" />
-        ) : activeSubTab === 'giftcode' ? (
-          <ShopExtrasPanel mode="giftcode" />
-        ) : activeSubTab === 'audio_studio' ? (
-          <GlobalAudioPlayer onNavigateToShopBgm={() => selectSubTab('bgm_packs')} />
+        {/* Active Content: Audio Studio / Pets Banner / Virtualized Grid */}
+        {subChip === 'audio_studio' ? (
+          <GlobalAudioPlayer onNavigateToShopBgm={() => handleSelectSubChip('bgm_packs')} />
         ) : (
           <div className="space-y-4">
-            {activeSubTab === 'pets' && <StudyPetWidget variant="full" />}
+            {subChip === 'pets' && <StudyPetWidget variant="full" />}
 
-            {pagedItems.length === 0 ? (
+            {filteredItems.length === 0 ? (
               <div className="card space-y-2 p-10 text-center">
                 <ShoppingBag className="mx-auto h-10 w-10 text-ink-muted" />
-                <p className="text-sm font-semibold text-ink">Không tìm thấy vật phẩm phù hợp</p>
-                <button type="button" onClick={resetFilters} className="btn-secondary mx-auto text-xs">
+                <p className="text-sm font-semibold text-ink">
+                  Không tìm thấy vật phẩm phù hợp với bộ lọc
+                </p>
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="btn-secondary mx-auto text-xs"
+                >
                   Đặt lại bộ lọc
                 </button>
               </div>
             ) : (
-              <>
-                {!virtualMode && (
-                  <PaginationBar
-                    page={pagination.page}
-                    limit={pagination.limit}
-                    totalItems={filteredItems.length}
-                    totalPages={pagination.totalPages}
-                    onPageChange={pagination.setPage}
-                    onLimitChange={pagination.setLimit}
-                    itemLabel="vật phẩm"
-                  />
-                )}
-
-                {virtualMode ? (
-                  <div
-                    ref={virtualGridRef}
-                    className="h-[72vh] overflow-y-auto rounded-2xl border border-line bg-surface/40 p-3"
-                  >
-                    <div
-                      style={{
-                        height: `${rowVirtualizer.getTotalSize()}px`,
-                        width: '100%',
-                        position: 'relative',
-                      }}
-                    >
-                      {rowVirtualizer.getVirtualItems().map((vRow) => {
-                        const rowEntries = virtualRows[vRow.index] || [];
-                        return (
-                          <div
-                            key={vRow.key}
-                            style={{
-                              position: 'absolute',
-                              top: 0,
-                              left: 0,
-                              width: '100%',
-                              transform: `translateY(${vRow.start}px)`,
-                            }}
-                            className="grid gap-4 pb-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-                          >
-                            {rowEntries.map((entry) => {
-                              const owned = checkEntryOwned(entry);
-                              const equipped = checkEntryEquipped(entry);
-                              const isPreviewing =
-                                previewItemId === entry.id ||
-                                (entry.kind === 'theme' && previewTheme === entry.item.id) ||
-                                (entry.category === 'themes' && previewCustomThemeId === entry.id);
-                              if (entry.kind === 'core') {
-                                return (
-                                  <CoreShopCard
-                                    key={entry.id}
-                                    item={entry.item}
-                                    owned={owned}
-                                    equipped={equipped}
-                                    isPreviewing={isPreviewing}
-                                    reduceMotion={effectiveReducedMotion}
-                                    cosmeticTier={wallet.cosmetic_tiers?.[entry.id] ?? 1}
-                                    upgradingTier={upgradingItemId === entry.id}
-                                    heroAvatarId={wallet.equipped.avatar}
-                                    heroFrameId={wallet.equipped.avatar_frame}
-                                    onBuy={() => handleBuyEntry(entry)}
-                                    onEquip={() => handleEquipEntry(entry)}
-                                    onPreview={() => handlePreviewEntry(entry)}
-                                    onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name)}
-                                    onPlayAudio={
-                                      entry.category === 'sound_packs'
-                                        ? () => previewSoundPack(entry.id)
-                                        : undefined
-                                    }
-                                  />
-                                );
-                              }
-                              if (entry.kind === 'v3') {
-                                return (
-                                  <V3ShopItemCard
-                                    key={entry.id}
-                                    item={entry.item}
-                                    owned={owned}
-                                    equipped={equipped}
-                                    isPreviewing={isPreviewing}
-                                    reduceMotion={effectiveReducedMotion}
-                                    isPlayingBgm={
-                                      entry.category === 'bgm_packs' &&
-                                      audio?.sourceMode === 'bgm' &&
-                                      audio.activeBgmPackId === entry.id &&
-                                      audio.isPlaying
-                                    }
-                                    onBuy={() => handleBuyEntry(entry)}
-                                    onEquip={() => handleEquipEntry(entry)}
-                                    onPreview={() => handlePreviewEntry(entry)}
-                                  />
-                                );
-                              }
-                              if (entry.kind === 'expansion') {
-                                return (
-                                  <Phase2ExpansionCard
-                                    key={entry.id}
-                                    item={entry.item}
-                                    owned={owned}
-                                    equipped={equipped}
-                                    isPreviewing={isPreviewing}
-                                    reduceMotion={effectiveReducedMotion}
-                                    allowHeavyPreview={hoveredId === entry.id || previewItemId === entry.id}
-                                    onHoverStart={(id) => setHoveredId(id)}
-                                    onHoverEnd={() => setHoveredId((cur) => (cur === entry.id ? null : cur))}
-                                    onBuy={() => handleBuyEntry(entry)}
-                                    onEquip={() => handleEquipEntry(entry)}
-                                    onPreview={() => handlePreviewEntry(entry)}
-                                  />
-                                );
-                              }
-                              return null;
-                            })}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : (
-                <section
-                  aria-label={`Danh sách ${SUBTAB_LABELS[activeSubTab]}`}
-                  className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+              <div ref={gridContainerRef} className="w-full">
+                <div
+                  style={{
+                    height: `${rowVirtualizer.getTotalSize()}px`,
+                    width: '100%',
+                    position: 'relative',
+                  }}
                 >
-                  {pagedItems.map((entry) => {
-                    const owned = checkEntryOwned(entry);
-                    const equipped = checkEntryEquipped(entry);
-                    const isPreviewing =
-                      previewItemId === entry.id ||
-                      (entry.kind === 'theme' && previewTheme === entry.item.id) ||
-                      (entry.category === 'themes' && previewCustomThemeId === entry.id);
-
-                    if (entry.kind === 'core') {
-                      return (
-                        <CoreShopCard
-                          key={entry.id}
-                          item={entry.item}
-                          owned={owned}
-                          equipped={equipped}
-                          isPreviewing={isPreviewing}
-                          reduceMotion={effectiveReducedMotion}
-                          cosmeticTier={wallet.cosmetic_tiers?.[entry.id] ?? 1}
-                          upgradingTier={upgradingItemId === entry.id}
-                          heroAvatarId={wallet.equipped.avatar}
-                          heroFrameId={wallet.equipped.avatar_frame}
-                          onBuy={() => handleBuyEntry(entry)}
-                          onEquip={() => handleEquipEntry(entry)}
-                          onPreview={() => handlePreviewEntry(entry)}
-                          onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name)}
-                          onPlayAudio={
-                            entry.category === 'sound_packs'
-                              ? () => previewSoundPack(entry.id)
-                              : undefined
-                          }
-                        />
-                      );
-                    }
-
-                    if (entry.kind === 'v3') {
-                      return (
-                        <V3ShopItemCard
-                          key={entry.id}
-                          item={entry.item}
-                          owned={owned}
-                          equipped={equipped}
-                          isPreviewing={isPreviewing}
-                          reduceMotion={effectiveReducedMotion}
-                          isPlayingBgm={
-                            entry.category === 'bgm_packs' &&
-                            audio?.sourceMode === 'bgm' &&
-                            audio.activeBgmPackId === entry.id &&
-                            audio.isPlaying
-                          }
-                          onBuy={() => handleBuyEntry(entry)}
-                          onEquip={() => handleEquipEntry(entry)}
-                          onPreview={() => handlePreviewEntry(entry)}
-                        />
-                      );
-                    }
-
-                    if (entry.kind === 'theme') {
-                      const t = entry.item;
-                      return (
-                        <article
-                          key={t.id}
-                          className={`card flex flex-col justify-between p-3.5 transition-all ${
-                            isPreviewing
-                              ? 'ring-2 ring-accent-500 shadow-lg'
-                              : equipped
-                              ? 'ring-2 ring-status-success/80'
-                              : 'hover:border-line-strong'
-                          }`}
-                        >
-                          <div className="space-y-2.5">
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="badge-neutral text-[10px]">
-                                {t.isDark ? 'Tối' : 'Sáng'}
-                              </span>
-                              {t.free && (
-                                <span className="rounded-full bg-status-success/10 px-1.5 py-0.5 text-[10px] font-semibold text-status-success">
-                                  Miễn phí
-                                </span>
-                              )}
-                            </div>
-                            <div
-                              className="relative flex h-24 items-end justify-between rounded-xl border border-black/10 p-2.5"
-                              style={{
-                                background: `linear-gradient(135deg, ${t.swatches[0]}, ${t.swatches[1]} 55%, ${t.swatches[2]})`,
-                              }}
-                            >
-                              <div className="flex gap-1">
-                                {t.swatches.map((hex, idx) => (
-                                  <span
-                                    key={idx}
-                                    className="h-4 w-4 rounded-full border border-white/70"
-                                    style={{ backgroundColor: hex }}
-                                  />
-                                ))}
-                              </div>
-                              {!owned && <Lock className="h-4 w-4 text-white drop-shadow" />}
-                            </div>
-                            <div>
-                              <h3 className="truncate text-sm font-bold text-ink">{t.label}</h3>
-                              <p className="mt-0.5 line-clamp-2 text-[11px] text-ink-muted">
-                                {t.description}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="mt-3 flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handlePreviewEntry(entry)}
-                              className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-muted/70 px-2.5 text-[11px] font-semibold text-ink-secondary hover:bg-surface-muted"
-                            >
-                              {isPreviewing ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                              <span>{isPreviewing ? 'Đang thử' : 'Thử'}</span>
-                            </button>
-                            {equipped ? (
-                              <span className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2.5 text-xs font-bold text-status-success">
-                                <Check className="h-3.5 w-3.5" />
-                                Đang dùng
-                              </span>
-                            ) : owned ? (
-                              <button
-                                type="button"
-                                onClick={() => handleEquipEntry(entry)}
-                                className="btn-secondary min-h-[38px] flex-1 text-xs font-semibold"
-                              >
-                                Áp dụng
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleBuyEntry(entry)}
-                                className="btn-accent min-h-[38px] flex-1 text-xs font-semibold"
-                              >
-                                <Coins className="h-3.5 w-3.5" />
-                                {t.coinPrice.toLocaleString('vi-VN')}
-                              </button>
-                            )}
-                          </div>
-                        </article>
-                      );
-                    }
-
+                  {rowVirtualizer.getVirtualItems().map((vRow) => {
+                    const rowEntries = virtualRows[vRow.index] || [];
                     return (
-                      <Phase2ExpansionCard
-                        key={entry.id}
-                        item={entry.item}
-                        owned={owned}
-                        equipped={equipped}
-                        isPreviewing={isPreviewing}
-                        reduceMotion={effectiveReducedMotion}
-                        allowHeavyPreview={hoveredId === entry.id || previewItemId === entry.id}
-                        onHoverStart={(id) => setHoveredId(id)}
-                        onHoverEnd={() => setHoveredId((cur) => (cur === entry.id ? null : cur))}
-                        onBuy={() => handleBuyEntry(entry)}
-                        onEquip={() => handleEquipEntry(entry)}
-                        onPreview={() => handlePreviewEntry(entry)}
-                        onPlayAudio={
-                          entry.category === 'sound_packs' || entry.category === 'bgm_packs'
-                            ? (it) => previewCustomSynthVoice(it.wave ?? 'sine', it.base_freq ?? 440)
-                            : undefined
-                        }
-                      />
+                      <div
+                        key={vRow.key}
+                        data-index={vRow.index}
+                        ref={rowVirtualizer.measureElement}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          transform: `translateY(${vRow.start - rowVirtualizer.options.scrollMargin}px)`,
+                          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                        }}
+                        className="grid gap-4 pb-4"
+                      >
+                        {rowEntries.map((entry) => renderUnifiedCard(entry))}
+                      </div>
                     );
                   })}
-                </section>
-                )}
-
-                {!virtualMode && (
-                  <PaginationBar
-                    page={pagination.page}
-                    limit={pagination.limit}
-                    totalItems={filteredItems.length}
-                    totalPages={pagination.totalPages}
-                    onPageChange={pagination.setPage}
-                    onLimitChange={pagination.setLimit}
-                    itemLabel="vật phẩm"
-                  />
-                )}
-              </>
+                </div>
+              </div>
             )}
           </div>
         )}
       </div>
 
-      {/* Live Preview Stop Banner */}
+      {/* Live Preview Stop Bar */}
       {previewItemId && (
         <div
           role="region"
           aria-label="Thanh xem thử trực tiếp"
-          className="fixed inset-x-3 bottom-20 z-[75] mx-auto flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-accent-500/60 bg-surface/95 px-4 py-2.5 shadow-2xl backdrop-blur-md lg:bottom-5"
+          className="fixed inset-x-3 bottom-20 z-[75] mx-auto flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-accent-500/60 bg-surface/95 px-4 py-2.5 shadow-2xl md:bottom-5"
         >
           <p className="truncate text-xs font-semibold text-ink">
             Đang xem thử trực tiếp (không tốn MLC)
           </p>
-          <button type="button" onClick={clearAllPreviews} className="btn-secondary min-h-[34px] px-3 text-xs">
+          <button
+            type="button"
+            onClick={clearAllPreviews}
+            className="btn-secondary min-h-[34px] px-3 text-xs"
+          >
             <X className="h-3.5 w-3.5" />
             Dừng xem thử
           </button>
@@ -1841,7 +2118,226 @@ export function ShopPage() {
         />
       )}
 
-      <EconomyInfoModal open={economyModalOpen} onClose={() => setEconomyModalOpen(false)} />
+      {/* Interactive Exam Theme Live Preview Modal */}
+      <ExamThemeLivePreviewModal
+        open={Boolean(livePreviewExamItem)}
+        item={livePreviewExamItem}
+        equipped={examEquipped}
+        owned={livePreviewExamItem ? checkExamOwned(livePreviewExamItem) : false}
+        isEquipped={livePreviewExamItem ? checkExamEquipped(livePreviewExamItem) : false}
+        busy={Boolean(livePreviewExamItem && busyExamItemId === livePreviewExamItem.id)}
+        onClose={() => setLivePreviewExamItem(null)}
+        onBuy={(it) => void handleBuyExamItem(it)}
+        onEquip={(it) => void handleEquipExamItem(it)}
+      />
+
+      {/* Mobile Filter Bottom Sheet */}
+      <ShopFilterBottomSheet
+        open={mobileFilterOpen}
+        onClose={() => setMobileFilterOpen(false)}
+        rarityFilter={rarityFilter}
+        onRarityChange={setRarityFilter}
+        ownershipFilter={ownershipFilter}
+        onOwnershipChange={setOwnershipFilter}
+        sortBy={sortBy}
+        onSortChange={setSortBy}
+        onReset={resetFilters}
+      />
+
+      {/* Slide-Over Drawer: Sổ cái MLC */}
+      {ledgerOpen && (
+        <div
+          className="no-print fixed inset-0 z-[90] flex justify-end bg-zinc-950/50"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Sổ cái MLC"
+          onClick={() => setLedgerOpen(false)}
+        >
+          <div
+            className="flex h-full w-full max-w-md flex-col border-l border-line bg-surface text-ink shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-line px-5 py-4">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-bold text-ink">
+                  <History className="h-4 w-4 text-accent-600" />
+                  Sổ cái MLC
+                </h2>
+                <p className="text-xs text-ink-muted">Lịch sử thu chi MLC minh bạch theo thời gian</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLedgerOpen(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-ink-muted hover:bg-surface-muted"
+                aria-label="Đóng sổ cái MLC"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-4">
+              {!isAuthenticated ? (
+                <p className="rounded-xl border border-dashed border-line py-8 text-center text-xs text-ink-muted">
+                  Đăng nhập để xem lịch sử giao dịch MLC của tài khoản bạn.
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {LEDGER_FILTERS.map((f) => (
+                      <button
+                        key={f.id || 'all'}
+                        type="button"
+                        onClick={() => setLedgerKind(f.id)}
+                        className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          ledgerKind === f.id
+                            ? 'border-accent-600 bg-accent-600 text-white'
+                            : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {loadingLedger && ledgerItems.length === 0 ? (
+                    <div className="flex items-center justify-center py-10 text-xs text-ink-muted">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Đang tải sổ cái...
+                    </div>
+                  ) : ledgerItems.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-line py-8 text-center text-xs text-ink-muted">
+                      Chưa có giao dịch MLC nào khớp bộ lọc.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-line rounded-xl border border-line bg-surface">
+                      {ledgerItems.map((entry) => {
+                        const positive = entry.delta_mlc >= 0;
+                        return (
+                          <div
+                            key={entry.id}
+                            className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                                  positive
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {positive ? (
+                                  <TrendingUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <TrendingDown className="h-3.5 w-3.5" />
+                                )}
+                              </span>
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold text-ink">{entry.title_vi}</p>
+                                <p className="text-[10px] text-ink-muted">
+                                  {new Date(entry.created_at_ms || entry.created_at).toLocaleString('vi-VN')}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right font-mono">
+                              <p
+                                className={`font-bold ${
+                                  positive
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {positive ? '+' : ''}
+                                {entry.delta_mlc.toLocaleString('vi-VN')} MLC
+                              </p>
+                              <p className="text-[10px] text-ink-muted">
+                                Còn: {entry.balance_after.toLocaleString('vi-VN')}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {ledgerHasMore && ledgerCursor && (
+                    <button
+                      type="button"
+                      disabled={loadingLedger}
+                      onClick={() => void loadLedger(ledgerCursor)}
+                      className="btn-secondary w-full text-xs"
+                    >
+                      {loadingLedger ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                      Tải thêm giao dịch cũ hơn
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Slide-Over Drawer: Rương & Mã quà tặng */}
+      {extrasDrawerOpen && (
+        <div
+          className="no-print fixed inset-0 z-[90] flex justify-end bg-zinc-950/50"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Rương và Mã quà tặng"
+          onClick={() => setExtrasDrawerOpen(false)}
+        >
+          <div
+            className="flex h-full w-full max-w-xl flex-col border-l border-line bg-surface text-ink shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-line px-5 py-4">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-bold text-ink">
+                  <Gift className="h-4 w-4 text-amber-500" />
+                  Rương & Mã quà tặng
+                </h2>
+                <p className="text-xs text-ink-muted">Mở rương kho báu, dùng tiện ích học tập và nhập mã quà tặng</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExtrasDrawerOpen(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-ink-muted hover:bg-surface-muted"
+                aria-label="Đóng Rương và Mã quà tặng"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="border-b border-line px-4 py-2.5">
+              <div className="inline-flex rounded-xl border border-line bg-surface-muted/60 p-1 text-xs font-semibold">
+                {(
+                  [
+                    { id: 'mystery', label: 'Rương kho báu' },
+                    { id: 'utilities', label: 'Tiện ích hỗ trợ' },
+                    { id: 'giftcode', label: 'Nhập mã quà tặng' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setExtrasTab(t.id)}
+                    className={`min-h-[34px] rounded-lg px-3 py-1 transition-colors ${
+                      extrasTab === t.id
+                        ? 'bg-surface text-ink shadow-sm'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4">
+              <ShopExtrasPanel mode={extrasTab} />
+            </div>
+          </div>
+        </div>
+      )}
     </Layout>
   );
 }

@@ -2,6 +2,7 @@
 //! Runs lightweight projected queries in parallel (`tokio::join!`) across 6 groups without ever
 //! projecting heavy `questions[]` or leaking authenticated-only items into shared public caches.
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{normalize_custom_code, OptionalAuthUser};
 use crate::catalog_registry;
 use crate::error::{AppError, AppResult};
@@ -279,7 +280,7 @@ pub async fn global_search(
     // Fetch user's joined class IDs once (if authed) so `interactive_lessons` assigned to their classes are searchable
     let my_class_ids: Vec<String> = if let Some(uid) = viewer_uid {
         match db
-            .collection::<Document>("classes")
+            .col::<Document>("classes")
             .find(doc! {
                 "is_disbanded": { "$ne": true },
                 "$or": [
@@ -306,11 +307,11 @@ pub async fn global_search(
     };
 
     // 2. Parallel lightweight projected MongoDB queries (NEVER project `questions[]` or heavy HTML/blocks!)
-    let shared_lib_col = db.collection::<Document>("shared_library");
-    let lessons_col = db.collection::<Document>("interactive_lessons");
-    let exams_col = db.collection::<Document>("exams");
-    let classes_col = db.collection::<Document>("classes");
-    let channels_col = db.collection::<Document>("chat_channels");
+    let shared_lib_col = db.col::<Document>("shared_library");
+    let lessons_col = db.col::<Document>("interactive_lessons");
+    let exams_col = db.col::<Document>("exams");
+    let classes_col = db.col::<Document>("classes");
+    let channels_col = db.col::<Document>("chat_channels");
 
     let shared_lib_fut = async {
         let mut or_conds = vec![

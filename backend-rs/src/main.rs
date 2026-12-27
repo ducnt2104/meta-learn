@@ -1,4 +1,5 @@
 mod access;
+mod adaptive_mastery_engine;
 mod ai_cache;
 mod ai_grading;
 mod analytics;
@@ -7,12 +8,22 @@ mod bounty;
 mod cache;
 mod catalog_phase2_data;
 mod catalog_registry;
+mod chat_engine;
+mod classroom_insights_engine;
 mod config;
+mod cpu_guard;
+mod curriculum_knowledge_graph;
 mod db;
+mod db_collections;
+mod diagnostic_engine;
+mod diagnostic_report_html;
 mod docx_parser;
 mod economy_tx;
 mod email;
 mod error;
+mod exam_quality_audit;
+mod exam_template_generator;
+mod export_engine;
 mod extract;
 mod gemini;
 mod http_cache;
@@ -21,23 +32,32 @@ mod leaderboard;
 mod matching;
 mod matrix;
 mod media;
+mod migrations;
 mod models;
 mod models_v2;
 mod models_v25;
 mod models_v3;
 mod pagination;
+mod proctor_integrity_engine;
+mod psychometrics_export;
 mod rate_limit;
 mod realtime;
+mod rich_content;
 mod routes;
+mod school_report_html;
 mod scoring;
 mod seed;
 mod seed_labs;
 mod singleflight;
 mod state;
+#[cfg(test)]
+mod v4_verification_tests;
 mod worker;
 
 use crate::cache::AppCache;
+use crate::chat_engine::ChatHotBuffer;
 use crate::config::AppConfig;
+use crate::cpu_guard::{format_server_timing, with_db_timing};
 use crate::db::DbManager;
 use crate::email::EmailService;
 use crate::error::AppError;
@@ -47,22 +67,36 @@ use crate::realtime::{ChatPersistHandle, RealtimeHub};
 use crate::singleflight::Singleflight;
 use crate::state::{AppState, ProctorHub};
 use crate::worker::BgWorkerHandle;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{header, HeaderValue, Method};
-use axum::middleware;
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::{any, delete, get, patch, post, put};
 use axum::Router;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
-use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::SizeAbove;
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Explicit Tokio runtime tuned strictly for Render Free (`0.1 vCPU / 512 MB RAM`):
+    // 2 async workers + 4 blocking threads + 1 MB thread stacks prevent CFS thrashing & RSS bloat.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_stack_size(1024 * 1024)
+        .enable_all()
+        .build()
+        .expect("Failed to build Tokio runtime");
+    runtime.block_on(async_main());
+}
+
+async fn async_main() {
     dotenvy::dotenv().ok();
 
     let filter = EnvFilter::try_from_default_env()
@@ -105,6 +139,7 @@ async fn main() {
     let cache = Arc::new(AppCache::new());
     let proctor_hub = Arc::new(ProctorHub::new());
     let realtime = Arc::new(RealtimeHub::new());
+    let chat_buffer = Arc::new(ChatHotBuffer::new());
     let (chat_persist, chat_persist_join) = ChatPersistHandle::spawn(db.clone(), realtime.clone());
     let otp_limiter = Arc::new(OtpRateLimiter::new());
     let singleflight_text = Arc::new(Singleflight::<String>::new());
@@ -119,6 +154,7 @@ async fn main() {
         cache,
         proctor_hub,
         realtime,
+        chat_buffer,
         chat_persist,
         otp_limiter,
         singleflight_text,
@@ -132,9 +168,11 @@ async fn main() {
     let limiter = RateLimiter::new();
 
     let api_router = Router::new()
-        // Health (Render / load-balancer / monitoring — /healthz is O(1) < 5ms)
+        // Health & Single-Request Startup Bootstrap
         .route("/healthz", get(routes::health::healthz_fast))
+        .route("/api/healthz", get(routes::health::healthz_fast))
         .route("/api/health", get(routes::health::health_check))
+        .route("/api/bootstrap", get(routes::bootstrap::get_app_bootstrap))
         // Auth (Real Email OTP + Profile)
         .route("/api/auth/request-otp", post(routes::auth::request_otp))
         .route("/api/auth/register", post(routes::auth::register))
@@ -360,6 +398,10 @@ async fn main() {
             "/api/classes/{id}/disband",
             post(routes::community::disband_class),
         )
+        .route(
+            "/api/classes/{id}/gradebook-report",
+            get(routes::reports_v4::get_class_gradebook_report),
+        )
         // Phase 3 Public Community Hub & Two-Way Consent State Machine
         .route("/api/public/classes", get(routes::community::list_public_classes))
         .route("/api/public/study-rooms", get(routes::chat::list_public_study_rooms))
@@ -403,6 +445,10 @@ async fn main() {
         .route("/api/exams/mine", get(routes::exam_studio::list_my_exams_studio))
         .route("/api/exams/assigned", get(routes::exam_studio::list_assigned_exams))
         .route("/api/exams/check-code", get(routes::exams::check_exam_code))
+        .route(
+            "/api/exams/starter-blueprint",
+            get(routes::reports_v4::get_starter_exam_blueprint),
+        )
         .route("/api/exams/templates/{format}", get(routes::exams::download_exam_template))
         .route("/api/exams/parse-file", post(routes::exams::parse_exam_file))
         .route("/api/exams/parse-file-v2", post(routes::v2::parse_exam_file_v2))
@@ -437,6 +483,10 @@ async fn main() {
         .route("/api/exams/{id}/analytics", get(routes::exams::get_analytics))
         .route("/api/exams/{id}/export-csv", get(routes::exams::export_csv))
         .route("/api/exams/{id}/export-print", get(routes::exams::export_exam_print))
+        .route("/api/exams/{id}/printable-html", get(routes::reports_v4::get_exam_printable_html))
+        .route("/api/exams/{id}/theme-preview", get(routes::reports_v4::get_exam_theme_preview))
+        .route("/api/exams/{id}/psychometrics", get(routes::reports_v4::get_exam_psychometrics))
+        .route("/api/exams/{id}/gradebook.csv", get(routes::reports_v4::get_exam_gradebook_csv))
         .route("/api/exams/{id}/export-variants", get(routes::exams::export_exam_variants))
         .route("/api/exams/{id}/proctor-logs", get(routes::exams::get_exam_proctor_logs))
         .route(
@@ -469,6 +519,14 @@ async fn main() {
         .route("/api/attempts/{attempt_id}/cheat-log", post(routes::v2::log_cheat_event))
         .route("/api/attempts/{attempt_id}/check-question", post(routes::v2::check_practice_question))
         .route("/api/submissions/{id}/review", get(routes::v2::get_submission_review))
+        .route(
+            "/api/submissions/{id}/diagnostic",
+            get(routes::reports_v4::get_submission_diagnostic),
+        )
+        .route(
+            "/api/submissions/{id}/diagnostic-html",
+            get(routes::reports_v4::get_submission_diagnostic_html),
+        )
         .route(
             "/api/submissions/{id}/sync-mistakes",
             post(routes::exam_studio::sync_submission_mistakes),
@@ -764,6 +822,34 @@ async fn main() {
             post(routes::learning::socratic_hint),
         )
         .route(
+            "/api/learning/readiness-report",
+            get(routes::reports_v4::get_student_readiness_report),
+        )
+        .route(
+            "/api/learning/knowledge-graph",
+            get(routes::reports_v4::get_curriculum_knowledge_graph),
+        )
+        .route(
+            "/api/exams/{id}/quality-audit",
+            get(routes::reports_v4::get_exam_quality_audit),
+        )
+        .route(
+            "/api/exams/{id}/integrity-report",
+            get(routes::reports_v4::get_exam_integrity_report),
+        )
+        .route(
+            "/api/matrices/{id}/blueprint-audit",
+            get(routes::reports_v4::get_matrix_blueprint_audit),
+        )
+        .route(
+            "/api/classes/{id}/learning-insights",
+            get(routes::reports_v4::get_class_learning_insights),
+        )
+        .route(
+            "/api/classes/{id}/summary-sheet.html",
+            get(routes::reports_v4::get_class_summary_sheet_html),
+        )
+        .route(
             "/api/learning/photo-to-study",
             post(routes::learning::photo_to_study),
         )
@@ -799,7 +885,10 @@ async fn main() {
             "/api/learning/paths/{path_id}/modules/{module_id}/complete",
             post(routes::learning::complete_module),
         )
-        // MetaLearn Coin Economy & Outbox Sync v3.0 Ultra
+        // MetaLearn Coin Economy & Outbox Sync v3.0 Ultra + Unified Shop v4 Single Source of Truth
+        .route("/api/shop/catalog", get(routes::economy::get_unified_shop_catalog))
+        .route("/api/shop/purchase", post(routes::economy::unified_shop_purchase))
+        .route("/api/shop/equip", put(routes::economy::unified_shop_equip))
         .route("/api/economy/catalog", get(routes::economy::get_catalog))
         .route("/api/economy/info", get(routes::economy::get_economy_info))
         .route("/api/economy/rotation", get(routes::economy::get_weekly_rotation))
@@ -880,6 +969,10 @@ async fn main() {
             get(routes::chat::list_messages).post(routes::chat::post_message),
         )
         .route(
+            "/api/chat/channels/{id}/sync",
+            get(routes::chat::sync_messages),
+        )
+        .route(
             "/api/chat/channels/{id}/settings",
             patch(routes::chat::update_room_settings),
         )
@@ -922,18 +1015,37 @@ async fn main() {
         .route("/api/audio/proxy", get(routes::audio::proxy_audio_stream))
         // Return JSON 404 for unknown /api/* routes instead of SPA index.html
         .route("/api/{*rest}", any(api_not_found))
+        // Dynamic JSON only: NEVER burn 0.1 vCPU on on-the-fly Brotli; use fastest Gzip for payloads > 1KB
+        .layer(
+            CompressionLayer::new()
+                .no_br()
+                .gzip(true)
+                .quality(CompressionLevel::Fastest)
+                .compress_when(SizeAbove::new(1024)),
+        )
+        .layer(middleware::from_fn(server_timing_middleware))
         .layer(middleware::from_fn_with_state(limiter, rate_limit_middleware));
 
     let static_dir = cfg.static_dir.clone();
     let index_html = static_dir.join("index.html");
-    tracing::info!(static_dir = %static_dir.display(), "Serving SPA static assets");
+    tracing::info!(static_dir = %static_dir.display(), "Serving pre-compressed SPA static assets");
 
-    let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(index_html));
+    // Serve build-time pre-compressed `.br` and `.gz` static files directly with 0% compression CPU
+    let spa = ServeDir::new(&static_dir)
+        .precompressed_br()
+        .precompressed_gzip()
+        .fallback(
+            ServeFile::new(index_html)
+                .precompressed_br()
+                .precompressed_gzip(),
+        );
+    let spa_with_cache = Router::new()
+        .fallback_service(spa)
+        .layer(middleware::from_fn(static_cache_headers_middleware));
 
     let app = api_router
-        .fallback_service(spa)
+        .fallback_service(spa_with_cache)
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
-        .layer(CompressionLayer::new().br(true).gzip(true))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
@@ -963,6 +1075,97 @@ async fn api_not_found() -> AppError {
     AppError::not_found("Không tìm thấy endpoint API yêu cầu.")
 }
 
+async fn server_timing_middleware(req: Request, next: Next) -> Response {
+    let (mut resp, db_ms, total_ms) = with_db_timing(next.run(req)).await;
+    let val = format_server_timing(db_ms, total_ms);
+    if let Ok(hv) = HeaderValue::from_str(&val) {
+        resp.headers_mut()
+            .insert(header::HeaderName::from_static("server-timing"), hv);
+    }
+    resp
+}
+
+pub const STATIC_IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+pub const STATIC_NO_CACHE_CONTROL: &str = "no-cache";
+
+/// Returns `true` when the request path points to a WebAssembly binary (`.wasm`).
+pub fn is_wasm_asset_path(path: &str) -> bool {
+    path.trim().to_ascii_lowercase().ends_with(".wasm")
+}
+
+/// Classifies the HTTP `Cache-Control` header for static SPA assets & client-side fallback routes:
+/// - `/`, `/index.html`, `/sw.js`, `/manifest.webmanifest`, and extensionless non-`/api/*` SPA routes -> `no-cache`
+/// - `/assets/*` and immutable static extensions (`.wasm`, `.woff2`, `.avif`, `.webp`, `.png`, `.svg`) -> `public, max-age=31536000, immutable`
+pub fn classify_static_cache_control(path: &str) -> Option<&'static str> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Some(STATIC_NO_CACHE_CONTROL);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "/api" || lower.starts_with("/api/") {
+        return None;
+    }
+
+    // Never immutably cache HTML shell, service worker, or web manifest
+    if matches!(
+        lower.as_str(),
+        "/" | "/index.html" | "/sw.js" | "/manifest.webmanifest"
+    ) || lower.ends_with("/index.html")
+        || lower.ends_with("/sw.js")
+        || lower.ends_with("/manifest.webmanifest")
+    {
+        return Some(STATIC_NO_CACHE_CONTROL);
+    }
+
+    if lower.starts_with("/assets/")
+        || lower.ends_with(".wasm")
+        || lower.ends_with(".woff2")
+        || lower.ends_with(".avif")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".png")
+        || lower.ends_with(".svg")
+    {
+        return Some(STATIC_IMMUTABLE_CACHE_CONTROL);
+    }
+
+    // SPA client route without static file extension (e.g. `/shop`, `/exam/ABC123`) -> `no-cache`
+    let last_segment = lower.rsplit('/').next().unwrap_or("");
+    if !last_segment.contains('.') {
+        return Some(STATIC_NO_CACHE_CONTROL);
+    }
+
+    None
+}
+
+async fn static_cache_headers_middleware(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let mut resp = next.run(req).await;
+
+    if resp.status().is_success() {
+        if let Some(cache_ctrl) = classify_static_cache_control(&path) {
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(cache_ctrl),
+            );
+        }
+        if is_wasm_asset_path(&path) {
+            let is_html_fallback = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
+            if !is_html_fallback {
+                resp.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/wasm"),
+                );
+            }
+        }
+    }
+
+    resp
+}
+
 fn build_cors(origin_cfg: &str) -> CorsLayer {
     let base = CorsLayer::new()
         .allow_methods([
@@ -984,6 +1187,7 @@ fn build_cors(origin_cfg: &str) -> CorsLayer {
         .expose_headers([
             header::ETAG,
             header::CACHE_CONTROL,
+            header::HeaderName::from_static("server-timing"),
             header::HeaderName::from_static("x-cache"),
             header::HeaderName::from_static("x-total-count"),
             header::HeaderName::from_static("x-next-cursor"),
@@ -1026,4 +1230,140 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
     tracing::info!("Shutdown signal received; draining connections");
+}
+
+#[cfg(test)]
+mod static_asset_cache_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    #[test]
+    fn static_cache_control_classification_matches_spa_and_immutable_rules() {
+        // Hashed JS & WASM assets -> 1-year immutable
+        assert_eq!(
+            classify_static_cache_control("/assets/app-123.js"),
+            Some(STATIC_IMMUTABLE_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/assets/wasm_core_bg-abc.wasm"),
+            Some(STATIC_IMMUTABLE_CACHE_CONTROL)
+        );
+        assert!(is_wasm_asset_path("/assets/wasm_core_bg-abc.wasm"));
+        assert_eq!(
+            classify_static_cache_control("/fonts/inter-var.woff2"),
+            Some(STATIC_IMMUTABLE_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/icons/logo.svg"),
+            Some(STATIC_IMMUTABLE_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/images/banner.avif"),
+            Some(STATIC_IMMUTABLE_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/images/hero.webp"),
+            Some(STATIC_IMMUTABLE_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/icons/badge.png"),
+            Some(STATIC_IMMUTABLE_CACHE_CONTROL)
+        );
+
+        // HTML entry, service worker, manifest, and SPA fallback routes -> no-cache
+        assert_eq!(
+            classify_static_cache_control("/"),
+            Some(STATIC_NO_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/index.html"),
+            Some(STATIC_NO_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/sw.js"),
+            Some(STATIC_NO_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/manifest.webmanifest"),
+            Some(STATIC_NO_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/shop"),
+            Some(STATIC_NO_CACHE_CONTROL)
+        );
+        assert_eq!(
+            classify_static_cache_control("/exam/TOAN12"),
+            Some(STATIC_NO_CACHE_CONTROL)
+        );
+        // API paths are never classified as static
+        assert_eq!(classify_static_cache_control("/api/shop/catalog"), None);
+    }
+
+    #[tokio::test]
+    async fn static_middleware_sets_immutable_cache_and_wasm_content_type() {
+        let app = Router::new()
+            .route(
+                "/assets/wasm_core_bg-abc.wasm",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/octet-stream")],
+                        b"\0asm\x01\0\0\0".as_slice(),
+                    )
+                }),
+            )
+            .route("/index.html", get(|| async { "<!doctype html>" }))
+            .route("/sw.js", get(|| async { "// sw" }))
+            .layer(middleware::from_fn(static_cache_headers_middleware));
+
+        let wasm_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/wasm_core_bg-abc.wasm")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wasm_resp.status(), StatusCode::OK);
+        assert_eq!(
+            wasm_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            STATIC_IMMUTABLE_CACHE_CONTROL
+        );
+        assert_eq!(
+            wasm_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/wasm"
+        );
+
+        let idx_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/index.html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            idx_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            STATIC_NO_CACHE_CONTROL
+        );
+
+        let sw_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/sw.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            sw_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            STATIC_NO_CACHE_CONTROL
+        );
+    }
 }

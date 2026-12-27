@@ -1472,6 +1472,8 @@ mod tests {
             sub_exam_code: None,
             dynamic_matrix_enabled: false,
             bounty_pool: None,
+            exam_theme_id: crate::models::default_exam_theme_id(),
+            allow_student_theme: true,
             created_at: now_iso(),
             updated_at: now_iso(),
         };
@@ -1668,6 +1670,8 @@ mod tests {
             sub_exam_code: None,
             dynamic_matrix_enabled: false,
             bounty_pool: None,
+            exam_theme_id: crate::models::default_exam_theme_id(),
+            allow_student_theme: true,
             created_at: now_iso(),
             updated_at: now_iso(),
         };
@@ -1795,6 +1799,8 @@ mod tests {
             sub_exam_code: None,
             dynamic_matrix_enabled: false,
             bounty_pool: None,
+            exam_theme_id: crate::models::default_exam_theme_id(),
+            allow_student_theme: true,
             created_at: now_iso(),
             updated_at: now_iso(),
         }

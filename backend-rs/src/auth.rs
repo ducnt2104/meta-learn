@@ -1,3 +1,5 @@
+use crate::cpu_guard::{measure_db, run_cpu_heavy};
+use crate::db_collections::ConsolidatedDbExt;
 use crate::error::{AppError, AppResult};
 use crate::models::{Role, User};
 use crate::state::AppState;
@@ -83,6 +85,21 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok()
+}
+
+/// Non-blocking Argon2 password hash offloaded to bounded `spawn_blocking` (max 2 concurrent)
+/// so `0.1 vCPU` Tokio workers never stall Chat or Exam rooms.
+pub async fn hash_password_async(password: String) -> AppResult<String> {
+    run_cpu_heavy(move || hash_password(&password))
+        .await
+        .map_err(|_| AppError::internal("Không thể mã hóa mật khẩu."))?
+}
+
+/// Non-blocking Argon2 verification offloaded to bounded `spawn_blocking` (max 2 concurrent).
+pub async fn verify_password_async(password: String, hash: String) -> bool {
+    run_cpu_heavy(move || verify_password(&password, &hash))
+        .await
+        .unwrap_or(false)
 }
 
 pub fn sign_jwt(user: &User, secret: &str) -> AppResult<String> {
@@ -250,7 +267,7 @@ impl AuthUser {
     }
 }
 
-/// Loads a user by ID through the 45s in-RAM Moka `user_sessions` cache (with DB fallback).
+/// Loads a user by ID through the in-RAM Moka `user_sessions` cache (with DB fallback).
 pub async fn load_user_cached(state: &AppState, user_id: &str) -> AppResult<Option<User>> {
     if let Some(cached) = state.cache.user_sessions.get(user_id).await {
         state.cache.record_hit();
@@ -258,10 +275,7 @@ pub async fn load_user_cached(state: &AppState, user_id: &str) -> AppResult<Opti
     }
     state.cache.record_miss();
     let db = state.db.get().await?;
-    let found = db
-        .collection::<User>("users")
-        .find_one(doc! { "id": user_id })
-        .await?;
+    let found = measure_db(db.col::<User>("users").find_one(doc! { "id": user_id })).await?;
     if let Some(ref u) = found {
         state
             .cache

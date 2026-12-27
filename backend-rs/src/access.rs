@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{hash_password, verify_password};
 use crate::error::{AppError, AppResult};
 use crate::models::{Exam, QuestionBank, ReviewPolicy, Role, User, Visibility};
@@ -182,7 +183,7 @@ pub async fn can_view_bank_with_db(
             ]
         };
         if let Ok(Some(_)) = db
-            .collection::<mongodb::bson::Document>("classes")
+            .col::<mongodb::bson::Document>("classes")
             .find_one(filter)
             .await
         {

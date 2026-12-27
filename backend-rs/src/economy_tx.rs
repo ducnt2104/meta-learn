@@ -3,11 +3,12 @@
 //! and cleanly falls back to idempotent atomic conditional updates ONLY if running on a
 //! standalone non-replica-set local MongoDB instance (error code 20 / TransactionNumbers).
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::catalog_registry;
 use crate::error::{AppError, AppResult};
 use crate::models::{now_iso, User};
 use crate::models_v3::{
-    CoinLedgerEntry, ExamEquippedLoadout, MlcLedgerDoc, MlcTransactionDoc, ProfileSnapshotDoc,
+    CoinLedgerEntry, MlcLedgerDoc, MlcTransactionDoc, ProfileSnapshotDoc,
     RewardLedgerDoc, UserWalletDoc,
 };
 use crate::routes::economy::get_or_init_wallet;
@@ -38,6 +39,9 @@ pub struct MlcTxSpec {
     pub set_double_mlc_until_ms: Option<i64>,
     pub grant_items: Vec<String>,
     pub revoke_items: Vec<String>,
+    /// When `true`, atomically enforces `owned_items: { $nin: grant_keys }` in MongoDB
+    /// so concurrent purchases with distinct idempotency keys can NEVER double-charge.
+    pub require_unowned_grant_items: bool,
     /// Optional flow classification: `"faucet" | "sink" | "transfer" | "admin" | "rebase"`.
     pub flow_type: Option<String>,
     pub diminishing_factor: Option<f64>,
@@ -62,6 +66,7 @@ impl Default for MlcTxSpec {
             set_double_mlc_until_ms: None,
             grant_items: Vec::new(),
             revoke_items: Vec::new(),
+            require_unowned_grant_items: false,
             flow_type: None,
             diminishing_factor: None,
             metadata: serde_json::json!({}),
@@ -103,7 +108,7 @@ pub async fn capture_profile_snapshot(
     actor_id: Option<String>,
 ) -> AppResult<ProfileSnapshotDoc> {
     let user = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": user_id })
         .await?;
     let wallet = get_or_init_wallet(db, user_id).await?;
@@ -144,7 +149,7 @@ pub async fn capture_profile_snapshot(
         created_at_ms: now_ms,
     };
     let _ = db
-        .collection::<ProfileSnapshotDoc>("profile_snapshots")
+        .col::<ProfileSnapshotDoc>("profile_snapshots")
         .insert_one(&snap)
         .await;
     Ok(snap)
@@ -236,7 +241,7 @@ pub async fn run_mlc_transaction(db: &Database, spec: MlcTxSpec) -> AppResult<Ml
 
     // Ensure wallet exists outside session (avoids DDL / upsert conflict inside tx)
     let current_wallet = get_or_init_wallet(db, &spec.user_id).await?;
-    let tx_col = db.collection::<MlcTransactionDoc>("mlc_transactions");
+    let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
 
     // Fast idempotent replay check
     if let Some(existing) = tx_col.find_one(doc! { "idempotency_key": &idemp }).await? {
@@ -337,11 +342,11 @@ async fn execute_in_session(
     now: &str,
     now_ms: i64,
 ) -> Result<MlcTxOutcome, SessionExecErr> {
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
-    let tx_col = db.collection::<MlcTransactionDoc>("mlc_transactions");
-    let ledger_col = db.collection::<CoinLedgerEntry>("coin_ledger");
-    let reward_ledger_col = db.collection::<RewardLedgerDoc>("reward_ledger");
-    let mlc_ledger_col = db.collection::<MlcLedgerDoc>("mlc_ledger");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
+    let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
+    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
+    let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
+    let mlc_ledger_col = db.col::<MlcLedgerDoc>("mlc_ledger");
 
     let existing_tx = tx_col
         .find_one(doc! { "idempotency_key": idemp })
@@ -392,18 +397,52 @@ async fn execute_in_session(
         now_ms,
     );
 
-    let mut updated_wallet = wallets_col
+    let mut updated_wallet = match wallets_col
         .find_one_and_update(filter, update_doc)
         .return_document(ReturnDocument::After)
         .session(&mut *session)
         .await
         .map_err(|e| SessionExecErr::App(AppError::from(e)))?
-        .ok_or_else(|| {
-            SessionExecErr::App(AppError::validation(
+    {
+        Some(w) => w,
+        None => {
+            if spec.require_unowned_grant_items && !grant_keys.is_empty() {
+                if let Ok(Some(cur)) = wallets_col
+                    .find_one(doc! { "user_id": &spec.user_id })
+                    .session(&mut *session)
+                    .await
+                {
+                    if grant_keys
+                        .iter()
+                        .any(|k| cur.owned_items.iter().any(|owned| owned == k))
+                    {
+                        let noop_tx = MlcTransactionDoc {
+                            id: Uuid::new_v4().to_string(),
+                            user_id: spec.user_id.clone(),
+                            idempotency_key: idemp.to_string(),
+                            kind: spec.kind.clone(),
+                            amount: 0,
+                            balance_after: cur.balance,
+                            items_granted: Vec::new(),
+                            items_revoked: Vec::new(),
+                            metadata: spec.metadata.clone(),
+                            created_at: now.to_string(),
+                            created_at_ms: now_ms,
+                        };
+                        return Ok(MlcTxOutcome {
+                            wallet: cur,
+                            tx_doc: noop_tx,
+                            duplicate: true,
+                        });
+                    }
+                }
+            }
+            return Err(SessionExecErr::App(AppError::validation(
                 "INSUFFICIENT_COINS",
                 "Số dư Xu hoặc Ngọc Tri Thức không đủ để thực hiện giao dịch.",
-            ))
-        })?;
+            )));
+        }
+    };
 
     if !revoke_keys.is_empty() {
         updated_wallet = wallets_col
@@ -508,11 +547,11 @@ async fn execute_standalone_atomic(
     now: &str,
     now_ms: i64,
 ) -> AppResult<MlcTxOutcome> {
-    let wallets_col = db.collection::<UserWalletDoc>("user_wallets");
-    let tx_col = db.collection::<MlcTransactionDoc>("mlc_transactions");
-    let ledger_col = db.collection::<CoinLedgerEntry>("coin_ledger");
-    let reward_ledger_col = db.collection::<RewardLedgerDoc>("reward_ledger");
-    let mlc_ledger_col = db.collection::<MlcLedgerDoc>("mlc_ledger");
+    let wallets_col = db.col::<UserWalletDoc>("user_wallets");
+    let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
+    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
+    let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
+    let mlc_ledger_col = db.col::<MlcLedgerDoc>("mlc_ledger");
 
     let wallet_before = get_or_init_wallet(db, &spec.user_id).await?;
     let (effective_delta, next_balance) = compute_balance_transition(&wallet_before, spec)?;
@@ -570,6 +609,22 @@ async fn execute_standalone_atomic(
         Ok(Some(w)) => w,
         Ok(None) => {
             let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
+            if spec.require_unowned_grant_items && !grant_keys.is_empty() {
+                let cur = get_or_init_wallet(db, &spec.user_id).await?;
+                if grant_keys
+                    .iter()
+                    .any(|k| cur.owned_items.iter().any(|owned| owned == k))
+                {
+                    tx_doc.amount = 0;
+                    tx_doc.balance_after = cur.balance;
+                    tx_doc.items_granted.clear();
+                    return Ok(MlcTxOutcome {
+                        wallet: cur,
+                        tx_doc,
+                        duplicate: true,
+                    });
+                }
+            }
             return Err(AppError::validation(
                 "INSUFFICIENT_COINS",
                 "Số dư Xu hoặc Ngọc Tri Thức không đủ để thực hiện giao dịch.",
@@ -777,6 +832,9 @@ fn build_wallet_update(
         "$set": set_doc,
     };
     if !grant_keys.is_empty() {
+        if spec.require_unowned_grant_items {
+            filter.insert("owned_items", doc! { "$nin": grant_keys });
+        }
         update.insert(
             "$addToSet",
             doc! { "owned_items": { "$each": grant_keys } },
@@ -789,7 +847,7 @@ fn build_wallet_update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models_v3::EquippedLoadout;
+    use crate::models_v3::{EquippedLoadout, ExamEquippedLoadout};
     use std::collections::HashMap;
 
     fn mock_wallet(balance: i64, mlg_balance: i64) -> UserWalletDoc {
@@ -878,5 +936,31 @@ mod tests {
         assert_eq!(patch["mlg_balance"], 10);
         assert!(patch.get("equipped").is_none());
         assert!(patch.get("presets").is_none());
+
+        // Atomic purchase guard includes BOTH balance $gte AND owned_items $nin
+        let buy_spec = MlcTxSpec {
+            user_id: "u1".into(),
+            idempotency_key: "buy:exam_theme_galaxy".into(),
+            kind: "SHOP_PURCHASE".into(),
+            delta_mlc: -1500,
+            grant_items: vec!["exam_theme_galaxy".into()],
+            require_unowned_grant_items: true,
+            ..Default::default()
+        };
+        let grant_keys = expand_item_keys(&buy_spec.grant_items);
+        let (buy_filter, buy_update) = build_wallet_update(
+            "u1",
+            &buy_spec,
+            -1500,
+            0,
+            0,
+            10,
+            &grant_keys,
+            "now",
+            100,
+        );
+        assert_eq!(buy_filter.get_document("balance").unwrap().get_i64("$gte").unwrap(), 1500);
+        assert!(buy_filter.get_document("owned_items").unwrap().contains_key("$nin"));
+        assert!(buy_update.contains_key("$addToSet"));
     }
 }

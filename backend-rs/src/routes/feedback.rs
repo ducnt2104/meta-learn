@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::error::{AppError, AppResult};
 use crate::models::{now_iso, FeedbackItem};
@@ -115,7 +116,7 @@ pub async fn create_feedback(
     };
 
     let db = state.db.get().await?;
-    db.collection::<FeedbackItem>("feedbacks")
+    db.col::<FeedbackItem>("feedbacks")
         .insert_one(&item)
         .await?;
 
@@ -136,7 +137,7 @@ pub async fn list_admin_feedback(
 ) -> AppResult<Json<ListFeedbackResponse>> {
     auth.require_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<FeedbackItem>("feedbacks");
+    let col = db.col::<FeedbackItem>("feedbacks");
 
     let mut filter = doc! {};
     if let Some(st) = q
@@ -221,7 +222,7 @@ pub async fn update_admin_feedback(
     }
 
     let db = state.db.get().await?;
-    let col = db.collection::<FeedbackItem>("feedbacks");
+    let col = db.col::<FeedbackItem>("feedbacks");
     let res = col
         .update_one(doc! { "id": &id }, doc! { "$set": set_doc })
         .await?;

@@ -86,7 +86,9 @@
           var savedTier = parseInt(localStorage.getItem('metalearn_graphics_tier') || '', 10);
           var defaultTier = (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) ? 1 : 3;
           var initialTier = (savedTier >= 1 && savedTier <= 5) ? savedTier : defaultTier;
-          root.setAttribute('data-graphics-tier', String(initialTier));
+          var ultraSmooth = localStorage.getItem('metalearn_ultra_smooth_mode') === '1';
+          root.setAttribute('data-graphics-tier', String(ultraSmooth ? 2 : initialTier));
+          root.setAttribute('data-ultra-smooth', ultraSmooth ? 'true' : 'false');
           if (themeId === 'tet' || themeId === 'xmas') {
             root.setAttribute('data-festive-variant', themeId);
             root.classList.toggle('theme-tet', themeId === 'tet');

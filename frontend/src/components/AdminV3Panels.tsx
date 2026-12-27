@@ -25,16 +25,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import {
   createAdminBroadcast,
   deleteAdminBroadcast,
   getAdminBroadcasts,
@@ -57,6 +47,8 @@ import {
   updateModerationFilterConfig,
 } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
+import { useTheme } from '@/contexts/ThemeContext';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { formatCompactNumber, formatDateTime, formatExactNumber, roleLabel } from '@/lib/format';
 import type { ProfileSnapshotItem, RewardLedgerEntry, SystemBroadcastItem, User, UserWallet } from '@/types';
 
@@ -506,6 +498,7 @@ export const AdminModerationPanel: React.FC<{ users: User[] }> = ({ users }) => 
 
 export const AdminEconomyHealthPanel: React.FC = () => {
   const toast = useToast();
+  const { isDark } = useTheme();
   const [loading, setLoading] = useState(true);
   const [health, setHealth] = useState<Awaited<ReturnType<typeof getAdminEconomyHealth>> | null>(null);
 
@@ -623,19 +616,21 @@ export const AdminEconomyHealthPanel: React.FC = () => {
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={health?.daily_series || []}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.25)" />
-              <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-              <YAxis tick={{ fontSize: 10 }} />
-              <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
-              <Bar dataKey="faucet_mlc" name="Tiền tạo ra (MLC)" fill="#10B981" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="sink_mlc" name="Tiền tiêu đi (MLC)" fill="#F43F5E" radius={[4, 4, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        <div
+          className="h-64 w-full"
+          dangerouslySetInnerHTML={{
+            __html: getWasmSync().analytics_grouped_bar_svg_wasm(
+              JSON.stringify(health?.daily_series || []),
+              JSON.stringify([
+                { key: 'faucet_mlc', name: 'Tiền tạo ra (MLC)', color: '#10B981' },
+                { key: 'sink_mlc', name: 'Tiền tiêu đi (MLC)', color: '#F43F5E' },
+              ]),
+              720,
+              256,
+              isDark
+            ),
+          }}
+        />
       </section>
 
       {/* Top Accounts + Rebase Tool */}

@@ -6,7 +6,8 @@ import { Atom, Box, Globe2, Pause, Play, RotateCcw, Sparkles, Tag } from 'lucide
 import { MathText } from '@/components/MathText';
 import { useTheme } from '@/contexts/ThemeContext';
 import { attachWebGLContextLossGuard, useCanvasViewport } from '@/hooks/useCanvasViewport';
-import { clamp, safeDiv, safeSqrt, safeTanDeg } from './labMath';
+import { getWasmSync } from '@/lib/wasmRuntime';
+import { clamp, safeSqrt } from './labMath';
 import { LabQuickQuizCard, type QuickQuizQuestion } from './LabQuickQuizCard';
 
 export type ThreeDDomain = 'geometry' | 'chemistry' | 'bio_astro';
@@ -150,24 +151,6 @@ function PolygonFill({ points, color, opacity = 0.65 }: { points: Array<[number,
   );
 }
 
-function intersectSegmentWithTiltedPlane(
-  p0: [number, number, number],
-  p1: [number, number, number],
-  yPlane: number,
-  slopeX: number
-): [number, number, number] {
-  const f = (p: [number, number, number]) => p[1] - (yPlane + slopeX * p[0]);
-  const f0 = f(p0);
-  const f1 = f(p1);
-  const denom = f0 - f1;
-  const t = Math.abs(denom) < 1e-5 ? 0.5 : clamp(safeDiv(f0, denom, 0.5), 0.02, 0.98);
-  return [
-    p0[0] + (p1[0] - p0[0]) * t,
-    p0[1] + (p1[1] - p0[1]) * t,
-    p0[2] + (p1[2] - p0[2]) * t,
-  ];
-}
-
 function GeometryScene({
   model,
   cutHeight,
@@ -188,32 +171,46 @@ function GeometryScene({
     }
   });
 
-  const slopeX = clamp(safeTanDeg(cutTiltDeg, 10), -10, 10);
+  const scene = useMemo(
+    () =>
+      JSON.parse(getWasmSync().lab_3d_viewer_scene_json(model, cutHeight, cutTiltDeg)) as {
+        S?: [number, number, number];
+        A?: [number, number, number];
+        B?: [number, number, number];
+        C?: [number, number, number];
+        D?: [number, number, number];
+        A1?: [number, number, number];
+        B1?: [number, number, number];
+        C1?: [number, number, number];
+        yPlane?: number;
+        planeRotZ?: number;
+        cutPoly?: Array<[number, number, number]>;
+        cutLoop?: Array<[number, number, number]>;
+        labels?: Array<{ p: [number, number, number]; lbl: string }>;
+        R?: number;
+        h?: number;
+        rCut?: number;
+        ringPts?: Array<[number, number, number]>;
+      },
+    [model, cutHeight, cutTiltDeg]
+  );
 
-  if (model === 'pyramid') {
-    const S: [number, number, number] = [0, 1.55, 0];
-    const A: [number, number, number] = [-1.45, -1.05, -1.45];
-    const B: [number, number, number] = [1.45, -1.05, -1.45];
-    const C: [number, number, number] = [1.45, -1.05, 1.45];
-    const D: [number, number, number] = [-1.45, -1.05, 1.45];
-    const yPlane = -1.05 + cutHeight * 2.4;
-
-    const M = intersectSegmentWithTiltedPlane(A, S, yPlane, slopeX);
-    const N = intersectSegmentWithTiltedPlane(B, S, yPlane, slopeX);
-    const P = intersectSegmentWithTiltedPlane(C, S, yPlane, slopeX);
-    const Q = intersectSegmentWithTiltedPlane(D, S, yPlane, slopeX);
-    const cutPoly: Array<[number, number, number]> = [M, N, P, Q];
+  if (model === 'pyramid' && scene.S && scene.A && scene.B && scene.C && scene.D) {
+    const { S, A, B, C, D } = scene;
+    const yPlane = scene.yPlane ?? 0;
+    const planeRotZ = scene.planeRotZ ?? 0;
+    const cutPoly = scene.cutPoly ?? [];
+    const cutLoop = scene.cutLoop ?? [];
+    const M = cutPoly[0] ?? [0, yPlane, 0];
 
     return (
       <group ref={groupRef}>
-        {/* Translucent pyramid faces */}
         <PolygonFill points={[A, B, C, D]} color="#6366f1" opacity={0.18} />
         <PolygonFill points={[S, A, B]} color="#6366f1" opacity={0.14} />
         <PolygonFill points={[S, B, C]} color="#6366f1" opacity={0.14} />
         <PolygonFill points={[S, C, D]} color="#6366f1" opacity={0.14} />
         <PolygonFill points={[S, D, A]} color="#6366f1" opacity={0.14} />
 
-        {/* Wireframe edges */}
         <Line points={[A, B, C, D, A]} color="#818cf8" lineWidth={2} />
         <Line points={[S, A]} color="#818cf8" lineWidth={2} />
         <Line points={[S, B]} color="#818cf8" lineWidth={2} />
@@ -221,25 +218,17 @@ function GeometryScene({
         <Line points={[S, D]} color="#818cf8" lineWidth={2} />
         <Line points={[S, [0, -1.05, 0]]} color="#94a3b8" lineWidth={1.2} dashed dashSize={0.12} gapSize={0.08} />
 
-        {/* Translucent cutting plane */}
-        <mesh position={[0, yPlane, 0]} rotation={[-Math.PI / 2, 0, Math.atan(slopeX)]}>
+        <mesh position={[0, yPlane, 0]} rotation={[-Math.PI / 2, 0, planeRotZ]}>
           <planeGeometry args={[3.9, 3.9]} />
           <meshStandardMaterial color="#f59e0b" transparent opacity={0.16} side={THREE.DoubleSide} />
         </mesh>
 
-        {/* Cross-section polygon */}
         <PolygonFill points={cutPoly} color="#f59e0b" opacity={0.68} />
-        <Line points={[M, N, P, Q, M]} color="#fbbf24" lineWidth={3.5} />
+        <Line points={cutLoop} color="#fbbf24" lineWidth={3.5} />
 
         {showLabels && (
           <>
-            {[
-              { p: S, lbl: 'S' },
-              { p: A, lbl: 'A' },
-              { p: B, lbl: 'B' },
-              { p: C, lbl: 'C' },
-              { p: D, lbl: 'D' },
-            ].map((v) => (
+            {(scene.labels ?? []).map((v) => (
               <Html key={v.lbl} position={[v.p[0], v.p[1] + 0.16, v.p[2]]} center>
                 <span className="rounded bg-slate-900/85 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white shadow">
                   {v.lbl}
@@ -257,19 +246,12 @@ function GeometryScene({
     );
   }
 
-  if (model === 'prism') {
-    const r = 1.45;
-    const A: [number, number, number] = [r * Math.cos(Math.PI / 2), -1.15, r * Math.sin(Math.PI / 2)];
-    const B: [number, number, number] = [r * Math.cos(Math.PI / 2 + (2 * Math.PI) / 3), -1.15, r * Math.sin(Math.PI / 2 + (2 * Math.PI) / 3)];
-    const C: [number, number, number] = [r * Math.cos(Math.PI / 2 + (4 * Math.PI) / 3), -1.15, r * Math.sin(Math.PI / 2 + (4 * Math.PI) / 3)];
-    const A1: [number, number, number] = [A[0], 1.25, A[2]];
-    const B1: [number, number, number] = [B[0], 1.25, B[2]];
-    const C1: [number, number, number] = [C[0], 1.25, C[2]];
-    const yPlane = -1.15 + cutHeight * 2.4;
-
-    const M = intersectSegmentWithTiltedPlane(A, A1, yPlane, slopeX);
-    const N = intersectSegmentWithTiltedPlane(B, B1, yPlane, slopeX);
-    const P = intersectSegmentWithTiltedPlane(C, C1, yPlane, slopeX);
+  if (model === 'prism' && scene.A && scene.B && scene.C && scene.A1 && scene.B1 && scene.C1) {
+    const { A, B, C, A1, B1, C1 } = scene;
+    const yPlane = scene.yPlane ?? 0;
+    const planeRotZ = scene.planeRotZ ?? 0;
+    const cutPoly = scene.cutPoly ?? [];
+    const cutLoop = scene.cutLoop ?? [];
 
     return (
       <group ref={groupRef}>
@@ -285,48 +267,30 @@ function GeometryScene({
         <Line points={[B, B1]} color="#38bdf8" lineWidth={2} />
         <Line points={[C, C1]} color="#38bdf8" lineWidth={2} />
 
-        <mesh position={[0, yPlane, 0]} rotation={[-Math.PI / 2, 0, Math.atan(slopeX)]}>
+        <mesh position={[0, yPlane, 0]} rotation={[-Math.PI / 2, 0, planeRotZ]}>
           <planeGeometry args={[3.8, 3.8]} />
           <meshStandardMaterial color="#10b981" transparent opacity={0.16} side={THREE.DoubleSide} />
         </mesh>
 
-        <PolygonFill points={[M, N, P]} color="#10b981" opacity={0.7} />
-        <Line points={[M, N, P, M]} color="#34d399" lineWidth={3.5} />
+        <PolygonFill points={cutPoly} color="#10b981" opacity={0.7} />
+        <Line points={cutLoop} color="#34d399" lineWidth={3.5} />
 
-        {showLabels && (
-          <>
-            {[
-              { p: A, lbl: 'A' },
-              { p: B, lbl: 'B' },
-              { p: C, lbl: 'C' },
-              { p: A1, lbl: "A'" },
-              { p: B1, lbl: "B'" },
-              { p: C1, lbl: "C'" },
-            ].map((v) => (
-              <Html key={v.lbl} position={[v.p[0], v.p[1] + 0.16, v.p[2]]} center>
-                <span className="rounded bg-slate-900/85 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
-                  {v.lbl}
-                </span>
-              </Html>
-            ))}
-          </>
-        )}
+        {showLabels &&
+          (scene.labels ?? []).map((v) => (
+            <Html key={v.lbl} position={[v.p[0], v.p[1] + 0.16, v.p[2]]} center>
+              <span className="rounded bg-slate-900/85 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                {v.lbl}
+              </span>
+            </Html>
+          ))}
       </group>
     );
   }
 
-  // Sphere with circular cross-section
-  const R = 1.6;
-  const h = (cutHeight - 0.5) * 2 * (R * 0.92);
-  const rCut = safeSqrt(Math.max(0.02, R * R - h * h));
-  const ringPts = useMemo(() => {
-    const pts: Array<[number, number, number]> = [];
-    for (let i = 0; i <= 48; i++) {
-      const a = (i / 48) * Math.PI * 2;
-      pts.push([rCut * Math.cos(a), h, rCut * Math.sin(a)]);
-    }
-    return pts;
-  }, [rCut, h]);
+  const R = scene.R ?? 1.6;
+  const h = scene.h ?? 0;
+  const rCut = scene.rCut ?? 1.2;
+  const ringPts = scene.ringPts ?? [];
 
   return (
     <group ref={groupRef}>
@@ -338,7 +302,6 @@ function GeometryScene({
         <sphereGeometry args={[R + 0.005, 18, 14]} />
         <meshBasicMaterial color="#818cf8" wireframe transparent opacity={0.25} />
       </mesh>
-      {/* Center O */}
       <mesh position={[0, 0, 0]}>
         <sphereGeometry args={[0.07, 12, 12]} />
         <meshStandardMaterial color="#f8fafc" />
@@ -347,12 +310,10 @@ function GeometryScene({
       <Line points={[[0, h, 0], [rCut, h, 0]]} color="#fbbf24" lineWidth={2.4} />
       <Line points={[[0, 0, 0], [rCut, h, 0]]} color="#38bdf8" lineWidth={2} />
 
-      {/* Cutting plane */}
       <mesh position={[0, h, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[3.8, 3.8]} />
         <meshStandardMaterial color="#f59e0b" transparent opacity={0.14} side={THREE.DoubleSide} />
       </mesh>
-      {/* Cross-section disk */}
       <mesh position={[0, h, 0]} rotation={[-Math.PI / 2, 0, 0]}>
         <circleGeometry args={[rCut, 48]} />
         <meshStandardMaterial color="#f59e0b" transparent opacity={0.68} side={THREE.DoubleSide} />
@@ -385,103 +346,42 @@ interface MoleculeDef {
   anglePos: [number, number, number];
 }
 
-const MOLECULES: Record<ChemistryModelId, MoleculeDef> = {
-  h2o: {
-    title: 'Phân tử Nước',
-    formula: 'H₂O',
-    angleLabel: '∠H–O–H = 104.5°',
-    geometryNote: 'Dạng góc (gấp khúc) do 2 cặp electron chưa liên kết của O đẩy nhau.',
-    atoms: [
-      { el: 'O', pos: [0, 0.25, 0], color: '#ef4444', r: 0.44 },
-      { el: 'H', pos: [-1.05, -0.58, 0], color: '#f8fafc', r: 0.28 },
-      { el: 'H', pos: [1.05, -0.58, 0], color: '#f8fafc', r: 0.28 },
-    ],
-    bonds: [
-      { a: 0, b: 1 },
-      { a: 0, b: 2 },
-    ],
-    anglePos: [0, -0.52, 0.25],
-  },
-  ch4: {
-    title: 'Phân tử Metan',
-    formula: 'CH₄',
-    angleLabel: '∠H–C–H = 109.5°',
-    geometryNote: 'Hình tứ diện đều với nguyên tử Cacbon lai hóa sp³ ở tâm.',
-    atoms: [
-      { el: 'C', pos: [0, 0, 0], color: '#334155', r: 0.46 },
-      { el: 'H', pos: [0, 1.38, 0], color: '#f8fafc', r: 0.28 },
-      { el: 'H', pos: [1.3, -0.46, 0], color: '#f8fafc', r: 0.28 },
-      { el: 'H', pos: [-0.65, -0.46, 1.13], color: '#f8fafc', r: 0.28 },
-      { el: 'H', pos: [-0.65, -0.46, -1.13], color: '#f8fafc', r: 0.28 },
-    ],
-    bonds: [
-      { a: 0, b: 1 },
-      { a: 0, b: 2 },
-      { a: 0, b: 3 },
-      { a: 0, b: 4 },
-    ],
-    anglePos: [0.65, 0.55, 0.2],
-  },
-  co2: {
-    title: 'Cacbon đioxit',
-    formula: 'CO₂',
-    angleLabel: '∠O=C=O = 180°',
-    geometryNote: 'Cấu trúc thẳng hàng đối xứng với 2 liên kết đôi C=O (lai hóa sp).',
-    atoms: [
-      { el: 'C', pos: [0, 0, 0], color: '#334155', r: 0.45 },
-      { el: 'O', pos: [-1.55, 0, 0], color: '#ef4444', r: 0.42 },
-      { el: 'O', pos: [1.55, 0, 0], color: '#ef4444', r: 0.42 },
-    ],
-    bonds: [
-      { a: 0, b: 1, double: true },
-      { a: 0, b: 2, double: true },
-    ],
-    anglePos: [0, 0.72, 0],
-  },
-  nh3: {
-    title: 'Phân tử Amoniac',
-    formula: 'NH₃',
-    angleLabel: '∠H–N–H = 107°',
-    geometryNote: 'Hình chóp tam giác do 1 cặp electron tự do ở đỉnh nguyên tử Nitơ.',
-    atoms: [
-      { el: 'N', pos: [0, 0.35, 0], color: '#3b82f6', r: 0.44 },
-      { el: 'H', pos: [1.15, -0.42, 0], color: '#f8fafc', r: 0.28 },
-      { el: 'H', pos: [-0.58, -0.42, 1.0], color: '#f8fafc', r: 0.28 },
-      { el: 'H', pos: [-0.58, -0.42, -1.0], color: '#f8fafc', r: 0.28 },
-    ],
-    bonds: [
-      { a: 0, b: 1 },
-      { a: 0, b: 2 },
-      { a: 0, b: 3 },
-    ],
-    anglePos: [0, -0.68, 0.3],
-  },
-  benzene: (() => {
-    const rC = 1.25;
-    const rH = 2.18;
-    const atoms: MoleculeDef['atoms'] = [];
-    const bonds: MoleculeDef['bonds'] = [];
-    for (let i = 0; i < 6; i++) {
-      const a = (i * Math.PI) / 3;
-      atoms.push({ el: 'C', pos: [rC * Math.cos(a), 0, rC * Math.sin(a)], color: '#334155', r: 0.36 });
-    }
-    for (let i = 0; i < 6; i++) {
-      const a = (i * Math.PI) / 3;
-      atoms.push({ el: 'H', pos: [rH * Math.cos(a), 0, rH * Math.sin(a)], color: '#f8fafc', r: 0.23 });
-      bonds.push({ a: i, b: (i + 1) % 6, double: i % 2 === 0 });
-      bonds.push({ a: i, b: 6 + i });
-    }
-    return {
-      title: 'Vòng Benzen',
-      formula: 'C₆H₆',
-      angleLabel: '∠C–C–C = 120°',
-      geometryNote: 'Vòng lục giác đều phẳng gồm 6 nguyên tử C liên hợp vòng thơm.',
-      atoms,
-      bonds,
-      anglePos: [0, 0.55, 0],
-    };
-  })(),
+const MOLECULE_IDS: Record<ChemistryModelId, { id: string; anglePos: [number, number, number] }> = {
+  h2o: { id: 'H2O', anglePos: [0, -0.52, 0.25] },
+  ch4: { id: 'CH4', anglePos: [0.65, 0.55, 0.2] },
+  co2: { id: 'CO2', anglePos: [0, 0.72, 0] },
+  nh3: { id: 'NH3', anglePos: [0, -0.68, 0.3] },
+  benzene: { id: 'C6H6', anglePos: [0, 0.55, 0] },
 };
+
+const MOLECULES: Record<ChemistryModelId, MoleculeDef> = (
+  Object.keys(MOLECULE_IDS) as ChemistryModelId[]
+).reduce((acc, key) => {
+  const spec = MOLECULE_IDS[key];
+  const raw = JSON.parse(getWasmSync().lab_chem_vsepr_json(spec.id, 1.0, false)) as {
+    name_vi: string;
+    formula: string;
+    actual_angle_deg: number;
+    notes_vi: string;
+    atoms: Array<{ element: string; x: number; y: number; z: number; color: string; radius: number }>;
+    bonds: Array<{ from: number; to: number; order: number }>;
+  };
+  acc[key] = {
+    title: raw.name_vi,
+    formula: raw.formula,
+    angleLabel: `Góc liên kết = ${raw.actual_angle_deg}°`,
+    geometryNote: raw.notes_vi,
+    atoms: (raw.atoms || []).map((a) => ({
+      el: a.element,
+      pos: [a.x, a.y, a.z],
+      color: a.color || '#94a3b8',
+      r: a.radius || 0.34,
+    })),
+    bonds: (raw.bonds || []).map((b) => ({ a: b.from, b: b.to, double: b.order >= 2 })),
+    anglePos: spec.anglePos,
+  };
+  return acc;
+}, {} as Record<ChemistryModelId, MoleculeDef>);
 
 function MoleculeScene({
   model,
@@ -535,16 +435,11 @@ function MoleculeScene({
   );
 }
 
-const PLANETS = [
-  { name: 'Thủy', dist: 1.05, r: 0.1, speed: 2.3, color: '#94a3b8' },
-  { name: 'Kim', dist: 1.45, r: 0.14, speed: 1.75, color: '#fbbf24' },
-  { name: 'Trái Đất', dist: 1.9, r: 0.16, speed: 1.35, color: '#38bdf8' },
-  { name: 'Hỏa', dist: 2.32, r: 0.13, speed: 1.05, color: '#ef4444' },
-  { name: 'Mộc', dist: 2.9, r: 0.28, speed: 0.68, color: '#d97706' },
-  { name: 'Thổ', dist: 3.55, r: 0.23, speed: 0.5, color: '#eab308', ring: true },
-  { name: 'Thiên Vương', dist: 4.1, r: 0.17, speed: 0.36, color: '#22d3ee' },
-  { name: 'Hải Vương', dist: 4.6, r: 0.17, speed: 0.28, color: '#6366f1' },
-];
+const SOLAR_SCENE = JSON.parse(getWasmSync().lab_3d_viewer_scene_json('solar', 0.5, 0)) as {
+  planets: Array<{ name: string; dist: number; r: number; speed: number; color: string; ring?: boolean }>;
+  orbits: Array<Array<[number, number, number]>>;
+};
+const PLANETS = SOLAR_SCENE.planets;
 
 function BioAstroScene({
   model,
@@ -580,41 +475,22 @@ function BioAstroScene({
     }
   });
 
-  const dnaData = useMemo(() => {
-    const rungs = 18;
-    const strandA: Array<[number, number, number]> = [];
-    const strandB: Array<[number, number, number]> = [];
-    const pairs: Array<{
-      p1: [number, number, number];
-      p2: [number, number, number];
-      mid: [number, number, number];
-      type: 'AT' | 'GC';
-    }> = [];
-    for (let i = 0; i < rungs; i++) {
-      const y = (i - (rungs - 1) / 2) * 0.26;
-      const theta = i * 0.56;
-      const r = 0.85;
-      const p1: [number, number, number] = [r * Math.cos(theta), y, r * Math.sin(theta)];
-      const p2: [number, number, number] = [r * Math.cos(theta + Math.PI), y, r * Math.sin(theta + Math.PI)];
-      strandA.push(p1);
-      strandB.push(p2);
-      pairs.push({ p1, p2, mid: [0, y, 0], type: i % 2 === 0 ? 'AT' : 'GC' });
-    }
-    return { strandA, strandB, pairs };
-  }, []);
-
-  const orbits = useMemo(
+  const dnaData = useMemo(
     () =>
-      PLANETS.map((p) => {
-        const pts: Array<[number, number, number]> = [];
-        for (let i = 0; i <= 64; i++) {
-          const a = (i / 64) * Math.PI * 2;
-          pts.push([Math.cos(a) * p.dist, 0, Math.sin(a) * p.dist]);
-        }
-        return pts;
-      }),
+      JSON.parse(getWasmSync().lab_3d_viewer_scene_json('dna', 0.5, 0)) as {
+        strandA: Array<[number, number, number]>;
+        strandB: Array<[number, number, number]>;
+        pairs: Array<{
+          p1: [number, number, number];
+          p2: [number, number, number];
+          mid: [number, number, number];
+          type: 'AT' | 'GC';
+        }>;
+      },
     []
   );
+
+  const orbits = SOLAR_SCENE.orbits;
 
   if (model === 'dna') {
     return (

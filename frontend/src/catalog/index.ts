@@ -1,47 +1,47 @@
 export * from './types';
-export { TITLES_CATALOG } from './titles';
-export { BADGES_CATALOG } from './badges';
-export { UI_EFFECTS_CATALOG } from './uiEffects';
-export { SOUND_PACKS_CATALOG } from './soundPacks';
-export { BACKGROUNDS_CATALOG } from './backgrounds';
-export { TASK_EFFECTS_CATALOG } from './taskEffects';
-export { CURSOR_TRAILS_CATALOG } from './cursorTrails';
-export { CLICK_EFFECTS_CATALOG } from './clickEffects';
-export { AVATARS_CATALOG } from './avatars';
-export { AVATAR_FRAMES_CATALOG } from './avatarFrames';
-export { BANNERS_CATALOG, type BannerConfig, type BannerItem, type BannerStyle } from './banners';
 export {
-  CHAT_BUBBLES_CATALOG,
-  type ChatBubbleConfig,
-  type ChatBubbleItem,
-  type ChatBubbleStyle,
-} from './chatBubbles';
-export {
-  STICKERS_CATALOG,
-  type StickerEntry,
-  type StickerPackConfig,
-  type StickerPackItem,
-} from './stickers';
-export {
-  PETS_CATALOG,
-  resolvePetEvolutionStage,
-  type PetEvolutionStage,
-  type PetSpecies,
-  type StudyPetConfig,
-  type StudyPetItem,
-} from './pets';
-export {
+  ANIMATED_THEMES_CATALOG,
+  AVATARS_CATALOG,
+  AVATAR_FRAMES_CATALOG,
+  BACKGROUNDS_CATALOG,
+  BADGES_CATALOG,
+  BANNERS_CATALOG,
   BGM_PACKS_CATALOG,
+  CANONICAL_THEME_BACKDROP_PRESETS,
+  CHAT_BUBBLES_CATALOG,
+  CLICK_EFFECTS_CATALOG,
+  CURSOR_TRAILS_CATALOG,
+  EXAM_SHOP_CATALOG,
+  PETS_CATALOG,
+  PHASE2_EXPANSION_ITEMS,
+  SOUND_PACKS_CATALOG,
+  STICKERS_CATALOG,
+  TASK_EFFECTS_CATALOG,
+  TITLES_CATALOG,
+  UI_EFFECTS_CATALOG,
+  getShopSummaryCatalog,
+  resolvePetEvolutionStage,
+  type AnimatedThemeConfig,
+  type AnimatedThemeItem,
+  type BannerConfig,
+  type BannerItem,
+  type BannerStyle,
   type BgmEngineMode,
   type BgmPackConfig,
   type BgmPackItem,
-} from './bgmPacks';
-export {
-  ANIMATED_THEMES_CATALOG,
-  CANONICAL_THEME_BACKDROP_PRESETS,
-  type AnimatedThemeConfig,
-  type AnimatedThemeItem,
-} from './animatedThemes';
+  type ChatBubbleConfig,
+  type ChatBubbleItem,
+  type ChatBubbleStyle,
+  type ExamShopCatalogEntry,
+  type PetEvolutionStage,
+  type PetSpecies,
+  type StickerEntry,
+  type StickerPackConfig,
+  type StickerPackItem,
+  type StudyPetConfig,
+  type StudyPetItem,
+  type WasmShopSummaryItem,
+} from './wasmCatalog';
 
 import type {
   AnyShopItem,
@@ -59,22 +59,30 @@ import type {
   TitleItem,
   UiEffectItem,
 } from './types';
-import { TITLES_CATALOG } from './titles';
-import { BADGES_CATALOG } from './badges';
-import { UI_EFFECTS_CATALOG } from './uiEffects';
-import { SOUND_PACKS_CATALOG } from './soundPacks';
-import { BACKGROUNDS_CATALOG } from './backgrounds';
-import { TASK_EFFECTS_CATALOG } from './taskEffects';
-import { CURSOR_TRAILS_CATALOG } from './cursorTrails';
-import { CLICK_EFFECTS_CATALOG } from './clickEffects';
-import { AVATARS_CATALOG } from './avatars';
-import { AVATAR_FRAMES_CATALOG } from './avatarFrames';
-import { BANNERS_CATALOG, type BannerItem } from './banners';
-import { CHAT_BUBBLES_CATALOG, type ChatBubbleItem } from './chatBubbles';
-import { STICKERS_CATALOG, type StickerPackItem } from './stickers';
-import { PETS_CATALOG, type StudyPetItem } from './pets';
-import { BGM_PACKS_CATALOG, type BgmPackItem } from './bgmPacks';
-import { ANIMATED_THEMES_CATALOG, type AnimatedThemeItem } from './animatedThemes';
+import {
+  ANIMATED_THEMES_CATALOG,
+  AVATARS_CATALOG,
+  AVATAR_FRAMES_CATALOG,
+  BACKGROUNDS_CATALOG,
+  BADGES_CATALOG,
+  BANNERS_CATALOG,
+  BGM_PACKS_CATALOG,
+  CHAT_BUBBLES_CATALOG,
+  CLICK_EFFECTS_CATALOG,
+  CURSOR_TRAILS_CATALOG,
+  PETS_CATALOG,
+  SOUND_PACKS_CATALOG,
+  STICKERS_CATALOG,
+  TASK_EFFECTS_CATALOG,
+  TITLES_CATALOG,
+  UI_EFFECTS_CATALOG,
+  type AnimatedThemeItem,
+  type BannerItem,
+  type BgmPackItem,
+  type ChatBubbleItem,
+  type StickerPackItem,
+  type StudyPetItem,
+} from './wasmCatalog';
 
 export interface CatalogByCategoryMap {
   titles: TitleItem[];
@@ -116,7 +124,7 @@ export const ALL_SHOP_ITEMS: AnyShopItem[] = [
 ];
 
 export const SHOP_ITEM_MAP: ReadonlyMap<string, AnyShopItem> = new Map(
-  ALL_SHOP_ITEMS.map((item) => [item.id, item]),
+  ALL_SHOP_ITEMS.map((item) => [item.id, item])
 );
 
 const TITLE_MAP = new Map<string, TitleItem>(TITLES_CATALOG.map((i) => [i.id, i]));
@@ -125,62 +133,36 @@ const UI_EFFECT_MAP = new Map<string, UiEffectItem>(UI_EFFECTS_CATALOG.map((i) =
 const SOUND_PACK_MAP = new Map<string, SoundPackItem>(SOUND_PACKS_CATALOG.map((i) => [i.id, i]));
 const BACKGROUND_MAP = new Map<string, BackgroundItem>(BACKGROUNDS_CATALOG.map((i) => [i.id, i]));
 const TASK_EFFECT_MAP = new Map<string, TaskEffectItem>(TASK_EFFECTS_CATALOG.map((i) => [i.id, i]));
-const CURSOR_TRAIL_MAP = new Map<string, CursorTrailItem>(CURSOR_TRAILS_CATALOG.map((i) => [i.id, i]));
-const CLICK_EFFECT_MAP = new Map<string, ClickEffectItem>(CLICK_EFFECTS_CATALOG.map((i) => [i.id, i]));
+const CURSOR_TRAIL_MAP = new Map<string, CursorTrailItem>(
+  CURSOR_TRAILS_CATALOG.map((i) => [i.id, i])
+);
+const CLICK_EFFECT_MAP = new Map<string, ClickEffectItem>(
+  CLICK_EFFECTS_CATALOG.map((i) => [i.id, i])
+);
 const AVATAR_MAP = new Map<string, AvatarItem>(AVATARS_CATALOG.map((i) => [i.id, i]));
-const AVATAR_FRAME_MAP = new Map<string, AvatarFrameItem>(AVATAR_FRAMES_CATALOG.map((i) => [i.id, i]));
+const AVATAR_FRAME_MAP = new Map<string, AvatarFrameItem>(
+  AVATAR_FRAMES_CATALOG.map((i) => [i.id, i])
+);
 
-export function getShopItemById(id?: string | null): AnyShopItem | undefined {
-  if (!id) return undefined;
-  return SHOP_ITEM_MAP.get(id);
-}
+export const getShopItemById = (id?: string | null) => (id ? SHOP_ITEM_MAP.get(id) : undefined);
+export const getCategoryItems = <C extends ShopCategoryId>(category: C): CatalogByCategoryMap[C] =>
+  CATALOG_BY_CATEGORY[category];
+export const getTitleById = (id?: string | null) => (id ? TITLE_MAP.get(id) : undefined);
+export const getBadgeById = (id?: string | null) => (id ? BADGE_MAP.get(id) : undefined);
+export const getUiEffectById = (id?: string | null) => (id ? UI_EFFECT_MAP.get(id) : undefined);
+export const getSoundPackById = (id?: string | null) => (id ? SOUND_PACK_MAP.get(id) : undefined);
+export const getBackgroundById = (id?: string | null) => (id ? BACKGROUND_MAP.get(id) : undefined);
+export const getTaskEffectById = (id?: string | null) => (id ? TASK_EFFECT_MAP.get(id) : undefined);
+export const getCursorTrailById = (id?: string | null) =>
+  id ? CURSOR_TRAIL_MAP.get(id) : undefined;
+export const getClickEffectById = (id?: string | null) =>
+  id ? CLICK_EFFECT_MAP.get(id) : undefined;
+export const getAvatarById = (id?: string | null) => (id ? AVATAR_MAP.get(id) : undefined);
+export const getAvatarFrameById = (id?: string | null) =>
+  id ? AVATAR_FRAME_MAP.get(id) : undefined;
 
-export function getCategoryItems<C extends ShopCategoryId>(category: C): CatalogByCategoryMap[C] {
-  return CATALOG_BY_CATEGORY[category];
-}
-
-export function getTitleById(id?: string | null): TitleItem | undefined {
-  return id ? TITLE_MAP.get(id) : undefined;
-}
-
-export function getBadgeById(id?: string | null): BadgeItem | undefined {
-  return id ? BADGE_MAP.get(id) : undefined;
-}
-
-export function getUiEffectById(id?: string | null): UiEffectItem | undefined {
-  return id ? UI_EFFECT_MAP.get(id) : undefined;
-}
-
-export function getSoundPackById(id?: string | null): SoundPackItem | undefined {
-  return id ? SOUND_PACK_MAP.get(id) : undefined;
-}
-
-export function getBackgroundById(id?: string | null): BackgroundItem | undefined {
-  return id ? BACKGROUND_MAP.get(id) : undefined;
-}
-
-export function getTaskEffectById(id?: string | null): TaskEffectItem | undefined {
-  return id ? TASK_EFFECT_MAP.get(id) : undefined;
-}
-
-export function getCursorTrailById(id?: string | null): CursorTrailItem | undefined {
-  return id ? CURSOR_TRAIL_MAP.get(id) : undefined;
-}
-
-export function getClickEffectById(id?: string | null): ClickEffectItem | undefined {
-  return id ? CLICK_EFFECT_MAP.get(id) : undefined;
-}
-
-export function getAvatarById(id?: string | null): AvatarItem | undefined {
-  return id ? AVATAR_MAP.get(id) : undefined;
-}
-
-export function getAvatarFrameById(id?: string | null): AvatarFrameItem | undefined {
-  return id ? AVATAR_FRAME_MAP.get(id) : undefined;
-}
-
-export const FREE_STARTER_ITEM_IDS: string[] = ALL_SHOP_ITEMS.filter((item) => item.price === 0).map(
-  (item) => item.id,
+export const FREE_STARTER_ITEM_IDS: string[] = ALL_SHOP_ITEMS.filter((i) => i.price === 0).map(
+  (i) => i.id
 );
 
 export const DEFAULT_EQUIPPED_IDS: Record<EquipSlotKey, string> = {
@@ -221,9 +203,7 @@ export const CATALOG_STATS: {
     legendary: 0,
     mythic: 0,
   };
-  for (const item of ALL_SHOP_ITEMS) {
-    byRarity[item.rarity] += 1;
-  }
+  for (const item of ALL_SHOP_ITEMS) byRarity[item.rarity] += 1;
   return {
     totalItems: ALL_SHOP_ITEMS.length,
     freeCount: FREE_STARTER_ITEM_IDS.length,
@@ -231,11 +211,6 @@ export const CATALOG_STATS: {
     byRarity,
   };
 })();
-
-// =========================================================================
-// Shop v3.0 Extension Registries (Banners, Chat Bubbles, Stickers, Pets, BGM, Animated Themes)
-// Kept cleanly composable alongside the 10 core categories for 100% backward compatibility.
-// =========================================================================
 
 export type V3ExtensionCategoryId =
   | 'banners'
@@ -359,8 +334,8 @@ export const ALL_CATALOG_ITEMS: AnyCatalogItem[] = [
 ];
 
 export const V3_FREE_STARTER_ITEM_IDS: string[] = ALL_V3_EXTENSION_ITEMS.filter(
-  (item) => item.price === 0,
-).map((item) => item.id);
+  (i) => i.price === 0
+).map((i) => i.id);
 
 export const ALL_FREE_STARTER_ITEM_IDS: string[] = [
   ...FREE_STARTER_ITEM_IDS,
@@ -373,38 +348,20 @@ const STICKER_PACK_MAP = new Map<string, StickerPackItem>(STICKERS_CATALOG.map((
 const PET_MAP = new Map<string, StudyPetItem>(PETS_CATALOG.map((i) => [i.id, i]));
 const BGM_PACK_MAP = new Map<string, BgmPackItem>(BGM_PACKS_CATALOG.map((i) => [i.id, i]));
 const ANIMATED_THEME_MAP = new Map<string, AnimatedThemeItem>(
-  ANIMATED_THEMES_CATALOG.map((i) => [i.id, i]),
+  ANIMATED_THEMES_CATALOG.map((i) => [i.id, i])
 );
 const ALL_CATALOG_ITEM_MAP = new Map<string, AnyCatalogItem>(
-  ALL_CATALOG_ITEMS.map((i) => [i.id, i]),
+  ALL_CATALOG_ITEMS.map((i) => [i.id, i])
 );
 
-export function getBannerById(id?: string | null): BannerItem | undefined {
-  return id ? BANNER_MAP.get(id) : undefined;
-}
-
-export function getChatBubbleById(id?: string | null): ChatBubbleItem | undefined {
-  return id ? CHAT_BUBBLE_MAP.get(id) : undefined;
-}
-
-export function getStickerPackById(id?: string | null): StickerPackItem | undefined {
-  return id ? STICKER_PACK_MAP.get(id) : undefined;
-}
-
-export function getPetById(id?: string | null): StudyPetItem | undefined {
-  return id ? PET_MAP.get(id) : undefined;
-}
-
-export function getBgmPackById(id?: string | null): BgmPackItem | undefined {
-  return id ? BGM_PACK_MAP.get(id) : undefined;
-}
-
-export function getAnimatedThemeById(id?: string | null): AnimatedThemeItem | undefined {
-  return id ? ANIMATED_THEME_MAP.get(id) : undefined;
-}
-
-export function getAnyCatalogItemById(id?: string | null): AnyCatalogItem | undefined {
-  if (!id) return undefined;
-  return ALL_CATALOG_ITEM_MAP.get(id);
-}
-
+export const getBannerById = (id?: string | null) => (id ? BANNER_MAP.get(id) : undefined);
+export const getChatBubbleById = (id?: string | null) =>
+  id ? CHAT_BUBBLE_MAP.get(id) : undefined;
+export const getStickerPackById = (id?: string | null) =>
+  id ? STICKER_PACK_MAP.get(id) : undefined;
+export const getPetById = (id?: string | null) => (id ? PET_MAP.get(id) : undefined);
+export const getBgmPackById = (id?: string | null) => (id ? BGM_PACK_MAP.get(id) : undefined);
+export const getAnimatedThemeById = (id?: string | null) =>
+  id ? ANIMATED_THEME_MAP.get(id) : undefined;
+export const getAnyCatalogItemById = (id?: string | null) =>
+  id ? ALL_CATALOG_ITEM_MAP.get(id) : undefined;

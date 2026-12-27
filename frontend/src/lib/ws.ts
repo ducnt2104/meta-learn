@@ -8,6 +8,7 @@ export type RealtimeEventType =
   | 'wallet:updated'
   | 'quest:updated'
   | 'chat:message'
+  | 'chat:sync'
   | 'chat:ack'
   | 'chat:error'
   | 'chat:deleted'
@@ -96,6 +97,7 @@ export class RealtimeWsClient {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private manualClosed = false;
   private joinedChannels = new Set<string>();
+  private lastSeenByChannel = new Map<string, { id: string; tsMs: number }>();
   private eventListeners = new Map<string, Set<EventHandler>>();
   private statusListeners = new Set<StatusHandler>();
   private pendingAcks = new Map<string, PendingChatAck>();
@@ -203,6 +205,7 @@ export class RealtimeWsClient {
     // Never leak previous account's subscribed private rooms onto a different user's session
     if (tokenChanged) {
       this.joinedChannels.clear();
+      this.lastSeenByChannel.clear();
     }
 
     this.manualClosed = false;
@@ -231,9 +234,9 @@ export class RealtimeWsClient {
         this.lastPongAtMs = Date.now();
         this.setStatus('connected');
         this.startPing();
-        // Automatically re-subscribe all active chat channels after reconnect
+        // Automatically re-subscribe all active chat channels after reconnect with last-seen cursor
         for (const ch of this.joinedChannels) {
-          this.send({ type: 'chat:join', channel_id: ch });
+          this.send(this.buildJoinPacket(ch));
         }
       };
 
@@ -256,6 +259,7 @@ export class RealtimeWsClient {
         }
 
         const payload = (parsed.payload ?? parsed.data ?? parsed) as Record<string, unknown>;
+        this.trackIncomingMessageWatermark(evName, payload, parsed);
         this.resolvePendingAck(evName, payload, parsed);
         this.dispatch(evName, payload, parsed);
         this.dispatch('*', payload, parsed);
@@ -287,6 +291,7 @@ export class RealtimeWsClient {
     this.manualClosed = true;
     this.activeToken = null;
     this.joinedChannels.clear();
+    this.lastSeenByChannel.clear();
     this.clearTimers();
     this.failAllPendingAcks('Đã ngắt kết nối realtime');
     if (this.ws) {
@@ -307,10 +312,95 @@ export class RealtimeWsClient {
     }
   }
 
+  recordChannelLastMessage(channelId: string, msgId: string, createdAtMs?: number): void {
+    if (!channelId || !msgId) return;
+    const tsMs =
+      typeof createdAtMs === 'number' && Number.isFinite(createdAtMs)
+        ? createdAtMs
+        : Date.now();
+    const prev = this.lastSeenByChannel.get(channelId);
+    if (!prev || tsMs >= prev.tsMs || msgId > prev.id) {
+      this.lastSeenByChannel.set(channelId, {
+        id: msgId,
+        tsMs: Math.max(tsMs, prev?.tsMs ?? 0),
+      });
+    }
+  }
+
+  getChannelLastMessage(channelId: string): { id: string; tsMs: number } | undefined {
+    return this.lastSeenByChannel.get(channelId);
+  }
+
+  private buildJoinPacket(channelId: string): Record<string, unknown> {
+    const packet: Record<string, unknown> = { type: 'chat:join', channel_id: channelId };
+    const seen = this.lastSeenByChannel.get(channelId);
+    if (seen) {
+      packet.after_id = seen.id;
+      packet.after_ms = seen.tsMs;
+    }
+    return packet;
+  }
+
+  private trackIncomingMessageWatermark(
+    evName: string,
+    payload: Record<string, unknown>,
+    raw: RealtimeEnvelope
+  ): void {
+    const fallbackCh =
+      (typeof payload.channel_id === 'string' && payload.channel_id) ||
+      (typeof raw.channel_id === 'string' && raw.channel_id) ||
+      '';
+
+    const recordCandidate = (candidate: Record<string, unknown>, chHint: string) => {
+      const ch =
+        (typeof candidate.channel_id === 'string' && candidate.channel_id) || chHint;
+      const id = typeof candidate.id === 'string' ? candidate.id : '';
+      if (!ch || !id) return;
+      const tsRaw =
+        typeof candidate.created_at_ms === 'number'
+          ? candidate.created_at_ms
+          : typeof candidate.created_at === 'string'
+          ? Date.parse(candidate.created_at)
+          : undefined;
+      this.recordChannelLastMessage(
+        ch,
+        id,
+        typeof tsRaw === 'number' && Number.isFinite(tsRaw) ? tsRaw : undefined
+      );
+    };
+
+    if (evName === 'chat:message') {
+      const candidate =
+        payload.message && typeof payload.message === 'object'
+          ? (payload.message as Record<string, unknown>)
+          : payload;
+      recordCandidate(candidate, fallbackCh);
+    } else if (evName === 'chat:ack' && payload.ok !== false) {
+      const candidate =
+        payload.message && typeof payload.message === 'object'
+          ? (payload.message as Record<string, unknown>)
+          : payload;
+      recordCandidate(candidate, fallbackCh);
+    } else if (evName === 'chat:sync') {
+      const list = Array.isArray(payload.messages)
+        ? payload.messages
+        : Array.isArray(payload.items)
+        ? payload.items
+        : Array.isArray(raw.messages)
+        ? raw.messages
+        : [];
+      for (const item of list) {
+        if (item && typeof item === 'object') {
+          recordCandidate(item as Record<string, unknown>, fallbackCh);
+        }
+      }
+    }
+  }
+
   joinChannel(channelId: string): void {
     if (!channelId) return;
     this.joinedChannels.add(channelId);
-    this.send({ type: 'chat:join', channel_id: channelId });
+    this.send(this.buildJoinPacket(channelId));
   }
 
   leaveChannel(channelId: string): void {

@@ -24,6 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { Layout } from '@/components/Layout';
+import { LearnSectionTabs } from '@/components/LearnSectionTabs';
 import { MathText } from '@/components/MathText';
 import { MarkdownRichBlock } from '@/components/MarkdownRichBlock';
 import { MermaidBlock } from '@/components/MermaidBlock';
@@ -47,6 +48,7 @@ import {
   searchIndexBuild,
   searchIndexQuery,
 } from '@/lib/wasm';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import type {
   FsrsRatingPreview,
   MistakeNotebookEntry,
@@ -76,180 +78,50 @@ interface RetryDraftState {
   scoreSummary?: string;
 }
 
+interface HydratedMistakeCard {
+  question_text: string;
+  options: string[];
+  image_url: string | null;
+  explanation: string;
+  inferred_mcq_index: number | null;
+  tf_comparisons: TfStatementComparison[];
+  correct_answer: string;
+  wrong_answer: string;
+  is_due_now: boolean;
+}
+
+function hydrateEntry(entry: ExtendedMistakeEntry): HydratedMistakeCard {
+  return JSON.parse(
+    getWasmSync().mistake_hydrate_card_json(JSON.stringify(entry || {}), Date.now())
+  ) as HydratedMistakeCard;
+}
+
 function safeQuestionText(entry: ExtendedMistakeEntry): string {
-  const snap = entry?.question_snapshot;
-  if (snap && typeof snap.content === 'string' && snap.content.trim()) {
-    return snap.content;
-  }
-  return 'Nội dung câu hỏi đang được đồng bộ lại.';
+  return hydrateEntry(entry).question_text;
 }
-
 function safeOptions(entry: ExtendedMistakeEntry): string[] {
-  if (Array.isArray(entry?.options_snapshot) && entry.options_snapshot.length > 0) {
-    return entry.options_snapshot;
-  }
-  const snap = entry?.question_snapshot;
-  if (snap && Array.isArray(snap.options)) {
-    return snap.options;
-  }
-  return [];
+  return hydrateEntry(entry).options;
 }
-
 function safeImageUrl(entry: ExtendedMistakeEntry): string | null {
-  return entry?.question_image_url || entry?.question_snapshot?.image_url || null;
+  return hydrateEntry(entry).image_url;
 }
-
 function safeExplanation(entry: ExtendedMistakeEntry): string {
-  if (typeof entry?.explanation_snapshot === 'string' && entry.explanation_snapshot.trim()) {
-    return entry.explanation_snapshot;
-  }
-  return entry?.question_snapshot?.explanation || '';
+  return hydrateEntry(entry).explanation;
 }
-
 function inferSelectedMcqIndex(entry: ExtendedMistakeEntry): number | null {
-  if (typeof entry.student_selected_index === 'number' && entry.student_selected_index >= 0) {
-    return entry.student_selected_index;
-  }
-  const raw = (entry.user_wrong_answer_display || entry.last_user_answer_summary || '').trim();
-  const match = raw.match(/^([A-H])(?:\.|\)|\s|$)/i);
-  if (match) {
-    return match[1].toUpperCase().charCodeAt(0) - 65;
-  }
-  return null;
+  return hydrateEntry(entry).inferred_mcq_index;
 }
-
-function parseLegacyTfFromSummary(raw: string): Record<string, boolean> {
-  const map: Record<string, boolean> = {};
-  const regex = /\b([a-d])\s*[.):]\s*(Đúng|Sai|Đ|S|True|False)\b/gi;
-  let m: RegExpExecArray | null;
-  while ((m = regex.exec(raw)) !== null) {
-    const key = m[1].toLowerCase();
-    const val = m[2].toLowerCase();
-    map[key] = val === 'đúng' || val === 'đ' || val === 'true';
-  }
-  return map;
-}
-
 function buildTfComparisons(entry: ExtendedMistakeEntry): TfStatementComparison[] {
-  if (Array.isArray(entry.tf_comparisons) && entry.tf_comparisons.length > 0) {
-    return entry.tf_comparisons.map((row, idx) => {
-      const label = row.label || String.fromCharCode(97 + idx);
-      const isCorrect =
-        typeof row.is_correct === 'boolean'
-          ? row.is_correct
-          : typeof row.student_answer === 'boolean' && typeof row.correct_answer === 'boolean'
-          ? row.student_answer === row.correct_answer
-          : false;
-      return {
-        ...row,
-        id: row.id || label,
-        label,
-        is_correct: isCorrect,
-      };
-    });
-  }
-
-  const rawItems = entry.question_snapshot?.true_false_items;
-  if (!Array.isArray(rawItems) || rawItems.length === 0) {
-    return [];
-  }
-
-  const orderedItems =
-    Array.isArray(entry.tf_sub_item_order) && entry.tf_sub_item_order.length === rawItems.length
-      ? entry.tf_sub_item_order.map((idx) => rawItems[idx]).filter(Boolean)
-      : rawItems;
-
-  const studentMap = entry.student_tf_answers || {};
-  const correctMap = entry.tf_correct_map || {};
-  const fallbackSummaryMap = parseLegacyTfFromSummary(
-    entry.user_wrong_answer_display || entry.last_user_answer_summary || ''
-  );
-
-  return orderedItems.map((item, idx) => {
-    const letter = String.fromCharCode(97 + idx);
-    const idKey = item.id || letter;
-    const studentVal =
-      typeof studentMap[idKey] === 'boolean'
-        ? studentMap[idKey]
-        : typeof studentMap[letter] === 'boolean'
-        ? studentMap[letter]
-        : typeof fallbackSummaryMap[letter] === 'boolean'
-        ? fallbackSummaryMap[letter]
-        : null;
-
-    const correctVal =
-      typeof correctMap[idKey] === 'boolean'
-        ? correctMap[idKey]
-        : typeof correctMap[letter] === 'boolean'
-        ? correctMap[letter]
-        : typeof item.is_true === 'boolean'
-        ? item.is_true
-        : null;
-
-    return {
-      id: idKey,
-      label: letter,
-      content: item.content,
-      student_answer: studentVal,
-      correct_answer: correctVal,
-      is_correct:
-        typeof studentVal === 'boolean' && typeof correctVal === 'boolean'
-          ? studentVal === correctVal
-          : false,
-    };
-  });
+  return hydrateEntry(entry).tf_comparisons;
 }
-
 function safeCorrectAnswer(entry: ExtendedMistakeEntry): string {
-  if (typeof entry?.correct_answer_display === 'string' && entry.correct_answer_display.trim()) {
-    return entry.correct_answer_display;
-  }
-  const snap = entry?.question_snapshot;
-  if (!snap) return '—';
-  if (
-    typeof snap.correct_index === 'number' &&
-    Array.isArray(snap.options) &&
-    snap.options[snap.correct_index]
-  ) {
-    return `${optionLetter(snap.correct_index)}. ${snap.options[snap.correct_index]}`;
-  }
-  if (Array.isArray(snap.accepted_answers) && snap.accepted_answers.length > 0) {
-    return snap.accepted_answers.join(' / ');
-  }
-  if (Array.isArray(snap.true_false_items) && snap.true_false_items.length > 0) {
-    return snap.true_false_items
-      .map((it, i) => `${String.fromCharCode(97 + i)}) ${it.is_true ? 'Đúng' : 'Sai'}`)
-      .join(' • ');
-  }
-  if (snap.sample_answer) return snap.sample_answer;
-  return '—';
+  return hydrateEntry(entry).correct_answer;
 }
-
 function safeWrongAnswer(entry: ExtendedMistakeEntry): string {
-  if (typeof entry?.student_short_answer === 'string' && entry.student_short_answer.trim()) {
-    return entry.student_short_answer;
-  }
-  if (typeof entry?.student_essay_text === 'string' && entry.student_essay_text.trim()) {
-    return entry.student_essay_text;
-  }
-  if (typeof entry?.user_wrong_answer_display === 'string' && entry.user_wrong_answer_display.trim()) {
-    return entry.user_wrong_answer_display;
-  }
-  return entry?.last_user_answer_summary || 'Chưa trả lời';
+  return hydrateEntry(entry).wrong_answer;
 }
-
-function normalizeShortAnswer(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '')
-    .replace(/,/g, '.');
-}
-
 function isDueNow(entry: ExtendedMistakeEntry): boolean {
-  if (entry.mastered) return false;
-  if (!entry.next_review_at_ms || entry.next_review_at_ms <= 0) return true;
-  return entry.next_review_at_ms <= Date.now();
+  return hydrateEntry(entry).is_due_now;
 }
 
 function TfStatementComparisonList({ rows }: { rows: TfStatementComparison[] }) {
@@ -548,74 +420,16 @@ export function MistakeNotebookPage() {
   const submitInlineRetry = (entry: ExtendedMistakeEntry) => {
     const draft = retryDrafts[entry.id];
     if (!draft) return;
-
-    const qType = entry.question_type || entry.question_snapshot?.question_type || 'MCQ_SINGLE';
-    const tfRows = buildTfComparisons(entry);
-    const snap = entry.question_snapshot;
-
-    if (qType === 'TRUE_FALSE_GROUP' || tfRows.length > 0) {
-      let correctCount = 0;
-      for (const row of tfRows) {
-        if (
-          typeof draft.tfAnswers[row.id] === 'boolean' &&
-          typeof row.correct_answer === 'boolean' &&
-          draft.tfAnswers[row.id] === row.correct_answer
-        ) {
-          correctCount += 1;
-        }
-      }
-      const allRight = tfRows.length > 0 && correctCount === tfRows.length;
-      setRetryDrafts((prev) => ({
-        ...prev,
-        [entry.id]: {
-          ...draft,
-          submitted: true,
-          isCorrect: allRight,
-          scoreSummary: `Đúng ${correctCount}/${tfRows.length} mệnh đề`,
-        },
-      }));
-      return;
-    }
-
-    if (qType === 'SHORT_ANSWER') {
-      const normUser = normalizeShortAnswer(draft.shortText);
-      const accepted = (snap?.accepted_answers || []).map(normalizeShortAnswer).filter(Boolean);
-      const ok = Boolean(normUser) && accepted.includes(normUser);
-      setRetryDrafts((prev) => ({
-        ...prev,
-        [entry.id]: {
-          ...draft,
-          submitted: true,
-          isCorrect: ok,
-          scoreSummary: ok ? 'Chính xác!' : 'Chưa khớp đáp án chuẩn',
-        },
-      }));
-      return;
-    }
-
-    if (qType === 'ESSAY') {
-      setRetryDrafts((prev) => ({
-        ...prev,
-        [entry.id]: {
-          ...draft,
-          submitted: true,
-          isCorrect: null,
-          scoreSummary: 'Hãy đối chiếu bài viết với đáp án mẫu và tiêu chí chấm bên dưới.',
-        },
-      }));
-      return;
-    }
-
-    // Default Part I MCQ
-    const correctIdx = snap?.correct_index;
-    const ok = typeof correctIdx === 'number' && draft.mcqIndex === correctIdx;
+    const res = JSON.parse(
+      getWasmSync().mistake_grade_retry_json(JSON.stringify(entry), JSON.stringify(draft))
+    ) as { is_correct: boolean | null; score_summary: string };
     setRetryDrafts((prev) => ({
       ...prev,
       [entry.id]: {
         ...draft,
         submitted: true,
-        isCorrect: ok,
-        scoreSummary: ok ? 'Chính xác!' : 'Chưa đúng — xem lại đáp án bên dưới',
+        isCorrect: res.is_correct,
+        scoreSummary: res.score_summary,
       },
     }));
   };
@@ -856,31 +670,7 @@ export function MistakeNotebookPage() {
     <Layout>
       <div className="space-y-6">
         {/* Top Sub-tabs */}
-        <div className="hidden flex-wrap items-center justify-between gap-3 border-b border-line pb-3 lg:flex">
-          <div className="flex flex-wrap gap-1.5 rounded-xl bg-surface-muted p-1 text-xs font-medium">
-            <Link
-              to="/library"
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-ink-muted transition-colors hover:text-ink"
-            >
-              <Box className="h-3.5 w-3.5" />
-              Mô phỏng 2D/3D
-            </Link>
-            <Link
-              to="/learn"
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-ink-muted transition-colors hover:text-ink"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Học thích ứng AI
-            </Link>
-            <Link
-              to="/mistakes"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-surface px-3.5 py-2 text-ink shadow-sm"
-            >
-              <BookOpenCheck className="h-3.5 w-3.5 text-accent-600" />
-              Sổ tay câu sai
-            </Link>
-          </div>
-        </div>
+        <LearnSectionTabs />
 
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-4">

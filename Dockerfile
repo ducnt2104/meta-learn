@@ -60,6 +60,7 @@ COPY frontend/ ./
 COPY --from=wasm-builder /app/wasm-core/pkg ./src/wasm-pkg
 
 RUN npm run build
+RUN test -n "$(find dist -name '*.wasm' -print -quit)" && test -n "$(find dist -name '*.br' -print -quit)" && test -n "$(find dist -name '*.gz' -print -quit)"
 
 # ------------------------------------------------------------------------------
 # Stage 3: backend-builder
@@ -111,7 +112,8 @@ USER metalearn
 ENV PORT=8080 \
     STATIC_DIR=/app/static \
     MEDIA_STORAGE_DIR=/app/media \
-    RUST_LOG=info
+    RUST_LOG=info \
+    MALLOC_ARENA_MAX=2
 
 EXPOSE 8080
 

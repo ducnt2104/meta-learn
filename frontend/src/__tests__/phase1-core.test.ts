@@ -112,10 +112,12 @@ describe('Phase 1 Frontend Core — Architectural & UX Regression Guards', () =>
     expect(handbookSrc).not.toContain('{activeChapter.order}.{topicIdx + 1}');
   });
 
-  it('includes Mobile Sub-Navigation Pill Bar and unified FloatingQuickHub in Layout.tsx', () => {
+  it('implements flat 5-item Sidebar, Topbar Pomodoro pill, Profile Popover, and Mobile Bottom Nav in Layout.tsx', () => {
     const layoutSrc = readSrc('components/Layout.tsx');
-    expect(layoutSrc).toContain('FloatingQuickHub');
-    expect(layoutSrc).toContain('Điều hướng phụ');
+    expect(layoutSrc).toContain('Điều hướng chính');
+    expect(layoutSrc).toContain('Điều hướng di động');
+    expect(layoutSrc).toContain('Menu tài khoản');
+    expect(layoutSrc).toContain('variant="topbar-pill"');
     expect(layoutSrc).not.toContain('StudyFocusBar variant="floating"');
 
     const feedbackSrc = readSrc('components/FeedbackWidget.tsx');

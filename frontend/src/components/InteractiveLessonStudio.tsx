@@ -19,21 +19,6 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Legend,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { InteractiveMindmap } from '@/components/InteractiveMindmap';
 import { MarkdownRichBlock } from '@/components/MarkdownRichBlock';
 import { MathText } from '@/components/MathText';
@@ -45,6 +30,7 @@ import {
   updateLesson,
 } from '@/lib/api';
 import { optionLetter } from '@/lib/format';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import type {
   EducationLevel,
   InteractiveLesson,
@@ -58,8 +44,6 @@ const LazyPhysicsLab = React.lazy(() => import('@/components/labs/PhysicsInterac
 const LazyChemLab = React.lazy(() => import('@/components/labs/ChemistryPeriodicLab'));
 const LazyAlgoLab = React.lazy(() => import('@/components/labs/AlgorithmStudioLab'));
 const LazyHistoryLab = React.lazy(() => import('@/components/labs/HistoryTimelineLab'));
-
-const CHART_COLORS = ['#4f46e5', '#10b981', '#f59e0b', '#0ea5e9', '#f43f5e', '#8b5cf6'];
 
 export type StudioBlockKind =
   | 'markdown_formula'
@@ -158,237 +142,21 @@ function makeId(prefix: string): string {
 }
 
 function createDefaultBlock(kind: StudioBlockKind): StudioBlock {
-  const id = makeId('blk');
-  switch (kind) {
-    case 'markdown_formula':
-      return {
-        id,
-        type: 'markdown_formula',
-        title: 'Kiến thức trọng tâm & Công thức',
-        markdown: '### Khái niệm cốt lõi\nTrình bày nội dung bài học rõ ràng, hỗ trợ công thức toán học như $E = mc^2$ hoặc:\n$$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$',
-        key_formulas: ['F = m \\cdot a'],
-      };
-    case 'mindmap_tree':
-      return {
-        id,
-        type: 'mindmap_tree',
-        title: 'Sơ đồ tư duy bài học',
-        root: {
-          id: makeId('mm'),
-          label: 'Chủ đề chính của bài',
-          summary: 'Tóm tắt tổng quan nội dung bài giảng.',
-          color_group: 'root',
-          children: [
-            { id: makeId('mm'), label: 'Ý chính 1', summary: 'Giải thích ngắn gọn ý 1.', color_group: 'emerald', children: [] },
-            { id: makeId('mm'), label: 'Ý chính 2', summary: 'Giải thích ngắn gọn ý 2.', color_group: 'sky', children: [] },
-          ],
-        },
-      };
-    case 'data_chart':
-      return {
-        id,
-        type: 'data_chart',
-        title: 'Bảng số liệu & Biểu đồ minh họa',
-        chart_kind: 'bar',
-        series_name: 'Giá trị đo',
-        chart_rows: [
-          { label: 'Lần 1', value: 12 },
-          { label: 'Lần 2', value: 19 },
-          { label: 'Lần 3', value: 25 },
-          { label: 'Lần 4', value: 31 },
-        ],
-      };
-    case 'interactive_model':
-      return {
-        id,
-        type: 'interactive_model',
-        title: 'Mô hình trực quan tương tác',
-        model_preset: '3d:geometry:pyramid',
-      };
-    case 'quick_check':
-      return {
-        id,
-        type: 'quick_check',
-        title: 'Câu hỏi kiểm tra nhanh',
-        questions: [
-          {
-            id: makeId('q'),
-            question_kind: 'mcq',
-            content: 'Chọn khẳng định đúng nhất sau khi học phần trên:',
-            options: ['Phương án A', 'Phương án B', 'Phương án C', 'Phương án D'],
-            correct_index: 0,
-            accepted_answer: '',
-            explanation: 'Giải thích ngắn gọn vì sao phương án này đúng.',
-          },
-        ],
-      };
-  }
+  return JSON.parse(
+    getWasmSync().lesson_studio_default_block_json(kind, makeId('s'))
+  ) as StudioBlock;
 }
 
-/** Normalize blocks returned from either v2 backend (`markdown_formula` / `mindmap_tree` / `data_chart` / `interactive_model` / `quick_check`) or legacy frontend schema. */
 function hydrateBlocksFromLesson(lesson?: InteractiveLesson | null): StudioBlock[] {
-  if (!lesson) return [createDefaultBlock('markdown_formula')];
-  const rawBlocks = Array.isArray(lesson.blocks) ? (lesson.blocks as unknown as Array<Record<string, unknown>>) : [];
-  if (rawBlocks.length === 0) {
-    const fallback: StudioBlock[] = [];
-    if (lesson.content_markdown) {
-      fallback.push({
-        id: makeId('blk'),
-        type: 'markdown_formula',
-        title: lesson.title || 'Nội dung bài học',
-        markdown: lesson.content_markdown,
-        key_formulas: [],
-      });
-    }
-    if (lesson.mindmap_tree) {
-      fallback.push({
-        id: makeId('blk'),
-        type: 'mindmap_tree',
-        title: 'Sơ đồ tư duy',
-        root: lesson.mindmap_tree,
-      });
-    }
-    return fallback.length > 0 ? fallback : [createDefaultBlock('markdown_formula')];
-  }
-
-  return rawBlocks.map((rb, idx): StudioBlock => {
-    const id = typeof rb.id === 'string' && rb.id ? rb.id : `blk_${idx}`;
-    const t = String(rb.type || 'markdown_formula');
-    const title = typeof rb.title === 'string' ? rb.title : '';
-
-    if (t === 'mindmap_tree' || t === 'mindmap') {
-      const root = (rb.root || rb.mindmap_tree) as MindmapNode | undefined;
-      return {
-        id,
-        type: 'mindmap_tree',
-        title: title || 'Sơ đồ tư duy',
-        root: root || createDefaultBlock('mindmap_tree').root,
-      };
-    }
-
-    if (t === 'data_chart') {
-      const cfg = (rb.config && typeof rb.config === 'object' ? rb.config : {}) as Record<string, unknown>;
-      const rows = Array.isArray(cfg.rows)
-        ? (cfg.rows as DataChartRow[])
-        : Array.isArray(rb.chart_rows)
-        ? (rb.chart_rows as DataChartRow[])
-        : createDefaultBlock('data_chart').chart_rows;
-      const ck = String(rb.chart_kind || cfg.chart_kind || 'bar');
-      return {
-        id,
-        type: 'data_chart',
-        title: title || 'Bảng số liệu & Biểu đồ',
-        chart_kind: ck === 'line' || ck === 'pie' ? ck : 'bar',
-        series_name: typeof cfg.series_name === 'string' ? cfg.series_name : 'Giá trị',
-        chart_rows: rows,
-      };
-    }
-
-    if (t === 'interactive_model' || t === 'lab_embed') {
-      const cfg = (rb.model_3d_config && typeof rb.model_3d_config === 'object' ? rb.model_3d_config : {}) as Record<string, unknown>;
-      const preset =
-        typeof cfg.preset === 'string'
-          ? cfg.preset
-          : typeof rb.library_slug === 'string' && rb.library_slug
-          ? rb.library_slug
-          : typeof rb.lab_id === 'string' && rb.lab_id
-          ? rb.lab_id
-          : '3d:geometry:pyramid';
-      return {
-        id,
-        type: 'interactive_model',
-        title: title || 'Mô hình tương tác',
-        model_preset: preset,
-      };
-    }
-
-    if (t === 'quick_check' || t === 'quiz') {
-      const qs = Array.isArray(rb.questions)
-        ? (rb.questions as Array<Record<string, unknown>>).map((q, qi): StudioQuickQuestion => ({
-            id: typeof q.id === 'string' ? q.id : `q_${qi}`,
-            question_kind: Array.isArray(q.options) && q.options.length > 0 ? 'mcq' : 'short',
-            content: String(q.content || ''),
-            options: Array.isArray(q.options) ? q.options.map(String) : ['A', 'B', 'C', 'D'],
-            correct_index: typeof q.correct_index === 'number' ? q.correct_index : 0,
-            accepted_answer: typeof q.accepted_answer === 'string' ? q.accepted_answer : '',
-            explanation: String(q.explanation || ''),
-          }))
-        : createDefaultBlock('quick_check').questions;
-      return {
-        id,
-        type: 'quick_check',
-        title: title || 'Câu hỏi tương tác nhanh',
-        questions: qs,
-      };
-    }
-
-    return {
-      id,
-      type: 'markdown_formula',
-      title: title || 'Văn bản & Công thức',
-      markdown: String(rb.markdown ?? rb.content ?? ''),
-      key_formulas: Array.isArray(rb.key_formulas) ? rb.key_formulas.map(String) : [],
-    };
-  });
+  return JSON.parse(
+    getWasmSync().lesson_studio_hydrate_blocks_json(JSON.stringify(lesson ?? null))
+  ) as StudioBlock[];
 }
 
 function serializeBlocksForBackend(blocks: StudioBlock[]): unknown[] {
-  return blocks.map((b) => {
-    switch (b.type) {
-      case 'markdown_formula':
-        return {
-          type: 'markdown_formula',
-          id: b.id,
-          title: b.title || null,
-          markdown: b.markdown || '',
-          key_formulas: (b.key_formulas || []).filter((f) => f.trim()),
-        };
-      case 'mindmap_tree':
-        return {
-          type: 'mindmap_tree',
-          id: b.id,
-          title: b.title || null,
-          root: b.root || { id: 'root', label: 'Sơ đồ', children: [] },
-        };
-      case 'data_chart':
-        return {
-          type: 'data_chart',
-          id: b.id,
-          title: b.title || null,
-          chart_kind: b.chart_kind || 'bar',
-          config: {
-            series_name: b.series_name || 'Giá trị',
-            rows: b.chart_rows || [],
-          },
-        };
-      case 'interactive_model': {
-        const preset = b.model_preset || '3d:geometry:pyramid';
-        const is3d = preset.startsWith('3d:');
-        return {
-          type: 'interactive_model',
-          id: b.id,
-          title: b.title || null,
-          model_kind: is3d ? '3d_model' : '2d_sim',
-          library_slug: preset,
-          model_3d_config: { preset },
-        };
-      }
-      case 'quick_check':
-        return {
-          type: 'quick_check',
-          id: b.id,
-          title: b.title || null,
-          questions: (b.questions || []).map((q) => ({
-            id: q.id,
-            content: q.content,
-            options: q.question_kind === 'mcq' ? q.options : [],
-            correct_index: q.correct_index,
-            accepted_answer: q.accepted_answer,
-            explanation: q.explanation,
-          })),
-        };
-    }
-  });
+  return JSON.parse(
+    getWasmSync().lesson_studio_serialize_blocks_json(JSON.stringify(blocks))
+  ) as unknown[];
 }
 
 function EmbeddedModelPlayer({ preset }: { preset: string }) {
@@ -425,46 +193,19 @@ function EmbeddedModelPlayer({ preset }: { preset: string }) {
 
 function DataChartPreview({ block }: { block: StudioBlock }) {
   const rows = block.chart_rows || [];
-  const kind = block.chart_kind || 'bar';
   const series = block.series_name || 'Giá trị';
   if (rows.length === 0) {
     return <p className="text-xs text-ink-muted">Chưa có dòng dữ liệu cho biểu đồ.</p>;
   }
+  const isDark =
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  const svgHtml = getWasmSync().lesson_studio_render_chart_svg(JSON.stringify(block), isDark);
   return (
     <div className="space-y-4">
-      <div className="h-64 w-full rounded-xl border border-line bg-surface p-3">
-        <ResponsiveContainer width="100%" height="100%">
-          {kind === 'line' ? (
-            <LineChart data={rows}>
-              <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.35} />
-              <XAxis dataKey="label" tick={{ fontSize: 12 }} />
-              <YAxis tick={{ fontSize: 12 }} />
-              <Tooltip />
-              <Legend />
-              <Line type="monotone" dataKey="value" name={series} stroke="#4f46e5" strokeWidth={2.5} dot={{ r: 4 }} />
-            </LineChart>
-          ) : kind === 'pie' ? (
-            <PieChart>
-              <Pie data={rows} dataKey="value" nameKey="label" cx="50%" cy="50%" outerRadius={86} label>
-                {rows.map((_, idx) => (
-                  <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
-                ))}
-              </Pie>
-              <Tooltip />
-              <Legend />
-            </PieChart>
-          ) : (
-            <BarChart data={rows}>
-              <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.35} />
-              <XAxis dataKey="label" tick={{ fontSize: 12 }} />
-              <YAxis tick={{ fontSize: 12 }} />
-              <Tooltip />
-              <Legend />
-              <Bar dataKey="value" name={series} fill="#4f46e5" radius={[6, 6, 0, 0]} />
-            </BarChart>
-          )}
-        </ResponsiveContainer>
-      </div>
+      <div
+        className="overflow-x-auto rounded-xl border border-line bg-surface p-3 [&_svg]:w-full"
+        dangerouslySetInnerHTML={{ __html: svgHtml }}
+      />
       <div className="overflow-x-auto rounded-xl border border-line">
         <table className="w-full text-left text-xs">
           <thead className="bg-surface-muted/80">
@@ -498,15 +239,13 @@ function MindmapTreeEditor({
   const [label, setLabel] = useState('');
   const [summary, setSummary] = useState('');
 
-  const flat = useMemo(() => {
-    const out: Array<{ id: string; label: string }> = [];
-    const walk = (n: MindmapNode, p = '') => {
-      out.push({ id: n.id, label: `${p}${n.label}` });
-      for (const c of n.children || []) walk(c, `${p}— `);
-    };
-    walk(root);
-    return out;
-  }, [root]);
+  const flat = useMemo(
+    () =>
+      JSON.parse(
+        getWasmSync().mindmap_tree_editor_op_json('flatten', JSON.stringify(root), '{}')
+      ) as Array<{ id: string; label: string }>,
+    [root]
+  );
 
   const addNode = () => {
     if (!label.trim()) return;
@@ -516,20 +255,28 @@ function MindmapTreeEditor({
       summary: summary.trim() || undefined,
       children: [],
     };
-    const insert = (n: MindmapNode): MindmapNode =>
-      n.id === parentId ? { ...n, children: [...n.children, item] } : { ...n, children: n.children.map(insert) };
-    onChange(insert(root));
+    const nextRoot = JSON.parse(
+      getWasmSync().mindmap_tree_editor_op_json(
+        'insert',
+        JSON.stringify(root),
+        JSON.stringify({ parentId, child: item })
+      )
+    ) as MindmapNode;
+    onChange(nextRoot);
     setLabel('');
     setSummary('');
   };
 
   const removeNode = (id: string) => {
     if (id === root.id) return;
-    const strip = (n: MindmapNode): MindmapNode => ({
-      ...n,
-      children: n.children.filter((c) => c.id !== id).map(strip),
-    });
-    onChange(strip(root));
+    const nextRoot = JSON.parse(
+      getWasmSync().mindmap_tree_editor_op_json(
+        'remove',
+        JSON.stringify(root),
+        JSON.stringify({ targetId: id })
+      )
+    ) as MindmapNode;
+    onChange(nextRoot);
     if (parentId === id) setParentId(root.id);
   };
 

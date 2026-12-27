@@ -1,15 +1,30 @@
 pub mod analytics;
 pub mod ast_parser;
+pub mod audio_synth;
+pub mod canvas_fx;
 pub mod codec;
 pub mod docx;
+pub mod domain_logic;
+pub mod exam;
+pub mod export;
 pub mod fsrs;
+pub mod handbook;
 pub mod index_search;
+pub mod lab_canvas2d;
+pub mod lab_studios;
+pub mod labs;
+pub mod local_ai;
+pub mod mindmap_studio;
 pub mod ocr_preproc;
 pub mod parser;
 pub mod scoring;
 pub mod search;
+pub mod search_cmd;
+pub mod shop;
 pub mod shuffle;
 pub mod sim;
+pub mod svg_gen;
+pub mod theme;
 
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -434,6 +449,1307 @@ pub fn generate_exam_variants(
     }
 }
 
+// ============================================================================
+// MetaLearn AI v4.0 Exports — Unified 1,101-Item Shop, 9-Subject 488 Labs,
+// Theme Compiler + 512-Slot Particles + Adaptive Guard, Exam/Export/Handbook/LocalAI/Ctrl+K
+// ============================================================================
+
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn shop_filter_indices_u32(
+    main_tab: &str,
+    sub_cat: &str,
+    rarity: &str,
+    style: &str,
+    status: &str,
+    sort: &str,
+    query: &str,
+    owned_csv: &str,
+    equipped_csv: &str,
+) -> Vec<u32> {
+    shop::shop_filter_indices_u32_impl(
+        main_tab,
+        sub_cat,
+        rarity,
+        style,
+        status,
+        sort,
+        query,
+        owned_csv,
+        equipped_csv,
+    )
+}
+
+#[wasm_bindgen]
+pub fn shop_get_catalog_summary_json() -> String {
+    shop::shop_get_catalog_summary_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn shop_export_full_bundles_json() -> String {
+    shop::shop_export_full_bundles_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn shop_weekly_rotation_json(iso_year: i32, iso_week: u32) -> String {
+    shop::shop_weekly_rotation_json_impl(iso_year, iso_week)
+}
+
+#[wasm_bindgen]
+pub fn shop_validate_action_json(req_json: &str) -> String {
+    shop::shop_validate_action_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn shop_compute_pet_buffs_json(pet_id: &str, xp: u64) -> String {
+    shop::shop_compute_pet_buffs_json_impl(pet_id, xp)
+}
+
+#[wasm_bindgen]
+pub fn labs_get_subject_json(subject: &str) -> String {
+    labs::labs_get_subject_json_impl(subject)
+}
+
+#[wasm_bindgen]
+pub fn labs_get_manifest_json(subjects_csv: &str) -> String {
+    labs::labs_get_manifest_json_impl(subjects_csv)
+}
+
+#[wasm_bindgen]
+pub fn labs_get_item_json(lab_id: &str) -> String {
+    labs::labs_get_item_json_impl(lab_id)
+}
+
+#[wasm_bindgen]
+pub fn labs_filter_indices_u32(
+    subject: &str,
+    grade: u8,
+    engine_type: &str,
+    difficulty: &str,
+    query: &str,
+) -> Vec<u32> {
+    labs::labs_filter_indices_u32_impl(subject, grade, engine_type, difficulty, query)
+}
+
+#[wasm_bindgen]
+pub fn labs_eval_expr(expr: &str, vars_json: &str) -> f64 {
+    labs::labs_eval_expr_impl(expr, vars_json)
+}
+
+#[wasm_bindgen]
+pub fn labs_math_physics_solve_json(op: &str, params_json: &str) -> String {
+    labs::labs_math_physics_solve_json_impl(op, params_json)
+}
+
+#[wasm_bindgen]
+pub fn labs_build_unified_groups_json(entries_json: &str) -> String {
+    labs::labs_build_unified_groups_json_impl(entries_json)
+}
+
+#[wasm_bindgen]
+pub fn chem_periodic_table_json() -> String {
+    labs::chem_periodic_table_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn lit_build_profile_json(item_json: &str) -> String {
+    labs::lit_build_profile_json_impl(item_json)
+}
+
+#[wasm_bindgen]
+pub fn compile_exam_theme_tokens(
+    loadout_json: &str,
+    graphics_tier: u8,
+    ultra_smooth: bool,
+) -> String {
+    theme::compile_exam_theme_tokens_impl(loadout_json, graphics_tier, ultra_smooth)
+}
+
+#[wasm_bindgen]
+pub fn particles_spawn_burst(
+    preset: &str,
+    x: f32,
+    y: f32,
+    count: u32,
+    palette_csv: &str,
+) -> u32 {
+    theme::particles_spawn_burst_impl(preset, x, y, count, palette_csv)
+}
+
+#[wasm_bindgen]
+pub fn particles_step_f32(dt_ms: f32, width: f32, height: f32) -> Vec<f32> {
+    theme::particles_step_f32_impl(dt_ms, width, height)
+}
+
+#[wasm_bindgen]
+pub fn particles_clear() {
+    theme::particles_clear_impl()
+}
+
+#[wasm_bindgen]
+pub fn evaluate_adaptive_fps_guard(
+    frame_deltas: &[f32],
+    cores: u32,
+    memory_gb: f32,
+    reduced_motion: bool,
+    ultra_smooth: bool,
+) -> String {
+    theme::evaluate_adaptive_fps_guard_impl(
+        frame_deltas,
+        cores,
+        memory_gb,
+        reduced_motion,
+        ultra_smooth,
+    )
+}
+
+#[wasm_bindgen]
+pub fn exam_monotonic_timer_sync(
+    server_now_ms: f64,
+    expires_at_ms: f64,
+    client_perf_anchor_ms: f64,
+    client_perf_now_ms: f64,
+) -> String {
+    exam::exam_monotonic_timer_sync_impl(
+        server_now_ms,
+        expires_at_ms,
+        client_perf_anchor_ms,
+        client_perf_now_ms,
+    )
+}
+
+#[wasm_bindgen]
+pub fn exam_progress_bitmask_u32(
+    answers_json: &str,
+    flags_json: &str,
+    question_ids_json: &str,
+) -> Vec<u32> {
+    exam::exam_progress_bitmask_u32_impl(answers_json, flags_json, question_ids_json)
+}
+
+#[wasm_bindgen]
+pub fn exam_diagnostic_gap_json(items_json: &str, timings_json: &str) -> String {
+    exam::exam_diagnostic_gap_json_impl(items_json, timings_json)
+}
+
+#[wasm_bindgen]
+pub fn exam_sanitize_publish_json(questions_json: &str) -> String {
+    exam::exam_sanitize_publish_json_impl(questions_json)
+}
+
+#[wasm_bindgen]
+pub fn exam_validate_custom_code_json(raw: &str) -> String {
+    exam::exam_validate_custom_code_json_impl(raw)
+}
+
+#[wasm_bindgen]
+pub fn export_printable_variants_html(input_json: &str) -> String {
+    export::export_printable_variants_html_impl(input_json)
+}
+
+#[wasm_bindgen]
+pub fn export_gradebook_stats_json(scores_json: &str) -> String {
+    export::export_gradebook_stats_json_impl(scores_json)
+}
+
+#[wasm_bindgen]
+pub fn handbook_chapters_json() -> String {
+    handbook::handbook_chapters_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn handbook_search_json(query: &str) -> String {
+    handbook::handbook_search_json_impl(query)
+}
+
+#[wasm_bindgen]
+pub fn local_ai_normalize_ocr(raw_text: &str, subject_hint: &str) -> String {
+    local_ai::local_ai_normalize_ocr_impl(raw_text, subject_hint)
+}
+
+#[wasm_bindgen]
+pub fn local_ai_suggest_bloom(content: &str, question_type: &str) -> String {
+    local_ai::local_ai_suggest_bloom_impl(content, question_type)
+}
+
+#[wasm_bindgen]
+pub fn local_ai_summary_json(text: &str, max_points: usize) -> String {
+    local_ai::local_ai_summary_json_impl(text, max_points)
+}
+
+#[wasm_bindgen]
+pub fn local_ai_flashcards_json(questions_json: &str) -> String {
+    local_ai::local_ai_flashcards_json_impl(questions_json)
+}
+
+#[wasm_bindgen]
+pub fn cmd_palette_query_json(query: &str, is_auth: bool, role: &str, limit: usize) -> String {
+    search_cmd::cmd_palette_query_json_impl(query, is_auth, role, limit)
+}
+
+// ============================================================================
+// MetaLearn AI v4.0 Wave 2 Exports — Unified 2D Canvas FX, Procedural Vector SVG,
+// Web Audio Synthesis + SSRF URI Guard, and Interactive Subject Studio Engines
+// ============================================================================
+
+#[wasm_bindgen]
+pub fn detect_device_tier_json(
+    cores: u32,
+    memory_gb: f32,
+    dpr: f32,
+    max_touch_points: u32,
+    reduced_motion: bool,
+    screen_min_px: f32,
+) -> String {
+    canvas_fx::detect_device_tier_json_impl(
+        cores,
+        memory_gb,
+        dpr,
+        max_touch_points,
+        reduced_motion,
+        screen_min_px,
+    )
+}
+
+#[wasm_bindgen]
+pub fn canvas_fx_configure(config_json: &str) {
+    canvas_fx::canvas_fx_configure_impl(config_json);
+}
+
+#[wasm_bindgen]
+pub fn canvas_fx_emit_trail(x: f32, y: f32, vx: f32, vy: f32) {
+    canvas_fx::canvas_fx_emit_trail_impl(x, y, vx, vy);
+}
+
+#[wasm_bindgen]
+pub fn canvas_fx_emit_click(x: f32, y: f32) {
+    canvas_fx::canvas_fx_emit_click_impl(x, y);
+}
+
+#[wasm_bindgen]
+pub fn canvas_fx_trigger_task(preset_override: &str, origin_x: f32, origin_y: f32) {
+    canvas_fx::canvas_fx_trigger_task_impl(preset_override, origin_x, origin_y);
+}
+
+#[wasm_bindgen]
+pub fn canvas_fx_trigger_coin_fly(
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+    count: u32,
+) {
+    canvas_fx::canvas_fx_trigger_coin_fly_impl(from_x, from_y, to_x, to_y, count);
+}
+
+#[wasm_bindgen]
+pub fn canvas_fx_step_f32(dt_sec: f32) -> Vec<f32> {
+    canvas_fx::canvas_fx_step_f32_impl(dt_sec)
+}
+
+#[wasm_bindgen]
+pub fn canvas_fx_clear() {
+    canvas_fx::canvas_fx_clear_impl();
+}
+
+#[wasm_bindgen]
+pub fn svg_render_avatar(
+    avatar_id: &str,
+    frame_id: &str,
+    custom_url: &str,
+    size: u32,
+    show_frame: bool,
+    uid_prefix: &str,
+) -> String {
+    svg_gen::svg_render_avatar_impl(avatar_id, frame_id, custom_url, size, show_frame, uid_prefix)
+}
+
+#[wasm_bindgen]
+pub fn svg_render_badge(badge_id: &str, size: u32, uid_prefix: &str) -> String {
+    svg_gen::svg_render_badge_impl(badge_id, size, uid_prefix)
+}
+
+#[wasm_bindgen]
+pub fn svg_resolve_title_style_json(title_id: &str) -> String {
+    svg_gen::svg_resolve_title_style_json_impl(title_id)
+}
+
+#[wasm_bindgen]
+pub fn svg_render_pet(
+    pet_id: &str,
+    xp: u64,
+    mood: &str,
+    size: u32,
+    reduce_motion: bool,
+    uid_prefix: &str,
+) -> String {
+    svg_gen::svg_render_pet_impl(pet_id, xp, mood, size, reduce_motion, uid_prefix)
+}
+
+#[wasm_bindgen]
+pub fn audio_compile_sfx_event_json(pack_id: &str, event: &str, master_volume: f32) -> String {
+    audio_synth::audio_compile_sfx_event_json_impl(pack_id, event, master_volume)
+}
+
+#[wasm_bindgen]
+pub fn audio_compile_bgm_step_json(pack_id: &str, step: u32, sample_rate: u32) -> String {
+    audio_synth::audio_compile_bgm_step_json_impl(pack_id, step, sample_rate)
+}
+
+#[wasm_bindgen]
+pub fn audio_generate_noise_bed_f32(
+    noise_type: &str,
+    length: usize,
+    sample_rate: u32,
+    seed: u64,
+) -> Vec<f32> {
+    audio_synth::audio_generate_noise_bed_f32_impl(noise_type, length, sample_rate, seed)
+}
+
+#[wasm_bindgen]
+pub fn audio_validate_uri_json(uri: &str) -> String {
+    audio_synth::audio_validate_uri_json_impl(uri)
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_dp_steps_json(problem: &str, params_json: &str) -> String {
+    lab_studios::lab_cs_dp_steps_json_impl(problem, params_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_graph_trace_json(
+    algo: &str,
+    start_node: usize,
+    target_node: usize,
+    graph_json: &str,
+) -> String {
+    lab_studios::lab_cs_graph_trace_json_impl(algo, start_node, target_node, graph_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_sort_trace_json(algo: &str, array_json: &str) -> String {
+    lab_studios::lab_cs_sort_trace_json_impl(algo, array_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_segtree_trace_json(
+    array_json: &str,
+    ql: usize,
+    qr: usize,
+    update_idx: i32,
+    update_val: i64,
+) -> String {
+    lab_studios::lab_cs_segtree_trace_json_impl(array_json, ql, qr, update_idx, update_val)
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_logic_circuit_json(preset_id: &str, inputs_json: &str, cpu_step: u32) -> String {
+    lab_studios::lab_cs_logic_circuit_json_impl(preset_id, inputs_json, cpu_step)
+}
+
+#[wasm_bindgen]
+pub fn lab_history_decks_json() -> String {
+    lab_studios::lab_history_decks_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn lab_history_campaign_json(lab_id: &str, title: &str) -> String {
+    lab_studios::lab_history_campaign_json_impl(lab_id, title)
+}
+
+#[wasm_bindgen]
+pub fn lab_lang_ipa_catalog_json() -> String {
+    lab_studios::lab_lang_ipa_catalog_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn lab_lang_vn_tone_f0_f32(tone_id: &str, base_hz: f32, points: usize) -> Vec<f32> {
+    lab_studios::lab_lang_vn_tone_f0_f32_impl(tone_id, base_hz, points)
+}
+
+#[wasm_bindgen]
+pub fn lab_chem_vsepr_json(molecule_id: &str, bond_scale: f32, show_lone_pairs: bool) -> String {
+    lab_studios::lab_chem_vsepr_json_impl(molecule_id, bond_scale, show_lone_pairs)
+}
+
+#[wasm_bindgen]
+pub fn lab_bio_anatomy_json(mode: &str, mitosis_progress: f32) -> String {
+    lab_studios::lab_bio_anatomy_json_impl(mode, mitosis_progress)
+}
+
+#[wasm_bindgen]
+pub fn lab_3d_cross_section_json(
+    solid_id: &str,
+    plane_height: f32,
+    tilt_deg: f32,
+    param_a: f32,
+    param_h: f32,
+) -> String {
+    lab_studios::lab_3d_cross_section_json_impl(solid_id, plane_height, tilt_deg, param_a, param_h)
+}
+
+// ============================================================================
+// MetaLearn AI v4.0 Wave 3 Exports — Domain Logic, Mindmap/Studio & 2D/3D Canvas Compilers
+// ============================================================================
+
+#[wasm_bindgen]
+pub fn theme_catalog_json() -> String {
+    domain_logic::theme_meta::theme_catalog_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn compute_effect_budget_json(mode: &str, reduced_motion: bool) -> String {
+    domain_logic::theme_meta::compute_effect_budget_json_impl(mode, reduced_motion)
+}
+
+#[wasm_bindgen]
+pub fn resolve_canonical_theme_id_wasm(theme: &str, festive_variant: &str, is_p2_dark: bool) -> String {
+    domain_logic::theme_meta::resolve_canonical_theme_id_impl(theme, festive_variant, is_p2_dark)
+}
+
+#[wasm_bindgen]
+pub fn normalize_theme_settings_json(raw_json: &str) -> String {
+    domain_logic::theme_meta::normalize_theme_settings_json_impl(raw_json)
+}
+
+#[wasm_bindgen]
+pub fn utc7_date_string_wasm(ts_ms: f64) -> String {
+    domain_logic::wallet::utc7_date_string_impl(ts_ms)
+}
+
+#[wasm_bindgen]
+pub fn compute_next_streak_json(last_ymd: &str, current_streak: i32, today_ymd: &str) -> String {
+    domain_logic::wallet::compute_next_streak_json_impl(last_ymd, current_streak, today_ymd)
+}
+
+#[wasm_bindgen]
+pub fn merge_wallet_patch_json(prev_json: &str, incoming_json: &str) -> String {
+    domain_logic::wallet::merge_wallet_patch_json_impl(prev_json, incoming_json)
+}
+
+#[wasm_bindgen]
+pub fn sanitize_preset_loadout_json(current_json: &str, preset_json: &str, owned_ids_json: &str) -> String {
+    domain_logic::wallet::sanitize_preset_loadout_json_impl(current_json, preset_json, owned_ids_json)
+}
+
+#[wasm_bindgen]
+pub fn matches_exact_disband_name_wasm(input: &str, target: &str) -> bool {
+    domain_logic::community::matches_exact_disband_name_impl(input, target)
+}
+
+#[wasm_bindgen]
+pub fn normalize_join_mode_wasm(mode: &str) -> String {
+    domain_logic::community::normalize_join_mode_impl(mode).to_string()
+}
+
+#[wasm_bindgen]
+pub fn join_mode_label_wasm(mode: &str) -> String {
+    domain_logic::community::join_mode_label_impl(mode).to_string()
+}
+
+#[wasm_bindgen]
+pub fn normalize_share_card_url_wasm(kind: &str, id: &str, raw_url: &str) -> String {
+    domain_logic::community::normalize_share_card_url_impl(kind, id, raw_url)
+}
+
+#[wasm_bindgen]
+pub fn parse_chat_share_deeplink_json(query_string: &str) -> String {
+    domain_logic::community::parse_chat_share_deeplink_json_impl(query_string)
+}
+
+#[wasm_bindgen]
+pub fn compute_slow_mode_remaining_wasm(until_ms: f64, now_ms: f64) -> u32 {
+    domain_logic::community::compute_slow_mode_remaining_impl(until_ms, now_ms)
+}
+
+#[wasm_bindgen]
+pub fn format_chat_error_wasm(code: &str, fallback: &str, retry_after_sec: f64) -> String {
+    domain_logic::community::format_chat_error_impl(code, fallback, retry_after_sec)
+}
+
+#[wasm_bindgen]
+pub fn reconcile_chat_messages_json(action: &str, list_json: &str, payload_json: &str) -> String {
+    domain_logic::community::reconcile_chat_messages_json_impl(action, list_json, payload_json)
+}
+
+#[wasm_bindgen]
+pub fn can_moderate_target_wasm(actor_role: &str, target_role: &str, is_self: bool) -> bool {
+    domain_logic::community::can_moderate_target_impl(actor_role, target_role, is_self)
+}
+
+#[wasm_bindgen]
+pub fn resolve_sticker_display_json(sticker_id: &str) -> String {
+    domain_logic::community::resolve_sticker_display_json_impl(sticker_id)
+}
+
+#[wasm_bindgen]
+pub fn compute_rpg_level_json(raw_exp: f64) -> String {
+    domain_logic::format_page::compute_rpg_level_json_impl(raw_exp)
+}
+
+#[wasm_bindgen]
+pub fn format_compact_number_wasm(val: f64) -> String {
+    domain_logic::format_page::format_compact_number_impl(val)
+}
+
+#[wasm_bindgen]
+pub fn format_exact_number_vi_wasm(val: f64) -> String {
+    domain_logic::format_page::format_exact_number_vi_impl(val)
+}
+
+#[wasm_bindgen]
+pub fn format_duration_seconds_wasm(sec: f64) -> String {
+    domain_logic::format_page::format_duration_seconds_impl(sec)
+}
+
+#[wasm_bindgen]
+pub fn compute_pagination_state_json(
+    raw_page: f64,
+    raw_limit: f64,
+    total_items: f64,
+    has_explicit_total_pages: bool,
+    explicit_total_pages: f64,
+) -> String {
+    domain_logic::format_page::compute_pagination_state_json_impl(
+        raw_page,
+        raw_limit,
+        total_items,
+        has_explicit_total_pages,
+        explicit_total_pages,
+    )
+}
+
+#[wasm_bindgen]
+pub fn build_pagination_range_json(current_page: i32, total_pages: i32, sibling_count: i32) -> String {
+    domain_logic::format_page::build_pagination_range_json_impl(current_page, total_pages, sibling_count)
+}
+
+#[wasm_bindgen]
+pub fn friendly_error_message_wasm(
+    raw_msg: &str,
+    status: i32,
+    retry_after_sec: f64,
+    is_api_error: bool,
+    fallback: &str,
+) -> String {
+    domain_logic::format_page::friendly_error_message_impl(
+        raw_msg,
+        status,
+        retry_after_sec,
+        is_api_error,
+        fallback,
+    )
+}
+
+#[wasm_bindgen]
+pub fn normalize_page_envelope_json(raw_json: &str, fallback_page: f64, fallback_limit: f64) -> String {
+    domain_logic::format_page::normalize_page_envelope_json_impl(raw_json, fallback_page, fallback_limit)
+}
+
+#[wasm_bindgen]
+pub fn normalize_cursor_envelope_json(raw_json: &str) -> String {
+    domain_logic::format_page::normalize_cursor_envelope_json_impl(raw_json)
+}
+
+#[wasm_bindgen]
+pub fn exam_studio_op_json(op: &str, payload_json: &str) -> String {
+    domain_logic::exam_studio::exam_studio_op_json_impl(op, payload_json)
+}
+
+#[wasm_bindgen]
+pub fn cmd_quick_nav_destinations_json() -> String {
+    domain_logic::exam_studio::cmd_quick_nav_destinations_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn cmd_filter_quick_nav_json(query: &str, is_authenticated: bool, role: &str) -> String {
+    domain_logic::exam_studio::cmd_filter_quick_nav_json_impl(query, is_authenticated, role)
+}
+
+#[wasm_bindgen]
+pub fn cmd_detect_exam_code_json(raw_query: &str) -> String {
+    domain_logic::exam_studio::cmd_detect_exam_code_json_impl(raw_query)
+}
+
+#[wasm_bindgen]
+pub fn cmd_normalize_lab_url_wasm(raw_url: &str) -> String {
+    domain_logic::exam_studio::cmd_normalize_lab_url_impl(raw_url)
+}
+
+#[wasm_bindgen]
+pub fn cmd_build_global_search_groups_json(
+    response_json: &str,
+    local_labs_json: &str,
+    query: &str,
+) -> String {
+    domain_logic::exam_studio::cmd_build_global_search_groups_json_impl(
+        response_json,
+        local_labs_json,
+        query,
+    )
+}
+
+#[wasm_bindgen]
+pub fn build_motivation_metrics_json(summary_json: &str, wallet_json: &str) -> String {
+    domain_logic::exam_studio::build_motivation_metrics_json_impl(summary_json, wallet_json)
+}
+
+#[wasm_bindgen]
+pub fn uuidv7_reset_state_wasm() {
+    domain_logic::uuid_hash::uuidv7_reset_state_impl();
+}
+
+#[wasm_bindgen]
+pub fn uuidv7_generate_wasm(ts_ms: f64, entropy_bytes: &[u8]) -> String {
+    domain_logic::uuid_hash::uuidv7_generate_impl(ts_ms, entropy_bytes)
+}
+
+#[wasm_bindgen]
+pub fn uuidv7_is_valid_wasm(id: &str) -> bool {
+    domain_logic::uuid_hash::uuidv7_is_valid_impl(id)
+}
+
+#[wasm_bindgen]
+pub fn uuidv7_extract_ts_wasm(id: &str) -> f64 {
+    domain_logic::uuid_hash::uuidv7_extract_ts_impl(id)
+}
+
+#[wasm_bindgen]
+pub fn fnv1a64_hex_wasm(input: &str) -> String {
+    domain_logic::uuid_hash::fnv1a64_hex_impl(input)
+}
+
+#[wasm_bindgen]
+pub fn sanitize_lab_slug_wasm(raw: &str, fallback: &str) -> String {
+    domain_logic::uuid_hash::sanitize_lab_slug_impl(raw, fallback)
+}
+
+#[wasm_bindgen]
+pub fn grade_quick_quiz_json(questions_json: &str, answers_json: &str, pass_threshold_pct: f64) -> String {
+    domain_logic::uuid_hash::grade_quick_quiz_json_impl(questions_json, answers_json, pass_threshold_pct)
+}
+
+#[wasm_bindgen]
+pub fn normalize_lab_reward_json(res_json: &str) -> String {
+    domain_logic::uuid_hash::normalize_lab_reward_json_impl(res_json)
+}
+
+#[wasm_bindgen]
+pub fn mindmap_parse_legacy_json(raw: &str) -> String {
+    mindmap_studio::mindmap::mindmap_parse_legacy_json_impl(raw)
+}
+
+#[wasm_bindgen]
+pub fn mindmap_normalize_json(raw_json: &str, fallback_id: &str) -> String {
+    mindmap_studio::mindmap::mindmap_normalize_json_impl(raw_json, fallback_id)
+}
+
+#[wasm_bindgen]
+pub fn mindmap_compute_layout_json(root_json: &str, collapsed_ids_json: &str) -> String {
+    mindmap_studio::mindmap::mindmap_compute_layout_json_impl(root_json, collapsed_ids_json)
+}
+
+#[wasm_bindgen]
+pub fn mindmap_export_svg(root_json: &str, collapsed_ids_json: &str, title: &str) -> String {
+    mindmap_studio::mindmap::mindmap_export_svg_impl(root_json, collapsed_ids_json, title)
+}
+
+#[wasm_bindgen]
+pub fn lesson_studio_default_block_json(kind: &str, id_seed: &str) -> String {
+    mindmap_studio::lesson_blocks::lesson_studio_default_block_json_impl(kind, id_seed)
+}
+
+#[wasm_bindgen]
+pub fn lesson_studio_hydrate_blocks_json(lesson_json: &str) -> String {
+    mindmap_studio::lesson_blocks::lesson_studio_hydrate_blocks_json_impl(lesson_json)
+}
+
+#[wasm_bindgen]
+pub fn lesson_studio_serialize_blocks_json(blocks_json: &str) -> String {
+    mindmap_studio::lesson_blocks::lesson_studio_serialize_blocks_json_impl(blocks_json)
+}
+
+#[wasm_bindgen]
+pub fn lesson_studio_render_chart_svg(block_json: &str, is_dark: bool) -> String {
+    mindmap_studio::lesson_blocks::lesson_studio_render_chart_svg_impl(block_json, is_dark)
+}
+
+#[wasm_bindgen]
+pub fn extract_exam_media_tags_json(input: &str) -> String {
+    mindmap_studio::media_tags::extract_exam_media_tags_json_impl(input)
+}
+
+#[wasm_bindgen]
+pub fn enrich_questions_media_tags_json(questions_json: &str) -> String {
+    mindmap_studio::media_tags::enrich_questions_media_tags_json_impl(questions_json)
+}
+
+#[wasm_bindgen]
+pub fn render_question_chart_svg(config_json: &str, is_dark: bool) -> String {
+    mindmap_studio::media_tags::render_question_chart_svg_impl(config_json, is_dark)
+}
+
+#[wasm_bindgen]
+pub fn spotlight_compute_popover_json(cutout_json: &str, vw: f64, vh: f64, pop_height: f64) -> String {
+    mindmap_studio::spotlight::spotlight_compute_popover_json_impl(cutout_json, vw, vh, pop_height)
+}
+
+#[wasm_bindgen]
+pub fn exam_evaluate_question_confidence_json(question_json: &str) -> String {
+    mindmap_studio::split_inspector::exam_evaluate_question_confidence_json_impl(question_json)
+}
+
+#[wasm_bindgen]
+pub fn exam_filter_review_questions_json(questions_json: &str, only_yellow: bool) -> String {
+    mindmap_studio::split_inspector::exam_filter_review_questions_json_impl(questions_json, only_yellow)
+}
+
+#[wasm_bindgen]
+pub fn animated_backdrop_frame_json(req_json: &str) -> String {
+    lab_canvas2d::commands::animated_backdrop_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_phys_interactive_frame_json(req_json: &str) -> String {
+    lab_canvas2d::phys_interactive::lab_phys_interactive_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_math_fn_2d3d_frame_json(req_json: &str) -> String {
+    lab_canvas2d::math_fn_scene::lab_math_fn_2d3d_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_optics_waves_frame_json(req_json: &str) -> String {
+    lab_canvas2d::optics_waves_scene::lab_optics_waves_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_optics_wave2d_rgba(
+    width: u32,
+    height: u32,
+    wavelength: f64,
+    src_sep: f64,
+    phase_diff: f64,
+    time: f64,
+    is_dark: bool,
+) -> Vec<u8> {
+    lab_canvas2d::optics_waves_scene::lab_optics_wave2d_rgba_impl(
+        width, height, wavelength, src_sep, phase_diff, time, is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn lab_chem_titration_frame_json(req_json: &str) -> String {
+    lab_canvas2d::chem_titration_scene::lab_chem_titration_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_linalg_frame_json(req_json: &str) -> String {
+    lab_canvas2d::linalg_calculus_scene::lab_linalg_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_calculus_frame_json(req_json: &str) -> String {
+    lab_canvas2d::linalg_calculus_scene::lab_calculus_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_monte_carlo_frame_json(req_json: &str) -> String {
+    lab_canvas2d::monte_carlo_circuit_scene::lab_monte_carlo_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_circuit_frame_json(req_json: &str) -> String {
+    lab_canvas2d::monte_carlo_circuit_scene::lab_circuit_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_mechanics_frame_json(req_json: &str) -> String {
+    lab_canvas2d::mech_thermo_bio_electro_scene::lab_mechanics_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_thermo_nuclear_frame_json(req_json: &str) -> String {
+    lab_canvas2d::mech_thermo_bio_electro_scene::lab_thermo_nuclear_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_bio_genetics_frame_json(req_json: &str) -> String {
+    lab_canvas2d::mech_thermo_bio_electro_scene::lab_bio_genetics_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_electrochem_frame_json(req_json: &str) -> String {
+    lab_canvas2d::mech_thermo_bio_electro_scene::lab_electrochem_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn geo_earth_texture_rgba(width: u32, height: u32) -> Vec<u8> {
+    lab_canvas2d::geo_periodic_tools::geo_earth_texture_rgba_impl(width, height)
+}
+
+#[wasm_bindgen]
+pub fn geo_monsoon_terrain_frame_json(req_json: &str) -> String {
+    lab_canvas2d::geo_periodic_tools::geo_monsoon_terrain_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn chem_periodic_element_detail_json(z: u32) -> String {
+    lab_canvas2d::geo_periodic_tools::chem_periodic_element_detail_json_impl(z)
+}
+
+#[wasm_bindgen]
+pub fn math_unit_circle_svg(angle_deg: f64, is_dark: bool) -> String {
+    lab_canvas2d::geo_periodic_tools::math_unit_circle_svg_impl(angle_deg, is_dark)
+}
+
+#[wasm_bindgen]
+pub fn em_field_3d_lattice_json(req_json: &str) -> String {
+    lab_canvas2d::geo_periodic_tools::em_field_3d_lattice_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn radar_chart_svg_wasm(axes_json: &str, size: u32, is_dark: bool) -> String {
+    mindmap_studio::ui_widgets_svg::radar_chart_svg_impl(axes_json, size, is_dark)
+}
+
+#[wasm_bindgen]
+pub fn post_exam_section_svg_wasm(sections_json: &str, is_dark: bool) -> String {
+    mindmap_studio::ui_widgets_svg::post_exam_section_svg_impl(sections_json, is_dark)
+}
+
+#[wasm_bindgen]
+pub fn virtual_measuring_tool_svg_wasm(
+    tool_kind: &str,
+    value: f64,
+    secondary: f64,
+    is_dark: bool,
+) -> String {
+    mindmap_studio::ui_widgets_svg::virtual_measuring_tool_svg_impl(
+        tool_kind, value, secondary, is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn v3_shop_stage_style_json(item_json: &str, is_playing_bgm: bool) -> String {
+    mindmap_studio::ui_widgets_svg::v3_shop_stage_style_json_impl(item_json, is_playing_bgm)
+}
+
+// ============================================================================
+// MetaLearn AI v4.0 Wave 4 Exports — Exam Runtime, Mistake Grader, Export/Ingest & Studio SVGs
+// ============================================================================
+
+#[wasm_bindgen]
+pub fn exam_build_answer_payload_json(answer_state_json: &str, questions_json: &str) -> String {
+    exam::runtime_mistake_ingest::exam_build_answer_payload_json_impl(
+        answer_state_json,
+        questions_json,
+    )
+}
+
+#[wasm_bindgen]
+pub fn exam_evaluate_practice_question_json(question_json: &str, answer_state_json: &str) -> String {
+    exam::runtime_mistake_ingest::exam_evaluate_practice_question_json_impl(
+        question_json,
+        answer_state_json,
+    )
+}
+
+#[wasm_bindgen]
+pub fn exam_can_view_full_review_wasm(result_json: &str) -> bool {
+    exam::runtime_mistake_ingest::exam_can_view_full_review_wasm_impl(result_json)
+}
+
+#[wasm_bindgen]
+pub fn exam_extract_sse_delta_json(raw_line: &str) -> String {
+    exam::runtime_mistake_ingest::exam_extract_sse_delta_json_impl(raw_line)
+}
+
+#[wasm_bindgen]
+pub fn exam_filter_review_items_json(details_json: &str, filter: &str) -> String {
+    exam::runtime_mistake_ingest::exam_filter_review_items_json_impl(details_json, filter)
+}
+
+#[wasm_bindgen]
+pub fn mistake_hydrate_card_json(entry_json: &str, now_ms: f64) -> String {
+    exam::runtime_mistake_ingest::mistake_hydrate_card_json_impl(entry_json, now_ms)
+}
+
+#[wasm_bindgen]
+pub fn mistake_grade_retry_json(entry_json: &str, draft_json: &str) -> String {
+    exam::runtime_mistake_ingest::mistake_grade_retry_json_impl(entry_json, draft_json)
+}
+
+#[wasm_bindgen]
+pub fn mistake_compute_overview_json(entries_json: &str, now_ms: f64) -> String {
+    exam::runtime_mistake_ingest::mistake_compute_overview_json_impl(entries_json, now_ms)
+}
+
+#[wasm_bindgen]
+pub fn export_sanitize_cell_wasm(raw: &str) -> String {
+    exam::runtime_mistake_ingest::export_sanitize_cell_wasm_impl(raw)
+}
+
+#[wasm_bindgen]
+pub fn export_analytics_csv_wasm(analytics_json: &str) -> String {
+    exam::runtime_mistake_ingest::export_analytics_csv_wasm_impl(analytics_json)
+}
+
+#[wasm_bindgen]
+pub fn export_analytics_sheets_json(analytics_json: &str) -> String {
+    exam::runtime_mistake_ingest::export_analytics_sheets_json_impl(analytics_json)
+}
+
+#[wasm_bindgen]
+pub fn export_gradebook_sheets_json(req_json: &str) -> String {
+    exam::runtime_mistake_ingest::export_gradebook_sheets_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn ingest_tabular_rows_json(rows_json: &str, sheet_name: &str) -> String {
+    exam::runtime_mistake_ingest::ingest_tabular_rows_json_impl(rows_json, sheet_name)
+}
+
+#[wasm_bindgen]
+pub fn shop_resolve_tab_params_json(raw_tab: &str, raw_mega: &str) -> String {
+    exam::runtime_mistake_ingest::shop_resolve_tab_params_json_impl(raw_tab, raw_mega)
+}
+
+#[wasm_bindgen]
+pub fn normalize_full_wallet_json(
+    raw_json: &str,
+    default_equipped_json: &str,
+    free_theme_keys_json: &str,
+    now_ms: f64,
+) -> String {
+    exam::runtime_mistake_ingest::normalize_full_wallet_json_impl(
+        raw_json,
+        default_equipped_json,
+        free_theme_keys_json,
+        now_ms,
+    )
+}
+
+#[wasm_bindgen]
+pub fn analytics_bar_chart_svg_wasm(
+    items_json: &str,
+    width: u32,
+    height: u32,
+    is_dark: bool,
+) -> String {
+    lab_canvas2d::studio_svg_scenes::analytics_bar_chart_svg_wasm_impl(
+        items_json, width, height, is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn analytics_trend_area_svg_wasm(
+    points_json: &str,
+    width: u32,
+    height: u32,
+    is_dark: bool,
+) -> String {
+    lab_canvas2d::studio_svg_scenes::analytics_trend_area_svg_wasm_impl(
+        points_json,
+        width,
+        height,
+        is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_logic_gate_svg_wasm(
+    preset_json: &str,
+    signals_json: &str,
+    is_dark: bool,
+) -> String {
+    lab_canvas2d::studio_svg_scenes::lab_cs_logic_gate_svg_wasm_impl(
+        preset_json,
+        signals_json,
+        is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_cpu_pipeline_json(cycle: u32) -> String {
+    lab_canvas2d::studio_svg_scenes::lab_cs_cpu_pipeline_json_impl(cycle)
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_graph_svg_wasm(req_json: &str) -> String {
+    lab_canvas2d::studio_svg_scenes::lab_cs_graph_svg_wasm_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_lit_arc_svg_wasm(nodes_json: &str, selected_id: &str, is_dark: bool) -> String {
+    lab_canvas2d::studio_svg_scenes::lab_lit_arc_svg_wasm_impl(nodes_json, selected_id, is_dark)
+}
+
+#[wasm_bindgen]
+pub fn lab_lit_export_markdown_wasm(item_json: &str, profile_json: &str) -> String {
+    lab_canvas2d::studio_svg_scenes::lab_lit_export_markdown_wasm_impl(item_json, profile_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_lang_acoustic_frame_json(req_json: &str) -> String {
+    lab_canvas2d::studio_svg_scenes::lab_lang_acoustic_frame_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_bio_circulation_frame_json(req_json: &str) -> String {
+    lab_canvas2d::studio_svg_scenes::lab_bio_circulation_frame_json_impl(req_json)
+}
+
+// ============================================================================
+// Wave 5 Exports: Recharts-Killer SVG Compilers, A50 Editor/Sheet, 3D Builders
+// ============================================================================
+
+#[wasm_bindgen]
+pub fn lab_workspace_eval_panel_json(
+    item_json: &str,
+    params_json: &str,
+    manual_steps_json: &str,
+    is_dark: bool,
+) -> String {
+    lab_canvas2d::workspace_recharts_killer::lab_workspace_eval_panel_json_impl(
+        item_json,
+        params_json,
+        manual_steps_json,
+        is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn analytics_grouped_bar_svg_wasm(
+    rows_json: &str,
+    series_json: &str,
+    width: u32,
+    height: u32,
+    is_dark: bool,
+) -> String {
+    lab_canvas2d::workspace_recharts_killer::analytics_grouped_bar_svg_wasm_impl(
+        rows_json,
+        series_json,
+        width,
+        height,
+        is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn lab_cs_segtree_svg_wasm(
+    tree_nodes_json: &str,
+    visited_json: &str,
+    is_dark: bool,
+) -> String {
+    lab_canvas2d::workspace_recharts_killer::lab_cs_segtree_svg_wasm_impl(
+        tree_nodes_json,
+        visited_json,
+        is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn lab_lit_char_web_svg_wasm(
+    nodes_json: &str,
+    edges_json: &str,
+    selected_id: &str,
+    is_dark: bool,
+) -> String {
+    lab_canvas2d::workspace_recharts_killer::lab_lit_char_web_svg_wasm_impl(
+        nodes_json,
+        edges_json,
+        selected_id,
+        is_dark,
+    )
+}
+
+#[wasm_bindgen]
+pub fn a50_validate_short_answer_json(val: &str) -> String {
+    exam::a50_editor_sheet::a50_validate_short_answer_json_impl(val)
+}
+
+#[wasm_bindgen]
+pub fn a50_sanitize_paste_wasm(raw: &str) -> String {
+    exam::a50_editor_sheet::a50_sanitize_paste_wasm_impl(raw)
+}
+
+#[wasm_bindgen]
+pub fn a50_can_insert_char_json(chars_json: &str, idx: usize, ch: &str) -> String {
+    exam::a50_editor_sheet::a50_can_insert_char_json_impl(chars_json, idx, ch)
+}
+
+#[wasm_bindgen]
+pub fn a50_is_question_answered_wasm(question_json: &str, state_json: &str) -> bool {
+    exam::a50_editor_sheet::a50_is_question_answered_wasm_impl(question_json, state_json)
+}
+
+#[wasm_bindgen]
+pub fn a50_build_answer_sheet_groups_json(
+    questions_json: &str,
+    state_json: &str,
+    flags_json: &str,
+    section_order_json: &str,
+    restart_per_part: bool,
+) -> String {
+    exam::a50_editor_sheet::a50_build_answer_sheet_groups_json_impl(
+        questions_json,
+        state_json,
+        flags_json,
+        section_order_json,
+        restart_per_part,
+    )
+}
+
+#[wasm_bindgen]
+pub fn exam_editor_convert_type_json(question_json: &str, next_type: &str, rub_id: &str) -> String {
+    exam::a50_editor_sheet::exam_editor_convert_type_json_impl(question_json, next_type, rub_id)
+}
+
+#[wasm_bindgen]
+pub fn exam_import_preview_diagnostics_json(
+    questions_json: &str,
+    base_warnings_json: &str,
+) -> String {
+    exam::a50_editor_sheet::exam_import_preview_diagnostics_json_impl(
+        questions_json,
+        base_warnings_json,
+    )
+}
+
+#[wasm_bindgen]
+pub fn exam_section_scoring_mutate_json(op: &str, payload_json: &str) -> String {
+    exam::a50_editor_sheet::exam_section_scoring_mutate_json_impl(op, payload_json)
+}
+
+#[wasm_bindgen]
+pub fn escape_html_wasm(raw: &str) -> String {
+    exam::a50_editor_sheet::escape_html_wasm_impl(raw)
+}
+
+#[wasm_bindgen]
+pub fn exam_normalize_variants_preview_json(raw_json: &str, fallback_meta_json: &str) -> String {
+    exam::a50_editor_sheet::exam_normalize_variants_preview_json_impl(raw_json, fallback_meta_json)
+}
+
+#[wasm_bindgen]
+pub fn shop_taxonomy_op_json(op: &str, arg: &str) -> String {
+    exam::a50_editor_sheet::shop_taxonomy_op_json_impl(op, arg)
+}
+
+#[wasm_bindgen]
+pub fn shop_3d_emblem_svg_wasm(item_id: &str, c0: &str, c1: &str, c2: &str) -> String {
+    exam::a50_editor_sheet::shop_3d_emblem_svg_wasm_impl(item_id, c0, c1, c2)
+}
+
+#[wasm_bindgen]
+pub fn local_ai_hardware_and_route_json(op: &str, payload_json: &str) -> String {
+    exam::a50_editor_sheet::local_ai_hardware_and_route_json_impl(op, payload_json)
+}
+
+#[wasm_bindgen]
+pub fn lab_3d_viewer_scene_json(model_kind: &str, cut_height: f64, cut_tilt_deg: f64) -> String {
+    lab_canvas2d::geometry3d_builders::lab_3d_viewer_scene_json_impl(
+        model_kind,
+        cut_height,
+        cut_tilt_deg,
+    )
+}
+
+#[wasm_bindgen]
+pub fn lab_solid_wireframe_edges_json(
+    solid: &str,
+    radius: f64,
+    height: f64,
+    size: f64,
+    sides: u32,
+) -> String {
+    lab_canvas2d::geometry3d_builders::lab_solid_wireframe_edges_json_impl(
+        solid, radius, height, size, sides,
+    )
+}
+
+#[wasm_bindgen]
+pub fn lab_vsepr_aux_scene_json(atoms_json: &str, scale_factor: f64, is_trans: bool) -> String {
+    lab_canvas2d::geometry3d_builders::lab_vsepr_aux_scene_json_impl(
+        atoms_json,
+        scale_factor,
+        is_trans,
+    )
+}
+
+#[wasm_bindgen]
+pub fn audio_phase2_sound_recipe_json(pack_id: &str, wave_hint: &str, freq_hint: f64) -> String {
+    audio_synth::audio_phase2_sound_recipe_json_impl(pack_id, wave_hint, freq_hint)
+}
+
+// ============================================================================
+// Wave 6 Exports: PDF Ingest Layout/Draft, Split-View Ops, Outbox & Mindmap Tree
+// ============================================================================
+
+#[wasm_bindgen]
+pub fn ingest_pdf_page_layout_json(items_json: &str, min_chars: usize) -> String {
+    exam::ingest_splitview_outbox::ingest_pdf_page_layout_json_impl(items_json, min_chars)
+}
+
+#[wasm_bindgen]
+pub fn ingest_finalize_exam_draft_json(req_json: &str) -> String {
+    exam::ingest_splitview_outbox::ingest_finalize_exam_draft_json_impl(req_json)
+}
+
+#[wasm_bindgen]
+pub fn splitview_inspector_op_json(op: &str, payload_json: &str) -> String {
+    exam::ingest_splitview_outbox::splitview_inspector_op_json_impl(op, payload_json)
+}
+
+#[wasm_bindgen]
+pub fn outbox_compute_backoff_ms_wasm(retry_count: f64, jitter_unit: f64) -> f64 {
+    exam::ingest_splitview_outbox::outbox_compute_backoff_ms_wasm_impl(retry_count, jitter_unit)
+}
+
+#[wasm_bindgen]
+pub fn outbox_reconcile_batch_json(
+    batch_json: &str,
+    response_json: &str,
+    now_ms: f64,
+    jitter_unit: f64,
+) -> String {
+    exam::ingest_splitview_outbox::outbox_reconcile_batch_json_impl(
+        batch_json,
+        response_json,
+        now_ms,
+        jitter_unit,
+    )
+}
+
+#[wasm_bindgen]
+pub fn mindmap_tree_editor_op_json(op: &str, root_json: &str, payload_json: &str) -> String {
+    exam::ingest_splitview_outbox::mindmap_tree_editor_op_json_impl(op, root_json, payload_json)
+}
+
+// ============================================================================
+// Wave 6b Exports: Exam Creator Ops, Learning Path Merger & 9-Subject Offline A50 Templates
+// ============================================================================
+
+#[wasm_bindgen]
+pub fn exam_creator_op_json(op: &str, payload_json: &str) -> String {
+    exam::creator_subexam_offline::exam_creator_op_json_impl(op, payload_json)
+}
+
+#[wasm_bindgen]
+pub fn learn_path_op_json(op: &str, payload_json: &str) -> String {
+    exam::creator_subexam_offline::learn_path_op_json_impl(op, payload_json)
+}
+
+#[wasm_bindgen]
+pub fn exam_generate_markdown_template_wasm(subject: &str, duration_minutes: u32) -> String {
+    exam::creator_subexam_offline::exam_generate_markdown_template_wasm_impl(
+        subject,
+        duration_minutes,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,5 +1983,542 @@ mod tests {
         assert_eq!(graded["correct_count"], 50);
         #[cfg(not(debug_assertions))]
         assert!(grade_us < 5_000, "Expected 50-Q grading < 5ms, got {} us", grade_us);
+    }
+
+    #[test]
+    fn v4_shop_1101_items_rotation_validation_and_sub_500us_filter() {
+        let summary_str = shop_get_catalog_summary_json();
+        assert!(!summary_str.contains("FPS"), "Shop UI copy must not contain FPS");
+        let summary: Vec<serde_json::Value> = serde_json::from_str(&summary_str).unwrap();
+        assert_eq!(summary.len(), 1101);
+
+        // Verify trans_fx_smooth_slide description
+        let smooth = summary
+            .iter()
+            .find(|it| it["id"] == "trans_fx_smooth_slide")
+            .expect("trans_fx_smooth_slide exists");
+        assert_eq!(
+            smooth["description"],
+            "Chuyển khung câu hỏi trượt dọc êm ái, liền mạch."
+        );
+
+        // Verify full bundles export counts
+        let bundles: serde_json::Value =
+            serde_json::from_str(&shop_export_full_bundles_json()).unwrap();
+        assert_eq!(bundles["total"], 1101);
+        assert_eq!(bundles["core"].as_array().unwrap().len(), 520);
+        assert_eq!(bundles["v3"].as_array().unwrap().len(), 62);
+        assert_eq!(bundles["themes"].as_array().unwrap().len(), 20);
+        assert_eq!(bundles["phase2"].as_array().unwrap().len(), 478);
+        assert_eq!(bundles["exam"].as_array().unwrap().len(), 21);
+
+        // Warm up thread_local! index then benchmark hot filter
+        let _ = shop_filter_indices_u32("all", "all", "all", "all", "all", "popular", "", "", "");
+        let t0 = std::time::Instant::now();
+        let exam_hits = shop_filter_indices_u32(
+            "exam_room",
+            "all",
+            "all",
+            "all",
+            "all",
+            "popular",
+            "",
+            "",
+            "",
+        );
+        let q_hits = shop_filter_indices_u32(
+            "all",
+            "all",
+            "all",
+            "all",
+            "all",
+            "popular",
+            "phuong hoang",
+            "",
+            "",
+        );
+        let filter_us = t0.elapsed().as_micros();
+        println!(
+            "[BENCH] shop_filter_indices_u32 (2 calls over 1,101 items): {} us (avg {:.1} us/call)",
+            filter_us,
+            filter_us as f64 / 2.0
+        );
+        assert_eq!(exam_hits.len(), 21);
+        assert!(!q_hits.is_empty());
+        #[cfg(not(debug_assertions))]
+        assert!(
+            filter_us / 2 < 500,
+            "Expected shop_filter_indices_u32 < 500 us, got {} us",
+            filter_us / 2
+        );
+
+        // Weekly rotation determinism (BLAKE3, 15% off)
+        let rot1: serde_json::Value =
+            serde_json::from_str(&shop_weekly_rotation_json(2026, 18)).unwrap();
+        let rot2: serde_json::Value =
+            serde_json::from_str(&shop_weekly_rotation_json(2026, 18)).unwrap();
+        assert_eq!(rot1, rot2);
+        assert_eq!(rot1["discount_pct"], 15);
+        assert_eq!(rot1["items"].as_array().unwrap().len(), 6);
+        for it in rot1["items"].as_array().unwrap() {
+            let orig = it["original_price_mlc"].as_u64().unwrap();
+            let disc = it["rotation_price_mlc"].as_u64().unwrap();
+            assert_eq!(disc, ((orig as f64) * 0.85).round() as u64);
+        }
+
+        // Action validation: buy OK, duplicate prevented, insufficient balance, equip
+        let buy_ok: serde_json::Value = serde_json::from_str(&shop_validate_action_json(
+            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":2000,"owned_ids":[]}"#,
+        ))
+        .unwrap();
+        assert_eq!(buy_ok["valid"], true);
+        assert_eq!(buy_ok["remaining_balance_mlc"], 500);
+
+        let buy_dup: serde_json::Value = serde_json::from_str(&shop_validate_action_json(
+            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":2000,"owned_ids":["exam_theme_galaxy"]}"#,
+        ))
+        .unwrap();
+        assert_eq!(buy_dup["valid"], false);
+        assert_eq!(buy_dup["already_owned"], true);
+
+        let buy_poor: serde_json::Value = serde_json::from_str(&shop_validate_action_json(
+            r#"{"action":"buy","item_id":"exam_theme_galaxy","balance_mlc":100,"owned_ids":[]}"#,
+        ))
+        .unwrap();
+        assert_eq!(buy_poor["valid"], false);
+        assert_eq!(buy_poor["insufficient_funds"], true);
+
+        // Pet buffs 1:1 parity across rarities & 4 evolution stages
+        let p_common: serde_json::Value =
+            serde_json::from_str(&shop_compute_pet_buffs_json("pet_cu_tri_thuc", 0)).unwrap();
+        assert_eq!(p_common["stage"], 1);
+        assert_eq!(p_common["mlc_bonus_pct"], 2);
+        assert_eq!(p_common["exp_bonus_pct"], 3);
+        assert_eq!(p_common["streak_shield"], false);
+        assert_eq!(p_common["wrong_review_reminder"], true);
+
+        let p_mythic: serde_json::Value =
+            serde_json::from_str(&shop_compute_pet_buffs_json("pet_linh_thu_thien_ha", 1500))
+                .unwrap();
+        assert_eq!(p_mythic["stage"], 4);
+        assert_eq!(p_mythic["mlc_bonus_pct"], 34);
+        assert_eq!(p_mythic["exp_bonus_pct"], 47);
+        assert_eq!(p_mythic["streak_shield"], true);
+        assert_eq!(p_mythic["wrong_review_reminder"], true);
+    }
+
+    #[test]
+    fn v4_labs_488_expr_solvers_periodic_and_vi_prosody() {
+        let manifest: Vec<serde_json::Value> =
+            serde_json::from_str(&labs_get_manifest_json("")).unwrap();
+        assert!(manifest.len() >= 458);
+        assert_eq!(manifest.len(), 488);
+
+        for subj in [
+            "toan", "vat_li", "hoa_hoc", "sinh_hoc", "tin_hoc", "lich_su", "dia_li", "ngu_van",
+            "tieng_anh",
+        ] {
+            let raw = labs_get_subject_json(subj);
+            assert!(!raw.contains("FPS"), "Subject {} must not contain FPS", subj);
+            let arr: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+            assert!(arr.len() >= 50, "Subject {} has {} items", subj, arr.len());
+        }
+
+        // Fast filter
+        let hits = labs_filter_indices_u32("vat_li", 0, "", "", "giao thoa");
+        assert!(!hits.is_empty());
+
+        // Finite-safe expr evaluator
+        assert!((labs_eval_expr("sin(pi/2) + 2^3", "{}") - 9.0).abs() < 1e-9);
+        let div0 = labs_eval_expr("1 / 0", "{}");
+        assert!(div0.is_finite());
+        let sqrt_neg = labs_eval_expr("sqrt(-9)", "{}");
+        assert!(sqrt_neg.is_finite());
+
+        // Pure Math/Physics solver
+        let quad: serde_json::Value = serde_json::from_str(&labs_math_physics_solve_json(
+            "analyze_quadratic",
+            r#"{"a":1,"b":-5,"c":6}"#,
+        ))
+        .unwrap();
+        assert_eq!(quad["valid"], true);
+        assert_eq!(quad["roots"], json!([2.0, 3.0]));
+
+        // Unified groups consolidation (zero loss, zero duplicates)
+        let groups: Vec<serde_json::Value> =
+            serde_json::from_str(&labs_build_unified_groups_json("")).unwrap();
+        let total_modes: usize = groups
+            .iter()
+            .map(|g| g["modes"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(total_modes, manifest.len());
+
+        // 118-element Periodic Table
+        let elements: Vec<serde_json::Value> =
+            serde_json::from_str(&chem_periodic_table_json()).unwrap();
+        assert_eq!(elements.len(), 118);
+        assert_eq!(elements[0]["sym"], "H");
+        assert_eq!(elements[117]["sym"], "Og");
+
+        // Vi Prosody & Literature Profile — strict ZERO Tây Tiến leak
+        let kieu_profile_str = lit_build_profile_json(
+            r#"{"id":"ngu-van-10-truyen-kieu","title":"Truyện Kiều — Nguyễn Du","grade":10,"chapter":"Văn học trung đại","summary":"Kiệt tác thơ lục bát của Nguyễn Du","tags":["nhân đạo","lục bát"]}"#,
+        );
+        assert!(!kieu_profile_str.contains("Tây Tiến"));
+        assert!(!kieu_profile_str.contains("Pha Luông"));
+        let kieu_profile: serde_json::Value = serde_json::from_str(&kieu_profile_str).unwrap();
+        assert_eq!(kieu_profile["charNodes"][0]["name"], "Thúy Kiều");
+
+        let other_profile_str = lit_build_profile_json(
+            r#"{"id":"ngu-van-12-viet-bac","title":"Việt Bắc — Tố Hữu","grade":12,"chapter":"Thơ kháng chiến","summary":"Khúc tình ca cách mạng thấm đượm nghĩa tình quân dân.","tags":["kháng chiến","nghĩa tình"]}"#,
+        );
+        assert!(!other_profile_str.contains("Tây Tiến"));
+        assert!(!other_profile_str.contains("Sông Mã"));
+
+        let tt_profile_str = lit_build_profile_json(
+            r#"{"id":"ngu-van-12-tay-tien","title":"Tây Tiến — Quang Dũng","grade":12,"chapter":"Thơ kháng chiến","summary":"Bức tượng đài người lính Tây Tiến","tags":["bi tráng"]}"#,
+        );
+        assert!(tt_profile_str.contains("Pha Luông"));
+    }
+
+    #[test]
+    fn v4_theme_compiler_particles_fps_guard_exam_export_handbook_ai_and_cmd() {
+        // 1. Theme compiler < 200 us benchmark
+        let loadout = r#"{"exam_theme":"exam_theme_cyberpunk_neon","answer_effect":"ans_fx_neon_pulse","transition_effect":"trans_fx_smooth_slide","timer_style":"timer_skin_neon_ring","celebration_effect":"celeb_fx_galaxy_fireworks"}"#;
+        let t_theme = std::time::Instant::now();
+        let compiled_str = compile_exam_theme_tokens(loadout, 5, false);
+        let theme_us = t_theme.elapsed().as_micros();
+        println!("[BENCH] compile_exam_theme_tokens: {} us", theme_us);
+        #[cfg(not(debug_assertions))]
+        assert!(theme_us < 200, "Expected theme compile < 200 us, got {} us", theme_us);
+        let compiled: serde_json::Value = serde_json::from_str(&compiled_str).unwrap();
+        assert_eq!(compiled["skin_key"], "cyberpunk-neon");
+        assert_eq!(compiled["is_dark"], true);
+        assert_eq!(compiled["answer_fx"], "neon-pulse");
+        assert_eq!(compiled["transition_fx"], "smooth-slide");
+        assert_eq!(compiled["timer_skin"], "neon-ring");
+        assert_eq!(compiled["celebration_fx"], "galaxy-fireworks");
+        assert_eq!(compiled["particle_budget"], 256);
+
+        let ultra: serde_json::Value =
+            serde_json::from_str(&compile_exam_theme_tokens(loadout, 5, true)).unwrap();
+        assert_eq!(ultra["particle_budget"], 0);
+        assert_eq!(ultra["enable_blur"], false);
+
+        // 2. 512-slot particle ring buffer
+        particles_clear();
+        let spawned = particles_spawn_burst("gold-confetti", 320.0, 240.0, 40, "#F59E0B,#FDE047");
+        assert_eq!(spawned, 40);
+        let frame = particles_step_f32(16.67, 1280.0, 720.0);
+        assert_eq!(frame.len(), 40 * 8);
+        particles_clear();
+        assert!(particles_step_f32(16.67, 1280.0, 720.0).is_empty());
+
+        // 3. Adaptive frame guard
+        let janky = [42.0f32; 12];
+        let guard: serde_json::Value =
+            serde_json::from_str(&evaluate_adaptive_fps_guard(&janky, 8, 16.0, false, false))
+                .unwrap();
+        assert_eq!(guard["should_downgrade"], true);
+        assert!(guard["recommended_tier"].as_u64().unwrap() <= 3);
+        assert!(!guard["reason_vi"].as_str().unwrap().contains("FPS"));
+
+        // 4. Exam monotonic timer, bitmask, diagnostic gap, sanitizer, custom code
+        let timer: serde_json::Value = serde_json::from_str(&exam_monotonic_timer_sync(
+            1_000_000.0,
+            1_600_000.0,
+            5_000.0,
+            65_000.0,
+        ))
+        .unwrap();
+        assert_eq!(timer["remaining_seconds"], 540);
+        assert_eq!(timer["formatted"], "09:00");
+
+        let mask = exam_progress_bitmask_u32(
+            r#"{"q1":2,"q2":""}"#,
+            r#"["q1","q3"]"#,
+            r#"["q1","q2","q3"]"#,
+        );
+        assert_eq!(mask, vec![3, 0, 2]);
+
+        let diag: serde_json::Value = serde_json::from_str(&exam_diagnostic_gap_json(
+            r#"[{"question_id":"q1","is_correct":true,"question_type":"MCQ_SINGLE","topic_tag":"Hàm số","cognitive_level":"NB"},{"question_id":"q2","is_correct":false,"question_type":"SHORT_ANSWER","topic_tag":"Tích phân","cognitive_level":"VDC"}]"#,
+            r#"{"q1":15000,"q2":45000}"#,
+        ))
+        .unwrap();
+        assert_eq!(diag["avg_time_ms"], 30000);
+        assert_eq!(diag["weak_topics"], json!(["Tích phân"]));
+
+        let san: serde_json::Value = serde_json::from_str(&exam_sanitize_publish_json(
+            r#"[{"id":"q1","question_type":"MCQ_SINGLE","options":["A"],"correct_index":99,"source_line":12,"source_snippet":"x"}]"#,
+        ))
+        .unwrap();
+        assert_eq!(san[0]["correct_index"], 0);
+        assert_eq!(san[0]["options"].as_array().unwrap().len(), 2);
+        assert!(san[0].get("source_line").is_none());
+
+        let code_ok: serde_json::Value =
+            serde_json::from_str(&exam_validate_custom_code_json("toan2026")).unwrap();
+        assert_eq!(code_ok["valid"], true);
+        assert_eq!(code_ok["normalized"], "TOAN2026");
+        let code_bad: serde_json::Value =
+            serde_json::from_str(&exam_validate_custom_code_json("AB")).unwrap();
+        assert_eq!(code_bad["valid"], false);
+
+        // 5. Export printable variants HTML (XSS escaped!) & 7-bin gradebook stats
+        let html = export_printable_variants_html(
+            r#"{"title":"Đề <script>alert(1)</script>","codes":["101"],"variants":[{"code":"101","questions":[{"section":"PART_I","question_type":"MCQ_SINGLE","content":"<img src=x onerror=alert(1)>","options":["A","B"]}]}],"masterMatrix":[{"question_number":1,"answers_by_code":{"101":"A"}}]}"#,
+        );
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(!html.contains("<img src=x"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+        let stats: serde_json::Value = serde_json::from_str(&export_gradebook_stats_json(
+            "[1.5, 3.0, 4.5, 5.5, 7.0, 8.5, 9.5]",
+        ))
+        .unwrap();
+        assert_eq!(stats["totalCount"], 7);
+        assert_eq!(stats["distribution"].as_array().unwrap().len(), 7);
+        let sum_bins: u64 = stats["distribution"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["count"].as_u64().unwrap())
+            .sum();
+        assert_eq!(sum_bins, 7);
+
+        // 6. Handbook 5 chapters + ALL 8 fuzzy test queries including 1-edit typo "pomodro"!
+        let chaps: Vec<serde_json::Value> =
+            serde_json::from_str(&handbook_chapters_json()).unwrap();
+        assert_eq!(chaps.len(), 5);
+        for (q, expected_topic) in [
+            ("phong thi", "phong-thi-chuan-a50"),
+            ("cua hang", "cua-hang-10-danh-muc-520-hieu-ung"),
+            ("so tay", "so-tay-cau-sai-flashcard-sm2"),
+            ("ngoai tuyen", "che-do-luu-ngoai-tuyen-tu-dong"),
+            ("socratic", "goi-y-socratic-3-buoc"),
+            ("giao dien", "20-giao-dien-4-co-chu"),
+            ("otp", "faq-khac-phuc-su-co"),
+            ("pomodro", "hoi-ai-tung-cau-sai-va-pomodoro"),
+        ] {
+            let res: Vec<serde_json::Value> =
+                serde_json::from_str(&handbook_search_json(q)).unwrap();
+            assert!(!res.is_empty(), "Expected handbook match for '{}'", q);
+            let top3: Vec<&str> = res
+                .iter()
+                .take(3)
+                .filter_map(|r| r["topic"]["id"].as_str())
+                .collect();
+            assert!(
+                top3.contains(&expected_topic),
+                "Query '{}' expected '{}' in top3 {:?}",
+                q,
+                expected_topic,
+                top3
+            );
+        }
+
+        // 7. Local AI helpers
+        let norm_ocr = local_ai_normalize_ocr("Cầu 1: H2O + CO2 <= 5", "Hóa học");
+        assert!(norm_ocr.starts_with("Câu 1:"));
+        assert!(norm_ocr.contains(r"$\mathrm{H_2O}$"));
+        assert!(norm_ocr.contains(r"\le "));
+        assert_eq!(
+            local_ai_suggest_bloom("Tìm tham số m để hàm số đạt cực trị", "MCQ_SINGLE"),
+            "HIGH_APPLY"
+        );
+        let cards: Vec<serde_json::Value> = serde_json::from_str(&local_ai_flashcards_json(
+            r#"[{"content":"2+2=?","options":["3","4"],"correct_index":1,"explanation":"Cộng cơ bản"}]"#,
+        ))
+        .unwrap();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0]["back"].as_str().unwrap().contains("B. 4"));
+
+        // 8. Global Ctrl+K Command Palette RBAC & < 800 us benchmark
+        let guest_admin: serde_json::Value =
+            serde_json::from_str(&cmd_palette_query_json("admin", false, "", 10)).unwrap();
+        assert!(!guest_admin["groups"]["navigation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "nav-admin"));
+
+        let admin_res: serde_json::Value =
+            serde_json::from_str(&cmd_palette_query_json("admin", true, "ADMIN", 10)).unwrap();
+        assert!(admin_res["groups"]["navigation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "nav-admin"));
+
+        // Warm up labs, shop, handbook & nav indices, then benchmark steady-state Ctrl+K
+        let _ = cmd_palette_query_json("toan", true, "STUDENT", 6);
+        let t_cmd = std::time::Instant::now();
+        let cmd_out: serde_json::Value =
+            serde_json::from_str(&cmd_palette_query_json("TOAN12", true, "STUDENT", 6)).unwrap();
+        let cmd_us = t_cmd.elapsed().as_micros();
+        println!("[BENCH] cmd_palette_query_json: {} us", cmd_us);
+        assert_eq!(cmd_out["exam_code_shortcut"]["code"], "TOAN12");
+        #[cfg(not(debug_assertions))]
+        assert!(cmd_us < 800, "Expected cmd_palette_query_json < 800 us, got {} us", cmd_us);
+    }
+
+    #[test]
+    fn wave2_canvas_svg_audio_lab_studios_and_zero_jargon_audit() {
+        // 1. Device tier + Canvas 2D stride-8 buffer check
+        let tier: serde_json::Value =
+            serde_json::from_str(&detect_device_tier_json(12, 16.0, 2.0, 0, false, 1080.0))
+                .unwrap();
+        assert_eq!(tier["tier"], "high");
+        assert_eq!(tier["maxParticles"], 360);
+
+        canvas_fx_clear();
+        canvas_fx_configure(
+            r#"{"backgroundId":"anim_theme_tinh_van_xoay","cursorTrailId":"ribbon","clickEffectId":"nova","taskEffectId":"fireworks","intensity":"max","tier_scale":1.0,"width":1280,"height":720}"#,
+        );
+        canvas_fx_emit_trail(220.0, 240.0, 3.0, 1.5);
+        let _ = canvas_fx_step_f32(0.02);
+        canvas_fx_emit_trail(260.0, 255.0, 4.0, 1.5);
+        canvas_fx_emit_click(640.0, 360.0);
+        canvas_fx_trigger_task("phoenix_feathers", 640.0, 300.0);
+        canvas_fx_trigger_coin_fly(300.0, 520.0, 1180.0, 42.0, 10);
+        let fx_buf = canvas_fx_step_f32(0.016);
+        assert_eq!(fx_buf.len() % 8, 0);
+        assert_eq!(fx_buf.len(), (1 + fx_buf[0] as usize) * 8);
+        assert!(fx_buf.iter().all(|f| f.is_finite()));
+        canvas_fx_clear();
+
+        // 2. Vector SVG generators + XSS custom_url escaping
+        let ava_xss = svg_render_avatar(
+            "ava_p2_ngan_ha_01",
+            "frame_p2_laser_xanh_03",
+            r#"https://img.example.com/u.png"><script>alert(1)</script>"#,
+            64,
+            true,
+            "w2",
+        );
+        assert!(ava_xss.starts_with("<svg"));
+        assert!(!ava_xss.contains("<script>"));
+        assert!(ava_xss.contains("&quot;&gt;&lt;script&gt;"));
+
+        let bdg = svg_render_badge("badge_de_vuong_tri_thuc", 36, "b_w2");
+        assert!(bdg.starts_with("<svg") && bdg.contains("badge-grad-b_w2"));
+
+        let ttl: serde_json::Value =
+            serde_json::from_str(&svg_resolve_title_style_json("title_p2_ngan_ha_01")).unwrap();
+        assert!(ttl["css_vars"]["--efx-title-c1"].is_string());
+
+        let pet: serde_json::Value =
+            serde_json::from_str(&svg_render_pet("pet_rong_ngoc_bich", 1400, "encouraging", 96, false, "p_w2"))
+                .unwrap();
+        assert_eq!(pet["stage"], 4);
+        assert!(pet["svg"].as_str().unwrap().starts_with("<svg"));
+
+        // 3. Audio SFX, BGM, Noise Bed & SSRF URI Validator
+        let sfx: serde_json::Value =
+            serde_json::from_str(&audio_compile_sfx_event_json("sound_phim_co_blue", "levelup", 0.7))
+                .unwrap();
+        assert_eq!(sfx["tones"].as_array().unwrap().len(), 6);
+
+        let bgm: serde_json::Value =
+            serde_json::from_str(&audio_compile_bgm_step_json("bgm_dan_tranh_tinh_tam", 2, 44100))
+                .unwrap();
+        assert!(bgm["melody_note"].is_object());
+
+        let bed = audio_generate_noise_bed_f32("brown", 512, 44100, 99);
+        assert_eq!(bed.len(), 512);
+        assert!(bed.iter().all(|x| x.is_finite()));
+
+        for bad_uri in [
+            "http://127.0.0.1/a.mp3",
+            "https://169.254.169.254/latest",
+            "javascript:alert(1)",
+        ] {
+            let uv: serde_json::Value =
+                serde_json::from_str(&audio_validate_uri_json(bad_uri)).unwrap();
+            assert_eq!(uv["valid"], false);
+        }
+
+        // 4. Lab Studios + Strict Forbidden Technical Jargon Audit across user-facing strings
+        let dp_s = lab_cs_dp_steps_json("knapsack", "{}");
+        let gr_s = lab_cs_graph_trace_json("dijkstra", 0, 5, "{}");
+        let so_s = lab_cs_sort_trace_json("quicksort", "[9, 3, 7, 1]");
+        let st_s = lab_cs_segtree_trace_json("[2, 4, 6, 8]", 0, 2, -1, 0);
+        let lc_s = lab_cs_logic_circuit_json("full_adder", "{}", 4);
+        let hd_s = lab_history_decks_json();
+        let hc_s = lab_history_campaign_json("dien_bien_phu", "");
+        let ip_s = lab_lang_ipa_catalog_json();
+        let f0_v = lab_lang_vn_tone_f0_f32("nga", 150.0, 32);
+        assert_eq!(f0_v.len(), 32);
+        let ch_s = lab_chem_vsepr_json("C6H6", 1.0, true);
+        let bi_s = lab_bio_anatomy_json("heart_circulation", 0.5);
+        let cs_s = lab_3d_cross_section_json("pyramid_quad", 0.5, 10.0, 2.0, 3.0);
+        let uri_err = audio_validate_uri_json("http://127.0.0.1/test.mp3");
+
+        let combined = [
+            dp_s, gr_s, so_s, st_s, lc_s, hd_s, hc_s, ip_s, ch_s, bi_s, cs_s, uri_err,
+        ]
+        .join("\n");
+
+        for forbidden in [
+            "WASM",
+            "WebAssembly",
+            "Rust",
+            "MongoDB",
+            "API",
+            "Render",
+            "IndexedDB",
+            "JWT",
+            "60FPS",
+            "120FPS",
+            "FPS",
+            "Token",
+            "FSRS",
+            "SM-2",
+            "Azota",
+            "CORS",
+            "WebSocket",
+            "Argon2",
+            "Failover",
+            "Chế độ Khách",
+        ] {
+            assert!(
+                !combined.contains(forbidden),
+                "Wave 2 output must not contain forbidden jargon '{forbidden}'"
+            );
+        }
+    }
+
+    #[test]
+    fn wave3_domain_mindmap_and_canvas2d_smoke_and_jargon_audit() {
+        let themes: Vec<serde_json::Value> = serde_json::from_str(&theme_catalog_json()).unwrap();
+        assert_eq!(themes.len(), 20);
+
+        let rpg: serde_json::Value = serde_json::from_str(&compute_rpg_level_json(10_003_940.0)).unwrap();
+        assert_eq!(rpg["level"], 283);
+        assert_eq!(format_compact_number_wasm(10_003_940.0), "10M");
+        assert_eq!(format_exact_number_vi_wasm(10_003_940.0), "10.003.940");
+
+        let mm_svg = mindmap_export_svg(
+            r#"{"id":"r","label":"Hóa hữu cơ","children":[{"id":"a","label":"Este","children":[]}]}"#,
+            "[]",
+            "Sơ đồ Hóa 12",
+        );
+        assert!(mm_svg.starts_with("<svg"));
+
+        let scene_phys = lab_phys_interactive_frame_json(r#"{"mode":"circuit","time":0.5}"#);
+        let scene_math = lab_math_fn_2d3d_frame_json(r#"{"view_mode":"2d","expr":"x^2-1"}"#);
+        let scene_chem = lab_chem_titration_frame_json(r#"{"mode":"titration","v_base":25.0}"#);
+        let scene_calc = lab_calculus_frame_json(r#"{"expr":"x^2","method":"simpson","a_bound":0,"b_bound":3}"#);
+        let radar = radar_chart_svg_wasm(
+            r#"[{"label":"Toán","score":90},{"label":"Lí","score":80},{"label":"Hóa","score":70}]"#,
+            280,
+            false,
+        );
+        assert!(!scene_phys.contains("NaN"));
+        assert!(!scene_math.contains("NaN"));
+        assert!(!scene_chem.contains("NaN"));
+        assert!(!scene_calc.contains("NaN"));
+        assert!(radar.starts_with("<svg"));
     }
 }

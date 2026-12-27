@@ -1,6 +1,7 @@
 //! MetaLearn AI — Financial-Grade Integer (`i64`) MLC Economy, Creator Bounty Pool Escrow,
 //! Atomic Top-1 Milestone & Final Jackpot Settlement, DB-Backed Exam Room Shop, and Unified Ledger.
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::access::parse_iso_ms;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::config::AppConfig;
@@ -26,7 +27,8 @@ use mongodb::options::ReturnDocument;
 use mongodb::Database;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 // =========================================================================
@@ -277,7 +279,7 @@ pub async fn process_exam_submission_rewards(
     let mut wallet = get_or_init_wallet(db, user_id).await?;
     if wallet.daily_caps_date != today {
         let _ = db
-            .collection::<UserWalletDoc>("user_wallets")
+            .col::<UserWalletDoc>("user_wallets")
             .update_one(
                 doc! { "user_id": user_id },
                 doc! {
@@ -294,7 +296,7 @@ pub async fn process_exam_submission_rewards(
         wallet.daily_mlc_earned = 0;
     }
 
-    let rec_col = db.collection::<ExamRewardRecordDoc>("exam_reward_records");
+    let rec_col = db.col::<ExamRewardRecordDoc>("exam_reward_records");
     let existing_rec = rec_col
         .find_one(doc! { "exam_id": &exam.id, "user_id": user_id })
         .await?;
@@ -351,7 +353,7 @@ pub async fn process_exam_submission_rewards(
 
             // Update daily_mlc_earned counter atomically
             let _ = db
-                .collection::<UserWalletDoc>("user_wallets")
+                .col::<UserWalletDoc>("user_wallets")
                 .update_one(
                     doc! { "user_id": user_id },
                     doc! { "$inc": { "daily_mlc_earned": score_awarded } },
@@ -402,7 +404,7 @@ pub async fn process_exam_submission_rewards(
 
     if duration_sec >= min_dur {
         let subs = db
-            .collection::<Submission>("submissions")
+            .col::<Submission>("submissions")
             .find(doc! { "exam_id": &exam.id })
             .projection(doc! {
                 "answers": 0,
@@ -558,7 +560,7 @@ pub async fn fund_exam_bounty_escrow(
 
     let bson_pool = to_bson(&updated_pool)
         .map_err(|_| AppError::internal("Không thể mã hóa cấu hình Quỹ thưởng."))?;
-    db.collection::<Exam>("exams")
+    db.col::<Exam>("exams")
         .update_one(
             doc! { "id": &exam.id },
             doc! { "$set": { "bounty_pool": bson_pool, "updated_at": now_iso() } },
@@ -584,7 +586,7 @@ pub async fn handle_bounty_on_exam_delete(
     }
 
     let valid_subs = db
-        .collection::<Submission>("submissions")
+        .col::<Submission>("submissions")
         .count_documents(doc! {
             "exam_id": &exam.id,
             "student_id": { "$ne": null }
@@ -598,7 +600,7 @@ pub async fn handle_bounty_on_exam_delete(
 
     // Atomically claim ACTIVE -> REFUNDED so concurrent delete/settle cannot double-refund
     let locked = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one_and_update(
             doc! { "id": &exam.id, "bounty_pool.status": "ACTIVE" },
             doc! {
@@ -668,7 +670,7 @@ pub async fn try_award_top1_milestone_bounty(
 ) -> AppResult<Option<(i64, i64)>> {
     // Reload latest pool state from DB to avoid stale cache reads
     let latest_exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam.id })
         .await?
         .unwrap_or_else(|| exam.clone());
@@ -706,7 +708,7 @@ pub async fn try_award_top1_milestone_bounty(
         created_at: now.clone(),
         created_at_ms: now_ms,
     };
-    let claims_col = db.collection::<BountyClaimDoc>("bounty_claims");
+    let claims_col = db.col::<BountyClaimDoc>("bounty_claims");
     if let Err(err) = claims_col.insert_one(&claim_doc).await {
         if is_dup_key(&err) {
             return Ok(None);
@@ -726,7 +728,7 @@ pub async fn try_award_top1_milestone_bounty(
     };
     let bson_rec = to_bson(&payout_rec).unwrap_or(mongodb::bson::Bson::Null);
     let decremented = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one_and_update(
             doc! {
                 "id": &exam.id,
@@ -794,7 +796,7 @@ pub async fn settle_exam_bounty_jackpot(
     exam_id: &str,
     close_exam_now: bool,
 ) -> AppResult<BountySettlementResult> {
-    let exams_col = db.collection::<Exam>("exams");
+    let exams_col = db.col::<Exam>("exams");
     let now = now_iso();
 
     let mut lock_set = doc! {
@@ -841,7 +843,7 @@ pub async fn settle_exam_bounty_jackpot(
 
     if remaining > 0 {
         let subs = db
-            .collection::<Submission>("submissions")
+            .col::<Submission>("submissions")
             .find(doc! { "exam_id": exam_id })
             .projection(doc! {
                 "answers": 0,
@@ -1028,7 +1030,7 @@ pub fn spawn_bounty_settlement_sweeper(state: AppState) {
                 continue;
             };
             let Ok(cursor) = db
-                .collection::<Exam>("exams")
+                .col::<Exam>("exams")
                 .find(doc! {
                     "bounty_pool.status": "ACTIVE",
                     "available_to": { "$ne": null },
@@ -1117,7 +1119,7 @@ pub async fn settle_exam_bounty_endpoint(
     let exam = find_owned_exam(&db, &id, &auth).await?;
     let res = settle_exam_bounty_jackpot(&state, &db, &exam.id, true).await?;
     let updated_exam = db
-        .collection::<Exam>("exams")
+        .col::<Exam>("exams")
         .find_one(doc! { "id": &exam.id })
         .await?;
     Ok(Json(json!({
@@ -1272,7 +1274,7 @@ pub fn default_exam_shop_items() -> Vec<ExamShopItemDoc> {
             id: "trans_fx_smooth_slide".into(),
             category: "transition_effect".into(),
             name: "Trượt Mượt Lụa".into(),
-            description: "Chuyển khung câu hỏi mượt mà theo trục dọc chuẩn 60–120FPS.".into(),
+            description: "Chuyển khung câu hỏi trượt dọc êm ái, liền mạch.".into(),
             price_mlc: 160,
             rarity: "common".into(),
             skin_key: "smooth-slide".into(),
@@ -1393,9 +1395,129 @@ pub fn default_exam_shop_items() -> Vec<ExamShopItemDoc> {
     ]
 }
 
+static EXAM_SHOP_REGISTRY: OnceLock<Vec<ExamShopItemDoc>> = OnceLock::new();
+
+/// Authoritative in-memory slice of all 21 Exam Room Shop items (Single Source of Truth).
+pub fn all_exam_shop_items() -> &'static [ExamShopItemDoc] {
+    EXAM_SHOP_REGISTRY.get_or_init(default_exam_shop_items)
+}
+
+/// Looks up an Exam Room Shop item by canonical ID (case-insensitive).
+pub fn lookup_exam_shop_item(raw_id: &str) -> Option<&'static ExamShopItemDoc> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    all_exam_shop_items()
+        .iter()
+        .find(|it| it.id.eq_ignore_ascii_case(trimmed))
+}
+
+/// Looks up an Exam Room Shop item for a specific category by canonical ID OR `skin_key` (e.g. `"galaxy"` -> `"exam_theme_galaxy"`).
+pub fn lookup_exam_shop_item_for_slot(
+    category: &str,
+    raw_val: &str,
+) -> Option<&'static ExamShopItemDoc> {
+    let trimmed = raw_val.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let norm_slug = trimmed.to_ascii_lowercase().replace('_', "-");
+    all_exam_shop_items().iter().find(|it| {
+        it.category == category
+            && (it.id.eq_ignore_ascii_case(trimmed)
+                || it.skin_key.eq_ignore_ascii_case(&norm_slug))
+    })
+}
+
+/// Checks if a requested category string matches an `ExamShopItemDoc.category` (accepts canonical & v4 alias names).
+pub fn exam_shop_category_matches(item: &ExamShopItemDoc, requested: &str) -> bool {
+    let req = requested.trim().to_ascii_lowercase();
+    if item.category == req {
+        return true;
+    }
+    matches!(
+        (item.category.as_str(), req.as_str()),
+        ("exam_theme", "theme" | "exam_themes")
+            | ("transition_effect", "transition" | "transitions")
+            | ("timer_skin", "timer_style" | "timer")
+            | ("celebration_effect", "celebration" | "celebrations")
+            | ("answer_effect", "answer" | "answer_effects")
+    )
+}
+
+/// Checks whether a user owns an Exam Room Shop item (free items `price_mlc == 0` are always owned).
+pub fn is_exam_shop_item_owned(owned_items: &[String], item: &ExamShopItemDoc) -> bool {
+    item.price_mlc == 0 || owned_items.iter().any(|o| o == &item.id)
+}
+
+/// Ensures legacy MongoDB records never leak technical FPS jargon into the Shop UI.
+pub fn sanitize_exam_shop_description(id: &str, desc: &str) -> String {
+    if id == "trans_fx_smooth_slide" || desc.to_ascii_uppercase().contains("FPS") {
+        if let Some(authoritative) = lookup_exam_shop_item(id) {
+            return authoritative.description.clone();
+        }
+    }
+    desc.to_string()
+}
+
+/// Serializes Exam Room items with optional ownership & equipped status flags.
+pub fn build_exam_shop_items_json(
+    items: &[ExamShopItemDoc],
+    owned_set: Option<&HashSet<String>>,
+    exam_equipped: Option<&ExamEquippedLoadout>,
+) -> Vec<serde_json::Value> {
+    items
+        .iter()
+        .map(|it| {
+            let owned = it.price_mlc == 0
+                || owned_set.map(|s| s.contains(&it.id)).unwrap_or(false);
+            let equipped = exam_equipped
+                .map(|eq| match it.category.as_str() {
+                    "exam_theme" => {
+                        eq.exam_theme == it.id
+                            || (eq.exam_theme.is_empty() && it.price_mlc == 0)
+                    }
+                    "answer_effect" => {
+                        eq.answer_effect == it.id
+                            || (eq.answer_effect.is_empty() && it.price_mlc == 0)
+                    }
+                    "transition_effect" => {
+                        eq.transition_effect == it.id
+                            || (eq.transition_effect.is_empty() && it.price_mlc == 0)
+                    }
+                    "timer_skin" => {
+                        eq.timer_skin == it.id
+                            || (eq.timer_skin.is_empty() && it.price_mlc == 0)
+                    }
+                    "celebration_effect" => {
+                        eq.celebration_effect == it.id
+                            || (eq.celebration_effect.is_empty() && it.price_mlc == 0)
+                    }
+                    _ => false,
+                })
+                .unwrap_or(it.price_mlc == 0);
+            json!({
+                "id": it.id,
+                "category": it.category,
+                "name": it.name,
+                "description": sanitize_exam_shop_description(&it.id, &it.description),
+                "price_mlc": it.price_mlc,
+                "rarity": it.rarity,
+                "skin_key": it.skin_key,
+                "preview_colors": it.preview_colors,
+                "sort_order": it.sort_order,
+                "owned": owned,
+                "equipped": equipped,
+            })
+        })
+        .collect()
+}
+
 /// Idempotently seeds real Exam Room Shop items into MongoDB `exam_shop_items` on server startup.
+/// Also updates legacy `trans_fx_smooth_slide` description so `"FPS"` never appears in DB docs.
 pub async fn seed_exam_shop_items(db: &Database) {
-    let col = db.collection::<ExamShopItemDoc>("exam_shop_items");
+    let col = db.col::<ExamShopItemDoc>("exam_shop_items");
     for item in default_exam_shop_items() {
         let _ = col
             .update_one(
@@ -1406,6 +1528,14 @@ pub async fn seed_exam_shop_items(db: &Database) {
             )
             .upsert(true)
             .await;
+        if item.id == "trans_fx_smooth_slide" {
+            let _ = col
+                .update_one(
+                    doc! { "id": "trans_fx_smooth_slide" },
+                    doc! { "$set": { "description": &item.description } },
+                )
+                .await;
+        }
     }
 }
 
@@ -1415,7 +1545,7 @@ pub async fn get_exam_shop(
     opt_auth: OptionalAuthUser,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<ExamShopItemDoc>("exam_shop_items");
+    let col = db.col::<ExamShopItemDoc>("exam_shop_items");
     let mut items = col
         .find(doc! { "is_active": true })
         .sort(doc! { "sort_order": 1 })
@@ -1433,59 +1563,22 @@ pub async fn get_exam_shop(
             .await?;
     }
 
-    let (owned_set, exam_equipped, balance) = if let Some(ref user) = opt_auth.0 {
+    let (owned_items, owned_set, exam_equipped, balance) = if let Some(ref user) = opt_auth.0 {
         let w = get_or_init_wallet(&db, &user.id).await?;
-        let set: HashSet<String> = w.owned_items.into_iter().collect();
-        (set, w.exam_equipped, w.balance)
+        let set: HashSet<String> = w.owned_items.iter().cloned().collect();
+        (w.owned_items, set, w.exam_equipped, w.balance)
     } else {
-        (HashSet::new(), ExamEquippedLoadout::default(), 0)
+        (Vec::new(), HashSet::new(), ExamEquippedLoadout::default(), 0)
     };
 
-    let enriched: Vec<serde_json::Value> = items
-        .into_iter()
-        .map(|it| {
-            let owned = it.price_mlc == 0 || owned_set.contains(&it.id);
-            let equipped = match it.category.as_str() {
-                "exam_theme" => {
-                    exam_equipped.exam_theme == it.id
-                        || (exam_equipped.exam_theme.is_empty() && it.price_mlc == 0)
-                }
-                "answer_effect" => {
-                    exam_equipped.answer_effect == it.id
-                        || (exam_equipped.answer_effect.is_empty() && it.price_mlc == 0)
-                }
-                "transition_effect" => {
-                    exam_equipped.transition_effect == it.id
-                        || (exam_equipped.transition_effect.is_empty() && it.price_mlc == 0)
-                }
-                "timer_skin" => {
-                    exam_equipped.timer_skin == it.id
-                        || (exam_equipped.timer_skin.is_empty() && it.price_mlc == 0)
-                }
-                "celebration_effect" => {
-                    exam_equipped.celebration_effect == it.id
-                        || (exam_equipped.celebration_effect.is_empty() && it.price_mlc == 0)
-                }
-                _ => false,
-            };
-            json!({
-                "id": it.id,
-                "category": it.category,
-                "name": it.name,
-                "description": it.description,
-                "price_mlc": it.price_mlc,
-                "rarity": it.rarity,
-                "skin_key": it.skin_key,
-                "preview_colors": it.preview_colors,
-                "owned": owned,
-                "equipped": equipped,
-            })
-        })
-        .collect();
+    let enriched = build_exam_shop_items_json(&items, Some(&owned_set), Some(&exam_equipped));
+    let equipped_exam_loadout = exam_equipped.to_canonical();
 
     Ok(Json(json!({
         "items": enriched,
+        "owned_items": owned_items,
         "exam_equipped": exam_equipped,
+        "equipped_exam_loadout": equipped_exam_loadout,
         "balance": balance,
     })))
 }
@@ -1498,6 +1591,7 @@ pub struct PurchaseExamShopRequest {
 }
 
 /// `POST /api/economy/exam-shop/purchase` — Atomic DB purchase for Exam Room skins/effects.
+/// Enforces server-side price, atomic `balance >= price`, atomic `owned_items $nin [item.id]`, and idempotency_key.
 pub async fn purchase_exam_shop_item(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1505,29 +1599,61 @@ pub async fn purchase_exam_shop_item(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let item_id = req.item_id.trim();
-    let item = db
-        .collection::<ExamShopItemDoc>("exam_shop_items")
+    if item_id.is_empty() || item_id.len() > 128 || item_id.chars().any(char::is_control) {
+        return Err(AppError::validation(
+            "INVALID_ITEM_ID",
+            "Mã vật phẩm phòng thi không hợp lệ.",
+        ));
+    }
+
+    // Authoritative server-side lookup (DB + canonical in-memory registry fallback; never trusts client price)
+    let item = match db
+        .col::<ExamShopItemDoc>("exam_shop_items")
         .find_one(doc! { "id": item_id, "is_active": true })
         .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy vật phẩm phòng thi này."))?;
+    {
+        Some(mut db_item) => {
+            if let Some(reg) = lookup_exam_shop_item(&db_item.id) {
+                db_item.price_mlc = reg.price_mlc;
+                db_item.description = reg.description.clone();
+            }
+            db_item
+        }
+        None => lookup_exam_shop_item(item_id)
+            .cloned()
+            .ok_or_else(|| AppError::not_found("Không tìm thấy vật phẩm phòng thi này."))?,
+    };
 
     let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
-    if item.price_mlc == 0 || wallet.owned_items.iter().any(|x| x == &item.id) {
+    if is_exam_shop_item_owned(&wallet.owned_items, &item) {
+        let canonical = wallet.exam_equipped.to_canonical();
         return Ok(Json(json!({
             "ok": true,
             "purchased": false,
             "already_owned": true,
             "balance": wallet.balance,
-            "item_id": item.id,
+            "owned_items": wallet.owned_items,
             "exam_equipped": wallet.exam_equipped,
+            "equipped_exam_loadout": canonical,
+            "item_id": item.id,
         })));
+    }
+
+    if wallet.balance < item.price_mlc {
+        return Err(AppError::validation(
+            "INSUFFICIENT_COINS",
+            format!(
+                "Số dư MetaLearn Coin không đủ (cần {} MLC, hiện có {} MLC).",
+                item.price_mlc, wallet.balance
+            ),
+        ));
     }
 
     let idemp = req
         .idempotency_key
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
         .map(str::to_string)
         .unwrap_or_else(|| format!("exam_shop_buy:{}:{}", auth.user.id, item.id));
 
@@ -1539,6 +1665,7 @@ pub async fn purchase_exam_shop_item(
             kind: "SHOP_PURCHASE".to_string(),
             delta_mlc: -item.price_mlc,
             grant_items: vec![item.id.clone()],
+            require_unowned_grant_items: true,
             flow_type: Some("sink".to_string()),
             metadata: json!({
                 "item_id": item.id,
@@ -1551,11 +1678,16 @@ pub async fn purchase_exam_shop_item(
     )
     .await?;
 
-    let ws_patch = build_wallet_ws_patch(&outcome.wallet, "exam_shop_purchase", &[item.id.clone()]);
-    state
-        .realtime
-        .push_user(&auth.user.id, RealtimeEvent::new("wallet:updated", None, ws_patch));
+    if !outcome.duplicate {
+        let ws_patch =
+            build_wallet_ws_patch(&outcome.wallet, "exam_shop_purchase", &[item.id.clone()]);
+        state.realtime.push_user(
+            &auth.user.id,
+            RealtimeEvent::new("wallet:updated", None, ws_patch),
+        );
+    }
 
+    let canonical = outcome.wallet.exam_equipped.to_canonical();
     Ok(Json(json!({
         "ok": true,
         "purchased": !outcome.duplicate,
@@ -1563,6 +1695,7 @@ pub async fn purchase_exam_shop_item(
         "balance": outcome.wallet.balance,
         "owned_items": outcome.wallet.owned_items,
         "exam_equipped": outcome.wallet.exam_equipped,
+        "equipped_exam_loadout": canonical,
         "item_id": item.id,
     })))
 }
@@ -1579,14 +1712,20 @@ pub async fn equip_exam_shop_item(
     Json(req): Json<EquipExamShopRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let item = db
-        .collection::<ExamShopItemDoc>("exam_shop_items")
-        .find_one(doc! { "id": req.item_id.trim(), "is_active": true })
+    let item_id = req.item_id.trim();
+    let item = match db
+        .col::<ExamShopItemDoc>("exam_shop_items")
+        .find_one(doc! { "id": item_id, "is_active": true })
         .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy vật phẩm phòng thi này."))?;
+    {
+        Some(db_item) => db_item,
+        None => lookup_exam_shop_item(item_id)
+            .cloned()
+            .ok_or_else(|| AppError::not_found("Không tìm thấy vật phẩm phòng thi này."))?,
+    };
 
     let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
-    if item.price_mlc > 0 && !wallet.owned_items.iter().any(|x| x == &item.id) {
+    if !is_exam_shop_item_owned(&wallet.owned_items, &item) {
         return Err(AppError::item_not_owned(
             item.id.clone(),
             "Bạn chưa sở hữu vật phẩm phòng thi này.",
@@ -1610,7 +1749,7 @@ pub async fn equip_exam_shop_item(
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let updated = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one_and_update(
             doc! { "user_id": &auth.user.id },
             doc! {
@@ -1626,9 +1765,11 @@ pub async fn equip_exam_shop_item(
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ví."))?;
 
+    let canonical = updated.exam_equipped.to_canonical();
     Ok(Json(json!({
         "ok": true,
         "exam_equipped": updated.exam_equipped,
+        "equipped_exam_loadout": canonical,
         "balance": updated.balance,
     })))
 }
@@ -1694,7 +1835,7 @@ pub async fn list_mlc_ledger(
     }
 
     let mut rows = db
-        .collection::<MlcLedgerDoc>("mlc_ledger")
+        .col::<MlcLedgerDoc>("mlc_ledger")
         .find(filter)
         .sort(doc! { "created_at_ms": -1, "id": -1 })
         .limit(limit + 1)
@@ -1792,6 +1933,7 @@ pub fn build_mlc_ledger_doc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::sync::Arc;
     use tokio::sync::Mutex;
 
@@ -2017,6 +2159,38 @@ mod tests {
         assert_eq!(
             total_wallet_credits, 250,
             "Total disbursed across milestones + final jackpot must equal initial 250 MLC exactly"
+        );
+    }
+
+    #[test]
+    fn exam_shop_registry_has_21_items_and_zero_fps_jargon() {
+        let items = all_exam_shop_items();
+        assert_eq!(items.len(), 21);
+        for it in items {
+            assert!(
+                !it.description.to_ascii_uppercase().contains("FPS"),
+                "Forbidden 'FPS' leaked in exam shop item {}: {}",
+                it.id,
+                it.description
+            );
+            assert!(
+                !it.name.to_ascii_uppercase().contains("FPS"),
+                "Forbidden 'FPS' leaked in exam shop item name {}",
+                it.id
+            );
+        }
+        let slide = lookup_exam_shop_item("trans_fx_smooth_slide").expect("trans_fx_smooth_slide");
+        assert_eq!(
+            slide.description,
+            "Chuyển khung câu hỏi trượt dọc êm ái, liền mạch."
+        );
+        // Legacy DB description containing FPS is sanitized automatically
+        assert_eq!(
+            sanitize_exam_shop_description(
+                "trans_fx_smooth_slide",
+                "Chuyển khung câu hỏi mượt mà theo trục dọc chuẩn 60–120FPS."
+            ),
+            "Chuyển khung câu hỏi trượt dọc êm ái, liền mạch."
         );
     }
 }

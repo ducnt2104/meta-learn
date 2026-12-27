@@ -1,6 +1,7 @@
 //! User Inbox Center (personal + classroom + scalable 1-doc global broadcast mails)
 //! and Anti-Brute-Force ACID Giftcode Redemption (`POST /api/giftcodes/redeem`).
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
 use crate::economy_tx::{build_wallet_ws_patch, run_mlc_transaction, MlcTxSpec};
 use crate::error::{AppError, AppResult};
@@ -85,7 +86,7 @@ async fn load_active_global_mails_cached(
 
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mails = db
-        .collection::<MailDoc>("mails")
+        .col::<MailDoc>("mails")
         .find(doc! {
             "scope": "global",
             "$or": [
@@ -112,7 +113,7 @@ async fn load_user_visible_mails(
     user_id: &str,
 ) -> AppResult<Vec<UserMailView>> {
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let mails_col = db.collection::<MailDoc>("mails");
+    let mails_col = db.col::<MailDoc>("mails");
 
     let (global_mails, direct_mails, claims) = tokio::try_join!(
         load_active_global_mails_cached(state, db),
@@ -133,7 +134,7 @@ async fn load_user_visible_mails(
         },
         async {
             let cur = db
-                .collection::<UserMailClaimDoc>("user_mail_claims")
+                .col::<UserMailClaimDoc>("user_mail_claims")
                 .find(doc! { "user_id": user_id })
                 .await?;
             cur.try_collect::<Vec<_>>().await.map_err(AppError::from)
@@ -183,7 +184,7 @@ async fn verify_mail_accessible(
     user_id: &str,
 ) -> AppResult<MailDoc> {
     let mail = db
-        .collection::<MailDoc>("mails")
+        .col::<MailDoc>("mails")
         .find_one(doc! { "id": mail_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy thư trong hòm thư."))?;
@@ -233,7 +234,7 @@ pub async fn mark_mail_read(
     let db = state.db.get().await?;
     let mail = verify_mail_accessible(&db, &mail_id, &auth.user.id).await?;
     let now = now_iso();
-    let claims = db.collection::<UserMailClaimDoc>("user_mail_claims");
+    let claims = db.col::<UserMailClaimDoc>("user_mail_claims");
     claims
         .update_one(
             doc! { "user_id": &auth.user.id, "mail_id": &mail.id },
@@ -262,7 +263,7 @@ async fn claim_single_mail_inner(
     if !mail.rewards.has_any() {
         return Ok((false, None));
     }
-    let claims = db.collection::<UserMailClaimDoc>("user_mail_claims");
+    let claims = db.col::<UserMailClaimDoc>("user_mail_claims");
     let now = now_iso();
 
     // Ensure claim state doc exists, then atomically transition claimed_at: null -> now
@@ -328,7 +329,7 @@ async fn claim_single_mail_inner(
     .await?;
 
     let _ = db
-        .collection::<MailDoc>("mails")
+        .col::<MailDoc>("mails")
         .update_one(
             doc! { "id": &mail.id },
             doc! { "$inc": { "claim_count": 1_i64 } },
@@ -389,7 +390,7 @@ pub async fn claim_all_mails(
 
     if !unclaimed_ids.is_empty() {
         let mails = db
-            .collection::<MailDoc>("mails")
+            .col::<MailDoc>("mails")
             .find(doc! { "id": { "$in": &unclaimed_ids } })
             .await?
             .try_collect::<Vec<_>>()
@@ -434,7 +435,7 @@ pub async fn delete_mail(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let mail = db
-        .collection::<MailDoc>("mails")
+        .col::<MailDoc>("mails")
         .find_one(doc! { "id": mail_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy thư."))?;
@@ -443,7 +444,7 @@ pub async fn delete_mail(
         return Err(AppError::forbidden("FORBIDDEN", "Bạn không có quyền xóa thư này."));
     }
 
-    let claims = db.collection::<UserMailClaimDoc>("user_mail_claims");
+    let claims = db.col::<UserMailClaimDoc>("user_mail_claims");
     let existing = claims
         .find_one(doc! { "user_id": &auth.user.id, "mail_id": &mail.id })
         .await?;
@@ -532,8 +533,8 @@ pub async fn redeem_giftcode(
     check_giftcode_rate_limit(&auth.user.id)?;
     let code = normalize_giftcode(&req.code)?;
     let db = state.db.get().await?;
-    let gc_col = db.collection::<GiftcodeDoc>("giftcodes");
-    let red_col = db.collection::<GiftcodeRedemptionDoc>("giftcode_redemptions");
+    let gc_col = db.col::<GiftcodeDoc>("giftcodes");
+    let red_col = db.col::<GiftcodeRedemptionDoc>("giftcode_redemptions");
 
     let gc = gc_col
         .find_one(doc! { "code": &code })

@@ -12,6 +12,7 @@ import { AudioProvider } from '@/contexts/AudioContext';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
 import { Layout } from '@/components/Layout';
+import { LearnSectionTabs } from '@/components/LearnSectionTabs';
 import { ScrollToTop } from '@/components/ScrollToTop';
 import { LoadingSpinner } from '@/components/EmptyState';
 import { Skeleton } from '@/components/Skeleton';
@@ -195,18 +196,21 @@ function StandaloneLessonStudioRoute() {
 
   return (
     <Layout>
-      <ErrorBoundary compact fallbackTitle="Không thể tải trình soạn bài giảng tương tác">
-        {loadingLesson ? (
-          <LoadingSpinner label="Đang tải bài giảng tương tác..." />
-        ) : (
-          <Suspense fallback={<LoadingSpinner label="Đang mở trình soạn bài giảng..." />}>
-            <LazyInteractiveLessonStudio
-              key={loadedLesson?.id || 'standalone-new'}
-              initialLesson={loadedLesson}
-            />
-          </Suspense>
-        )}
-      </ErrorBoundary>
+      <div className="space-y-5">
+        <LearnSectionTabs />
+        <ErrorBoundary compact fallbackTitle="Không thể tải trình soạn bài giảng tương tác">
+          {loadingLesson ? (
+            <LoadingSpinner label="Đang tải bài giảng tương tác..." />
+          ) : (
+            <Suspense fallback={<LoadingSpinner label="Đang mở trình soạn bài giảng..." />}>
+              <LazyInteractiveLessonStudio
+                key={loadedLesson?.id || 'standalone-new'}
+                initialLesson={loadedLesson}
+              />
+            </Suspense>
+          )}
+        </ErrorBoundary>
+      </div>
     </Layout>
   );
 }

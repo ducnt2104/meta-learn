@@ -25,39 +25,12 @@ import {
 } from './indexedDb';
 import { flushSubmissionQueue } from './offlineQueue';
 import { generateUuidV7 } from './uuidv7';
+import { getWasmSync } from './wasmRuntime';
 
 /** Exponential backoff schedule: 1s -> 2s -> 4s -> 8s -> 30s (+ up to 25% jitter). */
 export const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 30000] as const;
 const MAX_BATCH_SIZE = 50;
 const MAX_RETRY_ATTEMPTS = 12;
-
-const NON_RETRYABLE_ERROR_CODES = new Set([
-  'ITEM_NOT_OWNED',
-  'INSUFFICIENT_COINS',
-  'ALREADY_OWNED',
-  'UNKNOWN_REASON',
-  'UNKNOWN_REWARD_REASON',
-  'UNKNOWN_MUTATION_KIND',
-  'CAP_REACHED',
-  'DAILY_CAP_REACHED',
-  'LIFETIME_CAP_REACHED',
-  'INVALID_PAYLOAD',
-  'INVALID_MUTATION_ID',
-  'INVALID_IDEMPOTENCY_KEY',
-  'INVALID_METADATA',
-  'INVALID_ITEM_ID',
-  'INVALID_CATEGORY',
-  'INVALID_AMOUNT',
-  'FORGED_AMOUNT',
-  'INVALID_PRICE',
-  'INVALID_AVATAR',
-  'INVALID_AVATAR_URL',
-  'AVATAR_TOO_LARGE',
-  'SCORE_TOO_LOW',
-  'MISSING_MILESTONE_ID',
-  'DUPLICATE',
-  'ALREADY_CHECKED_IN',
-]);
 
 export interface OutboxSyncSnapshot {
   status: SyncEngineStatus;
@@ -186,10 +159,7 @@ function scheduleRetry(delayMs: number): void {
  * Computes exponential backoff delay (1s -> 2s -> 4s -> 8s -> 30s) with 0..25% positive jitter.
  */
 export function computeBackoffDelayMs(retryCount: number, rng: () => number = Math.random): number {
-  const idx = Math.min(Math.max(0, Math.floor(retryCount)), BACKOFF_STEPS_MS.length - 1);
-  const base = BACKOFF_STEPS_MS[idx];
-  const jitterFactor = Math.max(0, Math.min(1, rng()));
-  return Math.round(base + base * 0.25 * jitterFactor);
+  return getWasmSync().outbox_compute_backoff_ms_wasm(retryCount, rng());
 }
 
 export function getOutboxSnapshot(): OutboxSyncSnapshot {
@@ -372,64 +342,36 @@ export function flushOutbox(options?: { force?: boolean }): Promise<SyncOutboxRe
 
     try {
       const res = await syncEconomyOutbox({ mutations });
-      const completedIds = new Set<string>([...(res.applied_ids || []), ...(res.skipped_ids || [])]);
-      const errorMap = new Map<string, { error: string; code?: string; item_id?: string; kind?: string }>();
-      for (const err of res.errors || []) {
-        const msg = err.message || err.error || 'Đồng bộ mục này không thành công';
-        errorMap.set(err.id, {
-          error: msg,
-          code: err.code,
-          item_id: err.item_id,
-          kind: err.kind,
-        });
-        if (err.code === 'ITEM_NOT_OWNED') {
-          notifyOutboxError({
-            id: err.id,
-            kind: err.kind,
-            code: err.code,
-            item_id: err.item_id,
-            message: msg,
-          });
-        }
+      const reconciled = JSON.parse(
+        getWasmSync().outbox_reconcile_batch_json(
+          JSON.stringify(batch),
+          JSON.stringify(res),
+          Date.now(),
+          Math.random()
+        )
+      ) as {
+        toRemove: string[];
+        toUpdate: LocalOutboxRecord[];
+        errorNotifications: OutboxErrorEvent[];
+        nextScheduledDelayMs: number | null;
+        latestError: string | null;
+      };
+
+      for (const notif of reconciled.errorNotifications) {
+        notifyOutboxError(notif);
+      }
+      for (const upd of reconciled.toUpdate) {
+        await putSyncOutboxMutation(upd);
+      }
+      if (reconciled.toRemove.length > 0) {
+        await removeSyncOutboxMutations(reconciled.toRemove);
       }
 
-      const toRemove: string[] = [];
-      let nextScheduledDelay = Number.POSITIVE_INFINITY;
-      let latestError: string | null = null;
-
-      for (const rec of batch) {
-        if (completedIds.has(rec.id)) {
-          toRemove.push(rec.id);
-          continue;
-        }
-        const errInfo = errorMap.get(rec.id);
-        if (errInfo) {
-          latestError = errInfo.error;
-          const isTerminal =
-            (errInfo.code && NON_RETRYABLE_ERROR_CODES.has(errInfo.code)) ||
-            rec.retry_count + 1 >= MAX_RETRY_ATTEMPTS;
-          if (isTerminal) {
-            toRemove.push(rec.id);
-          } else {
-            const delay = computeBackoffDelayMs(rec.retry_count);
-            nextScheduledDelay = Math.min(nextScheduledDelay, delay);
-            await putSyncOutboxMutation({
-              ...rec,
-              retry_count: rec.retry_count + 1,
-              next_retry_at_ms: Date.now() + delay,
-              last_error: errInfo.error,
-              status: 'failed',
-            });
-          }
-        } else {
-          // Server accepted batch without mentioning this id -> remove to avoid infinite loop
-          toRemove.push(rec.id);
-        }
-      }
-
-      if (toRemove.length > 0) {
-        await removeSyncOutboxMutations(toRemove);
-      }
+      const nextScheduledDelay =
+        typeof reconciled.nextScheduledDelayMs === 'number'
+          ? reconciled.nextScheduledDelayMs
+          : Number.POSITIVE_INFINITY;
+      const latestError = reconciled.latestError;
 
       if (res.wallet) {
         await saveLocalWalletState(res.wallet);
@@ -517,32 +459,12 @@ let examFlushRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let examFlushAttempt = 0;
 
 function buildAutosaveAnswersPayload(snapshot: ExamSessionSnapshot) {
-  return snapshot.questions.map((q) => {
-    const qt = q.question_type || 'MCQ_SINGLE';
-    if (qt === 'MCQ_SINGLE') {
-      return { question_id: q.id, selected_index: snapshot.answers.mcq[q.id] ?? null };
-    }
-    if (qt === 'TRUE_FALSE_GROUP') {
-      return {
-        question_id: q.id,
-        selected_index: null,
-        tf_answers: snapshot.answers.tf[q.id] || {},
-      };
-    }
-    if (qt === 'SHORT_ANSWER') {
-      return {
-        question_id: q.id,
-        selected_index: null,
-        short_answer: snapshot.answers.short[q.id] || '',
-      };
-    }
-    return {
-      question_id: q.id,
-      selected_index: null,
-      essay_text: snapshot.answers.essayText[q.id] || '',
-      essay_media_ids: (snapshot.answers.essayMedia[q.id] || []).map((m) => m.id),
-    };
-  });
+  return JSON.parse(
+    getWasmSync().exam_build_answer_payload_json(
+      JSON.stringify(snapshot.answers),
+      JSON.stringify(snapshot.questions)
+    )
+  ) as unknown[];
 }
 
 export interface ExamOutboxFlushResult {

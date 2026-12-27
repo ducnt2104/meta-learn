@@ -4,6 +4,7 @@
 //! - L1 hit: `< 1ms`, zero DB I/O, zero Gemini tokens.
 //! - L2 hit: `< 30ms` via unique `cache_key` index, backfills L1, zero Gemini tokens.
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::matching::normalize_vn;
 use crate::models::AiContentCacheEntry;
 use crate::state::AppState;
@@ -52,7 +53,7 @@ pub async fn get_cached_ai(state: &AppState, cache_key: &str) -> Option<(String,
     }
 
     if let Ok(db) = state.db.get().await {
-        let col = db.collection::<AiContentCacheEntry>("ai_content_cache");
+        let col = db.col::<AiContentCacheEntry>("ai_content_cache");
         if let Ok(Some(hit_doc)) = col.find_one(doc! { "cache_key": cache_key }).await {
             if !hit_doc.payload_json.trim().is_empty() {
                 let _ = col
@@ -114,7 +115,7 @@ pub async fn put_cached_ai(
             created_at: BsonDateTime::now(),
         };
         let _ = db
-            .collection::<AiContentCacheEntry>("ai_content_cache")
+            .col::<AiContentCacheEntry>("ai_content_cache")
             .replace_one(doc! { "cache_key": &entry.cache_key }, &entry)
             .upsert(true)
             .await;

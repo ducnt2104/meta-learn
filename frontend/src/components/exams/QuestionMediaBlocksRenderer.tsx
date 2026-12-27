@@ -1,30 +1,11 @@
 import React, { Suspense, useEffect, useId, useState } from 'react';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ComposedChart,
-  Legend,
-  Line,
-  LineChart,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { BarChart3, GitBranch, Maximize2, X } from 'lucide-react';
 import type { InteractiveGraphSpec, QuestionMediaBlock } from '@/types/v2';
 import { InteractiveMindmap, parseLegacyDiagramToTree } from '@/components/InteractiveMindmap';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 const LazyGraph = React.lazy(() => import('@/components/InteractiveGraphBlock'));
 const LazyModel3D = React.lazy(() => import('./ExamModel3DViewer'));
-
-const PALETTE = ['#4f46e5', '#10b981', '#f59e0b', '#ec4899', '#0ea5e9', '#8b5cf6'];
 
 /** Lazy-loaded Mermaid.js SVG diagram renderer with graceful mindmap fallback. */
 const ExamMermaidDiagram: React.FC<{ code: string; title?: string }> = ({ code, title }) => {
@@ -93,28 +74,17 @@ const ExamMermaidDiagram: React.FC<{ code: string; title?: string }> = ({ code, 
   );
 };
 
-interface ChartSeriesDef {
-  key: string;
-  label?: string;
-  color?: string;
-  kind?: 'bar' | 'line';
-}
-
 const ExamChartRenderer: React.FC<{ block: QuestionMediaBlock }> = ({ block }) => {
   const cfg = block.config || {};
-  const chartType = String(cfg.chartType || cfg.kind || 'bar').toLowerCase();
-  const unit = typeof cfg.unit === 'string' ? cfg.unit : '';
-  const data = Array.isArray(cfg.data)
-    ? (cfg.data as Array<Record<string, string | number>>)
-    : [];
-  const xKey = typeof cfg.xKey === 'string' ? cfg.xKey : 'name';
-  const rawSeries = Array.isArray(cfg.series) ? (cfg.series as ChartSeriesDef[]) : [];
-  const series: ChartSeriesDef[] =
-    rawSeries.length > 0
-      ? rawSeries
-      : [{ key: 'value', label: typeof cfg.valueLabel === 'string' ? cfg.valueLabel : 'Giá trị', color: PALETTE[0] }];
-
+  const data = Array.isArray(cfg.data) ? cfg.data : [];
   if (data.length === 0) return null;
+  const unit = typeof cfg.unit === 'string' ? cfg.unit : '';
+  const isDark =
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  const svgHtml = getWasmSync().render_question_chart_svg(
+    JSON.stringify({ ...cfg, title: block.title || 'Biểu đồ số liệu' }),
+    isDark
+  );
 
   return (
     <div className="rounded-xl border border-line bg-surface p-3.5 shadow-sm">
@@ -125,113 +95,10 @@ const ExamChartRenderer: React.FC<{ block: QuestionMediaBlock }> = ({ block }) =
         </span>
         {unit && <span className="text-[11px] text-ink-muted">Đơn vị: {unit}</span>}
       </div>
-      <div className="h-[250px] w-full">
-        <ResponsiveContainer width="100%" height="100%">
-          {chartType === 'pie' ? (
-            <PieChart>
-              <Pie
-                data={data}
-                dataKey={series[0].key}
-                nameKey={xKey}
-                cx="50%"
-                cy="50%"
-                outerRadius={84}
-                label={({ name, percent }) => `${name}: ${Math.round((percent || 0) * 100)}%`}
-              >
-                {data.map((_, idx) => (
-                  <Cell key={idx} fill={PALETTE[idx % PALETTE.length]} />
-                ))}
-              </Pie>
-              <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
-            </PieChart>
-          ) : chartType === 'line' ? (
-            <LineChart data={data} margin={{ top: 8, right: 14, left: -8, bottom: 4 }}>
-              <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
-              {series.map((s, idx) => (
-                <Line
-                  key={s.key}
-                  type="monotone"
-                  dataKey={s.key}
-                  name={s.label || s.key}
-                  stroke={s.color || PALETTE[idx % PALETTE.length]}
-                  strokeWidth={2.4}
-                  dot={{ r: 3.5 }}
-                />
-              ))}
-            </LineChart>
-          ) : chartType === 'area' ? (
-            <AreaChart data={data} margin={{ top: 8, right: 14, left: -8, bottom: 4 }}>
-              <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
-              {series.map((s, idx) => (
-                <Area
-                  key={s.key}
-                  type="monotone"
-                  dataKey={s.key}
-                  name={s.label || s.key}
-                  stroke={s.color || PALETTE[idx % PALETTE.length]}
-                  fill={s.color || PALETTE[idx % PALETTE.length]}
-                  fillOpacity={0.24}
-                  strokeWidth={2}
-                />
-              ))}
-            </AreaChart>
-          ) : chartType === 'composed' ? (
-            <ComposedChart data={data} margin={{ top: 8, right: 14, left: -8, bottom: 4 }}>
-              <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
-              {series.map((s, idx) =>
-                s.kind === 'line' || idx > 0 ? (
-                  <Line
-                    key={s.key}
-                    type="monotone"
-                    dataKey={s.key}
-                    name={s.label || s.key}
-                    stroke={s.color || PALETTE[idx % PALETTE.length]}
-                    strokeWidth={2.4}
-                  />
-                ) : (
-                  <Bar
-                    key={s.key}
-                    dataKey={s.key}
-                    name={s.label || s.key}
-                    fill={s.color || PALETTE[idx % PALETTE.length]}
-                    radius={[5, 5, 0, 0]}
-                  />
-                )
-              )}
-            </ComposedChart>
-          ) : (
-            <BarChart data={data} margin={{ top: 8, right: 14, left: -8, bottom: 4 }}>
-              <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-              <XAxis dataKey={xKey} tick={{ fontSize: 11 }} />
-              <YAxis tick={{ fontSize: 11 }} />
-              <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
-              {series.map((s, idx) => (
-                <Bar
-                  key={s.key}
-                  dataKey={s.key}
-                  name={s.label || s.key}
-                  fill={s.color || PALETTE[idx % PALETTE.length]}
-                  radius={[5, 5, 0, 0]}
-                />
-              ))}
-            </BarChart>
-          )}
-        </ResponsiveContainer>
-      </div>
+      <div
+        className="w-full overflow-x-auto [&_svg]:w-full"
+        dangerouslySetInnerHTML={{ __html: svgHtml }}
+      />
       {block.caption && (
         <p className="mt-1.5 text-center text-[11px] italic text-ink-muted">{block.caption}</p>
       )}

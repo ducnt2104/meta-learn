@@ -1,4 +1,5 @@
 import type { AiLocalCacheEntry } from '@/types';
+import { getWasmSync } from './wasmRuntime';
 import {
   clearAiLocalCacheStore,
   deleteAiLocalCacheEntry,
@@ -45,16 +46,7 @@ export function normalizeVietnameseQuery(input: string): string {
  * Fast deterministic 64-bit FNV-1a hash (dual 32-bit lanes) returning 16 hex chars.
  */
 export function fnv1a64Hex(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x050c5d1f;
-  for (let i = 0; i < input.length; i += 1) {
-    const code = input.charCodeAt(i);
-    h1 ^= code & 0xff;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= (code >>> 8) ^ (code & 0xff) ^ (i & 0xff);
-    h2 = Math.imul(h2, 0x01000193);
-  }
-  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+  return getWasmSync().fnv1a64_hex_wasm(input);
 }
 
 function canonicalizeValue(value: unknown): unknown {

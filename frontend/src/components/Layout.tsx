@@ -1,9 +1,11 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
+  ChevronUp,
   ClipboardCheck,
   Flame,
+  HelpCircle,
   LayoutDashboard,
   LogIn,
   LogOut,
@@ -13,20 +15,22 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   TreePine,
+  User as UserIcon,
   UserPlus,
   Users,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { BrandFooter } from './BrandFooter';
 import { FeedbackWidget } from './FeedbackWidget';
-import { FloatingQuickHub } from './FloatingQuickHub';
 import { SeasonalEffects } from './SeasonalEffects';
 import { StudyFocusBar } from './StudyFocusBar';
 import { NotificationBell } from './NotificationBell';
 import { CoinWalletBadge } from './CoinWalletBadge';
 import { SystemBroadcastBanner } from './SystemBroadcastBanner';
+import { openHandbook } from './HandbookCornerWidget';
 
 const LazyCommandPalette = lazy(() =>
   import('./CommandPalette').then((m) => ({ default: m.CommandPalette }))
@@ -34,21 +38,16 @@ const LazyCommandPalette = lazy(() =>
 const LazySettingsDrawer = lazy(() =>
   import('./SettingsDrawer').then((m) => ({ default: m.SettingsDrawer }))
 );
+
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
-import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
+import { AvatarRenderer, BadgeRenderer } from '@/effects/AvatarRenderer';
 import { flushSubmissionQueue, subscribeQueueCount } from '@/lib/offlineQueue';
 import { prefetchRoute } from '@/lib/routePrefetch';
 import { roleLabel } from '@/lib/format';
-
-interface SubLink {
-  to: string;
-  label: string;
-  badge?: number;
-}
 
 interface PrimaryNavGroup {
   id: 'overview' | 'learn' | 'exam' | 'classes' | 'settings';
@@ -59,12 +58,11 @@ interface PrimaryNavGroup {
   icon: React.ComponentType<{ className?: string }>;
   matchPrefixes: string[];
   badge?: number;
-  subLinks?: SubLink[];
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, logout } = useAuth();
-  const { settings, activeTheme } = useTheme();
+  const { activeTheme } = useTheme();
   const { wallet, effectToggles } = useEconomy();
   const { pendingCommunityRequestCount } = useNotifications();
   const toast = useToast();
@@ -73,9 +71,38 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [mobileAccountSheetOpen, setMobileAccountSheetOpen] = useState(false);
   const [zenMode, setZenMode] = useState(false);
-  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [queuedCount, setQueuedCount] = useState(0);
+
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setProfileMenuOpen(false);
+    setMobileAccountSheetOpen(false);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [profileMenuOpen]);
 
   useEffect(() => {
     const onZen = () => setZenMode((z) => !z);
@@ -112,7 +139,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       setIsOnline(true);
       flushSubmissionQueue().then((res) => {
         if (res.synced > 0) {
-          toast.success(`Đã kết nối mạng — tự động nộp thành công ${res.synced} bài thi đang chờ.`);
+          toast.success(
+            `Đã kết nối mạng — tự động nộp thành công ${res.synced} bài thi đang chờ.`
+          );
         }
       });
     };
@@ -126,18 +155,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
     };
   }, [toast]);
 
-  const overviewPath = !isAuthenticated
-    ? '/'
-    : user?.role === 'TEACHER'
-    ? '/teacher'
-    : '/dashboard';
-
+  const overviewPath = isAuthenticated ? '/dashboard' : '/';
   const isModOrAdmin =
     user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN' || user?.role === 'MODERATOR';
-  const isTeacherOrAdmin =
-    user?.role === 'TEACHER' || user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN' || user?.role === 'MODERATOR';
 
-  // 5 primary navigation groups (Desktop sidebar + Mobile Bottom Nav + Mobile Sub-Nav Pill Bar)
+  // Flat 5-item primary navigation (Desktop Sidebar >= 768px + Mobile Bottom Nav < 768px)
   const primaryNav: PrimaryNavGroup[] = [
     {
       id: 'overview',
@@ -146,41 +168,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
       label: 'Tổng quan',
       mobileLabel: 'Tổng quan',
       icon: LayoutDashboard,
-      matchPrefixes: ['/dashboard', '/teacher'],
-      subLinks: isAuthenticated
-        ? [
-            ...(user?.role === 'TEACHER'
-              ? [
-                  { to: '/teacher', label: 'Góc Giảng dạy' },
-                  { to: '/dashboard', label: 'Bảng điều khiển' },
-                ]
-              : [
-                  { to: '/dashboard', label: 'Bảng điều khiển' },
-                  ...(isTeacherOrAdmin ? [{ to: '/teacher', label: 'Góc Giảng dạy' }] : []),
-                ]),
-            { to: '/guide', label: 'Hướng dẫn' },
-          ]
-        : undefined,
+      matchPrefixes: ['/dashboard', '/teacher', '/quests'],
     },
     {
       id: 'learn',
       tourId: 'nav-learn',
-      to: '/library',
+      to: '/learn',
       label: 'Học tập',
       mobileLabel: 'Học tập',
       icon: BookOpen,
-      matchPrefixes: ['/library', '/learn', '/lessons/studio', '/mistakes', '/quests'],
-      subLinks: [
-        { to: '/library', label: 'Mô phỏng 2D/3D' },
-        { to: '/learn', label: 'Học thích ứng AI' },
-        ...(isAuthenticated
-          ? [
-              { to: '/lessons/studio', label: 'Studio Bài giảng' },
-              { to: '/mistakes', label: 'Sổ tay câu sai' },
-              { to: '/quests', label: 'Nhiệm vụ' },
-            ]
-          : []),
-      ],
+      matchPrefixes: ['/learn', '/library', '/lessons/studio', '/mistakes'],
     },
     {
       id: 'exam',
@@ -190,15 +187,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
       mobileLabel: 'Phòng thi',
       icon: ClipboardCheck,
       matchPrefixes: ['/exams', '/join', '/exam', '/banks'],
-      subLinks: [
-        { to: '/exams?tab=public', label: 'Kho Đề Công khai' },
-        ...(isAuthenticated
-          ? [{ to: '/exams?tab=mine', label: 'Đề tôi đã tạo' }]
-          : []),
-        { to: '/exams?tab=code', label: 'Vào thi bằng mã' },
-        { to: '/exams?tab=history', label: 'Lịch sử & Sổ câu sai' },
-        ...(isAuthenticated ? [{ to: '/banks', label: 'Ngân hàng đề' }] : []),
-      ],
     },
     {
       id: 'classes',
@@ -209,37 +197,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
       icon: Users,
       matchPrefixes: ['/community', '/classes', '/groups', '/chat', '/inbox'],
       badge: isAuthenticated ? pendingCommunityRequestCount : 0,
-      subLinks: [
-        { to: '/community?tab=discover', label: 'Khám phá' },
-        ...(isAuthenticated
-          ? [
-              { to: '/groups', label: 'Nhóm kín' },
-              { to: '/classes', label: 'Lớp học' },
-              { to: '/chat', label: 'Nhắn tin' },
-              {
-                to: '/community?tab=requests',
-                label: 'Lời mời & Yêu cầu',
-                badge: pendingCommunityRequestCount,
-              },
-              { to: '/inbox', label: 'Hòm thư' },
-            ]
-          : [{ to: '/guide', label: 'Hỗ trợ' }]),
-      ],
     },
     {
       id: 'settings',
       tourId: 'nav-settings',
       to: '/shop',
-      label: 'Cửa hàng & Hồ sơ',
+      label: 'Cửa hàng',
       mobileLabel: 'Cửa hàng',
       icon: ShoppingBag,
-      matchPrefixes: ['/shop', '/settings', '/profile', '/guide', '/about', '/terms', '/privacy', '/admin'],
-      subLinks: [
-        { to: '/shop', label: 'Cửa hàng' },
-        { to: '/settings', label: 'Cài đặt' },
-        ...(isAuthenticated ? [{ to: '/profile', label: 'Hồ sơ' }] : []),
-        ...(isModOrAdmin ? [{ to: '/admin', label: 'Quản trị' }] : []),
-      ],
+      matchPrefixes: ['/shop'],
     },
   ];
 
@@ -250,40 +216,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
     );
   };
 
-  const isSubLinkActive = (to: string): boolean => {
-    const [targetPath, targetSearch] = to.split('?');
-    if (
-      targetPath === '/exams' &&
-      location.pathname === '/join' &&
-      targetSearch === 'tab=code' &&
-      !location.search
-    ) {
-      return true;
-    }
-    if (location.pathname !== targetPath) return false;
-    if (targetSearch) {
-      if (targetPath === '/community' && targetSearch === 'tab=discover' && !location.search) {
-        return true;
-      }
-      if (targetPath === '/exams' && targetSearch === 'tab=public' && !location.search) {
-        return true;
-      }
-      const curParams = new URLSearchParams(location.search);
-      const tgtParams = new URLSearchParams(targetSearch);
-      for (const [k, v] of tgtParams.entries()) {
-        if (curParams.get(k) !== v) return false;
-      }
-      return true;
-    }
-    if (targetPath === '/join' && location.search.includes('tab=history')) return false;
-    if (targetPath === '/shop' && location.search.includes('tab=milestones')) return false;
-    if (targetPath === '/settings' && location.search.includes('tab=profile')) return false;
-    return true;
-  };
-
-  const activeGroup = primaryNav.find((g) => isGroupActive(g));
-
   const handleLogout = () => {
+    setProfileMenuOpen(false);
+    setMobileAccountSheetOpen(false);
     logout();
     navigate('/');
   };
@@ -296,9 +231,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="app-shell flex min-h-screen bg-canvas text-ink">
-      {/* Desktop Sidebar — strictly 5 top-level items */}
+      {/* Flat Minimal Desktop Sidebar (>= 768px): strictly 5 flat links + compact Profile Popover */}
       {!zenMode && (
-        <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-line bg-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:overflow-hidden">
+        <aside className="no-print hidden w-60 shrink-0 flex-col border-r border-line bg-surface md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden">
           {isSeasonalRibbon && <div className="festive-ribbon no-print" aria-hidden="true" />}
 
           <div className="flex h-14 items-center justify-between border-b border-line px-4">
@@ -331,167 +266,149 @@ export function Layout({ children }: { children: React.ReactNode }) {
               }
             >
               {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              {!isOnline ? 'Ngoại tuyến' : queuedCount > 0 ? `Chờ ${queuedCount}` : 'Trực tuyến'}
+              <span className="sr-only">
+                {!isOnline ? 'Ngoại tuyến' : queuedCount > 0 ? `Chờ ${queuedCount}` : 'Trực tuyến'}
+              </span>
             </span>
           </div>
 
-          <nav className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-4" aria-label="Điều hướng chính">
+          <nav
+            className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-3 py-4"
+            aria-label="Điều hướng chính"
+          >
             {primaryNav.map((group) => {
               const Icon = group.icon;
               const active = isGroupActive(group);
               return (
-                <div key={group.id} className="space-y-0.5">
-                  <NavLink
-                    to={group.to}
-                    data-tour-id={group.tourId}
-                    onMouseEnter={() => prefetchRoute(group.to)}
-                    onFocus={() => prefetchRoute(group.to)}
-                    className={`flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-                      active
-                        ? 'bg-accent-600 text-white'
-                        : 'text-ink-secondary hover:bg-surface-muted hover:text-ink'
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span className="min-w-0 truncate">{group.label}</span>
+                <NavLink
+                  key={group.id}
+                  to={group.to}
+                  data-tour-id={group.tourId}
+                  onPointerEnter={() => prefetchRoute(group.to)}
+                  onTouchStart={() => prefetchRoute(group.to)}
+                  onFocus={() => prefetchRoute(group.to)}
+                  className={`flex min-h-[44px] items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-accent-600 text-white shadow-sm'
+                      : 'text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-3">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="min-w-0 truncate">{group.label}</span>
+                  </span>
+                  {Boolean(group.badge && group.badge > 0) && (
+                    <span
+                      className={`inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                        active ? 'bg-white text-rose-600' : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      {group.badge! > 99 ? '99+' : group.badge}
                     </span>
-                    {Boolean(group.badge && group.badge > 0) && (
-                      <span
-                        className={`inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                          active ? 'bg-white text-rose-600' : 'bg-rose-600 text-white'
-                        }`}
-                      >
-                        {group.badge! > 99 ? '99+' : group.badge}
-                      </span>
-                    )}
-                  </NavLink>
-
-                  {active && group.subLinks && group.subLinks.length > 0 && (
-                    <div className="ml-5 space-y-0.5 border-l border-line pl-3 py-1">
-                      {group.subLinks.map((sub) => {
-                        const subActive = isSubLinkActive(sub.to);
-                        return (
-                          <Link
-                            key={sub.to}
-                            to={sub.to}
-                            onMouseEnter={() => prefetchRoute(sub.to)}
-                            onFocus={() => prefetchRoute(sub.to)}
-                            className={`flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                              subActive
-                                ? 'bg-accent-50 text-accent-700 dark:bg-accent-950/60 dark:text-accent-300'
-                                : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
-                            }`}
-                          >
-                            <span className="truncate">{sub.label}</span>
-                            {Boolean(sub.badge && sub.badge > 0) && (
-                              <span className="inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                                {sub.badge! > 99 ? '99+' : sub.badge}
-                              </span>
-                            )}
-                          </Link>
-                        );
-                      })}
-                    </div>
                   )}
-                </div>
+                </NavLink>
               );
             })}
           </nav>
 
-          <div className="shrink-0 border-t border-line p-3">
-            <StudyFocusBar variant="sidebar" zenMode={zenMode} onToggleZen={() => setZenMode((z) => !z)} />
-
-            {isModOrAdmin && (
-              <div className="mb-2 flex items-center justify-between px-0.5">
-                <Link
-                  to="/admin"
-                  className="inline-flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-[11px] font-medium text-ink-secondary hover:bg-surface-muted hover:text-ink"
-                  title="Quản trị hệ thống"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5 text-accent-600" />
-                  Quản trị
-                </Link>
-              </div>
-            )}
-
+          {/* Minimal Sidebar Footer: Single Compact Profile Card -> Popover Menu */}
+          <div className="shrink-0 border-t border-line p-3" ref={profileMenuRef}>
             {isAuthenticated && user ? (
-              <div className="rounded-xl border border-line bg-surface-muted/60 p-2.5">
-                <div className="flex items-center gap-2.5">
-                  <Link
-                    to="/profile"
-                    className="shrink-0 transition-transform hover:scale-[1.04]"
-                    title="Xem Hồ sơ học tập cá nhân"
-                    aria-label="Mở Hồ sơ học tập cá nhân"
+              <div className="relative">
+                {profileMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Menu tài khoản"
+                    className="absolute bottom-full left-0 right-0 z-[70] mb-2 overflow-hidden rounded-2xl border border-line bg-surface p-1.5 text-xs shadow-2xl"
                   >
-                    <AvatarRenderer
-                      size={38}
-                      avatarId={wallet.equipped.avatar}
-                      frameId={wallet.equipped.avatar_frame}
-                      customAvatarUrl={wallet.equipped.custom_avatar_url}
-                      showFrame={effectToggles.avatarFrames}
-                      alt={user.full_name || user.username}
-                    />
-                  </Link>
-                  <Link
-                    to="/profile"
-                    className="min-w-0 flex-1 rounded-md transition-colors hover:text-accent-600"
-                    title="Xem Hồ sơ học tập cá nhân"
-                  >
+                    <Link
+                      to="/profile"
+                      role="menuitem"
+                      onPointerEnter={() => prefetchRoute('/profile')}
+                      onTouchStart={() => prefetchRoute('/profile')}
+                      onClick={() => setProfileMenuOpen(false)}
+                      className="flex min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 font-medium text-ink transition-colors hover:bg-surface-muted"
+                    >
+                      <UserIcon className="h-4 w-4 text-accent-600" />
+                      <span>Hồ sơ cá nhân</span>
+                    </Link>
+                    <Link
+                      to="/settings"
+                      role="menuitem"
+                      onPointerEnter={() => prefetchRoute('/settings')}
+                      onTouchStart={() => prefetchRoute('/settings')}
+                      onClick={() => setProfileMenuOpen(false)}
+                      className="flex min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 font-medium text-ink transition-colors hover:bg-surface-muted"
+                    >
+                      <Settings className="h-4 w-4 text-ink-secondary" />
+                      <span>Cài đặt</span>
+                    </Link>
+                    {isModOrAdmin && (
+                      <Link
+                        to="/admin"
+                        role="menuitem"
+                        onPointerEnter={() => prefetchRoute('/admin')}
+                        onTouchStart={() => prefetchRoute('/admin')}
+                        onClick={() => setProfileMenuOpen(false)}
+                        className="flex min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 font-medium text-ink transition-colors hover:bg-surface-muted"
+                      >
+                        <ShieldCheck className="h-4 w-4 text-accent-600" />
+                        <span>Quản trị</span>
+                      </Link>
+                    )}
+                    <div className="my-1 border-t border-line" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleLogout}
+                      className="flex min-h-[40px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left font-medium text-status-danger transition-colors hover:bg-status-danger/10"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Đăng xuất</span>
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((v) => !v)}
+                  aria-expanded={profileMenuOpen}
+                  aria-haspopup="menu"
+                  className="flex w-full items-center gap-2.5 rounded-xl border border-line bg-surface-muted/50 p-2 text-left transition-colors hover:border-line-strong hover:bg-surface-muted"
+                >
+                  <AvatarRenderer
+                    size={36}
+                    avatarId={wallet.equipped.avatar}
+                    frameId={wallet.equipped.avatar_frame}
+                    customAvatarUrl={wallet.equipped.custom_avatar_url}
+                    showFrame={effectToggles.avatarFrames}
+                    alt={user.full_name || user.username}
+                  />
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1">
                       <p className="truncate text-xs font-semibold text-ink">
                         {user.full_name || user.username}
                       </p>
-                      <BadgeRenderer badgeId={wallet.equipped.badge} size={18} />
+                      <BadgeRenderer badgeId={wallet.equipped.badge} size={16} />
                     </div>
                     <p className="truncate text-[10px] text-ink-muted">{roleLabel(user.role)}</p>
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    className="rounded-lg p-1.5 text-ink-muted hover:bg-surface hover:text-status-danger"
-                    title="Đăng xuất"
-                    aria-label="Đăng xuất"
-                  >
-                    <LogOut className="h-4 w-4" />
-                  </button>
-                </div>
-                <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-line/70 pt-2">
-                  <div className="min-w-0 truncate">
-                    <TitleRenderer titleId={wallet.equipped.title} size="xs" />
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Link
-                      to="/shop"
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[10px] font-semibold text-accent-600 transition-colors hover:border-accent-500"
-                      title="Mở Cửa hàng MetaLearn"
-                    >
-                      <ShoppingBag className="h-3 w-3" />
-                      Shop
-                    </Link>
-                    <Link
-                      to="/settings"
-                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink-muted transition-colors hover:border-accent-500 hover:text-ink"
-                      title="Cài đặt tài khoản & giao diện"
-                      aria-label="Cài đặt tài khoản và giao diện"
-                    >
-                      <Settings className="h-3 w-3" />
-                    </Link>
-                  </div>
-                </div>
+                  <ChevronUp
+                    className={`h-4 w-4 shrink-0 text-ink-muted transition-transform duration-150 ${
+                      profileMenuOpen ? 'rotate-180 text-accent-600' : ''
+                    }`}
+                  />
+                </button>
               </div>
             ) : (
               <div className="space-y-2 rounded-xl border border-line bg-surface-muted/50 p-2.5">
                 <p className="text-[11px] font-semibold text-ink">Tài khoản MetaLearn AI</p>
-                <p className="text-[10px] leading-relaxed text-ink-muted">
-                  Đăng nhập để làm bài thi, lưu lộ trình học và đồng bộ tiến độ.
-                </p>
-                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-                  <Link to="/login" className="btn-secondary min-h-[36px] px-2 py-1.5 text-xs">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Link to="/login" className="btn-secondary min-h-[38px] px-2 py-1.5 text-xs">
                     <LogIn className="h-3.5 w-3.5" />
                     Đăng nhập
                   </Link>
-                  <Link to="/register" className="btn-accent min-h-[36px] px-2 py-1.5 text-xs">
+                  <Link to="/register" className="btn-accent min-h-[38px] px-2 py-1.5 text-xs">
                     <UserPlus className="h-3.5 w-3.5" />
                     Đăng ký
                   </Link>
@@ -506,9 +423,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="print-shell-col flex min-w-0 flex-1 flex-col">
         {isSeasonalRibbon && <div className="festive-ribbon no-print" aria-hidden="true" />}
 
-        {/* Desktop Topbar Header */}
+        {/* Desktop Topbar Header (>= 768px) */}
         {!zenMode && (
-          <header className="no-print sticky top-0 z-30 hidden h-14 items-center justify-between gap-4 border-b border-line bg-surface/95 px-6 backdrop-blur-sm lg:flex">
+          <header className="no-print sticky top-0 z-30 hidden h-14 items-center justify-between gap-3 border-b border-line bg-surface/95 px-5 md:flex">
             <button
               type="button"
               data-tour-id="header-search-btn"
@@ -524,111 +441,102 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </kbd>
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
+              {!isExamRoom && (
+                <StudyFocusBar
+                  variant="topbar-pill"
+                  zenMode={zenMode}
+                  onToggleZen={() => setZenMode((z) => !z)}
+                />
+              )}
               <CoinWalletBadge align="right" />
               <NotificationBell />
-              <FloatingQuickHub
-                variant="topbar"
-                onOpenSettings={() => setSettingsOpen(true)}
-                zenMode={zenMode}
-                onToggleZen={() => setZenMode((z) => !z)}
-              />
+              <button
+                type="button"
+                onClick={() => openHandbook()}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-ink-secondary transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink"
+                title="Sổ tay hướng dẫn"
+                aria-label="Mở Sổ tay hướng dẫn"
+              >
+                <HelpCircle className="h-4 w-4" />
+              </button>
               <button
                 type="button"
                 data-tour-id="header-theme-btn"
                 onClick={() => setSettingsOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink"
-                title="Cài đặt nhanh giao diện, âm thanh & cỡ chữ"
-                aria-label="Cài đặt nhanh giao diện, âm thanh và cỡ chữ"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink"
+                title="Cài đặt nhanh giao diện, hiệu năng & âm thanh"
+                aria-label="Cài đặt nhanh giao diện, hiệu năng và âm thanh"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 text-accent-600" />
-                <span>Giao diện</span>
+                <span className="hidden lg:inline">Giao diện</span>
               </button>
             </div>
           </header>
         )}
 
-        {/* Mobile Topbar */}
+        {/* Mobile Topbar (< 768px) — clean, compact, no duplicate sub-nav pill strip */}
         {!(zenMode && isExamRoom) && (
-        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-1.5 border-b border-line bg-surface/95 px-2.5 sm:gap-2 sm:px-4 lg:hidden">
-          <Link to="/" className="flex min-w-0 items-center gap-2">
-            <BrandLogo className="h-6 w-6 shrink-0" />
-            <span className="hidden truncate text-sm font-semibold tracking-tight text-ink min-[380px]:inline">
-              MetaLearn <span className="text-accent-600">AI</span>
-            </span>
-          </Link>
-          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-            <CoinWalletBadge compact align="right" />
-            <NotificationBell />
-            <FloatingQuickHub
-              variant="mobile-icon"
-              onOpenSettings={() => setSettingsOpen(true)}
-              zenMode={zenMode}
-              onToggleZen={() => setZenMode((z) => !z)}
-            />
-            <button
-              type="button"
-              data-tour-id="header-search-btn"
-              onClick={() => setPaletteOpen(true)}
-              className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
-              aria-label="Tìm nhanh"
-            >
-              <Search className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              data-tour-id="header-theme-btn"
-              onClick={() => setSettingsOpen(true)}
-              className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
-              aria-label="Cài đặt giao diện và cỡ chữ"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-            </button>
-            {!isAuthenticated && (
-              <Link to="/login" className="btn-accent hidden min-h-[36px] px-3 py-1.5 text-xs sm:inline-flex">
-                Đăng nhập
-              </Link>
-            )}
-          </div>
-        </header>
-        )}
-
-        {/* Mobile Sticky Scrollable Sub-Navigation Pill Bar — ensures every sub-page is 1-tap reachable on mobile */}
-        {!isExamRoom && !zenMode && activeGroup?.subLinks && activeGroup.subLinks.length > 1 && (
-          <div
-            aria-label={`Điều hướng phụ ${activeGroup.label}`}
-            className="no-print sticky top-14 z-20 border-b border-line bg-surface/95 backdrop-blur-sm lg:hidden"
-          >
-            <div className="flex items-center gap-1.5 overflow-x-auto px-3 py-2 scrollbar-none">
-              {activeGroup.subLinks.map((sub) => {
-                const subActive = isSubLinkActive(sub.to);
-                return (
-                  <Link
-                    key={sub.to}
-                    to={sub.to}
-                    onMouseEnter={() => prefetchRoute(sub.to)}
-                    onFocus={() => prefetchRoute(sub.to)}
-                    className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                      subActive
-                        ? 'border-accent-600 bg-accent-600 text-white shadow-sm'
-                        : 'border-line bg-surface-muted/60 text-ink-secondary hover:bg-surface-muted hover:text-ink'
-                    }`}
-                  >
-                    <span>{sub.label}</span>
-                    {Boolean(sub.badge && sub.badge > 0) && (
-                      <span
-                        className={`inline-flex min-w-[16px] items-center justify-center rounded-full px-1 py-0.5 font-mono text-[9px] font-bold ${
-                          subActive ? 'bg-white text-rose-600' : 'bg-rose-600 text-white'
-                        }`}
-                      >
-                        {sub.badge! > 99 ? '99+' : sub.badge}
-                      </span>
-                    )}
-                  </Link>
-                );
-              })}
+          <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-1.5 border-b border-line bg-surface/95 px-2.5 sm:gap-2 sm:px-4 md:hidden">
+            <Link to="/" className="flex min-w-0 items-center gap-2">
+              <BrandLogo className="h-6 w-6 shrink-0" />
+              <span className="hidden truncate text-sm font-semibold tracking-tight text-ink min-[380px]:inline">
+                MetaLearn <span className="text-accent-600">AI</span>
+              </span>
+            </Link>
+            <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+              <CoinWalletBadge compact align="right" />
+              <NotificationBell />
+              <button
+                type="button"
+                onClick={() => openHandbook()}
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
+                aria-label="Mở hướng dẫn"
+                title="Hướng dẫn"
+              >
+                <HelpCircle className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-tour-id="header-search-btn"
+                onClick={() => setPaletteOpen(true)}
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
+                aria-label="Tìm nhanh"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-tour-id="header-theme-btn"
+                onClick={() => setSettingsOpen(true)}
+                className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
+                aria-label="Cài đặt giao diện và cỡ chữ"
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+              </button>
+              {isAuthenticated && user ? (
+                <button
+                  type="button"
+                  onClick={() => setMobileAccountSheetOpen(true)}
+                  className="ml-0.5 flex h-10 w-10 items-center justify-center rounded-full border border-line bg-surface-muted/50"
+                  aria-label="Mở menu tài khoản"
+                >
+                  <AvatarRenderer
+                    size={28}
+                    avatarId={wallet.equipped.avatar}
+                    frameId={wallet.equipped.avatar_frame}
+                    customAvatarUrl={wallet.equipped.custom_avatar_url}
+                    showFrame={false}
+                    alt={user.full_name || user.username}
+                  />
+                </button>
+              ) : (
+                <Link to="/login" className="btn-accent min-h-[36px] px-2.5 py-1.5 text-xs">
+                  Đăng nhập
+                </Link>
+              )}
             </div>
-          </div>
+          </header>
         )}
 
         {/* Offline Queue Banner */}
@@ -643,7 +551,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
               {isOnline && queuedCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => flushSubmissionQueue().then((r) => toast.success(`Đã đồng bộ ${r.synced} bài nộp.`))}
+                  onClick={() =>
+                    flushSubmissionQueue().then((r) =>
+                      toast.success(`Đã đồng bộ ${r.synced} bài nộp.`)
+                    )
+                  }
                   className="rounded-md bg-status-danger px-2.5 py-1 text-xs font-medium text-white"
                 >
                   Đồng bộ ngay
@@ -656,18 +568,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
         {/* Global Admin Broadcasts & Maintenance Status */}
         <SystemBroadcastBanner />
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-24 sm:px-6 lg:px-8 lg:pb-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-24 sm:px-6 md:pb-8 lg:px-8">
           {children}
         </main>
 
         {!isExamRoom && <BrandFooter compact />}
       </div>
 
-      {/* Mobile 5-Button Bottom Navigation Bar (safe z-30, >=44px tap targets) */}
+      {/* Mobile 5-Button Fixed Bottom Navigation Bar (< 768px, >= 44x44px tap targets) */}
       {!isExamRoom && !zenMode && (
         <nav
           aria-label="Điều hướng di động"
-          className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] lg:hidden"
+          className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] md:hidden"
         >
           <div className="grid h-16 grid-cols-5">
             {primaryNav.map((group) => {
@@ -678,7 +590,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   key={group.id}
                   to={group.to}
                   data-tour-id={group.tourId}
-                  onMouseEnter={() => prefetchRoute(group.to)}
+                  onPointerEnter={() => prefetchRoute(group.to)}
+                  onTouchStart={() => prefetchRoute(group.to)}
                   onFocus={() => prefetchRoute(group.to)}
                   className={`relative flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 px-1 text-[11px] font-medium transition-colors ${
                     active ? 'font-semibold text-accent-600' : 'text-ink-muted hover:text-ink'
@@ -704,6 +617,86 @@ export function Layout({ children }: { children: React.ReactNode }) {
             })}
           </div>
         </nav>
+      )}
+
+      {/* Mobile Account Bottom Sheet */}
+      {mobileAccountSheetOpen && isAuthenticated && user && (
+        <div
+          className="no-print fixed inset-0 z-[85] flex items-end bg-zinc-950/50 md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tài khoản của bạn"
+          onClick={() => setMobileAccountSheetOpen(false)}
+        >
+          <div
+            className="animate-sheet-up w-full rounded-t-3xl border-t border-line bg-surface p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-line pb-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <AvatarRenderer
+                  size={42}
+                  avatarId={wallet.equipped.avatar}
+                  frameId={wallet.equipped.avatar_frame}
+                  customAvatarUrl={wallet.equipped.custom_avatar_url}
+                  showFrame={effectToggles.avatarFrames}
+                  alt={user.full_name || user.username}
+                />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-ink">
+                    {user.full_name || user.username}
+                  </p>
+                  <p className="truncate text-xs text-ink-muted">{roleLabel(user.role)}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileAccountSheetOpen(false)}
+                className="flex h-11 w-11 items-center justify-center rounded-xl text-ink-muted hover:bg-surface-muted"
+                aria-label="Đóng menu tài khoản"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5 text-sm">
+              <Link
+                to="/profile"
+                onClick={() => setMobileAccountSheetOpen(false)}
+                className="flex min-h-[46px] items-center gap-3 rounded-xl px-3.5 py-2.5 font-medium text-ink hover:bg-surface-muted"
+              >
+                <UserIcon className="h-4 w-4 text-accent-600" />
+                <span>Hồ sơ cá nhân</span>
+              </Link>
+              <Link
+                to="/settings"
+                onClick={() => setMobileAccountSheetOpen(false)}
+                className="flex min-h-[46px] items-center gap-3 rounded-xl px-3.5 py-2.5 font-medium text-ink hover:bg-surface-muted"
+              >
+                <Settings className="h-4 w-4 text-ink-secondary" />
+                <span>Cài đặt</span>
+              </Link>
+              {isModOrAdmin && (
+                <Link
+                  to="/admin"
+                  onClick={() => setMobileAccountSheetOpen(false)}
+                  className="flex min-h-[46px] items-center gap-3 rounded-xl px-3.5 py-2.5 font-medium text-ink hover:bg-surface-muted"
+                >
+                  <ShieldCheck className="h-4 w-4 text-accent-600" />
+                  <span>Quản trị</span>
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left font-medium text-status-danger hover:bg-status-danger/10"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Đăng xuất</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <SeasonalEffects />

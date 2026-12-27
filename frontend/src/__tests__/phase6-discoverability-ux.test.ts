@@ -90,27 +90,39 @@ describe('Phase 6 — Feature Discoverability, Live Ctrl+K & Motivation Loop', (
     }
   });
 
-  it('verifies Sidebar in Layout.tsx wires Avatar & Name to /profile, exposes /lessons/studio, and unlocks /teacher for ADMIN', () => {
+  it('verifies v4 5-flat-item Sidebar & Profile Popover in Layout.tsx, /lessons/studio in Learn tabs, and /teacher shortcut on Dashboard', () => {
     const layoutSource = fs.readFileSync(
       path.resolve(SRC_DIR, 'components', 'Layout.tsx'),
       'utf-8'
     );
-    // Sidebar exposes /lessons/studio under Học tập
-    expect(layoutSource).toContain("to: '/lessons/studio'");
-    // Sidebar exposes /teacher for both TEACHER and ADMIN
-    expect(layoutSource).toContain("user?.role === 'TEACHER' || user?.role === 'ADMIN'");
-    expect(layoutSource).toContain("to: '/teacher'");
-    // Authenticated profile footer links Avatar and User Display Name to /profile (NOT /shop or /settings)
-    const authFooterStart = layoutSource.indexOf('{isAuthenticated && user ? (');
-    expect(authFooterStart).toBeGreaterThan(-1);
-    const authFooterEnd = layoutSource.indexOf(') : (', authFooterStart);
-    expect(authFooterEnd).toBeGreaterThan(authFooterStart);
-    const authFooterChunk = layoutSource.slice(authFooterStart, authFooterEnd);
-    const profileLinkMatches = [...authFooterChunk.matchAll(/to="\/profile"/g)];
-    expect(profileLinkMatches.length).toBeGreaterThanOrEqual(2);
-    // Dedicated Shop and Settings buttons remain present in footer
-    expect(authFooterChunk).toContain('to="/shop"');
-    expect(authFooterChunk).toContain('to="/settings"');
+    // Flat 5-item primary navigation (Tổng quan, Học tập, Phòng thi, Cộng đồng, Cửa hàng)
+    expect(layoutSource).toContain("label: 'Tổng quan'");
+    expect(layoutSource).toContain("label: 'Học tập'");
+    expect(layoutSource).toContain("label: 'Phòng thi'");
+    expect(layoutSource).toContain("label: 'Cộng đồng'");
+    expect(layoutSource).toContain("label: 'Cửa hàng'");
+    // Compact Profile Popover links cleanly to /profile, /settings, and /admin (RBAC)
+    expect(layoutSource).toContain('to="/profile"');
+    expect(layoutSource).toContain('to="/settings"');
+    expect(layoutSource).toContain('to="/admin"');
+    // Mobile 5-item bottom bar with >=44px tap targets and safe-area inset
+    expect(layoutSource).toContain('Điều hướng di động');
+    expect(layoutSource).toContain('min-h-[44px] min-w-[44px]');
+    expect(layoutSource).toContain('env(safe-area-inset-bottom)');
+
+    // LearnSectionTabs exposes /lessons/studio directly under Học tập
+    const learnTabsSrc = fs.readFileSync(
+      path.resolve(SRC_DIR, 'components', 'LearnSectionTabs.tsx'),
+      'utf-8'
+    );
+    expect(learnTabsSrc).toContain("to: '/lessons/studio'");
+
+    // StudentDashboardPage exposes /teacher shortcut for TEACHER / ADMIN
+    const dashSrc = fs.readFileSync(
+      path.resolve(SRC_DIR, 'pages', 'StudentDashboardPage.tsx'),
+      'utf-8'
+    );
+    expect(dashSrc).toContain('/teacher');
   });
 
   it('detects exam code shortcuts and normalizes legacy /library?open= URLs cleanly', () => {

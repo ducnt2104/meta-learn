@@ -16,6 +16,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  Palette,
   Plus,
   Printer,
   RefreshCw,
@@ -57,21 +58,22 @@ import {
 import {
   ingestExamFiles,
   ingestRawExamText,
-  sanitizeQuestionsForPublish,
   type AutoBuiltExamDraft,
   type IngestProgress,
 } from '@/lib/examFileIngest';
 import { triggerDownload } from '@/lib/export';
 import { createId } from '@/lib/id';
-import type {
-  CodeAvailabilityResponse,
-  Difficulty,
-  Exam,
-  ExamBountyPool,
-  ExamParseV2Metadata,
-  Question,
-  QuestionType,
-  ReadingPassage,
+import { getWasmSync } from '@/lib/wasmRuntime';
+import {
+  EXAM_THEME_PRESETS,
+  type CodeAvailabilityResponse,
+  type Difficulty,
+  type Exam,
+  type ExamBountyPool,
+  type ExamParseV2Metadata,
+  type Question,
+  type QuestionType,
+  type ReadingPassage,
 } from '@/types';
 import type {
   AntiCheatConfig,
@@ -89,7 +91,6 @@ import type {
   Visibility,
 } from '@/types/v2';
 import {
-  criterionToLegacyMode,
   DEFAULT_ANTI_CHEAT,
   DEFAULT_LEADERBOARD_CONFIG,
   DEFAULT_SCORING_RULE,
@@ -186,6 +187,8 @@ export function ExamCreatorPage() {
   const [banks, setBanks] = useState<QuestionBank[]>([]);
   const [bountyPool, setBountyPool] = useState<ExamBountyPool>(DEFAULT_EXAM_BOUNTY_POOL);
   const [lockedBountyFunded, setLockedBountyFunded] = useState<number>(0);
+  const [examThemeId, setExamThemeId] = useState<string>('exam_theme_default');
+  const [allowStudentTheme, setAllowStudentTheme] = useState<boolean>(true);
 
   // Batch point setter per Part
   const [batchPoints, setBatchPoints] = useState<Record<ExamSection, string>>({
@@ -298,6 +301,8 @@ export function ExamCreatorPage() {
         }
         setAvailableFrom(res.available_from ? res.available_from.slice(0, 16) : '');
         setAvailableTo(res.available_to ? res.available_to.slice(0, 16) : '');
+        setExamThemeId(res.exam_theme_id || 'exam_theme_default');
+        setAllowStudentTheme(res.allow_student_theme !== false);
         if (res.bounty_pool) {
           setBountyPool({
             ...DEFAULT_EXAM_BOUNTY_POOL,
@@ -532,45 +537,40 @@ export function ExamCreatorPage() {
   };
 
   const handleSplitViewPublishNow = async (p: SplitViewPublishPayload) => {
-    const normalizedLb: LeaderboardConfig = {
-      ...leaderboardConfig,
-      priority_order: normalizePriorityOrder(leaderboardConfig.priority_order),
-    };
-    const payload: Record<string, unknown> = {
-      title: (p.metadata.title || title || 'Đề thi mới').trim(),
-      subject: (p.metadata.subject || subject || '').trim(),
-      grade: (p.metadata.grade || grade || '').trim(),
-      grade_level: (p.metadata.grade || grade || '').trim(),
-      organization: (p.metadata.organization || organization || '').trim(),
-      school_year: (p.metadata.school_year || schoolYear || '').trim(),
-      original_code: (p.metadata.original_code || originalCode || '').trim(),
-      description: description.trim(),
-      duration_minutes: Math.max(0, Number(p.metadata.duration_minutes ?? durationMinutes) || 0),
-      shuffle_questions: p.metadata.shuffle_questions,
-      shuffle_options: p.metadata.shuffle_options,
-      shuffle_true_false_items: shuffleTfItems,
-      show_result_immediately: reviewPolicy === 'IMMEDIATE_FULL',
-      require_login: requireLogin,
-      ask_class_name: askClassName,
-      max_attempts: maxAttempts,
-      visibility,
-      exam_mode: examMode,
-      review_policy: reviewPolicy,
-      leaderboard_mode: criterionToLegacyMode(normalizedLb.priority_order[0]),
-      leaderboard_public: normalizedLb.enabled,
-      leaderboard_config: normalizedLb,
-      sub_exam_config: subExamConfig,
-      anti_cheat_config: antiCheat,
-      scoring_rule: scoringRule,
-      section_scoring: sectionScoring,
-      passages: p.passages || [],
-      questions: sanitizeQuestionsForPublish(p.questions),
-      is_published: true,
-    };
-    if (p.metadata.custom_slug) {
-      payload.custom_slug = p.metadata.custom_slug;
-      payload.share_code = p.metadata.custom_slug;
-    }
+    const payload = JSON.parse(
+      getWasmSync().exam_creator_op_json(
+        'build_save_payload',
+        JSON.stringify({
+          title: p.metadata.title || title || 'Đề thi mới',
+          subject: p.metadata.subject || subject || '',
+          grade: p.metadata.grade || grade || '',
+          organization: p.metadata.organization || organization || '',
+          schoolYear: p.metadata.school_year || schoolYear || '',
+          originalCode: p.metadata.original_code || originalCode || '',
+          description,
+          durationMinutes: Number(p.metadata.duration_minutes ?? durationMinutes) || 0,
+          shuffleQuestions: p.metadata.shuffle_questions,
+          shuffleOptions: p.metadata.shuffle_options,
+          shuffleTfItems,
+          requireLogin,
+          askClassName,
+          maxAttempts,
+          visibility,
+          examMode,
+          reviewPolicy,
+          leaderboardConfig,
+          subExamConfig,
+          antiCheat,
+          scoringRule,
+          sectionScoring,
+          examThemeId,
+          allowStudentTheme,
+          passages: p.passages || [],
+          questions: p.questions,
+          customSlug: p.metadata.custom_slug || '',
+        })
+      )
+    ) as Record<string, unknown>;
 
     const created = await api.post<Exam & { code?: string }>('/api/exams', payload);
     const resolvedCode = created?.share_code || created?.code || p.metadata.custom_slug || '';
@@ -643,65 +643,42 @@ export function ExamCreatorPage() {
   };
 
   const addQuestionByType = (qt: QuestionType) => {
-    const secMap = {
-      MCQ_SINGLE: 'PART_I',
-      TRUE_FALSE_GROUP: 'PART_II',
-      SHORT_ANSWER: 'PART_III',
-      ESSAY: 'PART_IV',
-    } as const;
-    const ptsMap = { MCQ_SINGLE: 25, TRUE_FALSE_GROUP: 100, SHORT_ANSWER: 50, ESSAY: 200 };
-    setQuestions((prev) => [
-      ...prev,
-      {
-        id: createId('q'),
-        content: '',
-        options: qt === 'MCQ_SINGLE' ? ['', '', '', ''] : [],
-        correct_index: 0,
-        explanation: '',
-        topic_tag: subject,
-        difficulty: 'medium',
-        question_type: qt,
-        section: secMap[qt],
-        points_centi: ptsMap[qt],
-        cognitive_level: 'UNDERSTAND',
-        true_false_items:
-          qt === 'TRUE_FALSE_GROUP'
-            ? [
-                { id: 'a', content: '', is_true: true },
-                { id: 'b', content: '', is_true: false },
-                { id: 'c', content: '', is_true: true },
-                { id: 'd', content: '', is_true: false },
-              ]
-            : [],
-        accepted_answers: [],
-        numeric_tolerance: 0,
-        rubric_criteria:
-          qt === 'ESSAY'
-            ? [{ id: createId('rub'), description: 'Lập luận đúng', max_score_centi: 100 }]
-            : [],
-        allow_essay_images: qt === 'ESSAY',
-      },
-    ]);
+    const created = JSON.parse(
+      getWasmSync().exam_creator_op_json(
+        'create_question',
+        JSON.stringify({
+          questionType: qt,
+          id: createId('q'),
+          rubId: createId('rub'),
+          subject,
+        })
+      )
+    ) as Question;
+    setQuestions((prev) => [...prev, created]);
   };
 
   const applyBatchPointsForPart = (sec: ExamSection) => {
-    const parsed = Number(batchPoints[sec]);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      toast.warning('Nhập số điểm hợp lệ (>= 0).');
+    const res = JSON.parse(
+      getWasmSync().exam_creator_op_json(
+        'batch_points',
+        JSON.stringify({ questions, section: sec, rawPoints: batchPoints[sec] })
+      )
+    ) as {
+      ok: boolean;
+      warning?: string;
+      questions?: Question[];
+      updatedCount?: number;
+      parsedPoints?: number;
+      sectionLabel?: string;
+    };
+    if (!res.ok || !res.questions) {
+      toast.warning(res.warning || 'Nhập số điểm hợp lệ (>= 0).');
       return;
     }
-    const centi = Math.round(parsed * 100);
-    let updated = 0;
-    setQuestions((prev) =>
-      prev.map((q) => {
-        if ((q.section || 'PART_I') === sec) {
-          updated += 1;
-          return { ...q, points_centi: centi };
-        }
-        return q;
-      })
+    setQuestions(res.questions);
+    toast.success(
+      `Đã cập nhật ${res.updatedCount ?? 0} câu thuộc ${res.sectionLabel || SECTION_SHORT_LABELS[sec]} thành ${res.parsedPoints} điểm/câu.`
     );
-    toast.success(`Đã cập nhật ${updated} câu thuộc ${SECTION_SHORT_LABELS[sec]} thành ${parsed} điểm/câu.`);
   };
 
   const handleSaveToBank = async (bankId: string, edited: Question[]) => {
@@ -719,11 +696,14 @@ export function ExamCreatorPage() {
     });
   };
 
-  const sectionCounts: Record<ExamSection, number> = {
-    PART_I: questions.filter((q) => (q.section || 'PART_I') === 'PART_I').length,
-    PART_II: questions.filter((q) => q.section === 'PART_II').length,
-    PART_III: questions.filter((q) => q.section === 'PART_III').length,
-    PART_IV: questions.filter((q) => q.section === 'PART_IV').length,
+  const { sectionCounts, subExamSectionCounts } = JSON.parse(
+    getWasmSync().exam_creator_op_json(
+      'sub_exam_counts',
+      JSON.stringify({ questions, subExamConfig })
+    )
+  ) as {
+    sectionCounts: Record<ExamSection, number>;
+    subExamSectionCounts: Record<ExamSection, number>;
   };
 
   const getGroupCount = (sec: ExamSection) =>
@@ -739,38 +719,6 @@ export function ExamCreatorPage() {
       };
     });
   };
-
-  const subExamSectionCounts: Record<ExamSection, number> = (() => {
-    if (!subExamConfig.enabled) return sectionCounts;
-    if (subExamConfig.mode === 'by_group') {
-      return {
-        PART_I: getGroupCount('PART_I'),
-        PART_II: getGroupCount('PART_II'),
-        PART_III: getGroupCount('PART_III'),
-        PART_IV: getGroupCount('PART_IV'),
-      };
-    }
-    const totalAvail = questions.length;
-    const req = Math.min(totalAvail, Math.max(0, subExamConfig.question_count || 0));
-    if (totalAvail <= 0 || req <= 0) {
-      return { PART_I: 0, PART_II: 0, PART_III: 0, PART_IV: 0 };
-    }
-    const out: Record<ExamSection, number> = { PART_I: 0, PART_II: 0, PART_III: 0, PART_IV: 0 };
-    let assigned = 0;
-    const activeSecs = (['PART_I', 'PART_II', 'PART_III', 'PART_IV'] as ExamSection[]).filter(
-      (s) => sectionCounts[s] > 0
-    );
-    activeSecs.forEach((sec, idx) => {
-      if (idx === activeSecs.length - 1) {
-        out[sec] = Math.max(0, req - assigned);
-      } else {
-        const share = Math.min(sectionCounts[sec], Math.round((req * sectionCounts[sec]) / totalAvail));
-        out[sec] = share;
-        assigned += share;
-      }
-    });
-    return out;
-  })();
 
   const handleMainSectionScoringChange = (next: SectionScoringConfig) => {
     setSectionScoring(next);
@@ -824,91 +772,62 @@ export function ExamCreatorPage() {
   };
 
   const handleSaveExam = async () => {
-    if (!title.trim()) {
-      toast.warning('Vui lòng nhập tiêu đề đề thi.');
+    const check = JSON.parse(
+      getWasmSync().exam_creator_op_json(
+        'validate_save',
+        JSON.stringify({
+          title,
+          questions,
+          customSlug,
+          codeAvailable: !codeCheck || codeCheck.available,
+          subExamConfig,
+        })
+      )
+    ) as { ok: boolean; warning?: string | null };
+    if (!check.ok) {
+      toast.warning(check.warning || 'Vui lòng kiểm tra lại cấu hình đề thi.');
       return;
-    }
-    if (questions.length === 0) {
-      toast.warning('Đề thi cần ít nhất 1 câu hỏi.');
-      return;
-    }
-    if (customSlug.trim() && codeCheck && !codeCheck.available) {
-      toast.warning('Mã đề tùy chỉnh đã tồn tại. Hãy chọn mã khác hoặc một trong các gợi ý.');
-      return;
-    }
-    if (subExamConfig.enabled) {
-      if (!Number.isFinite(subExamConfig.total_score) || subExamConfig.total_score < 0) {
-        toast.warning('Tổng điểm đề con phải lớn hơn hoặc bằng 0.');
-        return;
-      }
-      if (subExamConfig.mode === 'total') {
-        if (subExamConfig.question_count <= 0 || subExamConfig.question_count > questions.length) {
-          toast.warning(`Số lượng câu đề con phải từ 1 đến ${questions.length}.`);
-          return;
-        }
-      } else {
-        let sum = 0;
-        for (const sec of ['PART_I', 'PART_II', 'PART_III', 'PART_IV'] as ExamSection[]) {
-          const reqCount = getGroupCount(sec);
-          if (reqCount > sectionCounts[sec]) {
-            toast.warning(
-              `${SECTION_SHORT_LABELS[sec]} chỉ có ${sectionCounts[sec]} câu, không thể rút ${reqCount} câu.`
-            );
-            return;
-          }
-          sum += reqCount;
-        }
-        if (sum <= 0) {
-          toast.warning('Vui lòng nhập ít nhất 1 câu hỏi cho một Phần trong chế độ Lấy theo nhóm.');
-          return;
-        }
-      }
     }
 
     setSaving(true);
     try {
-      const normalizedLb: LeaderboardConfig = {
-        ...leaderboardConfig,
-        priority_order: normalizePriorityOrder(leaderboardConfig.priority_order),
-      };
-      const payload: Record<string, unknown> = {
-        title: title.trim(),
-        subject: subject.trim(),
-        grade: grade.trim(),
-        grade_level: grade.trim(),
-        organization: organization.trim(),
-        school_year: schoolYear.trim(),
-        original_code: originalCode.trim(),
-        description: description.trim(),
-        duration_minutes: Math.max(0, Number(durationMinutes) || 0),
-        shuffle_questions: shuffleQuestions,
-        shuffle_options: shuffleOptions,
-        shuffle_true_false_items: shuffleTfItems,
-        show_result_immediately: reviewPolicy === 'IMMEDIATE_FULL',
-        require_login: requireLogin,
-        ask_class_name: askClassName,
-        max_attempts: maxAttempts,
-        visibility,
-        exam_mode: examMode,
-        review_policy: reviewPolicy,
-        leaderboard_mode: criterionToLegacyMode(normalizedLb.priority_order[0]),
-        leaderboard_public: normalizedLb.enabled,
-        leaderboard_config: normalizedLb,
-        sub_exam_config: subExamConfig,
-        available_from: availableFrom ? new Date(availableFrom).toISOString() : '',
-        available_to: availableTo ? new Date(availableTo).toISOString() : '',
-        anti_cheat_config: antiCheat,
-        scoring_rule: scoringRule,
-        section_scoring: sectionScoring,
-        passages,
-        questions: sanitizeQuestionsForPublish(questions),
-        is_published: true,
-      };
+      const payload = JSON.parse(
+        getWasmSync().exam_creator_op_json(
+          'build_save_payload',
+          JSON.stringify({
+            title,
+            subject,
+            grade,
+            organization,
+            schoolYear,
+            originalCode,
+            description,
+            durationMinutes: Number(durationMinutes) || 0,
+            shuffleQuestions,
+            shuffleOptions,
+            shuffleTfItems,
+            requireLogin,
+            askClassName,
+            maxAttempts,
+            visibility,
+            examMode,
+            reviewPolicy,
+            leaderboardConfig,
+            subExamConfig,
+            availableFromIso: availableFrom ? new Date(availableFrom).toISOString() : '',
+            availableToIso: availableTo ? new Date(availableTo).toISOString() : '',
+            antiCheat,
+            scoringRule,
+            sectionScoring,
+            examThemeId,
+            allowStudentTheme,
+            passages,
+            questions,
+            customSlug,
+          })
+        )
+      ) as Record<string, unknown>;
 
-      if (customSlug.trim()) {
-        payload.custom_slug = customSlug.trim();
-        payload.share_code = customSlug.trim();
-      }
       if (accessPassword.trim()) {
         payload.access_password = accessPassword.trim();
       }
@@ -1395,6 +1314,71 @@ export function ExamCreatorPage() {
                 value={availableTo}
                 onChange={(e) => setAvailableTo(e.target.value)}
               />
+            </div>
+          </div>
+
+          {/* Default Exam Room Theme & Student Theme Permission */}
+          <div className="space-y-3 rounded-xl border border-line bg-surface-muted/40 p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <Palette className="mt-0.5 h-4 w-4 shrink-0 text-accent-600" />
+                <div>
+                  <p className="font-semibold text-ink">Giao diện phòng thi mặc định của đề</p>
+                  <p className="text-[11px] text-ink-muted">
+                    Chọn phong cách hiển thị chuẩn cho học sinh khi mở phòng thi này.
+                  </p>
+                </div>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 font-semibold text-ink">
+                <input
+                  type="checkbox"
+                  checked={allowStudentTheme}
+                  onChange={(e) => setAllowStudentTheme(e.target.checked)}
+                  className="accent-accent-600"
+                />
+                <span>Cho phép học sinh dùng giao diện cá nhân</span>
+              </label>
+            </div>
+
+            {!allowStudentTheme && (
+              <p className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-50/70 px-3 py-1.5 text-[11px] font-medium text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/35 dark:text-amber-200">
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                Khóa theo giao diện chuẩn của đề — học sinh sẽ làm bài đúng với chủ đề bạn chọn bên dưới.
+              </p>
+            )}
+
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {EXAM_THEME_PRESETS.map((theme) => {
+                const selected = examThemeId === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => setExamThemeId(theme.id)}
+                    className={`flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${
+                      selected
+                        ? 'border-accent-600 bg-accent-50/70 ring-1 ring-accent-500/35 dark:bg-accent-950/40'
+                        : 'border-line bg-surface hover:bg-surface-muted'
+                    }`}
+                  >
+                    <div
+                      className="flex h-9 w-11 shrink-0 items-end justify-end rounded-lg border border-black/15 p-1"
+                      style={{
+                        background: `linear-gradient(135deg, ${theme.colors[0]}, ${theme.colors[1]} 55%, ${theme.colors[2]})`,
+                      }}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-white/80"
+                        style={{ backgroundColor: theme.colors[2] }}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-ink">{theme.name}</p>
+                      <p className="truncate text-[10px] text-ink-muted">{theme.description}</p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

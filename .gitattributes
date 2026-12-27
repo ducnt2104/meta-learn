@@ -1,0 +1,4 @@
+# Exclude generated WASM bindings and static JSON exports from GitHub Linguist statistics
+frontend/src/wasm-pkg/** linguist-generated=true
+wasm-core/pkg/** linguist-generated=true
+docs/*.json linguist-generated=true

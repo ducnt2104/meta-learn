@@ -103,7 +103,7 @@ export function LeaderboardPanel({
   const tieLabel =
     LEADERBOARD_TIE_BREAKER_LABELS[data?.tie_breaker || 'duration_asc'] ||
     'Thời gian làm ngắn hơn';
-  const useVirtual = entries.length >= 50;
+  const useVirtual = entries.length > 20;
 
   const rowVirtualizer = useVirtualizer({
     count: useVirtual ? entries.length : 0,

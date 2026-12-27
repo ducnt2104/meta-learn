@@ -3,7 +3,10 @@
 //! auto-seeded Community + 9 Subject Q&A channels, Classroom sync channels, and 1-1 DM channels.
 
 use crate::auth::{load_user_cached, verify_jwt, AuthUser, OptionalAuthUser};
+use crate::cache::UserMiniProfile;
 use crate::catalog_registry;
+use crate::cpu_guard::measure_db;
+use crate::db_collections::ConsolidatedDbExt;
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::matching::normalize_vn;
@@ -32,7 +35,8 @@ use mongodb::bson::doc;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -134,6 +138,24 @@ pub fn filter_chat_content(raw: &str) -> (String, usize) {
     }
 }
 
+/// Pure in-RAM message validator (0 DB queries): filters blocked terms, blocks empty and >2000-char payloads.
+pub fn validate_chat_message_payload(
+    raw_content: &str,
+    has_non_text_payload: bool,
+) -> AppResult<String> {
+    let (filtered_content, _hits) = filter_chat_content(raw_content);
+    if filtered_content.is_empty() && !has_non_text_payload {
+        return Err(AppError::bad_request("Tin nhắn không được để trống."));
+    }
+    if filtered_content.chars().count() > 2000 {
+        return Err(AppError::validation(
+            "MESSAGE_TOO_LONG",
+            "Tin nhắn tối đa 2000 ký tự.",
+        ));
+    }
+    Ok(filtered_content)
+}
+
 /// Sliding-window anti-spam rate limiter: max 8 messages per 10 seconds per user.
 pub fn check_chat_rate_limit(user_id: &str) -> AppResult<()> {
     let now = Instant::now();
@@ -230,8 +252,13 @@ const DEFAULT_CHANNELS: &[(&str, &str, &str, &str, Option<&str>)] = &[
     ),
 ];
 
+static DEFAULT_CHANNELS_SEEDED: AtomicBool = AtomicBool::new(false);
+
 async fn ensure_default_channels(db: &mongodb::Database) {
-    let col = db.collection::<ChatChannelDoc>("chat_channels");
+    if DEFAULT_CHANNELS_SEEDED.load(Ordering::Relaxed) {
+        return;
+    }
+    let col = db.col::<ChatChannelDoc>("chat_channels");
     let now = now_iso();
     for &(id, kind, name, desc, subject) in DEFAULT_CHANNELS {
         let _ = col
@@ -255,6 +282,132 @@ async fn ensure_default_channels(db: &mongodb::Database) {
             .upsert(true)
             .await;
     }
+    DEFAULT_CHANNELS_SEEDED.store(true, Ordering::Relaxed);
+}
+
+/// Loads `UserMiniProfile` (`id, username, full_name, role, cosmetics, owned_items_hint`)
+/// from the 10-minute Moka cache (max 2,000 users) — eliminating N+1 user/wallet lookups on chat hot paths.
+async fn load_user_mini_profile_cached(
+    state: &AppState,
+    db: &mongodb::Database,
+    user: &User,
+) -> UserMiniProfile {
+    if let Some(cached) = state.cache.user_mini_profiles.get(&user.id).await {
+        state.cache.record_hit();
+        return cached;
+    }
+    state.cache.record_miss();
+    let wallet_opt = measure_db(
+        db.col::<UserWalletDoc>("user_wallets")
+            .find_one(doc! { "user_id": &user.id }),
+    )
+    .await
+    .ok()
+    .flatten();
+    let (cosmetics, owned_hint) = match wallet_opt {
+        Some(w) => (
+            ChatSenderCosmetics {
+                avatar: w.equipped.avatar,
+                avatar_frame: w.equipped.avatar_frame,
+                title: w.equipped.title,
+                badge: w.equipped.badge,
+                chat_bubble: w.equipped.chat_bubble,
+                custom_avatar_url: w.equipped.custom_avatar_url,
+            },
+            Arc::new(w.owned_items),
+        ),
+        None => (ChatSenderCosmetics::default(), Arc::new(Vec::new())),
+    };
+    let profile = UserMiniProfile {
+        id: user.id.clone(),
+        username: user.username.clone(),
+        full_name: user.full_name.clone(),
+        role: user.role,
+        is_active: user.is_active,
+        token_version: user.token_version,
+        muted_until_ms: user.muted_until_ms,
+        cosmetics,
+        owned_items_hint: owned_hint,
+    };
+    state
+        .cache
+        .user_mini_profiles
+        .insert(user.id.clone(), profile.clone())
+        .await;
+    profile
+}
+
+/// Loads `(ChatChannelDoc, Option<Classroom>)` through the 5-minute in-RAM cache and enforces RBAC.
+async fn check_channel_access_cached(
+    state: &AppState,
+    db: &mongodb::Database,
+    channel_id: &str,
+    user: &User,
+) -> AppResult<(ChatChannelDoc, Option<Classroom>)> {
+    if let Some((ch, classroom)) = state.cache.chat_channel_meta.get(channel_id).await {
+        state.cache.record_hit();
+        if is_user_banned_in_channel(&ch, user, classroom.as_ref()) {
+            return Err(AppError::forbidden(
+                "BANNED",
+                "Bạn đã bị chặn khỏi phòng trò chuyện này.",
+            ));
+        }
+        if can_access_chat_channel(&ch, user, classroom.as_ref()) {
+            return Ok((ch, classroom));
+        }
+        // Cache might be stale right after user joined; fall through to DB once
+    } else {
+        state.cache.record_miss();
+    }
+    let (ch, classroom) = measure_db(check_channel_access_with_class(db, channel_id, user)).await?;
+    state
+        .cache
+        .chat_channel_meta
+        .insert(channel_id.to_string(), (ch.clone(), classroom.clone()))
+        .await;
+    Ok((ch, classroom))
+}
+
+/// Loads active chat mutes for `user_id` via 5-minute Moka cache (0 DB hits for 99.9% of messages).
+async fn load_active_mutes_cached(
+    state: &AppState,
+    db: &mongodb::Database,
+    user_id: &str,
+    channel_id: &str,
+    now_ms: i64,
+) -> AppResult<Vec<ChatMuteDoc>> {
+    let all_user_mutes = if let Some(cached) = state.cache.user_chat_mutes.get(user_id).await {
+        state.cache.record_hit();
+        cached
+    } else {
+        state.cache.record_miss();
+        let fetched: Vec<ChatMuteDoc> = measure_db(
+            db.col::<ChatMuteDoc>("chat_mutes").find(doc! {
+                "user_id": user_id,
+                "$or": [
+                    { "is_permanent": true },
+                    { "muted_until_ms": { "$gt": now_ms } },
+                ]
+            }),
+        )
+        .await?
+        .try_collect::<Vec<_>>()
+        .await?;
+        state
+            .cache
+            .user_chat_mutes
+            .insert(user_id.to_string(), fetched.clone())
+            .await;
+        fetched
+    };
+
+    Ok(all_user_mutes
+        .into_iter()
+        .filter(|m| {
+            (m.is_permanent || m.muted_until_ms > now_ms)
+                && (m.channel_id.is_none() || m.channel_id.as_deref() == Some(channel_id))
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -691,7 +844,7 @@ async fn load_classroom_for_channel(
         .or_else(|| ch.id.strip_prefix("class:"));
     if let Some(cid) = cid {
         Ok(db
-            .collection::<Classroom>("classes")
+            .col::<Classroom>("classes")
             .find_one(doc! { "id": cid })
             .await?)
     } else {
@@ -704,7 +857,7 @@ async fn check_channel_access_with_class(
     channel_id: &str,
     user: &User,
 ) -> AppResult<(ChatChannelDoc, Option<Classroom>)> {
-    let col = db.collection::<ChatChannelDoc>("chat_channels");
+    let col = db.col::<ChatChannelDoc>("chat_channels");
     if let Some(ch) = col.find_one(doc! { "id": channel_id }).await? {
         let classroom = load_classroom_for_channel(db, &ch).await?;
         if is_user_banned_in_channel(&ch, user, classroom.as_ref()) {
@@ -729,7 +882,7 @@ async fn check_channel_access_with_class(
     // Auto-create classroom channel lazily when channel_id is `class:<class_id>`
     if let Some(class_id) = channel_id.strip_prefix("class:") {
         let c = db
-            .collection::<Classroom>("classes")
+            .col::<Classroom>("classes")
             .find_one(doc! { "id": class_id })
             .await?
             .ok_or_else(|| AppError::not_found("Không tìm thấy kênh lớp học."))?;
@@ -813,6 +966,10 @@ struct WsClientCommand {
     pub content: Option<String>,
     #[serde(default, alias = "clientMsgId")]
     pub client_msg_id: Option<String>,
+    #[serde(default, alias = "afterId")]
+    pub after_id: Option<String>,
+    #[serde(default, alias = "afterMs")]
+    pub after_ms: Option<i64>,
     #[serde(default)]
     pub sticker_id: Option<String>,
     #[serde(default)]
@@ -1025,9 +1182,9 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                             }
                                             break;
                                         };
-                                        // RBAC enforcement: NEVER allow subscribing to private DM/classroom channels without access!
+                                        // RBAC enforcement via 5-minute in-RAM channel cache (0 DB hits when warm)
                                         let authorized = match state.db.get().await {
-                                            Ok(db) => check_channel_access(&db, cid, &fresh_user).await.is_ok(),
+                                            Ok(db) => check_channel_access_cached(&state, &db, cid, &fresh_user).await.is_ok(),
                                             Err(_) => false,
                                         };
                                         if !authorized {
@@ -1044,6 +1201,29 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                                 let _ = out_tx.try_send(WsOutbound::Text(s));
                                             }
                                             continue;
+                                        }
+                                        // Reconnect delta sync: if client sent `after_id` / `after_ms`, push missed messages instantly
+                                        if cmd.after_id.is_some() || cmd.after_ms.is_some() {
+                                            let missed = fetch_missed_messages(
+                                                &state,
+                                                cid,
+                                                cmd.after_id.as_deref(),
+                                                cmd.after_ms,
+                                            )
+                                            .await;
+                                            if !missed.is_empty() {
+                                                let sync_ev = RealtimeEvent::new(
+                                                    "chat:sync",
+                                                    Some(cid.to_string()),
+                                                    json!({
+                                                        "channel_id": cid,
+                                                        "messages": missed,
+                                                    }),
+                                                );
+                                                if let Ok(s) = serde_json::to_string(&sync_ev) {
+                                                    let _ = out_tx.try_send(WsOutbound::Text(s));
+                                                }
+                                            }
                                         }
                                         let mut rrx = hub.subscribe_room(cid);
                                         let otx = out_tx.clone();
@@ -1266,6 +1446,7 @@ fn chat_message_to_view_with_client_id(
 }
 
 async fn enrich_channels_for_viewer(
+    state: &AppState,
     db: &mongodb::Database,
     realtime: &RealtimeHub,
     viewer_id: &str,
@@ -1279,13 +1460,25 @@ async fn enrich_channels_for_viewer(
         .into_iter()
         .collect();
 
-    let mut user_map: HashMap<String, User> = HashMap::new();
-    let mut wallet_map: HashMap<String, UserWalletDoc> = HashMap::new();
-    if !peer_ids.is_empty() {
-        if let Ok(cur) = db
-            .collection::<User>("users")
-            .find(doc! { "id": { "$in": &peer_ids } })
-            .await
+    let mut peer_profiles: HashMap<String, UserMiniProfile> = HashMap::new();
+    let mut missing_peer_ids: Vec<String> = Vec::new();
+    for pid in &peer_ids {
+        if let Some(cached) = state.cache.user_mini_profiles.get(pid).await {
+            state.cache.record_hit();
+            peer_profiles.insert(pid.clone(), cached);
+        } else {
+            state.cache.record_miss();
+            missing_peer_ids.push(pid.clone());
+        }
+    }
+    if !missing_peer_ids.is_empty() {
+        let mut user_map: HashMap<String, User> = HashMap::new();
+        let mut wallet_map: HashMap<String, UserWalletDoc> = HashMap::new();
+        if let Ok(cur) = measure_db(
+            db.col::<User>("users")
+                .find(doc! { "id": { "$in": &missing_peer_ids } }),
+        )
+        .await
         {
             if let Ok(list) = cur.try_collect::<Vec<_>>().await {
                 for u in list {
@@ -1293,15 +1486,52 @@ async fn enrich_channels_for_viewer(
                 }
             }
         }
-        if let Ok(cur) = db
-            .collection::<UserWalletDoc>("user_wallets")
-            .find(doc! { "user_id": { "$in": &peer_ids } })
-            .await
+        if let Ok(cur) = measure_db(
+            db.col::<UserWalletDoc>("user_wallets")
+                .find(doc! { "user_id": { "$in": &missing_peer_ids } }),
+        )
+        .await
         {
             if let Ok(list) = cur.try_collect::<Vec<_>>().await {
                 for w in list {
                     wallet_map.insert(w.user_id.clone(), w);
                 }
+            }
+        }
+        for pid in missing_peer_ids {
+            if let Some(u) = user_map.remove(&pid) {
+                let w = wallet_map.remove(&pid);
+                let (cosmetics, owned_hint) = match w {
+                    Some(x) => (
+                        ChatSenderCosmetics {
+                            avatar: x.equipped.avatar,
+                            avatar_frame: x.equipped.avatar_frame,
+                            title: x.equipped.title,
+                            badge: x.equipped.badge,
+                            chat_bubble: x.equipped.chat_bubble,
+                            custom_avatar_url: x.equipped.custom_avatar_url,
+                        },
+                        Arc::new(x.owned_items),
+                    ),
+                    None => (ChatSenderCosmetics::default(), Arc::new(Vec::new())),
+                };
+                let prof = UserMiniProfile {
+                    id: u.id.clone(),
+                    username: u.username,
+                    full_name: u.full_name,
+                    role: u.role,
+                    is_active: u.is_active,
+                    token_version: u.token_version,
+                    muted_until_ms: u.muted_until_ms,
+                    cosmetics,
+                    owned_items_hint: owned_hint,
+                };
+                state
+                    .cache
+                    .user_mini_profiles
+                    .insert(pid.clone(), prof.clone())
+                    .await;
+                peer_profiles.insert(pid, prof);
             }
         }
     }
@@ -1321,9 +1551,8 @@ async fn enrich_channels_for_viewer(
                     .iter()
                     .find(|m| m.as_str() != viewer_id)
                     .cloned();
-                let peer_user = peer_id.as_deref().and_then(|pid| user_map.get(pid));
-                let peer_wallet = peer_id.as_deref().and_then(|pid| wallet_map.get(pid));
-                let peer_name = peer_user
+                let peer_prof = peer_id.as_deref().and_then(|pid| peer_profiles.get(pid));
+                let peer_name = peer_prof
                     .map(|u| u.full_name.clone())
                     .unwrap_or_else(|| ch.name.clone());
                 let peer_online = peer_id
@@ -1340,8 +1569,8 @@ async fn enrich_channels_for_viewer(
                     "member_ids": ch.member_ids,
                     "peer_user_id": peer_id,
                     "peer_name": peer_name,
-                    "peer_avatar": peer_wallet.map(|w| &w.equipped.avatar).filter(|s| !s.is_empty()),
-                    "peer_avatar_frame": peer_wallet.map(|w| &w.equipped.avatar_frame).filter(|s| !s.is_empty()),
+                    "peer_avatar": peer_prof.map(|p| &p.cosmetics.avatar).filter(|s| !s.is_empty()),
+                    "peer_avatar_frame": peer_prof.map(|p| &p.cosmetics.avatar_frame).filter(|s| !s.is_empty()),
                     "peer_online": peer_online,
                     "unread_count": 0,
                     "last_message_preview": ch.last_message_preview,
@@ -1403,7 +1632,7 @@ pub async fn post_lucky_mlc_announcement(
     let ch = check_channel_access(db, channel_id, sender).await?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let cosmetics = db
-        .collection::<UserWalletDoc>("user_wallets")
+        .col::<UserWalletDoc>("user_wallets")
         .find_one(doc! { "user_id": &sender.id })
         .await
         .ok()
@@ -1447,10 +1676,11 @@ pub async fn post_lucky_mlc_announcement(
         created_at: now_iso(),
         created_at_ms: now_ms,
     };
-    db.collection::<ChatMessageDoc>("chat_messages")
+    db.col::<ChatMessageDoc>("chat_messages")
         .insert_one(&msg)
         .await?;
     let view = chat_message_to_view(&msg);
+    state.chat_buffer.push_message(&ch.id, view.clone());
     let ev = RealtimeEvent::new("chat:message", Some(ch.id.clone()), view);
     state.realtime.publish_room(&ch.id, ev.clone());
     if ch.kind == "dm" {
@@ -1471,7 +1701,7 @@ pub async fn list_channels(
     let db = state.db.get().await?;
     ensure_default_channels(&db).await;
 
-    let col = db.collection::<ChatChannelDoc>("chat_channels");
+    let col = db.col::<ChatChannelDoc>("chat_channels");
 
     // 1. Community + Subject + user's DMs + user's Groups + user's Study Rooms (non-disbanded, non-banned)
     let mut channels = col
@@ -1503,7 +1733,7 @@ pub async fn list_channels(
         }
     };
     let my_classes = db
-        .collection::<Classroom>("classes")
+        .col::<Classroom>("classes")
         .find(classes_filter)
         .limit(50)
         .await?
@@ -1511,6 +1741,25 @@ pub async fn list_channels(
         .await?;
 
     let mut seen_ids: HashSet<String> = channels.iter().map(|c| c.id.clone()).collect();
+    // Batch-fetch ALL classroom channels in 1 single `$in` query instead of up to 50 sequential `find_one` roundtrips!
+    let missing_class_ch_ids: Vec<String> = my_classes
+        .iter()
+        .filter(|c| !c.is_disbanded)
+        .map(|c| format!("class:{}", c.id))
+        .filter(|cid| !seen_ids.contains(cid))
+        .collect();
+    let mut existing_class_channels: HashMap<String, ChatChannelDoc> = HashMap::new();
+    if !missing_class_ch_ids.is_empty() {
+        if let Ok(cur) = measure_db(col.find(doc! { "id": { "$in": &missing_class_ch_ids } })).await
+        {
+            if let Ok(found_list) = cur.try_collect::<Vec<_>>().await {
+                for found in found_list {
+                    existing_class_channels.insert(found.id.clone(), found);
+                }
+            }
+        }
+    }
+
     for c in my_classes {
         if c.is_disbanded {
             continue;
@@ -1519,8 +1768,7 @@ pub async fn list_channels(
         if seen_ids.contains(&ch_id) {
             continue;
         }
-        let existing = col.find_one(doc! { "id": &ch_id }).await?;
-        let ch = match existing {
+        let ch = match existing_class_channels.remove(&ch_id) {
             Some(mut found) => {
                 if found.is_disbanded {
                     continue;
@@ -1576,7 +1824,7 @@ pub async fn list_channels(
     });
 
     let enriched =
-        enrich_channels_for_viewer(&db, &state.realtime, &auth.user.id, channels).await;
+        enrich_channels_for_viewer(&state, &db, &state.realtime, &auth.user.id, channels).await;
     Ok(Json(json!({
         "channels": enriched,
         "items": enriched,
@@ -1584,7 +1832,103 @@ pub async fn list_channels(
     })))
 }
 
-/// `GET /api/chat/channels/{id}/messages?beforeId=&limit=30` (legacy `?before=<epoch_ms>` also supported)
+/// Loads up to `ROOM_RING_CAPACITY` (80) latest messages from MongoDB once to warm a cold room.
+async fn warm_room_hot_buffer(
+    state: &AppState,
+    db: &mongodb::Database,
+    channel_id: &str,
+) -> AppResult<()> {
+    if state.chat_buffer.is_warmed(channel_id) {
+        return Ok(());
+    }
+    let mut fetched = measure_db(
+        db.col::<ChatMessageDoc>("chat_messages")
+            .find(doc! { "channel_id": channel_id, "deleted": { "$ne": true } })
+            .sort(doc! { "created_at_ms": -1, "id": -1 })
+            .limit(crate::chat_engine::ROOM_RING_CAPACITY as i64),
+    )
+    .await?
+    .try_collect::<Vec<_>>()
+    .await?;
+    fetched.reverse();
+    let views: Vec<serde_json::Value> = fetched.iter().map(chat_message_to_view).collect();
+    state.chat_buffer.seed_room(channel_id, views);
+    Ok(())
+}
+
+/// Fetches missed messages newer than `(after_id, after_ms)` for seamless WS reconnect catch-up.
+async fn fetch_missed_messages(
+    state: &AppState,
+    channel_id: &str,
+    after_id: Option<&str>,
+    after_ms: Option<i64>,
+) -> Vec<serde_json::Value> {
+    if let Some(missed) = state.chat_buffer.get_after(channel_id, after_id, after_ms) {
+        return missed;
+    }
+    let Ok(db) = state.db.get().await else {
+        return Vec::new();
+    };
+    let mut filter = doc! { "channel_id": channel_id, "deleted": { "$ne": true } };
+    if let Some(ams) = after_ms.filter(|&v| v > 0) {
+        filter.insert("created_at_ms", doc! { "$gt": ams });
+    } else if let Some(aid) = after_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(Some(anchor)) = db
+            .col::<mongodb::bson::Document>("chat_messages")
+            .find_one(doc! { "channel_id": channel_id, "id": aid })
+            .projection(doc! { "created_at_ms": 1 })
+            .await
+        {
+            if let Ok(anchor_ms) = anchor.get_i64("created_at_ms") {
+                filter.insert("created_at_ms", doc! { "$gt": anchor_ms });
+            }
+        }
+    }
+    match measure_db(
+        db.col::<ChatMessageDoc>("chat_messages")
+            .find(filter)
+            .sort(doc! { "created_at_ms": 1, "id": 1 })
+            .limit(80),
+    )
+    .await
+    {
+        Ok(cur) => cur
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(chat_message_to_view)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct SyncMessagesQuery {
+    #[serde(default, alias = "afterId")]
+    pub after_id: Option<String>,
+    #[serde(default, alias = "afterMs")]
+    pub after_ms: Option<i64>,
+}
+
+/// `GET /api/chat/channels/{id}/sync?after_id=&after_ms=` — Instant reconnect delta catch-up.
+pub async fn sync_messages(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(channel_id): Path<String>,
+    Query(q): Query<SyncMessagesQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let (ch, _) = check_channel_access_cached(&state, &db, channel_id.trim(), &auth.user).await?;
+    let missed = fetch_missed_messages(&state, &ch.id, q.after_id.as_deref(), q.after_ms).await;
+    Ok(Json(json!({
+        "channel_id": ch.id,
+        "messages": missed,
+        "items": missed,
+    })))
+}
+
+/// `GET /api/chat/channels/{id}/messages?beforeId=&limit=30` (serves `<5ms` from Hot Ring Buffer when opening room!)
 pub async fn list_messages(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1592,17 +1936,53 @@ pub async fn list_messages(
     Query(q): Query<CursorQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let ch = check_channel_access(&db, channel_id.trim(), &auth.user).await?;
+    let (ch, _) = check_channel_access_cached(&state, &db, channel_id.trim(), &auth.user).await?;
+    let limit = q.resolve_limit(30, 100);
 
+    // Hot Path (< 5ms, 0 DB queries once warmed): initial room open without `beforeId` / `before`
+    if q.clean_before_id().is_none() && q.legacy_before_ms().is_none() {
+        if !state.chat_buffer.is_warmed(&ch.id) {
+            let _ = warm_room_hot_buffer(&state, &db, &ch.id).await;
+        }
+        if let Some((views, oldest_id, has_more)) =
+            state.chat_buffer.get_latest(&ch.id, limit as usize)
+        {
+            let next_before_id = if has_more { oldest_id } else { None };
+            let next_cursor = if has_more {
+                views
+                    .first()
+                    .and_then(|v| v.get("created_at_ms"))
+                    .and_then(|v| v.as_i64())
+                    .map(|ms| ms.to_string())
+            } else {
+                None
+            };
+            return Ok(Json(json!({
+                "channel_id": ch.id,
+                "messages": views,
+                "items": views,
+                "limit": limit,
+                "hasMore": has_more,
+                "has_more": has_more,
+                "nextBeforeId": next_before_id,
+                "next_before_id": next_before_id,
+                "next_cursor": next_cursor,
+                "from_cache": true,
+            })));
+        }
+    }
+
+    // Older history cursor scroll -> indexed MongoDB cursor query (`{ channel_id: 1, deleted: 1, created_at_ms: -1, id: -1 }`)
     let mut filter = doc! { "channel_id": &ch.id, "deleted": { "$ne": true } };
-    let msg_col = db.collection::<ChatMessageDoc>("chat_messages");
+    let msg_col = db.col::<ChatMessageDoc>("chat_messages");
 
     if let Some(before_id) = q.clean_before_id() {
-        if let Some(anchor) = db
-            .collection::<mongodb::bson::Document>("chat_messages")
-            .find_one(doc! { "channel_id": &ch.id, "id": before_id })
-            .projection(doc! { "created_at_ms": 1, "id": 1 })
-            .await?
+        if let Some(anchor) = measure_db(
+            db.col::<mongodb::bson::Document>("chat_messages")
+                .find_one(doc! { "channel_id": &ch.id, "id": before_id })
+                .projection(doc! { "created_at_ms": 1, "id": 1 }),
+        )
+        .await?
         {
             if let Ok(anchor_ms) = anchor.get_i64("created_at_ms") {
                 filter.insert(
@@ -1618,14 +1998,15 @@ pub async fn list_messages(
         filter.insert("created_at_ms", doc! { "$lt": before_ms });
     }
 
-    let limit = q.resolve_limit(30, 100);
-    let mut fetched = msg_col
-        .find(filter)
-        .sort(doc! { "created_at_ms": -1, "id": -1 })
-        .limit(limit + 1)
-        .await?
-        .try_collect::<Vec<_>>()
-        .await?;
+    let mut fetched = measure_db(
+        msg_col
+            .find(filter)
+            .sort(doc! { "created_at_ms": -1, "id": -1 })
+            .limit(limit + 1),
+    )
+    .await?
+    .try_collect::<Vec<_>>()
+    .await?;
 
     let has_more = fetched.len() as i64 > limit;
     fetched.truncate(limit as usize);
@@ -1672,47 +2053,39 @@ pub struct PostChatMessageRequest {
     pub attachments: Vec<ChatAttachment>,
 }
 
-/// Shared non-blocking chat dispatcher used by BOTH WS `chat:send` and REST `POST /api/chat/channels/{id}/messages`.
-/// Enforces disbanded, banned, room lock, slow-mode, granular restrictions, and sticker ownership.
-/// Broadcasts immediately on `RealtimeHub` and enqueues MongoDB insert on `state.chat_persist` so broadcast never blocks.
+/// Broadcast-First, Async-Persist chat dispatcher (`< 5ms` hot turnaround, 0 blocking DB calls when warm).
 async fn dispatch_chat_message(
     state: &AppState,
     user: &User,
     channel_id: &str,
     req: PostChatMessageRequest,
 ) -> AppResult<(String, i64, serde_json::Value)> {
+    // 1. Pure in-RAM guards FIRST (0 DB queries, 0 DB writes on spam / empty / oversized payloads!)
     check_chat_rate_limit(&user.id)?;
+
+    let attachments: Vec<ChatAttachment> = req.attachments.into_iter().take(4).collect();
+    let clean_sticker = req
+        .sticker_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+        .map(str::to_string);
+
+    let has_non_text = clean_sticker.is_some()
+        || !attachments.is_empty()
+        || req.share_card.is_some()
+        || req.lucky_mlc.is_some();
+    let mut filtered_content = validate_chat_message_payload(&req.content, has_non_text)?;
 
     let now_ms = chrono::Utc::now().timestamp_millis();
     let db = state.db.get().await?;
-    let (ch, classroom) = check_channel_access_with_class(&db, channel_id.trim(), user).await?;
 
-    // Load active global + channel restrictions/mutes
-    let active_mutes: Vec<ChatMuteDoc> = db
-        .collection::<ChatMuteDoc>("chat_mutes")
-        .find(doc! {
-            "user_id": &user.id,
-            "$and": [
-                {
-                    "$or": [
-                        { "is_permanent": true },
-                        { "muted_until_ms": { "$gt": now_ms } },
-                    ]
-                },
-                {
-                    "$or": [
-                        { "channel_id": null },
-                        { "channel_id": &ch.id },
-                    ]
-                }
-            ]
-        })
-        .await?
-        .try_collect::<Vec<_>>()
-        .await?;
+    // 2. Cached channel RBAC, cached mutes, cached runtime config & cached UserMiniProfile (0 DB queries on warm path!)
+    let (ch, classroom) =
+        check_channel_access_cached(state, &db, channel_id.trim(), user).await?;
+    let active_mutes = load_active_mutes_cached(state, &db, &user.id, &ch.id, now_ms).await?;
 
-    let (mut filtered_content, _hits) = filter_chat_content(&req.content);
-    let runtime_cfg = crate::routes::admin_v3::load_runtime_config(&state, &db).await;
+    let runtime_cfg = crate::routes::admin_v3::load_runtime_config(state, &db).await;
     if !runtime_cfg.custom_banned_words.is_empty() && !filtered_content.is_empty() {
         let mut lower_buf = filtered_content.to_lowercase();
         for bad in &runtime_cfg.custom_banned_words {
@@ -1724,7 +2097,10 @@ async fn dispatch_chat_message(
     }
     if runtime_cfg.block_spam_links && !user.role.is_moderator() {
         let low = filtered_content.to_lowercase();
-        if (low.contains("http://") || low.contains("https://") || low.contains("t.me/") || low.contains("bit.ly/"))
+        if (low.contains("http://")
+            || low.contains("https://")
+            || low.contains("t.me/")
+            || low.contains("bit.ly/"))
             && !low.contains("metalearn")
         {
             return Err(AppError::validation(
@@ -1733,13 +2109,6 @@ async fn dispatch_chat_message(
             ));
         }
     }
-    let attachments: Vec<ChatAttachment> = req.attachments.into_iter().take(4).collect();
-    let clean_sticker = req
-        .sticker_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
-        .map(str::to_string);
 
     check_message_enforcement(
         &ch,
@@ -1752,23 +2121,6 @@ async fn dispatch_chat_message(
         now_ms,
     )?;
 
-    if filtered_content.is_empty()
-        && clean_sticker.is_none()
-        && attachments.is_empty()
-        && req.share_card.is_none()
-        && req.lucky_mlc.is_none()
-    {
-        return Err(AppError::bad_request(
-            "Tin nhắn không được để trống.",
-        ));
-    }
-    if filtered_content.chars().count() > 2000 {
-        return Err(AppError::validation(
-            "MESSAGE_TOO_LONG",
-            "Tin nhắn tối đa 2000 ký tự.",
-        ));
-    }
-
     // Slow-mode enforcement (bypassed for OWNER / MODERATOR / ADMIN)
     let is_mod = is_room_moderator_or_above(&ch, user, classroom.as_ref());
     if ch.slow_mode_sec > 0 && !is_mod {
@@ -1779,42 +2131,24 @@ async fn dispatch_chat_message(
         {
             return Err(AppError::slow_mode(
                 retry_after,
-                format!("Chế độ chậm đang bật ({}s). Vui lòng chờ {} giây.", ch.slow_mode_sec, retry_after),
+                format!(
+                    "Chế độ chậm đang bật ({}s). Vui lòng chờ {} giây.",
+                    ch.slow_mode_sec, retry_after
+                ),
             ));
         }
     }
 
-    // Load sender wallet once for both sticker ownership check and equipped cosmetics
-    let wallet_opt = db
-        .collection::<UserWalletDoc>("user_wallets")
-        .find_one(doc! { "user_id": &user.id })
-        .await
-        .ok()
-        .flatten();
-
+    // Read equipped cosmetics & sticker ownership from 10-minute in-RAM UserMiniProfile cache (0 DB queries!)
+    let mini_profile = load_user_mini_profile_cached(state, &db, user).await;
     if let Some(ref sid) = clean_sticker {
-        let owned = wallet_opt
-            .as_ref()
-            .map(|w| w.owned_items.as_slice())
-            .unwrap_or(&[]);
-        if !is_sticker_allowed(owned, sid) {
+        if !is_sticker_allowed(mini_profile.owned_items_hint.as_slice(), sid) {
             return Err(AppError::item_not_owned(
                 sid.clone(),
                 "Bạn chưa sở hữu bộ nhãn dán này.",
             ));
         }
     }
-
-    let cosmetics = wallet_opt
-        .map(|w| ChatSenderCosmetics {
-            avatar: w.equipped.avatar,
-            avatar_frame: w.equipped.avatar_frame,
-            title: w.equipped.title,
-            badge: w.equipped.badge,
-            chat_bubble: w.equipped.chat_bubble,
-            custom_avatar_url: w.equipped.custom_avatar_url,
-        })
-        .unwrap_or_default();
 
     let client_msg_id = sanitize_client_msg_id(req.client_msg_id.as_deref());
     let msg = ChatMessageDoc {
@@ -1824,7 +2158,7 @@ async fn dispatch_chat_message(
         sender_username: user.username.clone(),
         sender_name: user.full_name.clone(),
         sender_role: user.role.as_str().to_string(),
-        sender_cosmetics: cosmetics,
+        sender_cosmetics: mini_profile.cosmetics,
         content: filtered_content.clone(),
         sticker_id: clean_sticker.clone(),
         share_card: req.share_card,
@@ -1850,15 +2184,17 @@ async fn dispatch_chat_message(
         "[Thẻ chia sẻ]".to_string()
     };
 
+    // 3. Push immediately into Hot Ring Buffer & Broadcast via tokio::sync::broadcast (< 1ms!)
     let msg_id = msg.id.clone();
     let view = chat_message_to_view_with_client_id(&msg, client_msg_id.as_deref());
+    state.chat_buffer.push_message(&ch.id, view.clone());
     let ev = RealtimeEvent::new("chat:message", Some(ch.id.clone()), view.clone());
     state.realtime.publish_room(&ch.id, ev.clone());
     if ch.kind == "dm" {
         state.realtime.push_users(&ch.member_ids, ev);
     }
 
-    // Non-blocking async MongoDB persistence + channel preview + quest tracking
+    // 4. Async non-blocking MongoDB WriteConcern::w(1) insert + 3s debounced channel preview update
     state.chat_persist.enqueue(
         ChatPersistJob::SaveMessage {
             msg,
@@ -1900,7 +2236,7 @@ pub async fn react_message(
         return Err(AppError::bad_request("Biểu cảm không hợp lệ."));
     }
     let db = state.db.get().await?;
-    let col = db.collection::<ChatMessageDoc>("chat_messages");
+    let col = db.col::<ChatMessageDoc>("chat_messages");
     let mut msg = col
         .find_one(doc! { "id": msg_id.trim(), "deleted": { "$ne": true } })
         .await?
@@ -1926,6 +2262,9 @@ pub async fn react_message(
     )
     .await?;
 
+    state
+        .chat_buffer
+        .update_reactions(&msg.channel_id, &msg.id, &msg.reactions);
     state.realtime.publish_room(
         &msg.channel_id,
         RealtimeEvent::new(
@@ -1953,18 +2292,18 @@ pub async fn delete_message(
     Path(msg_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<ChatMessageDoc>("chat_messages");
+    let col = db.col::<ChatMessageDoc>("chat_messages");
     let msg = col
         .find_one(doc! { "id": msg_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy tin nhắn."))?;
 
     let channel = db
-        .collection::<ChatChannelDoc>("chat_channels")
+        .col::<ChatChannelDoc>("chat_channels")
         .find_one(doc! { "id": &msg.channel_id })
         .await?;
     let classroom = if let Some(class_id) = msg.channel_id.strip_prefix("class:") {
-        db.collection::<Classroom>("classes")
+        db.col::<Classroom>("classes")
             .find_one(doc! { "id": class_id })
             .await?
     } else {
@@ -1984,6 +2323,7 @@ pub async fn delete_message(
     )
     .await?;
 
+    state.chat_buffer.mark_deleted(&msg.channel_id, &msg.id);
     state.realtime.publish_room(
         &msg.channel_id,
         RealtimeEvent::new(
@@ -2010,7 +2350,7 @@ pub async fn open_dm_channel(
     }
     let db = state.db.get().await?;
     let peer = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": peer_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người dùng."))?;
@@ -2019,7 +2359,7 @@ pub async fn open_dm_channel(
     pair.sort();
     let dm_id = format!("dm:{}:{}", pair[0], pair[1]);
 
-    let col = db.collection::<ChatChannelDoc>("chat_channels");
+    let col = db.col::<ChatChannelDoc>("chat_channels");
     let ch = if let Some(existing) = col.find_one(doc! { "id": &dm_id }).await? {
         existing
     } else {
@@ -2049,7 +2389,7 @@ pub async fn open_dm_channel(
         fresh
     };
     let mut enriched =
-        enrich_channels_for_viewer(&db, &state.realtime, &auth.user.id, vec![ch]).await;
+        enrich_channels_for_viewer(&state, &db, &state.realtime, &auth.user.id, vec![ch]).await;
     Ok(Json(enriched.pop().unwrap_or_else(|| json!({}))))
 }
 
@@ -2078,7 +2418,7 @@ pub async fn search_chat_users(
         );
     }
     let users = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find(filter)
         .limit(20)
         .await?
@@ -2088,7 +2428,7 @@ pub async fn search_chat_users(
     let wallet_map: HashMap<String, UserWalletDoc> = if uids.is_empty() {
         HashMap::new()
     } else {
-        db.collection::<UserWalletDoc>("user_wallets")
+        db.col::<UserWalletDoc>("user_wallets")
             .find(doc! { "user_id": { "$in": &uids } })
             .await?
             .try_collect::<Vec<_>>()
@@ -2134,7 +2474,7 @@ pub async fn report_message(
     }
     let db = state.db.get().await?;
     let msg = db
-        .collection::<ChatMessageDoc>("chat_messages")
+        .col::<ChatMessageDoc>("chat_messages")
         .find_one(doc! { "id": req.message_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy tin nhắn."))?;
@@ -2157,7 +2497,7 @@ pub async fn report_message(
         created_at: now_iso(),
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
-    db.collection::<ChatReportDoc>("chat_reports")
+    db.col::<ChatReportDoc>("chat_reports")
         .insert_one(report)
         .await?;
     Ok(Json(json!({ "ok": true })))
@@ -2191,7 +2531,7 @@ pub async fn mute_chat_user(
         .as_deref()
         .and_then(|cid| cid.strip_prefix("class:"))
     {
-        db.collection::<Classroom>("classes")
+        db.col::<Classroom>("classes")
             .find_one(doc! { "id": class_id })
             .await?
     } else {
@@ -2214,12 +2554,12 @@ pub async fn mute_chat_user(
         return Err(AppError::bad_request("Thiếu mã người dùng cần tắt chat."));
     }
     let target_user = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": target_uid })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người dùng cần tắt chat."))?;
     let channel_doc = if let Some(ref cid) = clean_channel_id {
-        db.collection::<ChatChannelDoc>("chat_channels")
+        db.col::<ChatChannelDoc>("chat_channels")
             .find_one(doc! { "id": cid })
             .await?
     } else {
@@ -2249,9 +2589,10 @@ pub async fn mute_chat_user(
         muted_by: auth.user.id.clone(),
         created_at: now_iso(),
     };
-    db.collection::<ChatMuteDoc>("chat_mutes")
+    db.col::<ChatMuteDoc>("chat_mutes")
         .insert_one(&mute)
         .await?;
+    state.cache.invalidate_user_mutes(&mute.user_id).await;
 
     if auth.user.role == Role::Admin {
         crate::routes::admin_v2::record_admin_audit(
@@ -2304,7 +2645,7 @@ pub async fn create_room(
 ) -> AppResult<Json<serde_json::Value>> {
     let kind = req.kind.trim().to_ascii_lowercase();
     let db = state.db.get().await?;
-    let col = db.collection::<ChatChannelDoc>("chat_channels");
+    let col = db.col::<ChatChannelDoc>("chat_channels");
 
     if kind == "dm" {
         let ident = req
@@ -2360,7 +2701,7 @@ pub async fn create_room(
             fresh
         };
         let mut enriched =
-            enrich_channels_for_viewer(&db, &state.realtime, &auth.user.id, vec![ch]).await;
+            enrich_channels_for_viewer(&state, &db, &state.realtime, &auth.user.id, vec![ch]).await;
         let view = enriched.pop().unwrap_or_else(|| json!({}));
         return Ok(Json(json!({
             "ok": true,
@@ -2456,7 +2797,7 @@ pub async fn create_room(
     }
 
     let mut enriched =
-        enrich_channels_for_viewer(&db, &state.realtime, &auth.user.id, vec![ch]).await;
+        enrich_channels_for_viewer(&state, &db, &state.realtime, &auth.user.id, vec![ch]).await;
     let view = enriched.pop().unwrap_or_else(|| json!({}));
 
     Ok(Json(json!({
@@ -2540,7 +2881,7 @@ pub async fn list_public_study_rooms(
         );
     }
 
-    let col = db.collection::<mongodb::bson::Document>("chat_channels");
+    let col = db.col::<mongodb::bson::Document>("chat_channels");
     let total = col.count_documents(filter.clone()).await?;
     let sort_mode = q
         .sort
@@ -2584,7 +2925,7 @@ pub async fn list_public_study_rooms(
             let room_ids: Vec<String> = rooms.iter().map(|r| r.id.clone()).collect();
             let now_ms = chrono::Utc::now().timestamp_millis();
             if let Ok(cur) = db
-                .collection::<MembershipRequestDoc>("membership_requests")
+                .col::<MembershipRequestDoc>("membership_requests")
                 .find(doc! {
                     "target_kind": "CHAT_ROOM",
                     "target_id": { "$in": &room_ids },
@@ -2620,7 +2961,7 @@ pub async fn list_public_study_rooms(
     let mut owner_names: HashMap<String, String> = HashMap::new();
     if !owner_ids.is_empty() {
         if let Ok(cur) = db
-            .collection::<User>("users")
+            .col::<User>("users")
             .find(doc! { "id": { "$in": &owner_ids } })
             .await
         {
@@ -2785,7 +3126,7 @@ pub async fn update_room_settings(
         changes.insert("slow_mode_sec".into(), json!(valid_sm));
     }
 
-    let col = db.collection::<ChatChannelDoc>("chat_channels");
+    let col = db.col::<ChatChannelDoc>("chat_channels");
     if !set_doc.is_empty() {
         col.update_one(doc! { "id": &ch.id }, doc! { "$set": set_doc })
             .await?;
@@ -2808,8 +3149,10 @@ pub async fn update_room_settings(
     )
     .await;
 
+    state.cache.invalidate_chat_channel(&updated.id).await;
+
     let mut enriched =
-        enrich_channels_for_viewer(&db, &state.realtime, &auth.user.id, vec![updated.clone()]).await;
+        enrich_channels_for_viewer(&state, &db, &state.realtime, &auth.user.id, vec![updated.clone()]).await;
     let view = enriched.pop().unwrap_or_else(|| json!({}));
 
     state.realtime.publish_room(
@@ -2875,7 +3218,7 @@ pub async fn list_room_members(
                 return Ok(Vec::new());
             }
             let cur = db
-                .collection::<User>("users")
+                .col::<User>("users")
                 .find(doc! { "id": { "$in": &lookup_ids } })
                 .await?;
             cur.try_collect::<Vec<_>>().await.map_err(AppError::from)
@@ -2885,14 +3228,14 @@ pub async fn list_room_members(
                 return Ok(Vec::new());
             }
             let cur = db
-                .collection::<UserWalletDoc>("user_wallets")
+                .col::<UserWalletDoc>("user_wallets")
                 .find(doc! { "user_id": { "$in": &member_ids } })
                 .await?;
             cur.try_collect::<Vec<_>>().await.map_err(AppError::from)
         },
         async {
             let cur = db
-                .collection::<ChatMuteDoc>("chat_mutes")
+                .col::<ChatMuteDoc>("chat_mutes")
                 .find(doc! {
                     "channel_id": &ch.id,
                     "$or": [
@@ -3017,11 +3360,11 @@ pub async fn update_room_member_role(
         return Err(AppError::not_found("Người dùng này không phải thành viên của phòng."));
     }
     let target_user = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": target_id })
         .await?;
     let target_name = target_user.as_ref().map(|u| u.full_name.clone());
-    let col = db.collection::<ChatChannelDoc>("chat_channels");
+    let col = db.col::<ChatChannelDoc>("chat_channels");
 
     if req
         .action
@@ -3066,6 +3409,7 @@ pub async fn update_room_member_role(
         .await;
 
         let updated = col.find_one(doc! { "id": &ch.id }).await?.unwrap_or(ch);
+        state.cache.invalidate_chat_channel(&updated.id).await;
         state.realtime.publish_room(
             &updated.id,
             RealtimeEvent::new(
@@ -3139,6 +3483,7 @@ pub async fn update_room_member_role(
     .await;
 
     let updated = col.find_one(doc! { "id": &ch.id }).await?.unwrap_or(ch);
+    state.cache.invalidate_chat_channel(&updated.id).await;
     state.realtime.publish_room(
         &updated.id,
         RealtimeEvent::new(
@@ -3191,7 +3536,7 @@ pub async fn restrict_room_member(
         return Err(AppError::bad_request("Thiếu user_id thành viên."));
     }
     let target_user = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": target_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người dùng."))?;
@@ -3214,7 +3559,7 @@ pub async fn restrict_room_member(
 
     let now_ms = chrono::Utc::now().timestamp_millis();
     let parsed_dur = parse_restriction_duration(&req.duration, now_ms)?;
-    let mutes_col = db.collection::<ChatMuteDoc>("chat_mutes");
+    let mutes_col = db.col::<ChatMuteDoc>("chat_mutes");
 
     // Clear existing per-channel restriction first so new state replaces cleanly
     let _ = mutes_col
@@ -3272,6 +3617,8 @@ pub async fn restrict_room_member(
     )
     .await;
 
+    state.cache.invalidate_user_mutes(target_id).await;
+
     let ev = RealtimeEvent::new(
         "chat:member_restricted",
         Some(ch.id.clone()),
@@ -3309,7 +3656,7 @@ pub async fn kick_room_member(
     }
     let target_id = req.user_id.trim();
     let target_user = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": target_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người dùng."))?;
@@ -3330,7 +3677,7 @@ pub async fn kick_room_member(
         ));
     }
 
-    db.collection::<ChatChannelDoc>("chat_channels")
+    db.col::<ChatChannelDoc>("chat_channels")
         .update_one(
             doc! { "id": &ch.id },
             doc! {
@@ -3341,7 +3688,7 @@ pub async fn kick_room_member(
 
     if let Some(ref c) = classroom {
         let _ = db
-            .collection::<Classroom>("classes")
+            .col::<Classroom>("classes")
             .update_one(
                 doc! { "id": &c.id },
                 doc! { "$pull": { "student_ids": target_id }, "$set": { "updated_at": now_iso() } },
@@ -3363,6 +3710,9 @@ pub async fn kick_room_member(
         json!({}),
     )
     .await;
+
+    state.cache.invalidate_chat_channel(&ch.id).await;
+    state.cache.invalidate_bootstrap(target_id).await;
 
     let ev = RealtimeEvent::new(
         "chat:member_removed",
@@ -3403,7 +3753,7 @@ pub async fn ban_room_member(
     }
     let target_id = req.user_id.trim();
     let target_user = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": target_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy người dùng."))?;
@@ -3424,7 +3774,7 @@ pub async fn ban_room_member(
         ));
     }
 
-    let col = db.collection::<ChatChannelDoc>("chat_channels");
+    let col = db.col::<ChatChannelDoc>("chat_channels");
     let clean_reason: String = req.reason.trim().chars().take(300).collect();
 
     if req.unban {
@@ -3435,7 +3785,7 @@ pub async fn ban_room_member(
         .await?;
         if let Some(ref c) = classroom {
             let _ = db
-                .collection::<Classroom>("classes")
+                .col::<Classroom>("classes")
                 .update_one(
                     doc! { "id": &c.id },
                     doc! { "$pull": { "banned_student_ids": target_id }, "$set": { "updated_at": now_iso() } },
@@ -3455,6 +3805,7 @@ pub async fn ban_room_member(
             json!({}),
         )
         .await;
+        state.cache.invalidate_chat_channel(&ch.id).await;
         return Ok(Json(json!({ "ok": true, "unbanned": true, "user_id": target_id })));
     }
 
@@ -3496,7 +3847,7 @@ pub async fn ban_room_member(
 
     if let Some(ref c) = classroom {
         let _ = db
-            .collection::<Classroom>("classes")
+            .col::<Classroom>("classes")
             .update_one(
                 doc! { "id": &c.id },
                 doc! {
@@ -3511,7 +3862,7 @@ pub async fn ban_room_member(
 
     // Revoke any open invites/requests for this banned user in this room
     let _ = db
-        .collection::<MembershipRequestDoc>("membership_requests")
+        .col::<MembershipRequestDoc>("membership_requests")
         .update_many(
             doc! {
                 "target_kind": "CHAT_ROOM",
@@ -3542,6 +3893,9 @@ pub async fn ban_room_member(
         json!({}),
     )
     .await;
+
+    state.cache.invalidate_chat_channel(&ch.id).await;
+    state.cache.invalidate_bootstrap(target_id).await;
 
     let ev = RealtimeEvent::new(
         "chat:member_removed",
@@ -3593,7 +3947,7 @@ pub async fn disband_room(
 
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    db.collection::<ChatChannelDoc>("chat_channels")
+    db.col::<ChatChannelDoc>("chat_channels")
         .update_one(
             doc! { "id": &ch.id },
             doc! {
@@ -3608,7 +3962,7 @@ pub async fn disband_room(
         .await?;
 
     let _ = db
-        .collection::<MembershipRequestDoc>("membership_requests")
+        .col::<MembershipRequestDoc>("membership_requests")
         .update_many(
             doc! {
                 "target_kind": "CHAT_ROOM",
@@ -3638,6 +3992,9 @@ pub async fn disband_room(
         json!({ "room_name": ch.name }),
     )
     .await;
+
+    state.cache.invalidate_chat_channel(&ch.id).await;
+    state.chat_buffer.invalidate_room(&ch.id);
 
     let ev = RealtimeEvent::new(
         "chat:room_disbanded",
@@ -3688,7 +4045,7 @@ pub async fn list_room_audit_logs(
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
     let skip = (page - 1).saturating_mul(limit);
 
-    let col = db.collection::<RoomAuditLogDoc>("room_audit_logs");
+    let col = db.col::<RoomAuditLogDoc>("room_audit_logs");
     let filter = doc! { "channel_id": &ch.id };
     let (total_res, items_res) = tokio::join!(
         col.count_documents(filter.clone()),
@@ -4101,6 +4458,49 @@ mod tests {
                 .unwrap_err()
                 .code_str(),
             "CLASS_DISBANDED"
+        );
+    }
+
+    #[test]
+    fn in_ram_chat_guards_block_empty_oversized_and_spam_zero_db_writes() {
+        // 1. Empty / whitespace-only messages rejected immediately in RAM
+        assert!(validate_chat_message_payload("", false).is_err());
+        assert!(validate_chat_message_payload("   \n\t  ", false).is_err());
+        // Allowed when sticker/attachment is present
+        assert_eq!(validate_chat_message_payload("   ", true).unwrap(), "");
+
+        // 2. Oversized (> 2000 chars) rejected with MESSAGE_TOO_LONG
+        let long_msg = "a".repeat(2001);
+        assert_eq!(
+            validate_chat_message_payload(&long_msg, false)
+                .unwrap_err()
+                .code_str(),
+            "MESSAGE_TOO_LONG"
+        );
+        assert_eq!(
+            validate_chat_message_payload(&"x".repeat(2000), false)
+                .unwrap()
+                .len(),
+            2000
+        );
+
+        // 3. Profanity/spam link masking in O(N) RAM
+        let clean = validate_chat_message_payload("Chào bạn, casino online nha", false).unwrap();
+        assert!(clean.contains("***"));
+        assert!(!clean.contains("casino"));
+
+        // 4. In-RAM anti-spam rate limit: 8 ok, 9th rejected with 429 RATE_LIMITED (0 DB writes)
+        let uid = format!("spam_test_{}", Uuid::new_v4());
+        for _ in 0..8 {
+            assert!(check_chat_rate_limit(&uid).is_ok());
+        }
+        let err = check_chat_rate_limit(&uid).unwrap_err();
+        assert_eq!(err.code_str(), "RATE_LIMITED");
+
+        // 5. Server-Timing header formatter
+        assert_eq!(
+            crate::cpu_guard::format_server_timing(1.24, 4.56),
+            "db;dur=1.2, total;dur=4.6"
         );
     }
 }

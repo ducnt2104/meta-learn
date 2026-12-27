@@ -1,4 +1,5 @@
 use crate::cache::AppCache;
+use crate::chat_engine::ChatHotBuffer;
 use crate::config::AppConfig;
 use crate::db::DbManager;
 use crate::email::EmailService;
@@ -170,6 +171,7 @@ pub struct AppState {
     #[allow(dead_code)]
     pub proctor_hub: Arc<ProctorHub>,
     pub realtime: Arc<RealtimeHub>,
+    pub chat_buffer: Arc<ChatHotBuffer>,
     pub chat_persist: ChatPersistHandle,
     pub otp_limiter: Arc<OtpRateLimiter>,
     pub singleflight_text: Arc<Singleflight<String>>,

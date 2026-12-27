@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertCircle,
   BookOpen,
@@ -103,6 +104,429 @@ const FALLBACK_COMMUNITY_CHANNELS: ChatChannel[] = [
   { id: 'subject_tienganh', kind: 'subject', name: 'Tiếng Anh', subject: 'Tiếng Anh' },
 ];
 
+interface ChatComposerProps {
+  activeChannelId: string;
+  hasPendingCard: boolean;
+  blockedByDisband: boolean;
+  blockedByLock: boolean;
+  blockedByMute: boolean;
+  blockedBySlowMode: boolean;
+  slowModeRemaining: number;
+  onSubmitMessage: (text: string) => void;
+  onSendSticker: (sticker: ResolvedSticker) => void;
+  onOpenShareModal: () => void;
+}
+
+const ChatComposer = memo(function ChatComposer({
+  activeChannelId,
+  hasPendingCard,
+  blockedByDisband,
+  blockedByLock,
+  blockedByMute,
+  blockedBySlowMode,
+  slowModeRemaining,
+  onSubmitMessage,
+  onSendSticker,
+  onOpenShareModal,
+}: ChatComposerProps) {
+  const [draft, setDraft] = useState('');
+  const [stickerOpen, setStickerOpen] = useState(false);
+  const lastTypingEmitRef = useRef<number>(0);
+
+  useEffect(() => {
+    setStickerOpen(false);
+  }, [activeChannelId]);
+
+  const handleDraftChange = (val: string) => {
+    setDraft(val);
+    const now = Date.now();
+    if (activeChannelId && val.trim() && now - lastTypingEmitRef.current > 2200) {
+      lastTypingEmitRef.current = now;
+      realtimeWs.sendTyping(activeChannelId, true);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !activeChannelId ||
+      blockedByDisband ||
+      blockedByLock ||
+      blockedByMute ||
+      blockedBySlowMode
+    ) {
+      return;
+    }
+    const text = draft.trim();
+    if (!text && !hasPendingCard) return;
+    setDraft('');
+    realtimeWs.sendTyping(activeChannelId, false);
+    onSubmitMessage(text);
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className="relative flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 py-2.5 sm:px-4"
+    >
+      <StickerPicker
+        open={stickerOpen}
+        onClose={() => setStickerOpen(false)}
+        onSelect={onSendSticker}
+      />
+
+      <button
+        type="button"
+        disabled={blockedByDisband || blockedByLock}
+        onClick={() => setStickerOpen((v) => !v)}
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors disabled:opacity-45 ${
+          stickerOpen
+            ? 'border-accent-600 bg-accent-600 text-white'
+            : 'border-line text-ink-secondary hover:bg-surface-muted hover:text-accent-600'
+        }`}
+        title="Gửi nhãn dán (Stickers)"
+        aria-label="Mở bảng nhãn dán"
+      >
+        <Sparkles className="h-4 w-4" />
+      </button>
+
+      <button
+        type="button"
+        disabled={blockedByDisband || blockedByLock}
+        onClick={onOpenShareModal}
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-600 disabled:opacity-45"
+        title="Chia sẻ Đề thi, Mô phỏng 2D/3D hoặc Bài học"
+        aria-label="Chia sẻ thẻ học tập"
+      >
+        <Share2 className="h-4 w-4" />
+      </button>
+
+      <input
+        type="text"
+        disabled={blockedByDisband || blockedByLock || blockedByMute}
+        value={draft}
+        onChange={(e) => handleDraftChange(e.target.value)}
+        placeholder={
+          blockedByDisband
+            ? 'Phòng đã giải tán'
+            : blockedByMute
+            ? 'Bạn đang bị tạm cấm trò chuyện'
+            : blockedByLock
+            ? 'Phòng đang khóa (Chỉ đọc)'
+            : 'Nhắn tin hoặc gõ công thức Toán ($\\int_0^1 x^2 dx$)...'
+        }
+        className="input min-h-[40px] min-w-0 flex-1 text-sm disabled:opacity-60"
+      />
+
+      <button
+        type="submit"
+        disabled={
+          blockedByDisband ||
+          blockedByLock ||
+          blockedByMute ||
+          blockedBySlowMode ||
+          (!draft.trim() && !hasPendingCard)
+        }
+        className="btn-accent min-h-[40px] shrink-0 px-4 text-xs font-semibold"
+      >
+        <Send className="h-4 w-4" />
+        <span className="hidden sm:inline">
+          {blockedBySlowMode ? `${slowModeRemaining}s` : 'Gửi'}
+        </span>
+      </button>
+    </form>
+  );
+});
+
+interface ChatMessageRowProps {
+  msg: OptimisticChatMessage;
+  currentUserId?: string;
+  showAvatarFrames: boolean;
+  isGlobalMod: boolean;
+  canManageActiveRoom: boolean;
+  isReactPickerOpen: boolean;
+  onToggleReactPicker: (msgId: string) => void;
+  onReact: (msgId: string, emoji: string) => void;
+  onDelete: (msgId: string) => void;
+  onRetry: (msg: OptimisticChatMessage) => void;
+  onGift: (target: { id: string; name: string }) => void;
+  onReport: (target: { id: string; senderName: string }) => void;
+  onRestrict: (target: { id: string; name: string }) => void;
+}
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  msg,
+  currentUserId,
+  showAvatarFrames,
+  isGlobalMod,
+  canManageActiveRoom,
+  isReactPickerOpen,
+  onToggleReactPicker,
+  onReact,
+  onDelete,
+  onRetry,
+  onGift,
+  onReport,
+  onRestrict,
+}: ChatMessageRowProps) {
+  const isOwn = msg.sender_id === currentUserId;
+  const senderName =
+    msg.sender?.full_name || msg.sender?.username || msg.sender_name || 'Thành viên';
+  const avatarId = msg.sender?.avatar ?? msg.sender_avatar ?? undefined;
+  const frameId = msg.sender?.avatar_frame ?? msg.sender_avatar_frame ?? undefined;
+  const titleId = msg.sender?.title ?? msg.sender_title ?? undefined;
+  const bubbleId = msg.sender?.chat_bubble ?? msg.sender_chat_bubble ?? undefined;
+  const bubbleMeta = bubbleId ? getChatBubbleById(bubbleId) : undefined;
+  const reactions = msg.reactions || {};
+  const sticker = msg.sticker_id ? resolveStickerDisplay(msg.sticker_id) : null;
+  const delivery = msg._deliveryStatus || 'sent';
+  const canDelete = (isOwn || isGlobalMod || canManageActiveRoom) && delivery === 'sent';
+  const canRestrictSender = !isOwn && (canManageActiveRoom || isGlobalMod);
+
+  const bubbleStyle: React.CSSProperties | undefined = bubbleMeta
+    ? {
+        backgroundImage: `linear-gradient(135deg, ${bubbleMeta.config.bgGradient[0]}, ${bubbleMeta.config.bgGradient[1]})`,
+        borderColor: bubbleMeta.config.borderColor,
+        color: bubbleMeta.config.textColor,
+        boxShadow: bubbleMeta.config.glowColor
+          ? `0 0 14px ${bubbleMeta.config.glowColor}33`
+          : undefined,
+      }
+    : undefined;
+
+  return (
+    <div
+      className={`group flex items-start gap-2.5 pb-4 ${isOwn ? 'flex-row-reverse' : ''} ${
+        delivery === 'sending' ? 'opacity-75' : ''
+      }`}
+    >
+      <Link
+        to={`/profile/${encodeURIComponent(msg.sender_id)}`}
+        className="shrink-0"
+        title={`Xem hồ sơ ${senderName}`}
+      >
+        <AvatarRenderer
+          size={36}
+          avatarId={avatarId}
+          frameId={frameId}
+          customAvatarUrl={msg.sender?.custom_avatar_url}
+          showFrame={showAvatarFrames}
+          alt={senderName}
+        />
+      </Link>
+
+      <div
+        className={`flex min-w-0 max-w-[82%] flex-col sm:max-w-[72%] ${
+          isOwn ? 'items-end' : 'items-start'
+        }`}
+      >
+        <div
+          className={`mb-1 flex flex-wrap items-center gap-1.5 text-[11px] ${
+            isOwn ? 'flex-row-reverse' : ''
+          }`}
+        >
+          <Link
+            to={`/profile/${encodeURIComponent(msg.sender_id)}`}
+            className="font-semibold text-ink hover:underline"
+          >
+            {senderName}
+          </Link>
+          {msg.sender?.badge && <BadgeRenderer badgeId={msg.sender.badge} size={15} />}
+          {titleId && <TitleRenderer titleId={titleId} size="xs" />}
+          <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
+            {delivery === 'sending' ? (
+              <>
+                <Loader2 className="h-2.5 w-2.5 animate-spin" /> Đang gửi...
+              </>
+            ) : (
+              formatDateTime(msg.created_at)
+            )}
+          </span>
+        </div>
+
+        {/* Sticker Bubble vs Text Bubble */}
+        {sticker ? (
+          <div
+            style={{
+              backgroundColor: sticker.bg,
+              borderColor: `${sticker.accent}55`,
+            }}
+            className="flex flex-col items-center gap-1 rounded-2xl border px-5 py-3 text-center shadow-sm"
+          >
+            <span className="text-4xl leading-none">{sticker.glyph}</span>
+            <span className="text-xs font-bold" style={{ color: sticker.accent }}>
+              {sticker.label}
+            </span>
+          </div>
+        ) : (
+          <div
+            style={bubbleStyle}
+            className={`max-w-full overflow-x-auto break-words rounded-2xl border px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${
+              bubbleStyle
+                ? ''
+                : isOwn
+                ? 'border-accent-500/40 bg-accent-600 text-white'
+                : 'border-line bg-surface-muted/60 text-ink'
+            }`}
+          >
+            <MathText text={msg.content} block />
+
+            {/* Share Card */}
+            {msg.share_card && (
+              <Link
+                to={msg.share_card.url.replace(/([?&])open=/, '$1lab=')}
+                className="mt-2 flex items-center justify-between gap-2.5 rounded-xl border border-line bg-surface/95 p-2.5 text-left text-xs text-ink shadow-sm transition-colors hover:border-accent-500"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {msg.share_card.kind === 'lab' ? (
+                    <FlaskConical className="h-4 w-4 shrink-0 text-accent-600" />
+                  ) : msg.share_card.kind === 'exam' ? (
+                    <ClipboardCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+                  ) : (
+                    <BookOpen className="h-4 w-4 shrink-0 text-sky-600" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-ink">{msg.share_card.title}</p>
+                    {msg.share_card.subtitle && (
+                      <p className="truncate text-[11px] text-ink-muted">
+                        {msg.share_card.subtitle}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-accent-600" />
+              </Link>
+            )}
+
+            {/* Lucky MLC Gift Banner */}
+            {msg.lucky_mlc && msg.lucky_mlc.amount > 0 && (
+              <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-400/60 bg-amber-50/90 px-3 py-2 text-xs font-semibold text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
+                <Coins className="h-4 w-4 shrink-0 text-amber-500" />
+                <span>
+                  Lì xì +{msg.lucky_mlc.amount.toLocaleString('vi-VN')} MLC
+                  {msg.lucky_mlc.note ? ` — "${msg.lucky_mlc.note}"` : ''}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Failed Delivery Inline Retry */}
+        {delivery === 'failed' && (
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-rose-600 dark:text-rose-400">
+            <span className="inline-flex items-center gap-1">
+              <AlertCircle className="h-3.5 w-3.5" />
+              {msg._errorMessage || 'Gửi thất bại'}
+            </span>
+            <button
+              type="button"
+              onClick={() => onRetry(msg)}
+              className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+            >
+              <RotateCcw className="h-3 w-3" /> Gửi lại
+            </button>
+          </div>
+        )}
+
+        {/* Reactions + Hover Actions */}
+        {delivery === 'sent' && (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {Object.entries(reactions).map(([emoji, uids]) => {
+              if (!Array.isArray(uids) || uids.length === 0) return null;
+              const reacted = Boolean(currentUserId && uids.includes(currentUserId));
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => onReact(msg.id, emoji)}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${
+                    reacted
+                      ? 'border-accent-500 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
+                      : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted'
+                  }`}
+                >
+                  <span>{emoji}</span>
+                  <span className="font-mono text-[10px]">{uids.length}</span>
+                </button>
+              );
+            })}
+
+            <div className="relative flex items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100">
+              <button
+                type="button"
+                onClick={() => onToggleReactPicker(msg.id)}
+                className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-ink"
+                title="Thả cảm xúc"
+              >
+                <SmilePlus className="h-3.5 w-3.5" />
+              </button>
+
+              {!isOwn && (
+                <button
+                  type="button"
+                  onClick={() => onGift({ id: msg.sender_id, name: senderName })}
+                  className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-amber-600"
+                  title="Gửi lì xì MLC"
+                >
+                  <Gift className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => onDelete(msg.id)}
+                  className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-status-danger"
+                  title="Xóa tin nhắn"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {!isOwn && (
+                <button
+                  type="button"
+                  onClick={() => onReport({ id: msg.id, senderName })}
+                  className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-amber-600"
+                  title="Báo cáo tin nhắn"
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {canRestrictSender && (
+                <button
+                  type="button"
+                  onClick={() => onRestrict({ id: msg.sender_id, name: senderName })}
+                  className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-status-danger"
+                  title="Hạn chế / Tắt tiếng người dùng"
+                >
+                  <ShieldBan className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {isReactPickerOpen && (
+                <div className="absolute bottom-full left-0 z-20 mb-1 flex gap-1 rounded-full border border-line bg-surface px-2 py-1 shadow-lg">
+                  {QUICK_REACTIONS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => onReact(msg.id, em)}
+                      className="rounded-full p-1 text-sm transition-transform hover:scale-125"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
 export function ChatPage({ embedded = false }: { embedded?: boolean }) {
   const { user } = useAuth();
   const { wallet, effectToggles } = useEconomy();
@@ -123,10 +547,8 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
-  // Composer & Modal state
-  const [draft, setDraft] = useState('');
+  // Composer & Modal state (draft & stickerOpen are isolated inside memoized ChatComposer)
   const [pendingCard, setPendingCard] = useState<ChatShareCard | null>(null);
-  const [stickerOpen, setStickerOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [createRoomKind, setCreateRoomKind] = useState<'group' | 'study_room' | 'dm' | null>(null);
   const [moderationOpen, setModerationOpen] = useState(false);
@@ -153,7 +575,14 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
-  const lastTypingEmitRef = useRef<number>(0);
+
+  const messageVirtualizer = useVirtualizer({
+    count: messages.length,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 88,
+    overscan: 6,
+    getItemKey: (index) => messages[index]?.id ?? index,
+  });
 
   const isGlobalMod =
     user?.role === 'SUPER_ADMIN' ||
@@ -310,7 +739,6 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
     setHasMoreOlder(false);
     setTypingUsers({});
     setSlowModeUntilMs(null);
-    setStickerOpen(false);
 
     realtimeWs.joinChannel(activeChannelId);
 
@@ -321,6 +749,18 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
         setMessages(page.items.map((m) => ({ ...m, _deliveryStatus: 'sent' })));
         setNextCursor(page.nextBeforeId);
         setHasMoreOlder(page.hasMore);
+        if (page.items.length > 0) {
+          const newest = page.items[page.items.length - 1];
+          const newestTs =
+            typeof newest.created_at_ms === 'number'
+              ? newest.created_at_ms
+              : Date.parse(newest.created_at);
+          realtimeWs.recordChannelLastMessage(
+            activeChannelId,
+            newest.id,
+            Number.isFinite(newestTs) ? newestTs : undefined
+          );
+        }
         setChannels((prev) =>
           prev.map((c) => (c.id === activeChannelId ? { ...c, unread_count: 0 } : c))
         );
@@ -354,6 +794,46 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
                   ...c,
                   unread_count: (c.unread_count || 0) + 1,
                   last_message_preview: msg.content,
+                }
+              : c
+          )
+        );
+      }
+    });
+
+    const unsubSync = realtimeWs.on<{
+      channel_id?: string;
+      messages?: ChatMessageItem[];
+      items?: ChatMessageItem[];
+    }>('chat:sync', (payload) => {
+      const list = Array.isArray(payload?.messages)
+        ? payload.messages
+        : Array.isArray(payload?.items)
+        ? payload.items
+        : [];
+      if (list.length === 0) return;
+      const syncChId = payload?.channel_id || list[0]?.channel_id || '';
+      if (!syncChId) return;
+      if (syncChId === activeChannelId) {
+        setMessages((prev) => {
+          let next = prev;
+          for (const item of list) {
+            if (item?.id) {
+              next = reconcileIncomingMessage(next, item);
+            }
+          }
+          return next;
+        });
+        window.setTimeout(() => scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
+      } else {
+        const newest = list[list.length - 1];
+        setChannels((prev) =>
+          prev.map((c) =>
+            c.id === syncChId
+              ? {
+                  ...c,
+                  unread_count: (c.unread_count || 0) + list.length,
+                  last_message_preview: newest?.content || c.last_message_preview,
                 }
               : c
           )
@@ -597,6 +1077,7 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
 
     return () => {
       unsubMsg();
+      unsubSync();
       unsubDeleted();
       unsubMessageDeleted();
       unsubBulkDeleted();
@@ -841,70 +1322,87 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
     [user, wallet.equipped, activeChannel?.slow_mode_sec, canBypassLockAndSlowMode, toast]
   );
 
-  const handleSend = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      !activeChannelId ||
-      composerBlockedByDisband ||
-      composerBlockedByLock ||
-      composerBlockedByMute ||
-      composerBlockedBySlowMode
-    ) {
-      return;
-    }
-    const text = draft.trim();
-    if (!text && !pendingCard) return;
+  const handleSubmitMessage = useCallback(
+    (text: string) => {
+      if (
+        !activeChannelId ||
+        composerBlockedByDisband ||
+        composerBlockedByLock ||
+        composerBlockedByMute ||
+        composerBlockedBySlowMode
+      ) {
+        return;
+      }
+      if (!text && !pendingCard) return;
 
-    const finalContent = text || (pendingCard ? `Đã chia sẻ: ${pendingCard.title}` : '');
-    const cardToSend = pendingCard;
-    setDraft('');
-    setPendingCard(null);
-    realtimeWs.sendTyping(activeChannelId, false);
+      const finalContent = text || (pendingCard ? `Đã chia sẻ: ${pendingCard.title}` : '');
+      const cardToSend = pendingCard;
+      setPendingCard(null);
 
-    void dispatchOptimisticMessage({
-      channelId: activeChannelId,
-      content: finalContent,
-      shareCard: cardToSend,
-    });
-  };
+      void dispatchOptimisticMessage({
+        channelId: activeChannelId,
+        content: finalContent,
+        shareCard: cardToSend,
+      });
+    },
+    [
+      activeChannelId,
+      composerBlockedByDisband,
+      composerBlockedByLock,
+      composerBlockedByMute,
+      composerBlockedBySlowMode,
+      pendingCard,
+      dispatchOptimisticMessage,
+    ]
+  );
 
-  const handleSendSticker = (sticker: ResolvedSticker) => {
-    if (
-      !activeChannelId ||
-      composerBlockedByDisband ||
-      composerBlockedByLock ||
-      composerBlockedByMute ||
-      composerBlockedBySlowMode
-    ) {
-      return;
-    }
-    void dispatchOptimisticMessage({
-      channelId: activeChannelId,
-      content: sticker.label,
-      stickerId: sticker.id,
-    });
-  };
+  const handleSendSticker = useCallback(
+    (sticker: ResolvedSticker) => {
+      if (
+        !activeChannelId ||
+        composerBlockedByDisband ||
+        composerBlockedByLock ||
+        composerBlockedByMute ||
+        composerBlockedBySlowMode
+      ) {
+        return;
+      }
+      void dispatchOptimisticMessage({
+        channelId: activeChannelId,
+        content: sticker.label,
+        stickerId: sticker.id,
+      });
+    },
+    [
+      activeChannelId,
+      composerBlockedByDisband,
+      composerBlockedByLock,
+      composerBlockedByMute,
+      composerBlockedBySlowMode,
+      dispatchOptimisticMessage,
+    ]
+  );
 
-  const handleRetryMessage = (msg: OptimisticChatMessage) => {
-    const cid = getMessageClientId(msg) || msg.id;
-    void dispatchOptimisticMessage({
-      channelId: msg.channel_id,
-      content: msg.content,
-      shareCard: msg.share_card,
-      stickerId: msg.sticker_id,
-      luckyMlc: msg.lucky_mlc,
-      existingClientMsgId: cid,
-    });
-  };
+  const handleOpenShareModal = useCallback(() => setShareModalOpen(true), []);
 
-  const handleDraftChange = (val: string) => {
-    setDraft(val);
-    const now = Date.now();
-    if (activeChannelId && val.trim() && now - lastTypingEmitRef.current > 2200) {
-      lastTypingEmitRef.current = now;
-      realtimeWs.sendTyping(activeChannelId, true);
-    }
-  };
+  const handleRetryMessage = useCallback(
+    (msg: OptimisticChatMessage) => {
+      const cid = getMessageClientId(msg) || msg.id;
+      void dispatchOptimisticMessage({
+        channelId: msg.channel_id,
+        content: msg.content,
+        shareCard: msg.share_card,
+        stickerId: msg.sticker_id,
+        luckyMlc: msg.lucky_mlc,
+        existingClientMsgId: cid,
+      });
+    },
+    [dispatchOptimisticMessage]
+  );
+
+  const handleToggleReactPicker = useCallback((msgId: string) => {
+    setReactPickerMsgId((cur) => (cur === msgId ? null : msgId));
+  }, []);
 
   const handleStartDm = async (target: ChatUserSearchHit) => {
     try {
@@ -919,28 +1417,46 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
     }
   };
 
-  const handleReact = async (msgId: string, emoji: string) => {
-    setReactPickerMsgId(null);
-    try {
-      const res = await reactChatMessage(msgId, emoji);
-      if (res?.reactions) {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === msgId ? { ...m, reactions: res.reactions } : m))
-        );
+  const handleReact = useCallback(
+    async (msgId: string, emoji: string) => {
+      setReactPickerMsgId(null);
+      try {
+        const res = await reactChatMessage(msgId, emoji);
+        if (res?.reactions) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === msgId ? { ...m, reactions: res.reactions } : m))
+          );
+        }
+      } catch {
+        toast.error('Không thể thả cảm xúc lúc này.');
       }
-    } catch {
-      toast.error('Không thể thả cảm xúc lúc này.');
-    }
-  };
+    },
+    [toast]
+  );
 
-  const handleDeleteMsg = async (msgId: string) => {
-    try {
-      await deleteChatMessage(msgId);
-      setMessages((prev) => prev.filter((m) => m.id !== msgId));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Không xóa được tin nhắn.');
-    }
-  };
+  const handleDeleteMsg = useCallback(
+    async (msgId: string) => {
+      try {
+        await deleteChatMessage(msgId);
+        setMessages((prev) => prev.filter((m) => m.id !== msgId));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Không xóa được tin nhắn.');
+      }
+    },
+    [toast]
+  );
+
+  const handleGiftTarget = useCallback((target: { id: string; name: string }) => {
+    setGiftTarget(target);
+  }, []);
+
+  const handleReportTarget = useCallback((target: { id: string; senderName: string }) => {
+    setReportTarget(target);
+  }, []);
+
+  const handleRestrictTarget = useCallback((target: { id: string; name: string }) => {
+    setRestrictTarget(target);
+  }, []);
 
   const typingList = Object.values(typingUsers);
 
@@ -1309,13 +1825,13 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
             </div>
           )}
 
-          {/* Message Stream */}
+          {/* Message Stream (Virtualized via @tanstack/react-virtual) */}
           <div
             ref={scrollContainerRef}
-            className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4"
+            className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
           >
             {hasMoreOlder && nextCursor && (
-              <div className="text-center">
+              <div className="mb-4 text-center">
                 <button
                   type="button"
                   disabled={loadingOlder}
@@ -1342,282 +1858,52 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
                 </p>
               </div>
             ) : (
-              messages.map((msg) => {
-                const isOwn = msg.sender_id === user?.id;
-                const senderName =
-                  msg.sender?.full_name || msg.sender?.username || msg.sender_name || 'Thành viên';
-                const avatarId = msg.sender?.avatar ?? msg.sender_avatar ?? undefined;
-                const frameId = msg.sender?.avatar_frame ?? msg.sender_avatar_frame ?? undefined;
-                const titleId = msg.sender?.title ?? msg.sender_title ?? undefined;
-                const bubbleId = msg.sender?.chat_bubble ?? msg.sender_chat_bubble ?? undefined;
-                const bubbleMeta = bubbleId ? getChatBubbleById(bubbleId) : undefined;
-                const reactions = msg.reactions || {};
-                const sticker = msg.sticker_id ? resolveStickerDisplay(msg.sticker_id) : null;
-                const delivery = msg._deliveryStatus || 'sent';
-                const canDelete = (isOwn || isGlobalMod || canManageActiveRoom) && delivery === 'sent';
-                const canRestrictSender = !isOwn && (canManageActiveRoom || isGlobalMod);
-
-                const bubbleStyle: React.CSSProperties | undefined = bubbleMeta
-                  ? {
-                      backgroundImage: `linear-gradient(135deg, ${bubbleMeta.config.bgGradient[0]}, ${bubbleMeta.config.bgGradient[1]})`,
-                      borderColor: bubbleMeta.config.borderColor,
-                      color: bubbleMeta.config.textColor,
-                      boxShadow: bubbleMeta.config.glowColor
-                        ? `0 0 14px ${bubbleMeta.config.glowColor}33`
-                        : undefined,
-                    }
-                  : undefined;
-
-                return (
-                  <div
-                    key={msg.id}
-                    className={`group flex items-start gap-2.5 ${isOwn ? 'flex-row-reverse' : ''} ${
-                      delivery === 'sending' ? 'opacity-75' : ''
-                    }`}
-                  >
-                    <Link
-                      to={`/profile/${encodeURIComponent(msg.sender_id)}`}
-                      className="shrink-0"
-                      title={`Xem hồ sơ ${senderName}`}
-                    >
-                      <AvatarRenderer
-                        size={36}
-                        avatarId={avatarId}
-                        frameId={frameId}
-                        customAvatarUrl={msg.sender?.custom_avatar_url}
-                        showFrame={effectToggles.avatarFrames}
-                        alt={senderName}
-                      />
-                    </Link>
-
+              <div
+                style={{
+                  height: `${messageVirtualizer.getTotalSize()}px`,
+                  width: '100%',
+                  position: 'relative',
+                }}
+              >
+                {messageVirtualizer.getVirtualItems().map((virtualRow) => {
+                  const msg = messages[virtualRow.index];
+                  if (!msg) return null;
+                  return (
                     <div
-                      className={`flex min-w-0 max-w-[82%] flex-col sm:max-w-[72%] ${
-                        isOwn ? 'items-end' : 'items-start'
-                      }`}
+                      key={virtualRow.key}
+                      data-index={virtualRow.index}
+                      ref={messageVirtualizer.measureElement}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        transform: `translateY(${virtualRow.start}px)`,
+                      }}
                     >
-                      <div
-                        className={`mb-1 flex flex-wrap items-center gap-1.5 text-[11px] ${
-                          isOwn ? 'flex-row-reverse' : ''
-                        }`}
-                      >
-                        <Link
-                          to={`/profile/${encodeURIComponent(msg.sender_id)}`}
-                          className="font-semibold text-ink hover:underline"
-                        >
-                          {senderName}
-                        </Link>
-                        {msg.sender?.badge && <BadgeRenderer badgeId={msg.sender.badge} size={15} />}
-                        {titleId && <TitleRenderer titleId={titleId} size="xs" />}
-                        <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
-                          {delivery === 'sending' ? (
-                            <>
-                              <Loader2 className="h-2.5 w-2.5 animate-spin" /> Đang gửi...
-                            </>
-                          ) : (
-                            formatDateTime(msg.created_at)
-                          )}
-                        </span>
-                      </div>
-
-                      {/* Sticker Bubble vs Text Bubble */}
-                      {sticker ? (
-                        <div
-                          style={{
-                            backgroundColor: sticker.bg,
-                            borderColor: `${sticker.accent}55`,
-                          }}
-                          className="flex flex-col items-center gap-1 rounded-2xl border px-5 py-3 text-center shadow-sm"
-                        >
-                          <span className="text-4xl leading-none">{sticker.glyph}</span>
-                          <span
-                            className="text-xs font-bold"
-                            style={{ color: sticker.accent }}
-                          >
-                            {sticker.label}
-                          </span>
-                        </div>
-                      ) : (
-                        <div
-                          style={bubbleStyle}
-                          className={`max-w-full overflow-x-auto break-words rounded-2xl border px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${
-                            bubbleStyle
-                              ? ''
-                              : isOwn
-                              ? 'border-accent-500/40 bg-accent-600 text-white'
-                              : 'border-line bg-surface-muted/60 text-ink'
-                          }`}
-                        >
-                          <MathText text={msg.content} block />
-
-                          {/* Share Card */}
-                          {msg.share_card && (
-                            <Link
-                              to={msg.share_card.url.replace(/([?&])open=/, '$1lab=')}
-                              className="mt-2 flex items-center justify-between gap-2.5 rounded-xl border border-line bg-surface/95 p-2.5 text-left text-xs text-ink shadow-sm transition-colors hover:border-accent-500"
-                            >
-                              <div className="flex min-w-0 items-center gap-2">
-                                {msg.share_card.kind === 'lab' ? (
-                                  <FlaskConical className="h-4 w-4 shrink-0 text-accent-600" />
-                                ) : msg.share_card.kind === 'exam' ? (
-                                  <ClipboardCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-                                ) : (
-                                  <BookOpen className="h-4 w-4 shrink-0 text-sky-600" />
-                                )}
-                                <div className="min-w-0">
-                                  <p className="truncate font-semibold text-ink">
-                                    {msg.share_card.title}
-                                  </p>
-                                  {msg.share_card.subtitle && (
-                                    <p className="truncate text-[11px] text-ink-muted">
-                                      {msg.share_card.subtitle}
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-accent-600" />
-                            </Link>
-                          )}
-
-                          {/* Lucky MLC Gift Banner */}
-                          {msg.lucky_mlc && msg.lucky_mlc.amount > 0 && (
-                            <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-400/60 bg-amber-50/90 px-3 py-2 text-xs font-semibold text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
-                              <Coins className="h-4 w-4 shrink-0 text-amber-500" />
-                              <span>
-                                Lì xì +{msg.lucky_mlc.amount.toLocaleString('vi-VN')} MLC
-                                {msg.lucky_mlc.note ? ` — "${msg.lucky_mlc.note}"` : ''}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Failed Delivery Inline Retry */}
-                      {delivery === 'failed' && (
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-rose-600 dark:text-rose-400">
-                          <span className="inline-flex items-center gap-1">
-                            <AlertCircle className="h-3.5 w-3.5" />
-                            {msg._errorMessage || 'Gửi thất bại'}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRetryMessage(msg)}
-                            className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
-                          >
-                            <RotateCcw className="h-3 w-3" /> Gửi lại
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Reactions + Hover Actions */}
-                      {delivery === 'sent' && (
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          {Object.entries(reactions).map(([emoji, uids]) => {
-                            if (!Array.isArray(uids) || uids.length === 0) return null;
-                            const reacted = Boolean(user?.id && uids.includes(user.id));
-                            return (
-                              <button
-                                key={emoji}
-                                type="button"
-                                onClick={() => void handleReact(msg.id, emoji)}
-                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] ${
-                                  reacted
-                                    ? 'border-accent-500 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
-                                    : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted'
-                                }`}
-                              >
-                                <span>{emoji}</span>
-                                <span className="font-mono text-[10px]">{uids.length}</span>
-                              </button>
-                            );
-                          })}
-
-                          <div className="relative flex items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReactPickerMsgId((cur) => (cur === msg.id ? null : msg.id))
-                              }
-                              className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-ink"
-                              title="Thả cảm xúc"
-                            >
-                              <SmilePlus className="h-3.5 w-3.5" />
-                            </button>
-
-                            {!isOwn && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setGiftTarget({ id: msg.sender_id, name: senderName })
-                                }
-                                className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-amber-600"
-                                title="Gửi lì xì MLC"
-                              >
-                                <Gift className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-
-                            {canDelete && (
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteMsg(msg.id)}
-                                className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-status-danger"
-                                title="Xóa tin nhắn"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-
-                            {!isOwn && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setReportTarget({ id: msg.id, senderName })
-                                }
-                                className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-amber-600"
-                                title="Báo cáo tin nhắn"
-                              >
-                                <Flag className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-
-                            {canRestrictSender && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setRestrictTarget({ id: msg.sender_id, name: senderName })
-                                }
-                                className="rounded-md p-1 text-ink-muted hover:bg-surface-muted hover:text-status-danger"
-                                title="Hạn chế / Tắt tiếng người dùng"
-                              >
-                                <ShieldBan className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-
-                            {reactPickerMsgId === msg.id && (
-                              <div className="absolute bottom-full left-0 z-20 mb-1 flex gap-1 rounded-full border border-line bg-surface px-2 py-1 shadow-lg">
-                                {QUICK_REACTIONS.map((em) => (
-                                  <button
-                                    key={em}
-                                    type="button"
-                                    onClick={() => void handleReact(msg.id, em)}
-                                    className="rounded-full p-1 text-sm transition-transform hover:scale-125"
-                                  >
-                                    {em}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )}
+                      <ChatMessageRow
+                        msg={msg}
+                        currentUserId={user?.id}
+                        showAvatarFrames={effectToggles.avatarFrames}
+                        isGlobalMod={isGlobalMod}
+                        canManageActiveRoom={canManageActiveRoom}
+                        isReactPickerOpen={reactPickerMsgId === msg.id}
+                        onToggleReactPicker={handleToggleReactPicker}
+                        onReact={handleReact}
+                        onDelete={handleDeleteMsg}
+                        onRetry={handleRetryMessage}
+                        onGift={handleGiftTarget}
+                        onReport={handleReportTarget}
+                        onRestrict={handleRestrictTarget}
+                      />
                     </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </div>
             )}
 
             {typingList.length > 0 && (
-              <p className="text-xs italic text-ink-muted">
+              <p className="mt-2 text-xs italic text-ink-muted">
                 {typingList.join(', ')} đang soạn tin...
               </p>
             )}
@@ -1660,77 +1946,19 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
             </div>
           )}
 
-          {/* Composer */}
-          <form
-            onSubmit={handleSend}
-            className="relative flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 py-2.5 sm:px-4"
-          >
-            <StickerPicker
-              open={stickerOpen}
-              onClose={() => setStickerOpen(false)}
-              onSelect={handleSendSticker}
-            />
-
-            <button
-              type="button"
-              disabled={composerBlockedByDisband || composerBlockedByLock}
-              onClick={() => setStickerOpen((v) => !v)}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors disabled:opacity-45 ${
-                stickerOpen
-                  ? 'border-accent-600 bg-accent-600 text-white'
-                  : 'border-line text-ink-secondary hover:bg-surface-muted hover:text-accent-600'
-              }`}
-              title="Gửi nhãn dán (Stickers)"
-              aria-label="Mở bảng nhãn dán"
-            >
-              <Sparkles className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              disabled={composerBlockedByDisband || composerBlockedByLock}
-              onClick={() => setShareModalOpen(true)}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-600 disabled:opacity-45"
-              title="Chia sẻ Đề thi, Mô phỏng 2D/3D hoặc Bài học"
-              aria-label="Chia sẻ thẻ học tập"
-            >
-              <Share2 className="h-4 w-4" />
-            </button>
-
-            <input
-              type="text"
-              disabled={composerBlockedByDisband || composerBlockedByLock || composerBlockedByMute}
-              value={draft}
-              onChange={(e) => handleDraftChange(e.target.value)}
-              placeholder={
-                composerBlockedByDisband
-                  ? 'Phòng đã giải tán'
-                  : composerBlockedByMute
-                  ? 'Bạn đang bị tạm cấm trò chuyện'
-                  : composerBlockedByLock
-                  ? 'Phòng đang khóa (Chỉ đọc)'
-                  : 'Nhắn tin hoặc gõ công thức Toán ($\\int_0^1 x^2 dx$)...'
-              }
-              className="input min-h-[40px] min-w-0 flex-1 text-sm disabled:opacity-60"
-            />
-
-            <button
-              type="submit"
-              disabled={
-                composerBlockedByDisband ||
-                composerBlockedByLock ||
-                composerBlockedByMute ||
-                composerBlockedBySlowMode ||
-                (!draft.trim() && !pendingCard)
-              }
-              className="btn-accent min-h-[40px] shrink-0 px-4 text-xs font-semibold"
-            >
-              <Send className="h-4 w-4" />
-              <span className="hidden sm:inline">
-                {composerBlockedBySlowMode ? `${slowModeRemaining}s` : 'Gửi'}
-              </span>
-            </button>
-          </form>
+          {/* Isolated Memoized Composer (typing never re-renders message rows or channel rail) */}
+          <ChatComposer
+            activeChannelId={activeChannelId}
+            hasPendingCard={Boolean(pendingCard)}
+            blockedByDisband={composerBlockedByDisband}
+            blockedByLock={composerBlockedByLock}
+            blockedByMute={composerBlockedByMute}
+            blockedBySlowMode={composerBlockedBySlowMode}
+            slowModeRemaining={slowModeRemaining}
+            onSubmitMessage={handleSubmitMessage}
+            onSendSticker={handleSendSticker}
+            onOpenShareModal={handleOpenShareModal}
+          />
         </section>
       </div>
 

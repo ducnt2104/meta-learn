@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
@@ -171,7 +172,7 @@ pub async fn load_all_library_items(state: &AppState) -> AppResult<(Vec<SharedLa
 
     let db = state.db.get().await?;
     let items = db
-        .collection::<SharedLabItem>("shared_library")
+        .col::<SharedLabItem>("shared_library")
         .find(doc! {})
         .sort(doc! { "is_verified": -1, "usage_count": -1, "upvotes": -1 })
         .await?
@@ -264,7 +265,7 @@ pub async fn find_matching_library_candidates(
                 text_filter.insert("asset_type", at.to_ascii_uppercase());
             }
             if let Ok(cursor) = db
-                .collection::<SharedLabItem>("shared_library")
+                .col::<SharedLabItem>("shared_library")
                 .find(text_filter)
                 .projection(doc! { "score": { "$meta": "textScore" } })
                 .sort(doc! { "score": { "$meta": "textScore" } })
@@ -590,7 +591,7 @@ pub async fn list_library(
     if let Some(ref user) = opt_auth.0 {
         if let Ok(db) = state.db.get().await {
             if let Ok(cur) = db
-                .collection::<crate::models_v3::LabProgressDoc>("lab_progress")
+                .col::<crate::models_v3::LabProgressDoc>("lab_progress")
                 .find(doc! { "user_id": &user.id, "quiz_passed": true })
                 .await
             {
@@ -689,7 +690,7 @@ pub async fn list_library(
     };
 
     let items = db
-        .collection::<SharedLabItem>("shared_library")
+        .col::<SharedLabItem>("shared_library")
         .find(filter)
         .sort(sort_doc)
         .limit(500)
@@ -765,7 +766,7 @@ pub async fn get_library_item(
 
     let db = state.db.get().await?;
     let item = db
-        .collection::<SharedLabItem>("shared_library")
+        .col::<SharedLabItem>("shared_library")
         .find_one(doc! { "$or": [{ "id": &key }, { "slug": &key }] })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy tài nguyên trong thư viện."))?;
@@ -803,7 +804,7 @@ pub async fn upvote_library_item(
     let actor = format!("user:{}", auth.user.id);
     let is_mod = matches!(auth.user.role, Role::Admin | Role::Teacher);
     let db = state.db.get().await?;
-    let col = db.collection::<SharedLabItem>("shared_library");
+    let col = db.col::<SharedLabItem>("shared_library");
     let item = col
         .find_one(doc! { "$or": [{ "id": id_or_slug.trim() }, { "slug": id_or_slug.trim() }] })
         .await?
@@ -875,7 +876,7 @@ pub async fn flag_library_item(
     let reporter = auth.user.username.clone();
 
     let db = state.db.get().await?;
-    let col = db.collection::<SharedLabItem>("shared_library");
+    let col = db.col::<SharedLabItem>("shared_library");
     let item = col
         .find_one(doc! { "$or": [{ "id": id_or_slug.trim() }, { "slug": id_or_slug.trim() }] })
         .await?
@@ -1041,7 +1042,7 @@ pub async fn create_library_item(
     };
 
     let db = state.db.get().await?;
-    db.collection::<SharedLabItem>("shared_library")
+    db.col::<SharedLabItem>("shared_library")
         .insert_one(&item)
         .await?;
 
@@ -1063,7 +1064,7 @@ pub async fn update_library_item(
 ) -> AppResult<Json<SharedLabItem>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<SharedLabItem>("shared_library");
+    let col = db.col::<SharedLabItem>("shared_library");
     let existing = col
         .find_one(doc! { "$or": [{ "id": id_or_slug.trim() }, { "slug": id_or_slug.trim() }] })
         .await?
@@ -1201,7 +1202,7 @@ pub async fn verify_library_item(
 ) -> AppResult<Json<SharedLabItem>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<SharedLabItem>("shared_library");
+    let col = db.col::<SharedLabItem>("shared_library");
     let existing = col
         .find_one(doc! { "$or": [{ "id": id_or_slug.trim() }, { "slug": id_or_slug.trim() }] })
         .await?
@@ -1254,7 +1255,7 @@ pub async fn hide_library_item(
 ) -> AppResult<Json<SharedLabItem>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<SharedLabItem>("shared_library");
+    let col = db.col::<SharedLabItem>("shared_library");
     let existing = col
         .find_one(doc! { "$or": [{ "id": id_or_slug.trim() }, { "slug": id_or_slug.trim() }] })
         .await?
@@ -1291,7 +1292,7 @@ pub async fn delete_library_item(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_teacher_or_admin()?;
     let db = state.db.get().await?;
-    let col = db.collection::<SharedLabItem>("shared_library");
+    let col = db.col::<SharedLabItem>("shared_library");
     let item = col
         .find_one(doc! { "$or": [{ "id": id_or_slug.trim() }, { "slug": id_or_slug.trim() }] })
         .await?

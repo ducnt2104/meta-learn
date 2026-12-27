@@ -16,16 +16,63 @@ where
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExamEquippedLoadout {
-    #[serde(default, deserialize_with = "deserialize_null_default")]
+    #[serde(
+        default,
+        alias = "theme",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub exam_theme: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub answer_effect: String,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
+    #[serde(
+        default,
+        alias = "transition",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub transition_effect: String,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
+    #[serde(
+        default,
+        alias = "timer_style",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub timer_skin: String,
-    #[serde(default, deserialize_with = "deserialize_null_default")]
+    #[serde(
+        default,
+        alias = "celebration",
+        deserialize_with = "deserialize_null_default"
+    )]
     pub celebration_effect: String,
+}
+
+/// Canonical client-facing Exam Room Loadout DTO (`equipped_exam_loadout`), exposed alongside
+/// legacy `exam_equipped` in `/api/economy/wallet`, `/api/economy/exam-shop`, `/api/shop/catalog`, and `/api/auth/me`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalExamLoadout {
+    pub theme: String,
+    pub answer_effect: String,
+    pub transition: String,
+    pub timer_style: String,
+    pub celebration: String,
+}
+
+impl ExamEquippedLoadout {
+    pub fn to_canonical(&self) -> CanonicalExamLoadout {
+        fn resolve_or(val: &str, default_id: &str) -> String {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                default_id.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        CanonicalExamLoadout {
+            theme: resolve_or(&self.exam_theme, "exam_theme_default"),
+            answer_effect: resolve_or(&self.answer_effect, "ans_fx_default"),
+            transition: resolve_or(&self.transition_effect, "trans_fx_default"),
+            timer_style: resolve_or(&self.timer_skin, "timer_skin_default"),
+            celebration: resolve_or(&self.celebration_effect, "celeb_fx_default"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1142,4 +1189,60 @@ pub struct GroupMiniQuizDoc {
     pub is_active: bool,
     pub created_at: String,
     pub created_at_ms: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exam_equipped_loadout_deserializes_both_new_and_legacy_field_names() {
+        let from_new: ExamEquippedLoadout = serde_json::from_value(json!({
+            "theme": "exam_theme_galaxy",
+            "answer_effect": "ans_fx_neon_pulse",
+            "transition": "trans_fx_smooth_slide",
+            "timer_style": "timer_skin_flip",
+            "celebration": "celeb_fx_aurora"
+        }))
+        .expect("deserialize new alias keys");
+        assert_eq!(from_new.exam_theme, "exam_theme_galaxy");
+        assert_eq!(from_new.answer_effect, "ans_fx_neon_pulse");
+        assert_eq!(from_new.transition_effect, "trans_fx_smooth_slide");
+        assert_eq!(from_new.timer_skin, "timer_skin_flip");
+        assert_eq!(from_new.celebration_effect, "celeb_fx_aurora");
+
+        let from_legacy: ExamEquippedLoadout = serde_json::from_value(json!({
+            "exam_theme": "exam_theme_classic_paper",
+            "answer_effect": "ans_fx_ripple",
+            "transition_effect": "trans_fx_spotlight",
+            "timer_skin": "timer_skin_neon_ring",
+            "celebration_effect": "celeb_fx_gold_confetti"
+        }))
+        .expect("deserialize legacy keys");
+        assert_eq!(from_legacy.exam_theme, "exam_theme_classic_paper");
+        assert_eq!(from_legacy.answer_effect, "ans_fx_ripple");
+        assert_eq!(from_legacy.transition_effect, "trans_fx_spotlight");
+        assert_eq!(from_legacy.timer_skin, "timer_skin_neon_ring");
+        assert_eq!(from_legacy.celebration_effect, "celeb_fx_gold_confetti");
+
+        let canonical = from_legacy.to_canonical();
+        assert_eq!(canonical.theme, "exam_theme_classic_paper");
+        assert_eq!(canonical.answer_effect, "ans_fx_ripple");
+        assert_eq!(canonical.transition, "trans_fx_spotlight");
+        assert_eq!(canonical.timer_style, "timer_skin_neon_ring");
+        assert_eq!(canonical.celebration, "celeb_fx_gold_confetti");
+
+        let from_nulls: ExamEquippedLoadout = serde_json::from_value(json!({
+            "theme": null,
+            "transition": null
+        }))
+        .expect("deserialize with nulls");
+        let default_canonical = from_nulls.to_canonical();
+        assert_eq!(default_canonical.theme, "exam_theme_default");
+        assert_eq!(default_canonical.answer_effect, "ans_fx_default");
+        assert_eq!(default_canonical.transition, "trans_fx_default");
+        assert_eq!(default_canonical.timer_style, "timer_skin_default");
+        assert_eq!(default_canonical.celebration, "celeb_fx_default");
+    }
 }

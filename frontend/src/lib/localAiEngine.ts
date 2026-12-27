@@ -7,6 +7,7 @@
 
 import { ocrFixStream } from './api';
 import { getInstalledPackMeta } from './localAssetCache';
+import { getWasmSync } from './wasmRuntime';
 import type { CognitiveLevel } from '@/types';
 
 export type LocalAiMode = 'auto' | 'local' | 'cloud';
@@ -118,21 +119,16 @@ export async function probeDeviceHardware(
     }
   }
 
-  let tier: HardwareTier = 'standard';
-  if ((deviceMemoryGb !== null && deviceMemoryGb <= 2) || cpuCores <= 2) {
-    tier = 'light';
-  } else if (hasWebGpu && (deviceMemoryGb === null || deviceMemoryGb >= 8) && cpuCores >= 6) {
-    tier = 'high';
-  }
-
-  const summaryVi =
-    tier === 'high'
-      ? 'Thiết bị cấu hình mạnh — Sẵn sàng tách đề, nhận diện ảnh & hỗ trợ cục bộ mượt mà.'
-      : tier === 'standard'
-      ? 'Thiết bị phổ thông — Tự động cân bằng xử lý cục bộ nhanh và AI Đám mây khi cần suy luận sâu.'
-      : 'Thiết bị cấu hình nhẹ — Tự động tối ưu bộ nhớ, ưu tiên tách đề nhanh & AI Đám mây để tránh giật lag.';
-
-  const recommendedMode: LocalAiMode = tier === 'light' ? 'cloud' : 'auto';
+  const hwRes = JSON.parse(
+    getWasmSync().local_ai_hardware_and_route_json(
+      'classify_hardware',
+      JSON.stringify({
+        has_web_gpu: hasWebGpu,
+        device_memory_gb: deviceMemoryGb,
+        cpu_cores: cpuCores,
+      })
+    )
+  ) as { tier: HardwareTier; summaryVi: string; recommendedMode: LocalAiMode };
 
   return {
     hasWebGpu,
@@ -140,9 +136,9 @@ export async function probeDeviceHardware(
     deviceMemoryGb,
     cpuCores,
     storageQuotaMb,
-    tier,
-    summaryVi,
-    recommendedMode,
+    tier: hwRes.tier,
+    summaryVi: hwRes.summaryVi,
+    recommendedMode: hwRes.recommendedMode,
   };
 }
 
@@ -156,141 +152,43 @@ export function resolveExecutionRoute(
   mode: LocalAiMode = getLocalAiMode(),
   isOnline = typeof navigator !== 'undefined' ? navigator.onLine !== false : true
 ): ExecutionRoute {
-  // Deterministic AST parsing & Bloom classification always run at Tier 0 locally (<20ms)
-  if (task === 'parse' || task === 'bloom_tag') return 'tier0_local';
-
-  // Offline always stays local gracefully
-  if (!isOnline) {
-    return getInstalledPackMeta('offline_study_pack') ? 'tier1_local_pack' : 'tier0_local';
-  }
-
-  if (mode === 'cloud') return 'tier2_cloud_sse';
-
-  if (mode === 'local') {
-    // Deep explanation still uses Cloud SSE when online unless offline, while OCR-fix/summary stay local
-    if (task === 'deep_explain') return 'tier2_cloud_sse';
-    return hardware.tier === 'light' ? 'tier0_local' : 'tier1_local_pack';
-  }
-
-  // 'auto' mode: constrained devices offload heavy OCR cleanup & deep reasoning to Cloud SSE
-  if (task === 'deep_explain') return 'tier2_cloud_sse';
-  if (task === 'ocr_fix') {
-    return hardware.tier === 'light' ? 'tier2_cloud_sse' : 'tier1_local_pack';
-  }
-  return 'tier0_local';
+  const res = JSON.parse(
+    getWasmSync().local_ai_hardware_and_route_json(
+      'resolve_route',
+      JSON.stringify({
+        task,
+        tier: hardware.tier,
+        mode,
+        is_online: isOnline,
+        has_offline_pack: Boolean(getInstalledPackMeta('offline_study_pack')),
+      })
+    )
+  ) as { route: ExecutionRoute };
+  return res.route;
 }
 
-// ============================================================
-// Fast Offline Helpers (Zero-Crash Deterministic Rules)
-// ============================================================
-
-const COMMON_CHEM_FORMULAS = /\b(H2O|CO2|SO2|SO3|NO2|NH3|CH4|C2H5OH|HCl|HNO3|H2SO4|H3PO4|NaOH|KOH|Ca\(OH\)2|NaCl|CaCO3|Fe2O3|Fe3O4|CuSO4|AgNO3|BaSO4|KMnO4|K2Cr2O7)\b/g;
-
-/**
- * Cleans noisy OCR output locally while preserving question numbering, option prefixes,
- * Vietnamese diacritics, and math/chemistry notation.
- */
 export function normalizeOcrTextLocal(rawText: string, subjectHint = ''): string {
   if (!rawText) return '';
-  let text = rawText
-    .replace(/\r\n/g, '\n')
-    .replace(/\u00a0/g, ' ')
-    // Normalize common OCR misreads of question headers ("Cầu 1:", "Càu 1.")
-    .replace(/(^|\n)\s*C[âàáảãầấẩẫậăằắẳẵặuư][uư]\s*(\d{1,3})\s*([.:)])/gim, '$1Câu $2$3')
-    // Normalize Part headers
-    .replace(/(^|\n)\s*PH[ÂẦÁA]N\s+(I{1,3}|IV)\b/gim, '$1PHẦN $2')
-    // Normalize math symbols often mangled by OCR
-    .replace(/<=|≤/g, '\\le ')
-    .replace(/>=|≥/g, '\\ge ')
-    .replace(/!=|≠/g, '\\ne ')
-    .replace(/±/g, '\\pm ')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
-  // Wrap obvious chemistry formulas cleanly when subject looks like Chemistry
-  if (/hóa|hoa|chem/i.test(subjectHint)) {
-    text = text.replace(COMMON_CHEM_FORMULAS, (formula) => {
-      const formatted = formula.replace(/(\d+)/g, '_$1');
-      return `$\\mathrm{${formatted}}$`;
-    });
-  }
-
-  return text;
+  return getWasmSync().local_ai_normalize_ocr(rawText, subjectHint);
 }
 
-/**
- * Classifies a Vietnamese question into GDPT 2018 Bloom cognitive levels offline.
- */
 export function suggestBloomLevelLocal(
   content: string,
   questionType: string = 'MCQ_SINGLE'
 ): CognitiveLevel {
-  const lower = (content || '').toLowerCase();
-  if (
-    /cực trị|giá trị lớn nhất|giá trị nhỏ nhất|tham số m|biện luận|chứng minh rằng|tối ưu|tổng quát|mọi giá trị|có bao nhiêu giá trị nguyên/.test(
-      lower
-    )
-  ) {
-    return 'HIGH_APPLY';
-  }
-  if (
-    /tính |tìm |giải phương trình|xác định giá trị|viết phương trình|tính diện tích|tính thể tích|xác suất|cường độ|hiệu suất|phản ứng hoàn toàn/.test(
-      lower
-    ) ||
-    questionType === 'SHORT_ANSWER' ||
-    questionType === 'ESSAY'
-  ) {
-    return 'APPLY';
-  }
-  if (
-    /phát biểu nào.*đúng|phát biểu nào.*sai|định nghĩa|khái niệm|đơn vị đo|công thức nào|ký hiệu|thuộc loại|là gì|nào sau đây là/.test(
-      lower
-    )
-  ) {
-    return 'REMEMBER';
-  }
-  return 'UNDERSTAND';
+  return getWasmSync().local_ai_suggest_bloom(content || '', questionType) as CognitiveLevel;
 }
 
-/**
- * Generates a concise bulleted study summary from raw document text offline.
- */
 export function generateStudySummaryLocal(text: string, maxPoints = 6): string[] {
-  const sentences = (text || '')
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length >= 25 && s.length <= 260 && !/^[A-D]\.\s/.test(s));
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const s of sentences) {
-    const key = s.toLowerCase().slice(0, 40);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(s);
-    if (out.length >= maxPoints) break;
-  }
-  return out;
+  return JSON.parse(getWasmSync().local_ai_summary_json(text || '', maxPoints)) as string[];
 }
 
-/**
- * Generates quick study flashcards from extracted questions offline.
- */
 export function generateFlashcardsLocal(
   questions: Array<{ content: string; options?: string[]; correct_index?: number | null; explanation?: string; accepted_answers?: string[] }>
 ): Array<{ front: string; back: string }> {
-  return questions
-    .filter((q) => q.content && q.content.trim().length > 0)
-    .map((q) => {
-      let answer = '';
-      if (typeof q.correct_index === 'number' && q.options?.[q.correct_index]) {
-        answer = `${String.fromCharCode(65 + q.correct_index)}. ${q.options[q.correct_index]}`;
-      } else if (q.accepted_answers?.length) {
-        answer = q.accepted_answers.join(' / ');
-      }
-      const back = [answer, q.explanation].filter(Boolean).join('\n\n') || 'Xem lại lý thuyết liên quan.';
-      return { front: q.content.trim(), back };
-    });
+  return JSON.parse(
+    getWasmSync().local_ai_flashcards_json(JSON.stringify(questions || []))
+  ) as Array<{ front: string; back: string }>;
 }
 
 /**

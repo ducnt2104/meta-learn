@@ -26,28 +26,15 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { MathText } from '@/components/MathText';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
 import { getAuthToken, saveLabProgress as saveLabProgressApi } from '@/lib/api';
+import { getWasmSync } from '@/lib/wasmRuntime';
+import { formatLabNumber } from '@/labs-catalog/expr';
 import { clamp } from './labMath';
-import { evalLabExpr, formatLabNumber } from '@/labs-catalog/expr';
 import {
   getLabProgress,
   removeSavedLabOffline,
@@ -59,7 +46,6 @@ import {
   LAB_DIFFICULTY_LABELS,
   LAB_ENGINE_LABELS,
   type LabCatalogItem,
-  type LabStepCheck,
 } from '@/labs-catalog/types';
 import type { UnifiedLabGroup } from '@/labs-catalog/unifiedLabs';
 import { LAB_ENGINE_REGISTRY } from './engines';
@@ -77,24 +63,12 @@ export interface LabWorkspaceShellProps {
   onClose?: () => void;
 }
 
-const CHART_COLORS = ['#6366F1', '#10B981', '#F59E0B', '#EC4899', '#0EA5E9'];
-
-function evaluateStepCheck(check: LabStepCheck | undefined, params: Record<string, number>): boolean {
-  if (!check) return false;
-  const val = params[check.param];
-  if (!Number.isFinite(val)) return false;
-  switch (check.op) {
-    case 'gte':
-      return val >= check.value - 1e-6;
-    case 'lte':
-      return val <= check.value + 1e-6;
-    case 'eq':
-      return Math.abs(val - check.value) < 1e-6;
-    case 'approx':
-      return Math.abs(val - check.value) <= (check.tolerance ?? 0.25);
-    default:
-      return false;
-  }
+interface WorkspaceEvalResult {
+  preset_scenarios: Array<{ id: string; label: string; values: Record<string, number> }>;
+  completed_step_ids: string[];
+  challenge_param_reached: boolean;
+  live_readouts: Array<{ label: string; formatted: string; unit: string }>;
+  chart_svg: string | null;
 }
 
 export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
@@ -130,31 +104,6 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
     return map;
   }, [item.preset_params]);
 
-  const presetScenarios = useMemo(() => {
-    const base: Record<string, number> = {};
-    const low: Record<string, number> = {};
-    const high: Record<string, number> = {};
-    for (const p of item.preset_params) {
-      base[p.key] = clamp(p.default, p.min, p.max);
-      if (p.kind === 'select' || p.kind === 'toggle') {
-        low[p.key] = clamp(p.default, p.min, p.max);
-        high[p.key] = clamp(p.default, p.min, p.max);
-      } else {
-        const span = p.max - p.min;
-        const step = p.step > 0 ? p.step : 1;
-        const snap = (v: number) =>
-          clamp(Math.round((v - p.min) / step) * step + p.min, p.min, p.max);
-        low[p.key] = snap(p.min + span * 0.25);
-        high[p.key] = snap(p.min + span * 0.78);
-      }
-    }
-    return [
-      { id: 'default', label: 'Chuẩn SGK', values: base },
-      { id: 'gentle', label: 'Biên độ thấp', values: low },
-      { id: 'extreme', label: 'Cường độ cao', values: high },
-    ];
-  }, [item.preset_params]);
-
   const [params, setParams] = useState<Record<string, number>>(defaultParams);
   const [simPlaying, setSimPlaying] = useState(true);
   const [simResetVersion, setSimResetVersion] = useState(0);
@@ -173,6 +122,30 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
   const [challengeAnswer, setChallengeAnswer] = useState<number | null>(null);
   const [challengeRewardMsg, setChallengeRewardMsg] = useState<string | null>(null);
 
+  const manualStepList = useMemo(() => [...manualStepIds], [manualStepIds]);
+  const workspaceEval = useMemo<WorkspaceEvalResult>(() => {
+    try {
+      return JSON.parse(
+        getWasmSync().lab_workspace_eval_panel_json(
+          JSON.stringify(item),
+          JSON.stringify(params),
+          JSON.stringify(manualStepList),
+          isDark
+        )
+      ) as WorkspaceEvalResult;
+    } catch {
+      return {
+        preset_scenarios: [],
+        completed_step_ids: manualStepList,
+        challenge_param_reached: true,
+        live_readouts: [],
+        chart_svg: null,
+      };
+    }
+  }, [item, params, manualStepList, isDark]);
+
+  const presetScenarios = workspaceEval.preset_scenarios;
+
   const toggleMeasuringTool = (tool: MeasuringToolId) => {
     setActiveTools((prev) => {
       const next = new Set(prev);
@@ -188,10 +161,7 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
     () => item.guided_experiment_steps.find((s) => Boolean(s.check)) ?? null,
     [item.guided_experiment_steps]
   );
-  const challengeParamReached = useMemo(
-    () => (challengeParamGoal?.check ? evaluateStepCheck(challengeParamGoal.check, params) : true),
-    [challengeParamGoal, params]
-  );
+  const challengeParamReached = workspaceEval.challenge_param_reached;
   const challengeQuiz = item.interactive_micro_quiz[0] ?? null;
 
   useEffect(() => {
@@ -282,16 +252,11 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
     audio?.playSfx('click');
   }, [defaultParams, audio]);
 
-  // Combine manual ticks + automatic parameter-condition step checks
-  const completedStepSet = useMemo(() => {
-    const out = new Set<string>(manualStepIds);
-    for (const st of item.guided_experiment_steps) {
-      if (st.check && evaluateStepCheck(st.check, params)) {
-        out.add(st.id);
-      }
-    }
-    return out;
-  }, [manualStepIds, item.guided_experiment_steps, params]);
+  // Combine manual ticks + automatic parameter-condition step checks (compiled by Rust core)
+  const completedStepSet = useMemo(
+    () => new Set<string>(workspaceEval.completed_step_ids),
+    [workspaceEval.completed_step_ids]
+  );
 
   // Persist step progress locally
   useEffect(() => {
@@ -315,60 +280,8 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
     audio?.playSfx('click');
   };
 
-  // Live computed readouts
-  const liveReadouts = useMemo(() => {
-    return item.live_formulas_and_charts.readouts.map((r) => {
-      const val = evalLabExpr(r.expr, params);
-      return {
-        label: r.label,
-        formatted: formatLabNumber(val, r.precision ?? 2),
-        unit: r.unit || '',
-      };
-    });
-  }, [item.live_formulas_and_charts.readouts, params]);
-
-  // Live Recharts dataset
-  const chartData = useMemo(() => {
-    const spec = item.live_formulas_and_charts.chart;
-    if (!spec) return [];
-
-    if (spec.kind === 'bar' && spec.bars?.length) {
-      return spec.bars.map((bar) => {
-        const v = evalLabExpr(bar.expr, params);
-        return {
-          name: bar.label,
-          value: Number.isFinite(v) ? Number(v.toFixed(3)) : 0,
-          fill: bar.color || CHART_COLORS[0],
-        };
-      });
-    }
-
-    if (spec.series && spec.series.length > 0) {
-      const xMinRaw = spec.x_min !== undefined ? evalLabExpr(spec.x_min, params) : 0;
-      const xMaxRaw = spec.x_max !== undefined ? evalLabExpr(spec.x_max, params) : 10;
-      const xMin = Number.isFinite(xMinRaw) ? xMinRaw : 0;
-      const xMax = Number.isFinite(xMaxRaw) && xMaxRaw > xMin ? xMaxRaw : xMin + 10;
-      const samples = Math.max(12, Math.min(80, spec.samples ?? 32));
-      const rows: Array<Record<string, number | string>> = [];
-
-      for (let i = 0; i <= samples; i += 1) {
-        const xVal = xMin + ((xMax - xMin) * i) / samples;
-        const row: Record<string, number | string> = {
-          x: Number(xVal.toFixed(2)),
-        };
-        const scope = { ...params, x: xVal, t: xVal };
-        for (let sIdx = 0; sIdx < spec.series.length; sIdx += 1) {
-          const s = spec.series[sIdx];
-          const yVal = evalLabExpr(s.expr, scope);
-          row[`s${sIdx}`] = Number.isFinite(yVal) ? Number(Math.max(-1e5, Math.min(1e5, yVal)).toFixed(3)) : 0;
-        }
-        rows.push(row);
-      }
-      return rows;
-    }
-
-    return [];
-  }, [item.live_formulas_and_charts.chart, params]);
+  const liveReadouts = workspaceEval.live_readouts;
+  const chartSvg = workspaceEval.chart_svg;
 
   const handleSubmitQuiz = async () => {
     const quizzes = item.interactive_micro_quiz;
@@ -941,8 +854,8 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
                 </div>
               </div>
 
-              {/* Live Recharts Visualization */}
-              {chartSpec && chartData.length > 0 && (
+              {/* Live Vector SVG Chart (zero heavy chart runtime) */}
+              {chartSpec && chartSvg && (
                 <div className="card space-y-2 p-4">
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="text-xs font-bold text-ink">
@@ -950,61 +863,10 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
                     </h4>
                     <span className="text-[10px] text-ink-muted">Cập nhật trực tiếp</span>
                   </div>
-                  <div className="h-56 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      {chartSpec.kind === 'bar' ? (
-                        <BarChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
-                          <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                          <XAxis dataKey="name" tick={{ fontSize: 10 }} />
-                          <YAxis tick={{ fontSize: 10 }} />
-                          <Tooltip />
-                          <Bar dataKey="value" fill="#6366F1" radius={[6, 6, 0, 0]} />
-                        </BarChart>
-                      ) : chartSpec.kind === 'area' ? (
-                        <AreaChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
-                          <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                          <XAxis dataKey="x" tick={{ fontSize: 10 }} />
-                          <YAxis tick={{ fontSize: 10 }} />
-                          <Tooltip />
-                          <Legend wrapperStyle={{ fontSize: 11 }} />
-                          {(chartSpec.series || []).map((s, idx) => (
-                            <Area
-                              key={s.name}
-                              type="monotone"
-                              dataKey={`s${idx}`}
-                              name={s.name}
-                              stroke={s.color || CHART_COLORS[idx % CHART_COLORS.length]}
-                              fill={s.color || CHART_COLORS[idx % CHART_COLORS.length]}
-                              fillOpacity={0.22}
-                              strokeWidth={2}
-                              dot={false}
-                              isAnimationActive={false}
-                            />
-                          ))}
-                        </AreaChart>
-                      ) : (
-                        <LineChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
-                          <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                          <XAxis dataKey="x" tick={{ fontSize: 10 }} />
-                          <YAxis tick={{ fontSize: 10 }} />
-                          <Tooltip />
-                          <Legend wrapperStyle={{ fontSize: 11 }} />
-                          {(chartSpec.series || []).map((s, idx) => (
-                            <Line
-                              key={s.name}
-                              type="monotone"
-                              dataKey={`s${idx}`}
-                              name={s.name}
-                              stroke={s.color || CHART_COLORS[idx % CHART_COLORS.length]}
-                              strokeWidth={2.2}
-                              dot={false}
-                              isAnimationActive={false}
-                            />
-                          ))}
-                        </LineChart>
-                      )}
-                    </ResponsiveContainer>
-                  </div>
+                  <div
+                    className="h-56 w-full"
+                    dangerouslySetInnerHTML={{ __html: chartSvg }}
+                  />
                 </div>
               )}
             </div>

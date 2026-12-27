@@ -160,9 +160,10 @@ describe('Phase 3 & 5 Frontend Core — Realtime WS, Chat, Quests & Hyper-Person
     expect(appSrc).toContain('path="/profile/:userId"');
 
     const layoutSrc = readSrc('components/Layout.tsx');
-    expect(layoutSrc).toContain("to: '/quests'");
-    expect(layoutSrc).toContain("to: '/chat'");
-    expect(layoutSrc).toContain("to: '/profile'");
+    expect(layoutSrc).toContain("'/quests'");
+    expect(layoutSrc).toContain("'/chat'");
+    expect(layoutSrc).toContain('to="/profile"');
+    expect(layoutSrc).toContain('to="/settings"');
   });
 
   it('enforces zero prompt-spec/junk copy and zero TODO/FIXME markers in all new Phase 2/3/5 files', () => {

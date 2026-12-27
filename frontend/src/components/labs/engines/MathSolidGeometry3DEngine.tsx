@@ -6,6 +6,7 @@ import { Box, Layers, Pause, Play, RotateCcw, Tag } from 'lucide-react';
 import type { LabEngineProps } from '@/labs-catalog/types';
 import { formatLabNumber } from '@/labs-catalog/expr';
 import { simComputeSync } from '@/labs-catalog/wasmBridge';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { attachWebGLContextLossGuard, useCanvasViewport } from '@/hooks/useCanvasViewport';
 import { safeSqrt } from '../labMath';
 
@@ -78,84 +79,9 @@ function pickParam(params: Record<string, number>, keys: string[], fallback: num
   return fallback;
 }
 
-function dot3(a: [number, number, number], b: [number, number, number]): number {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-function sub3(a: [number, number, number], b: [number, number, number]): [number, number, number] {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-function cross3(a: [number, number, number], b: [number, number, number]): [number, number, number] {
-  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-}
 function norm3(a: [number, number, number]): [number, number, number] {
   const l = Math.hypot(a[0], a[1], a[2]);
   return l < 1e-9 ? [0, 1, 0] : [a[0] / l, a[1] / l, a[2] / l];
-}
-function planeBasis(n: [number, number, number]): [[number, number, number], [number, number, number]] {
-  const helper: [number, number, number] = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-  const u = norm3(cross3(helper, n));
-  const v = norm3(cross3(n, u));
-  return [u, v];
-}
-
-function sliceEdgesTS(
-  verts: Array<[number, number, number]>,
-  edges: Array<[number, number]>,
-  normal: [number, number, number],
-  planeD: number
-): { pts: Array<[number, number, number]>; area: number; perim: number } {
-  const pts: Array<[number, number, number]> = [];
-  const eps = 1e-6;
-  for (const [i0, i1] of edges) {
-    const p0 = verts[i0];
-    const p1 = verts[i1];
-    const d0 = dot3(normal, p0) - planeD;
-    const d1 = dot3(normal, p1) - planeD;
-    let cand: [number, number, number] | null = null;
-    if (Math.abs(d0) <= eps) cand = p0;
-    else if (Math.abs(d1) <= eps) cand = p1;
-    else if (d0 * d1 < 0) {
-      const t = d0 / (d0 - d1);
-      cand = [p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]), p0[2] + t * (p1[2] - p0[2])];
-    }
-    if (cand) {
-      const dup = pts.some((q) => {
-        const d = sub3(q, cand!);
-        return dot3(d, d) < 1e-6;
-      });
-      if (!dup) pts.push(cand);
-    }
-  }
-  if (pts.length < 3) return { pts, area: 0, perim: 0 };
-
-  const c: [number, number, number] = [0, 0, 0];
-  for (const p of pts) {
-    c[0] += p[0];
-    c[1] += p[1];
-    c[2] += p[2];
-  }
-  c[0] /= pts.length;
-  c[1] /= pts.length;
-  c[2] /= pts.length;
-  const [u, v] = planeBasis(normal);
-  const sorted = pts
-    .map((p) => {
-      const r = sub3(p, c);
-      const pu = dot3(r, u);
-      const pv = dot3(r, v);
-      return { p, pu, pv, ang: Math.atan2(pv, pu) };
-    })
-    .sort((a, b) => a.ang - b.ang);
-
-  let area2 = 0;
-  let perim = 0;
-  for (let i = 0; i < sorted.length; i++) {
-    const j = (i + 1) % sorted.length;
-    area2 += sorted[i].pu * sorted[j].pv - sorted[j].pu * sorted[i].pv;
-    const d = sub3(sorted[j].p, sorted[i].p);
-    perim += Math.hypot(d[0], d[1], d[2]);
-  }
-  return { pts: sorted.map((s) => s.p), area: 0.5 * Math.abs(area2), perim };
 }
 
 function computeSectionFallback(
@@ -172,7 +98,6 @@ function computeSectionFallback(
   const azRad = (azDeg * Math.PI) / 180;
   const normal = norm3([Math.sin(tiltRad) * Math.cos(azRad), Math.cos(tiltRad), Math.sin(tiltRad) * Math.sin(azRad)]);
 
-  // Try WASM first for identical analytical precision
   const wasm = simComputeSync<WasmSolidResult>('math_solid_section', {
     solid,
     radius,
@@ -184,201 +109,14 @@ function computeSectionFallback(
     plane_d: planeD,
   });
 
-  if (wasm && Array.isArray(wasm.vertices)) {
-    return {
-      solid,
-      shapeLabel: SHAPE_LABELS_VI[wasm.section_shape ?? 'none'] ?? wasm.section_shape ?? 'Thiết diện',
-      vertices: wasm.vertices,
-      sectionArea: wasm.section_area ?? 0,
-      sectionPerimeter: wasm.section_perimeter ?? 0,
-      volume: wasm.solid_volume ?? 0,
-      surfaceArea: wasm.solid_surface_area ?? 0,
-      normal,
-      planeD,
-    };
-  }
-
-  // Exact TS fallback
-  if (solid === 'sphere') {
-    const vol = (4 / 3) * Math.PI * radius ** 3;
-    const sa = 4 * Math.PI * radius ** 2;
-    const dist = Math.abs(planeD);
-    if (dist >= radius) {
-      return { solid, shapeLabel: 'Không cắt', vertices: [], sectionArea: 0, sectionPerimeter: 0, volume: vol, surfaceArea: sa, normal, planeD };
-    }
-    const rSec = safeSqrt(radius * radius - dist * dist);
-    const center: [number, number, number] = [normal[0] * planeD, normal[1] * planeD, normal[2] * planeD];
-    const [u, v] = planeBasis(normal);
-    const pts: Array<[number, number, number]> = [];
-    for (let i = 0; i < 48; i++) {
-      const a = (2 * Math.PI * i) / 48;
-      pts.push([
-        center[0] + rSec * (Math.cos(a) * u[0] + Math.sin(a) * v[0]),
-        center[1] + rSec * (Math.cos(a) * u[1] + Math.sin(a) * v[1]),
-        center[2] + rSec * (Math.cos(a) * u[2] + Math.sin(a) * v[2]),
-      ]);
-    }
-    return {
-      solid,
-      shapeLabel: 'Hình tròn',
-      vertices: pts,
-      sectionArea: Math.PI * rSec * rSec,
-      sectionPerimeter: 2 * Math.PI * rSec,
-      volume: vol,
-      surfaceArea: sa,
-      normal,
-      planeD,
-    };
-  }
-
-  if (solid === 'cylinder') {
-    const vol = Math.PI * radius * radius * height;
-    const sa = 2 * Math.PI * radius * (radius + height);
-    const halfH = height * 0.5;
-    const pts: Array<[number, number, number]> = [];
-    if (Math.abs(normal[1]) > 1e-4) {
-      for (let i = 0; i < 48; i++) {
-        const a = (2 * Math.PI * i) / 48;
-        const x = radius * Math.cos(a);
-        const z = radius * Math.sin(a);
-        const y = (planeD - normal[0] * x - normal[2] * z) / normal[1];
-        if (y >= -halfH - 1e-5 && y <= halfH + 1e-5) pts.push([x, Math.max(-halfH, Math.min(halfH, y)), z]);
-      }
-    }
-    const isFull = pts.length === 48;
-    const shapeLabel = isFull ? (Math.abs(tiltDeg) < 0.5 ? 'Hình tròn' : 'Hình elip') : pts.length >= 3 ? 'Elip cắt cụt' : 'Không cắt';
-    const area = isFull ? (Math.PI * radius * radius) / Math.max(0.05, Math.abs(normal[1])) : 0;
-    let perim = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const d = sub3(pts[(i + 1) % pts.length], pts[i]);
-      perim += Math.hypot(d[0], d[1], d[2]);
-    }
-    return { solid, shapeLabel, vertices: pts, sectionArea: area, sectionPerimeter: perim, volume: vol, surfaceArea: sa, normal, planeD };
-  }
-
-  if (solid === 'cone') {
-    const vol = (1 / 3) * Math.PI * radius * radius * height;
-    const sa = Math.PI * radius * (radius + Math.hypot(radius, height));
-    const segs = 36;
-    const halfH = height * 0.5;
-    const verts: Array<[number, number, number]> = [];
-    const edges: Array<[number, number]> = [];
-    for (let i = 0; i < segs; i++) {
-      const a = (2 * Math.PI * i) / segs;
-      verts.push([radius * Math.cos(a), -halfH, radius * Math.sin(a)]);
-    }
-    verts.push([0, halfH, 0]);
-    for (let i = 0; i < segs; i++) {
-      edges.push([i, (i + 1) % segs], [i, segs]);
-    }
-    const sliced = sliceEdgesTS(verts, edges, normal, planeD);
-    const coneAngle = Math.atan2(radius, height);
-    const absTilt = Math.abs(tiltRad);
-    const shapeLabel =
-      sliced.pts.length < 3
-        ? 'Không cắt'
-        : absTilt < 0.02
-          ? 'Hình tròn'
-          : absTilt < Math.PI / 2 - coneAngle - 0.03
-            ? 'Hình elip'
-            : Math.abs(absTilt - (Math.PI / 2 - coneAngle)) <= 0.05
-              ? 'Parabol'
-              : 'Hypebol';
-    return { solid, shapeLabel, vertices: sliced.pts, sectionArea: sliced.area, sectionPerimeter: sliced.perim, volume: vol, surfaceArea: sa, normal, planeD };
-  }
-
-  if (solid === 'pyramid') {
-    const halfH = height * 0.5;
-    const verts: Array<[number, number, number]> = [];
-    const edges: Array<[number, number]> = [];
-    for (let i = 0; i < sides; i++) {
-      const a = (2 * Math.PI * i) / sides + Math.PI / sides;
-      verts.push([radius * Math.cos(a), -halfH, radius * Math.sin(a)]);
-    }
-    verts.push([0, halfH, 0]);
-    for (let i = 0; i < sides; i++) edges.push([i, (i + 1) % sides], [i, sides]);
-    const baseArea = 0.5 * sides * radius * radius * Math.sin((2 * Math.PI) / sides);
-    const apothem = radius * Math.cos(Math.PI / sides);
-    const sideLen = 2 * radius * Math.sin(Math.PI / sides);
-    const vol = (baseArea * height) / 3;
-    const sa = baseArea + 0.5 * sides * sideLen * Math.hypot(apothem, height);
-    const sliced = sliceEdgesTS(verts, edges, normal, planeD);
-    const polyMap: Record<number, string> = { 3: 'Tam giác', 4: 'Tứ giác', 5: 'Ngũ giác', 6: 'Lục giác' };
-    return {
-      solid,
-      shapeLabel: sliced.pts.length < 3 ? 'Không cắt' : polyMap[sliced.pts.length] ?? `Đa giác ${sliced.pts.length} cạnh`,
-      vertices: sliced.pts,
-      sectionArea: sliced.area,
-      sectionPerimeter: sliced.perim,
-      volume: vol,
-      surfaceArea: sa,
-      normal,
-      planeD,
-    };
-  }
-
-  if (solid === 'prism') {
-    const halfH = height * 0.5;
-    const verts: Array<[number, number, number]> = [];
-    const edges: Array<[number, number]> = [];
-    for (let i = 0; i < sides; i++) {
-      const a = (2 * Math.PI * i) / sides;
-      verts.push([radius * Math.cos(a), -halfH, radius * Math.sin(a)]);
-    }
-    for (let i = 0; i < sides; i++) {
-      const a = (2 * Math.PI * i) / sides;
-      verts.push([radius * Math.cos(a), halfH, radius * Math.sin(a)]);
-    }
-    for (let i = 0; i < sides; i++) {
-      const nxt = (i + 1) % sides;
-      edges.push([i, nxt], [sides + i, sides + nxt], [i, sides + i]);
-    }
-    const baseArea = 0.5 * sides * radius * radius * Math.sin((2 * Math.PI) / sides);
-    const sideLen = 2 * radius * Math.sin(Math.PI / sides);
-    const vol = baseArea * height;
-    const sa = 2 * baseArea + sides * sideLen * height;
-    const sliced = sliceEdgesTS(verts, edges, normal, planeD);
-    const polyMap: Record<number, string> = { 3: 'Tam giác', 4: 'Tứ giác', 5: 'Ngũ giác', 6: 'Lục giác' };
-    return {
-      solid,
-      shapeLabel: sliced.pts.length < 3 ? 'Không cắt' : polyMap[sliced.pts.length] ?? `Đa giác ${sliced.pts.length} cạnh`,
-      vertices: sliced.pts,
-      sectionArea: sliced.area,
-      sectionPerimeter: sliced.perim,
-      volume: vol,
-      surfaceArea: sa,
-      normal,
-      planeD,
-    };
-  }
-
-  // Cube
-  const h = size * 0.5;
-  const verts: Array<[number, number, number]> = [
-    [-h, -h, -h],
-    [h, -h, -h],
-    [h, -h, h],
-    [-h, -h, h],
-    [-h, h, -h],
-    [h, h, -h],
-    [h, h, h],
-    [-h, h, h],
-  ];
-  const edges: Array<[number, number]> = [
-    [0, 1], [1, 2], [2, 3], [3, 0],
-    [4, 5], [5, 6], [6, 7], [7, 4],
-    [0, 4], [1, 5], [2, 6], [3, 7],
-  ];
-  const sliced = sliceEdgesTS(verts, edges, normal, planeD);
-  const polyMap: Record<number, string> = { 3: 'Tam giác', 4: 'Tứ giác', 5: 'Ngũ giác', 6: 'Lục giác' };
   return {
-    solid: 'cube',
-    shapeLabel: sliced.pts.length < 3 ? 'Không cắt' : polyMap[sliced.pts.length] ?? `Đa giác ${sliced.pts.length} cạnh`,
-    vertices: sliced.pts,
-    sectionArea: sliced.area,
-    sectionPerimeter: sliced.perim,
-    volume: size ** 3,
-    surfaceArea: 6 * size * size,
+    solid,
+    shapeLabel: SHAPE_LABELS_VI[wasm?.section_shape ?? 'none'] ?? wasm?.section_shape ?? 'Thiết diện',
+    vertices: Array.isArray(wasm?.vertices) ? wasm.vertices : [],
+    sectionArea: wasm?.section_area ?? 0,
+    sectionPerimeter: wasm?.section_perimeter ?? 0,
+    volume: wasm?.solid_volume ?? 0,
+    surfaceArea: wasm?.solid_surface_area ?? 0,
     normal,
     planeD,
   };
@@ -452,59 +190,16 @@ function SolidScene3D({
   const maxDim = Math.max(2.4, data.solid === 'cube' ? size : Math.max(radius * 2, height));
   const displayScale = 3.2 / maxDim;
 
-  const { solidEdges, labelPts } = useMemo(() => {
-    const edgesList: Array<[[number, number, number], [number, number, number]]> = [];
-    const labels: Array<{ p: [number, number, number]; text: string }> = [];
-    if (data.solid === 'cube') {
-      const h = size * 0.5;
-      const v: Array<[number, number, number]> = [
-        [-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h],
-        [-h, h, -h], [h, h, -h], [h, h, h], [-h, h, h],
-      ];
-      const idx: Array<[number, number]> = [
-        [0, 1], [1, 2], [2, 3], [3, 0],
-        [4, 5], [5, 6], [6, 7], [7, 4],
-        [0, 4], [1, 5], [2, 6], [3, 7],
-      ];
-      idx.forEach(([a, b]) => edgesList.push([v[a], v[b]]));
-      ['A', 'B', 'C', 'D', "A'", "B'", "C'", "D'"].forEach((lbl, i) => labels.push({ p: v[i], text: lbl }));
-    } else if (data.solid === 'pyramid') {
-      const hh = height * 0.5;
-      const base: Array<[number, number, number]> = [];
-      for (let i = 0; i < sides; i++) {
-        const a = (2 * Math.PI * i) / sides + Math.PI / sides;
-        base.push([radius * Math.cos(a), -hh, radius * Math.sin(a)]);
-      }
-      const apex: [number, number, number] = [0, hh, 0];
-      for (let i = 0; i < sides; i++) {
-        edgesList.push([base[i], base[(i + 1) % sides]], [base[i], apex]);
-      }
-      labels.push({ p: apex, text: 'S' });
-      base.slice(0, 6).forEach((p, i) => labels.push({ p, text: String.fromCharCode(65 + i) }));
-    } else if (data.solid === 'prism') {
-      const hh = height * 0.5;
-      const bot: Array<[number, number, number]> = [];
-      const top: Array<[number, number, number]> = [];
-      for (let i = 0; i < sides; i++) {
-        const a = (2 * Math.PI * i) / sides;
-        bot.push([radius * Math.cos(a), -hh, radius * Math.sin(a)]);
-        top.push([radius * Math.cos(a), hh, radius * Math.sin(a)]);
-      }
-      for (let i = 0; i < sides; i++) {
-        const nxt = (i + 1) % sides;
-        edgesList.push([bot[i], bot[nxt]], [top[i], top[nxt]], [bot[i], top[i]]);
-      }
-      bot.slice(0, 4).forEach((p, i) => labels.push({ p, text: String.fromCharCode(65 + i) }));
-      top.slice(0, 4).forEach((p, i) => labels.push({ p, text: `${String.fromCharCode(65 + i)}'` }));
-    } else if (data.solid === 'cone') {
-      labels.push({ p: [0, height * 0.5, 0], text: 'S' }, { p: [0, -height * 0.5, 0], text: 'O' });
-    } else if (data.solid === 'cylinder') {
-      labels.push({ p: [0, height * 0.5, 0], text: "O'" }, { p: [0, -height * 0.5, 0], text: 'O' });
-    } else {
-      labels.push({ p: [0, 0, 0], text: 'O' });
-    }
-    return { solidEdges: edgesList, labelPts: labels };
-  }, [data.solid, size, radius, height, sides]);
+  const { solidEdges, labelPts } = useMemo(
+    () =>
+      JSON.parse(
+        getWasmSync().lab_solid_wireframe_edges_json(data.solid, radius, height, size, sides)
+      ) as {
+        solidEdges: Array<[[number, number, number], [number, number, number]]>;
+        labelPts: Array<{ p: [number, number, number]; text: string }>;
+      },
+    [data.solid, size, radius, height, sides]
+  );
 
   const planeExtent = maxDim * 1.45;
 

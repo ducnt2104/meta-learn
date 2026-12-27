@@ -4,6 +4,7 @@
 //! - Public User Profile Card & 180-day Activity Heatmap (`GET /api/users/{id}/public-profile`)
 //! - Persistent Dashboard Widget Layout (`PUT /api/auth/dashboard-layout`)
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
 use crate::catalog_registry;
 use crate::economy_tx::{run_mlc_transaction, MlcTxSpec};
@@ -228,7 +229,7 @@ pub async fn get_my_lab_progress(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let docs = db
-        .collection::<LabProgressDoc>("lab_progress")
+        .col::<LabProgressDoc>("lab_progress")
         .find(doc! { "user_id": &auth.user.id })
         .sort(doc! { "updated_at_ms": -1 })
         .limit(500)
@@ -308,7 +309,7 @@ pub async fn save_lab_progress(
     }
 
     let db = state.db.get().await?;
-    let col = db.collection::<LabProgressDoc>("lab_progress");
+    let col = db.col::<LabProgressDoc>("lab_progress");
     let existing = col
         .find_one(doc! { "user_id": &auth.user.id, "lab_slug": slug })
         .await?;
@@ -338,7 +339,7 @@ pub async fn save_lab_progress(
 
     if should_award {
         let existing_wallet = db
-            .collection::<UserWalletDoc>("user_wallets")
+            .col::<UserWalletDoc>("user_wallets")
             .find_one(doc! { "user_id": &auth.user.id })
             .await
             .ok()
@@ -650,7 +651,7 @@ pub async fn get_knowledge_radar(
     let (subs, raw_mistakes, labs) = tokio::try_join!(
         async {
             let cur = db
-                .collection::<Submission>("submissions")
+                .col::<Submission>("submissions")
                 .find(doc! { "student_id": &auth.user.id })
                 .projection(doc! { "question_results": 0, "answers": 0, "cheat_logs": 0 })
                 .sort(doc! { "submitted_at_ms": -1 })
@@ -660,7 +661,7 @@ pub async fn get_knowledge_radar(
         },
         async {
             let cur = db
-                .collection::<mongodb::bson::Document>("mistake_notebook")
+                .col::<mongodb::bson::Document>("mistake_notebook")
                 .find(doc! { "user_id": &auth.user.id, "mastered": false })
                 .limit(300)
                 .await?;
@@ -668,7 +669,7 @@ pub async fn get_knowledge_radar(
         },
         async {
             let cur = db
-                .collection::<LabProgressDoc>("lab_progress")
+                .col::<LabProgressDoc>("lab_progress")
                 .find(doc! { "user_id": &auth.user.id })
                 .limit(500)
                 .await?;
@@ -722,21 +723,21 @@ pub async fn get_public_profile(
     let db = state.db.get().await?;
     let uid = user_id.trim();
     let user = db
-        .collection::<User>("users")
+        .col::<User>("users")
         .find_one(doc! { "id": uid })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy hồ sơ người dùng."))?;
 
     let (wallet_opt, subs, focus_sessions, labs, mastered_mistakes) = tokio::try_join!(
         async {
-            db.collection::<UserWalletDoc>("user_wallets")
+            db.col::<UserWalletDoc>("user_wallets")
                 .find_one(doc! { "user_id": uid })
                 .await
                 .map_err(AppError::from)
         },
         async {
             let cur = db
-                .collection::<Submission>("submissions")
+                .col::<Submission>("submissions")
                 .find(doc! { "student_id": uid })
                 .projection(doc! { "question_results": 0, "answers": 0, "cheat_logs": 0 })
                 .sort(doc! { "submitted_at_ms": -1 })
@@ -746,7 +747,7 @@ pub async fn get_public_profile(
         },
         async {
             let cur = db
-                .collection::<FocusSession>("focus_sessions")
+                .col::<FocusSession>("focus_sessions")
                 .find(doc! { "user_id": uid })
                 .sort(doc! { "started_at": -1 })
                 .limit(300)
@@ -755,14 +756,14 @@ pub async fn get_public_profile(
         },
         async {
             let cur = db
-                .collection::<LabProgressDoc>("lab_progress")
+                .col::<LabProgressDoc>("lab_progress")
                 .find(doc! { "user_id": uid })
                 .limit(500)
                 .await?;
             cur.try_collect::<Vec<_>>().await.map_err(AppError::from)
         },
         async {
-            db.collection::<mongodb::bson::Document>("mistake_notebook")
+            db.col::<mongodb::bson::Document>("mistake_notebook")
                 .count_documents(doc! { "user_id": uid, "mastered": true })
                 .await
                 .map_err(AppError::from)
@@ -917,7 +918,7 @@ pub async fn update_dashboard_layout(
     let clean_hidden = sanitize_widget_ids(req.hidden);
 
     let db = state.db.get().await?;
-    db.collection::<User>("users")
+    db.col::<User>("users")
         .update_one(
             doc! { "id": &auth.user.id },
             doc! {

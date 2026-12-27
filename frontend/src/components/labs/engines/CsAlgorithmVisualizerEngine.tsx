@@ -9,7 +9,7 @@ import {
   Shuffle,
 } from 'lucide-react';
 import type { LabEngineProps } from '@/labs-catalog/types';
-import { simComputeSync } from '@/labs-catalog/wasmBridge';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { useTheme } from '@/contexts/ThemeContext';
 import { clamp, safeDiv } from '../labMath';
 
@@ -31,27 +31,6 @@ interface TraceFrame {
   querySum?: number;
 }
 
-const DEFAULT_GRAPH_EDGES: Array<{ u: number; v: number; w: number }> = [
-  { u: 0, v: 1, w: 4 },
-  { u: 0, v: 2, w: 2 },
-  { u: 1, v: 2, w: 1 },
-  { u: 1, v: 3, w: 5 },
-  { u: 2, v: 3, w: 8 },
-  { u: 2, v: 4, w: 10 },
-  { u: 3, v: 4, w: 2 },
-  { u: 3, v: 5, w: 6 },
-  { u: 4, v: 5, w: 3 },
-];
-
-const GRAPH_POS: Array<{ x: number; y: number }> = [
-  { x: 90, y: 155 },
-  { x: 215, y: 65 },
-  { x: 215, y: 245 },
-  { x: 370, y: 65 },
-  { x: 370, y: 245 },
-  { x: 495, y: 155 },
-];
-
 function pickParam(params: Record<string, number>, keys: string[], fallback: number): number {
   for (const k of keys) {
     const v = params[k];
@@ -61,248 +40,81 @@ function pickParam(params: Record<string, number>, keys: string[], fallback: num
 }
 
 function buildSortFrames(algo: string, initArr: number[]): TraceFrame[] {
-  const wasm = simComputeSync<{
-    steps?: Array<{ array?: number[]; pivot_idx?: number; left?: number; right?: number; heap_size?: number }>;
-    sorted?: number[];
-  }>('cs_algo_trace', { algo, array: initArr });
-
-  const frames: TraceFrame[] = [{ label: `Mảng ban đầu (${initArr.length} phần tử)`, array: [...initArr] }];
-
-  if (wasm?.steps && wasm.steps.length > 0) {
-    wasm.steps.forEach((st, idx) => {
-      if (Array.isArray(st.array)) {
-        frames.push({
-          label: `Bước ${idx + 1}: ${
-            st.pivot_idx !== undefined
-              ? `Phân hoạch quanh chốt vị trí ${st.pivot_idx}`
-              : st.left !== undefined
-                ? `Trộn đoạn [${st.left}..${st.right}]`
-                : `Vun đống (kích thước heap = ${st.heap_size ?? st.array.length})`
-          }`,
-          array: st.array,
-          pivotIndex: st.pivot_idx,
-          highlightIndices:
-            st.left !== undefined && st.right !== undefined
-              ? Array.from({ length: Math.max(0, st.right - st.left) }, (_, k) => st.left! + k)
-              : st.pivot_idx !== undefined
-                ? [st.pivot_idx]
-                : [],
-        });
-      }
-    });
-    if (Array.isArray(wasm.sorted)) {
-      frames.push({ label: 'Hoàn tất sắp xếp tăng dần!', array: wasm.sorted, highlightIndices: wasm.sorted.map((_, i) => i) });
-    }
-    return frames;
-  }
-
-  // Deterministic QuickSort TS fallback
-  const a = [...initArr];
-  const qs = (lo: number, hi: number) => {
-    if (lo >= hi) return;
-    const pivot = a[hi];
-    let i = lo;
-    for (let j = lo; j < hi; j++) {
-      if (a[j] <= pivot) {
-        [a[i], a[j]] = [a[j], a[i]];
-        i++;
-      }
-    }
-    [a[i], a[hi]] = [a[hi], a[i]];
-    frames.push({
-      label: `Phân hoạch [${lo}..${hi}], chốt = ${pivot} tại vị trí ${i}`,
-      array: [...a],
-      pivotIndex: i,
-      highlightIndices: [lo, hi],
-    });
-    qs(lo, i - 1);
-    qs(i + 1, hi);
+  const res = JSON.parse(
+    getWasmSync().lab_cs_sort_trace_json(algo, JSON.stringify(initArr)),
+  ) as {
+    steps?: Array<{
+      array: number[];
+      highlight_indices?: number[];
+      pivot_index?: number | null;
+      note: string;
+    }>;
   };
-  qs(0, a.length - 1);
-  frames.push({ label: 'Hoàn tất sắp xếp!', array: [...a], highlightIndices: a.map((_, i) => i) });
-  return frames;
+  return (res.steps || []).map((st) => ({
+    label: st.note,
+    array: st.array,
+    pivotIndex: typeof st.pivot_index === 'number' ? st.pivot_index : undefined,
+    highlightIndices: st.highlight_indices || [],
+  }));
 }
 
 function buildGraphFrames(algo: string, start: number, goal: number): TraceFrame[] {
-  const wasm = simComputeSync<{
-    steps?: Array<{ current?: number; dist?: Array<number | null>; visited_order?: number[] }>;
-    path?: number[];
-    cost?: number | null;
-  }>('cs_algo_trace', { algo, node_count: 6, start, goal });
-
-  const frames: TraceFrame[] = [
-    {
-      label: `Khởi tạo ${algo.toUpperCase()} từ đỉnh ${start} → đích ${goal}`,
-      currentNode: start,
-      visitedNodes: [start],
-      distances: [0, 1, 2, 3, 4, 5].map((i) => (i === start ? 0 : null)),
-    },
-  ];
-
-  if (wasm?.steps && wasm.steps.length > 0) {
-    const seen = new Set<number>([start]);
-    wasm.steps.forEach((st, idx) => {
-      if (typeof st.current === 'number') seen.add(st.current);
-      frames.push({
-        label: `Bước ${idx + 1}: Duyệt đỉnh ${st.current ?? 0} và cập nhật các đỉnh kề`,
-        currentNode: st.current,
-        visitedNodes: st.visited_order ?? Array.from(seen),
-        distances: st.dist,
-      });
-    });
-    frames.push({
-      label:
-        wasm.path && wasm.path.length > 0
-          ? `Tìm thấy đường đi: ${wasm.path.join(' → ')}${wasm.cost != null ? ` (Tổng trọng số = ${wasm.cost})` : ''}`
-          : 'Hoàn tất duyệt đồ thị',
-      visitedNodes: Array.from(seen),
-      pathNodes: wasm.path ?? [],
-      distances: wasm.steps[wasm.steps.length - 1]?.dist,
-    });
-    return frames;
-  }
-
-  // Dijkstra TS fallback
-  const n = 6;
-  const dist: Array<number | null> = Array(n).fill(null);
-  const parent: Array<number | null> = Array(n).fill(null);
-  const used = Array(n).fill(false);
-  dist[start] = 0;
-  const visited: number[] = [];
-
-  for (let iter = 0; iter < n; iter++) {
-    let u = -1;
-    for (let i = 0; i < n; i++) {
-      if (!used[i] && dist[i] !== null && (u === -1 || (dist[i] as number) < (dist[u] as number))) u = i;
-    }
-    if (u === -1) break;
-    used[u] = true;
-    visited.push(u);
-    for (const e of DEFAULT_GRAPH_EDGES) {
-      const next = e.u === u ? e.v : e.v === u ? e.u : -1;
-      if (next >= 0) {
-        const cand = (dist[u] as number) + e.w;
-        if (dist[next] === null || cand < (dist[next] as number)) {
-          dist[next] = cand;
-          parent[next] = u;
-        }
-      }
-    }
-    frames.push({
-      label: `Bước ${iter + 1}: Chốt đỉnh ${u} (d[${u}] = ${dist[u]})`,
-      currentNode: u,
-      visitedNodes: [...visited],
-      distances: [...dist],
-    });
-  }
-  const path: number[] = [];
-  let cur: number | null = goal;
-  while (cur !== null) {
-    path.push(cur);
-    if (cur === start) break;
-    cur = parent[cur];
-  }
-  path.reverse();
+  const res = JSON.parse(
+    getWasmSync().lab_cs_graph_trace_json(algo, start, goal, '{}'),
+  ) as {
+    steps?: Array<{ active: number; visited: number[]; dist: Array<number | null>; note: string }>;
+    shortest_path?: number[];
+    total_cost?: number | null;
+  };
+  const frames: TraceFrame[] = (res.steps || []).map((st) => ({
+    label: st.note,
+    currentNode: st.active,
+    visitedNodes: st.visited,
+    distances: st.dist,
+  }));
+  const last = res.steps?.[res.steps.length - 1];
   frames.push({
-    label: `Đường đi ngắn nhất: ${path.join(' → ')} (Chi phí = ${dist[goal] ?? '∞'})`,
-    visitedNodes: visited,
-    pathNodes: path[0] === start ? path : [],
-    distances: dist,
+    label:
+      res.shortest_path && res.shortest_path.length > 0
+        ? `Đường đi: ${res.shortest_path.join(' → ')}${res.total_cost != null ? ` (Tổng = ${res.total_cost})` : ''}`
+        : 'Hoàn tất duyệt đồ thị',
+    visitedNodes: last?.visited ?? [start],
+    pathNodes: res.shortest_path ?? [],
+    distances: last?.dist,
   });
   return frames;
 }
 
 function buildDpFrames(capacity: number): TraceFrame[] {
+  const cap = Math.max(4, Math.min(12, Math.round(capacity)));
   const weights = [2, 3, 4, 5];
   const values = [3, 4, 5, 8];
-  const cap = Math.max(4, Math.min(12, Math.round(capacity)));
-  const wasm = simComputeSync<{ dp_table?: number[][]; max_value?: number; chosen_items?: number[] }>('cs_algo_trace', {
-    algo: 'dp_knapsack',
-    weights,
-    values,
-    capacity: cap,
-  });
-
-  let table = wasm?.dp_table;
-  if (!table || table.length === 0) {
-    table = Array.from({ length: weights.length + 1 }, () => Array(cap + 1).fill(0));
-    for (let i = 1; i <= weights.length; i++) {
-      for (let c = 0; c <= cap; c++) {
-        table[i][c] = table[i - 1][c];
-        if (weights[i - 1] <= c) {
-          table[i][c] = Math.max(table[i][c], table[i - 1][c - weights[i - 1]] + values[i - 1]);
-        }
-      }
-    }
-  }
-
-  return table.map((row, rIdx) => ({
+  const res = JSON.parse(
+    getWasmSync().lab_cs_dp_steps_json('knapsack', JSON.stringify({ weights, values, capacity: cap })),
+  ) as { steps?: Array<{ table: number[][]; cur: [number, number]; note: string }> };
+  const finalTable = res.steps?.[res.steps.length - 1]?.table ?? [[0]];
+  return finalTable.map((row, rIdx) => ({
     label:
       rIdx === 0
         ? `Khởi tạo hàng cơ sở DP[0][0..${cap}] = 0`
         : `Xét vật ${rIdx} (w=${weights[rIdx - 1]}, v=${values[rIdx - 1]}) → Max hiện tại = ${row[cap]}`,
     dpRow: rIdx,
-    dpTable: table,
+    dpTable: finalTable,
   }));
 }
 
 function buildSegTreeFrames(arr: number[], ql: number, qr: number): TraceFrame[] {
-  const n = arr.length;
-  let size = 1;
-  while (size < n) size <<= 1;
-  const wasm = simComputeSync<{ tree?: number[]; range_sum?: number; visited_nodes?: Array<{ node: number }> }>(
-    'cs_algo_trace',
-    { algo: 'segtree', array: arr, query_l: ql, query_r: qr },
-  );
-
-  let tree = wasm?.tree;
-  let visited = wasm?.visited_nodes?.map((x) => x.node) ?? [];
-  let sum = wasm?.range_sum ?? 0;
-
-  if (!tree || tree.length < 2 * size) {
-    tree = Array(2 * size).fill(0);
-    arr.forEach((v, i) => {
-      tree![size + i] = v;
-    });
-    for (let i = size - 1; i >= 1; i--) tree[i] = tree[2 * i] + tree[2 * i + 1];
-    visited = [];
-    sum = 0;
-    let l = ql + size;
-    let r = qr + size;
-    while (l <= r) {
-      if (l % 2 === 1) {
-        sum += tree[l];
-        visited.push(l);
-        l++;
-      }
-      if (r % 2 === 0) {
-        sum += tree[r];
-        visited.push(r);
-        r--;
-      }
-      l >>= 1;
-      r >>= 1;
-    }
-  }
-
-  const frames: TraceFrame[] = [
-    { label: `Cây phân đoạn (Segment Tree) cho mảng [${arr.join(', ')}]`, treeNodes: tree, treeVisited: [], querySum: 0 },
-  ];
-  visited.forEach((node, idx) => {
-    frames.push({
-      label: `Truy vấn đoạn [${ql}..${qr}]: Cộng nút #${node} (giá trị ${tree![node]})`,
-      treeNodes: tree,
-      treeVisited: visited.slice(0, idx + 1),
-      querySum: visited.slice(0, idx + 1).reduce((acc, k) => acc + (tree![k] ?? 0), 0),
-    });
-  });
-  frames.push({
-    label: `Hoàn tất truy vấn tổng [${ql}..${qr}] = ${sum} trong O(log n)!`,
-    treeNodes: tree,
-    treeVisited: visited,
-    querySum: sum,
-  });
-  return frames;
+  const res = JSON.parse(
+    getWasmSync().lab_cs_segtree_trace_json(JSON.stringify(arr), ql, qr, -1, 0n),
+  ) as {
+    steps?: Array<{ label: string; tree_nodes: number[]; tree_visited: number[]; query_sum: number }>;
+  };
+  return (res.steps || []).map((st) => ({
+    label: st.label,
+    treeNodes: st.tree_nodes,
+    treeVisited: st.tree_visited,
+    querySum: st.query_sum,
+  }));
 }
 
 export const CsAlgorithmVisualizerEngine: React.FC<LabEngineProps> = ({
@@ -538,105 +350,36 @@ export const CsAlgorithmVisualizerEngine: React.FC<LabEngineProps> = ({
 
         {category === 'graph' && (
           <div className="w-full flex flex-col items-center gap-2">
-            <svg viewBox="0 0 585 305" className="w-full max-w-[600px] h-[250px]">
-              {DEFAULT_GRAPH_EDGES.map((e, i) => {
-                const a = GRAPH_POS[e.u];
-                const b = GRAPH_POS[e.v];
-                const path = current?.pathNodes ?? [];
-                const onPath = path.some(
-                  (node, idx) =>
-                    idx < path.length - 1 &&
-                    ((node === e.u && path[idx + 1] === e.v) || (node === e.v && path[idx + 1] === e.u)),
-                );
-                return (
-                  <g key={i}>
-                    <line
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      stroke={onPath ? '#10b981' : isDark ? '#334155' : '#cbd5e1'}
-                      strokeWidth={onPath ? 4.5 : 2.2}
-                    />
-                    <rect
-                      x={(a.x + b.x) / 2 - 11}
-                      y={(a.y + b.y) / 2 - 9}
-                      width={22}
-                      height={18}
-                      rx={5}
-                      fill={isDark ? '#0f172a' : '#f8fafc'}
-                      stroke={onPath ? '#10b981' : isDark ? '#475569' : '#94a3b8'}
-                    />
-                    <text
-                      x={(a.x + b.x) / 2}
-                      y={(a.y + b.y) / 2 + 4}
-                      textAnchor="middle"
-                      fontSize="11"
-                      fontWeight="700"
-                      fill={onPath ? '#10b981' : isDark ? '#cbd5e1' : '#334155'}
-                    >
-                      {e.w}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {GRAPH_POS.map((pos, id) => {
-                const isCur = current?.currentNode === id;
-                const isPath = current?.pathNodes?.includes(id);
-                const isVis = current?.visitedNodes?.includes(id);
-                const distVal = current?.distances?.[id];
-                const fill = isPath
-                  ? '#10b981'
-                  : isCur
-                    ? '#f59e0b'
-                    : isVis
-                      ? '#06b6d4'
-                      : isDark
-                        ? '#1e293b'
-                        : '#e2e8f0';
-                return (
-                  <g
-                    key={id}
-                    className="cursor-pointer"
-                    onClick={() => {
-                      if (id !== startNode) setGoalNode(id);
-                      else setStartNode((id + 1) % 6);
-                      setStepIdx(0);
-                    }}
-                  >
-                    <circle
-                      cx={pos.x}
-                      cy={pos.y}
-                      r={24}
-                      fill={fill}
-                      stroke={id === startNode ? '#38bdf8' : id === goalNode ? '#f43f5e' : '#ffffff'}
-                      strokeWidth={id === startNode || id === goalNode ? 3.5 : 1.5}
-                    />
-                    <text
-                      x={pos.x}
-                      y={pos.y + 4}
-                      textAnchor="middle"
-                      fontSize="14"
-                      fontWeight="800"
-                      fill={isPath || isCur || isVis ? '#020617' : isDark ? '#f8fafc' : '#0f172a'}
-                    >
-                      {id}
-                    </text>
-                    <text
-                      x={pos.x}
-                      y={pos.y + 39}
-                      textAnchor="middle"
-                      fontSize="10"
-                      fontFamily="monospace"
-                      fill={isDark ? '#94a3b8' : '#475569'}
-                    >
-                      d={distVal === null || distVal === undefined || distVal < 0 ? '∞' : distVal}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
+            <div
+              className="w-full max-w-[600px] h-[250px]"
+              onClick={(e) => {
+                const nodeEl = (e.target as Element | null)?.closest('[data-node-id]');
+                const raw = nodeEl?.getAttribute('data-node-id');
+                if (raw !== null && raw !== undefined) {
+                  const id = Number(raw);
+                  if (Number.isInteger(id)) {
+                    if (id !== startNode) setGoalNode(id);
+                    else setStartNode((id + 1) % 6);
+                    setStepIdx(0);
+                  }
+                }
+              }}
+              dangerouslySetInnerHTML={{
+                __html: getWasmSync().lab_cs_graph_svg_wasm(
+                  JSON.stringify({
+                    current_node: current?.currentNode ?? null,
+                    visited_nodes: current?.visitedNodes ?? [],
+                    path_nodes: current?.pathNodes ?? [],
+                    distances: (current?.distances ?? []).map((d) =>
+                      typeof d === 'number' && d >= 0 ? d : null
+                    ),
+                    start_node: startNode,
+                    goal_node: goalNode,
+                    is_dark: isDark,
+                  })
+                ),
+              }}
+            />
             <div className="text-[11px] opacity-75">
               Nhấp vào bất kỳ đỉnh nào để đặt làm đích (Đỉnh bắt đầu: {startNode}, Đích: {goalNode})
             </div>
@@ -691,67 +434,16 @@ export const CsAlgorithmVisualizerEngine: React.FC<LabEngineProps> = ({
 
         {category === 'tree' && current?.treeNodes && (
           <div className="w-full flex flex-col items-center">
-            <svg viewBox="0 0 600 240" className="w-full max-w-[620px] h-[230px]">
-              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((idx) => {
-                const level = Math.floor(Math.log2(idx));
-                const posInLevel = idx - (1 << level);
-                const cols = 1 << level;
-                const x = ((posInLevel + 0.5) / cols) * 580 + 10;
-                const y = 32 + level * 58;
-                const leftChild = idx * 2;
-                const rightChild = idx * 2 + 1;
-                const visited = current.treeVisited?.includes(idx);
-
-                const childCoord = (cIdx: number) => {
-                  const lv = Math.floor(Math.log2(cIdx));
-                  const p = cIdx - (1 << lv);
-                  return { x: ((p + 0.5) / (1 << lv)) * 580 + 10, y: 32 + lv * 58 };
-                };
-
-                return (
-                  <g key={idx}>
-                    {leftChild < 16 && (
-                      <line
-                        x1={x}
-                        y1={y}
-                        x2={childCoord(leftChild).x}
-                        y2={childCoord(leftChild).y}
-                        stroke={isDark ? '#334155' : '#cbd5e1'}
-                        strokeWidth={1.6}
-                      />
-                    )}
-                    {rightChild < 16 && (
-                      <line
-                        x1={x}
-                        y1={y}
-                        x2={childCoord(rightChild).x}
-                        y2={childCoord(rightChild).y}
-                        stroke={isDark ? '#334155' : '#cbd5e1'}
-                        strokeWidth={1.6}
-                      />
-                    )}
-                    <circle
-                      cx={x}
-                      cy={y}
-                      r={16}
-                      fill={visited ? '#10b981' : isDark ? '#1e293b' : '#e2e8f0'}
-                      stroke={visited ? '#6ee7b7' : '#06b6d4'}
-                      strokeWidth={visited ? 2.5 : 1.4}
-                    />
-                    <text
-                      x={x}
-                      y={y + 4}
-                      textAnchor="middle"
-                      fontSize="11"
-                      fontWeight="700"
-                      fill={visited ? '#020617' : isDark ? '#f8fafc' : '#0f172a'}
-                    >
-                      {current.treeNodes?.[idx] ?? 0}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
+            <div
+              className="w-full max-w-[620px] h-[230px]"
+              dangerouslySetInnerHTML={{
+                __html: getWasmSync().lab_cs_segtree_svg_wasm(
+                  JSON.stringify(current.treeNodes || []),
+                  JSON.stringify(current.treeVisited || []),
+                  isDark
+                ),
+              }}
+            />
             <div className="text-xs font-mono text-emerald-400">
               Tổng đoạn truy vấn [{queryL}..{queryR}] hiện tại = {current.querySum ?? 0}
             </div>

@@ -1,3 +1,4 @@
+use crate::db_collections::ConsolidatedDbExt;
 use crate::analytics::build_diagnostic_report;
 use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
@@ -172,8 +173,12 @@ pub async fn extract_learning_document(
                 let data = field
                     .bytes()
                     .await
-                    .map_err(|e| AppError::bad_request(format!("Lỗi đọc dữ liệu tệp: {e}")))?;
-                return Ok(Json(extract_document(&file_name, &data)?));
+                    .map_err(|e| AppError::bad_request(format!("Lỗi đọc dữ liệu tệp: {e}")))?
+                    .to_vec();
+                let extracted = crate::cpu_guard::run_cpu_heavy(move || extract_document(&file_name, &data))
+                    .await
+                    .map_err(|_| AppError::internal("Lỗi tiến trình trích xuất tài liệu."))??;
+                return Ok(Json(extracted));
             } else if name == "text" {
                 let text = field.text().await.unwrap_or_default();
                 if !text.trim().is_empty() {
@@ -304,7 +309,7 @@ pub async fn onboarding_diagnostic(
     };
 
     let db = state.db.get().await?;
-    db.collection::<LearningPath>("learning_paths")
+    db.col::<LearningPath>("learning_paths")
         .insert_one(path_doc)
         .await?;
 
@@ -326,7 +331,7 @@ pub async fn submit_diagnostic(
     Json(req): Json<SubmitDiagnosticRequest>,
 ) -> AppResult<Json<LearningPath>> {
     let db = state.db.get().await?;
-    let col = db.collection::<LearningPath>("learning_paths");
+    let col = db.col::<LearningPath>("learning_paths");
     let mut path = col
         .find_one(doc! { "id": &path_id })
         .await?
@@ -459,7 +464,7 @@ pub async fn generate_virtual_lab(
     Json(req): Json<GenerateLabRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<LearningPath>("learning_paths");
+    let col = db.col::<LearningPath>("learning_paths");
     let mut path = col
         .find_one(doc! { "id": &path_id })
         .await?
@@ -716,7 +721,7 @@ pub async fn regenerate_lesson_module(
     Json(req): Json<GenerateLabRequest>,
 ) -> AppResult<Json<LearningPath>> {
     let db = state.db.get().await?;
-    let col = db.collection::<LearningPath>("learning_paths");
+    let col = db.col::<LearningPath>("learning_paths");
     let mut path = col
         .find_one(doc! { "id": &path_id })
         .await?
@@ -829,7 +834,7 @@ pub async fn complete_module(
     Json(req): Json<CompleteModuleRequest>,
 ) -> AppResult<Json<LearningPath>> {
     let db = state.db.get().await?;
-    let col = db.collection::<LearningPath>("learning_paths");
+    let col = db.col::<LearningPath>("learning_paths");
     let mut path = col
         .find_one(doc! { "id": &path_id })
         .await?
@@ -906,7 +911,7 @@ pub async fn generate_module_mindmap(
 ) -> AppResult<Json<serde_json::Value>> {
     let req = body.map(|b| b.0).unwrap_or_default();
     let db = state.db.get().await?;
-    let col = db.collection::<LearningPath>("learning_paths");
+    let col = db.col::<LearningPath>("learning_paths");
     let mut path = col
         .find_one(doc! { "id": &path_id })
         .await?
@@ -996,7 +1001,7 @@ pub async fn generate_modules_stream(
     let req = body.map(|b| b.0).unwrap_or_default();
     let db = state.db.get().await?;
     let path = db
-        .collection::<LearningPath>("learning_paths")
+        .col::<LearningPath>("learning_paths")
         .find_one(doc! { "id": path_id.trim() })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lộ trình học tập."))?;
@@ -1333,7 +1338,7 @@ pub async fn generate_modules_stream(
 
         if let Ok(db_conn) = state.db.get().await {
             let _ = db_conn
-                .collection::<LearningPath>("learning_paths")
+                .col::<LearningPath>("learning_paths")
                 .replace_one(doc! { "id": &path.id }, &path)
                 .await;
         }
@@ -1634,7 +1639,7 @@ pub async fn list_paths(
     let filter = doc! { "user_id": &auth.user.id };
 
     let list = db
-        .collection::<LearningPath>("learning_paths")
+        .col::<LearningPath>("learning_paths")
         .find(filter)
         .sort(doc! { "updated_at": -1 })
         .limit(100)
@@ -1651,7 +1656,7 @@ pub async fn get_path(
 ) -> AppResult<Json<LearningPath>> {
     let db = state.db.get().await?;
     let path = db
-        .collection::<LearningPath>("learning_paths")
+        .col::<LearningPath>("learning_paths")
         .find_one(doc! { "id": &path_id })
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy lộ trình học tập."))?;
@@ -1665,7 +1670,7 @@ pub async fn delete_path(
     Path(path_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let col = db.collection::<LearningPath>("learning_paths");
+    let col = db.col::<LearningPath>("learning_paths");
     let path = col
         .find_one(doc! { "id": &path_id })
         .await?

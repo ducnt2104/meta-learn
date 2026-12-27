@@ -84,7 +84,7 @@ impl AppConfig {
         let mongodb_max_pool_size = env::var("MONGODB_MAX_POOL_SIZE")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
-            .unwrap_or(20)
+            .unwrap_or(15)
             .clamp(mongodb_min_pool_size, 200);
 
         let mongodb_max_idle_secs = env::var("MONGODB_MAX_IDLE_SECS")

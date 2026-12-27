@@ -17,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { Layout } from '@/components/Layout';
+import { LearnSectionTabs } from '@/components/LearnSectionTabs';
 import { MathText } from '@/components/MathText';
 import { MarkdownRichBlock } from '@/components/MarkdownRichBlock';
 import { EmptyState } from '@/components/EmptyState';
@@ -30,6 +31,7 @@ import {
   saveLocalLearningPath,
 } from '@/lib/indexedDb';
 import { compressText } from '@/lib/wasm';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { difficultyLabel, formatDateTime, formatDurationSeconds, optionLetter } from '@/lib/format';
 import type {
   DiagnosticQuestion,
@@ -165,12 +167,9 @@ export function LearnPage() {
           // Offline fallback cleanly
         }
       }
-      const map = new Map<string, LearningPath>();
-      for (const p of local) map.set(p.id, { ...p, is_local_only: true });
-      for (const p of remote) map.set(p.id, { ...p, is_local_only: false });
-      const merged = Array.from(map.values()).sort((a, b) =>
-        (b.updated_at || b.created_at || '').localeCompare(a.updated_at || a.created_at || '')
-      );
+      const merged = JSON.parse(
+        getWasmSync().learn_path_op_json('merge_paths', JSON.stringify({ local, remote }))
+      ) as LearningPath[];
       setSavedPaths(merged);
     } finally {
       setLoadingPaths(false);
@@ -937,31 +936,7 @@ export function LearnPage() {
     <Layout>
       <div className="space-y-8">
         {/* Top Sub-tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-          <div className="flex flex-wrap gap-1.5 rounded-xl bg-surface-muted p-1 text-xs font-medium">
-            <Link
-              to="/library"
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-ink-muted transition-colors hover:text-ink"
-            >
-              <Box className="h-3.5 w-3.5" />
-              Thư viện 2D/3D
-            </Link>
-            <Link
-              to="/learn"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-surface px-3.5 py-2 text-ink shadow-sm"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-accent-600" />
-              Học thích ứng AI
-            </Link>
-            <Link
-              to="/mistakes"
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-ink-muted transition-colors hover:text-ink"
-            >
-              <BookOpenCheck className="h-3.5 w-3.5" />
-              Sổ tay câu sai
-            </Link>
-          </div>
-        </div>
+        <LearnSectionTabs />
 
         <div>
           <h1 className="text-2xl font-bold text-ink">Học tập Thích ứng AI</h1>

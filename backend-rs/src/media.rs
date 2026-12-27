@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use crate::db_collections::ConsolidatedDbExt;
 use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::models::{now_iso, ExamMedia};
@@ -252,7 +253,7 @@ pub async fn save_media(
                     external_url: Some(secure_url.clone()),
                     created_at: now,
                 };
-                db.collection::<ExamMedia>("exam_media")
+                db.col::<ExamMedia>("exam_media")
                     .insert_one(doc_entry)
                     .await?;
                 return Ok(SavedMedia {
@@ -286,7 +287,7 @@ pub async fn save_media(
                     external_url: None,
                     created_at: now,
                 };
-                db.collection::<ExamMedia>("exam_media")
+                db.col::<ExamMedia>("exam_media")
                     .insert_one(doc_entry)
                     .await?;
                 return Ok(SavedMedia {
@@ -316,7 +317,7 @@ pub async fn save_media(
         external_url: None,
         created_at: now,
     };
-    db.collection::<ExamMedia>("exam_media")
+    db.col::<ExamMedia>("exam_media")
         .insert_one(doc_entry)
         .await?;
 
@@ -342,7 +343,7 @@ pub async fn load_media(
     }
 
     if let Some(record) = db
-        .collection::<ExamMedia>("exam_media")
+        .col::<ExamMedia>("exam_media")
         .find_one(doc! { "id": trimmed })
         .await?
     {
