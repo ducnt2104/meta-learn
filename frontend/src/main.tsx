@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { App } from './App';
+import { initWasmMain } from './lib/wasmRuntime';
+import { initWasm } from './lib/wasm';
 import { flushSubmissionQueue } from './lib/offlineQueue';
 import './index.css';
 import '@/effects/effects.css';
@@ -9,7 +10,6 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     flushSubmissionQueue().catch(() => {});
   });
-  // Flush any queued offline submissions on startup
   setTimeout(() => {
     flushSubmissionQueue().catch(() => {});
   }, 1500);
@@ -30,8 +30,16 @@ if (typeof window !== 'undefined') {
   }
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+async function bootstrap() {
+  // Start Worker WASM warm-up in parallel while main runtime initializes streaming WASM
+  void initWasm();
+  await initWasmMain();
+  const { App } = await import('./App');
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>
+  );
+}
+
+void bootstrap();

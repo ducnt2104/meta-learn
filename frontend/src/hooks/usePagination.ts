@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 export const DEFAULT_PAGE_SIZES = [12, 24, 36] as const;
 
@@ -17,84 +18,31 @@ export interface PaginationComputation {
 
 export type PaginationToken = number | 'ellipsis-left' | 'ellipsis-right';
 
-/**
- * Pure pagination math helper (clamps page into [1, totalPages] and computes 1-based item range).
- */
 export function computePaginationState(
   rawPage: number,
   rawLimit: number,
   totalItems: number,
   explicitTotalPages?: number
 ): PaginationComputation {
-  const safeTotal = Math.max(0, Math.floor(Number.isFinite(totalItems) ? totalItems : 0));
-  const limit = Math.max(1, Math.floor(Number.isFinite(rawLimit) ? rawLimit : 24));
-  const computedPages = safeTotal > 0 ? Math.ceil(safeTotal / limit) : 1;
-  const totalPages = Math.max(
-    1,
-    explicitTotalPages !== undefined && Number.isFinite(explicitTotalPages)
-      ? Math.floor(explicitTotalPages)
-      : computedPages
-  );
-  const parsedPage = Math.floor(Number.isFinite(rawPage) ? rawPage : 1);
-  const page = Math.min(totalPages, Math.max(1, parsedPage));
-  const offset = (page - 1) * limit;
-  const startItem = safeTotal === 0 ? 0 : offset + 1;
-  const endItem = safeTotal === 0 ? 0 : Math.min(safeTotal, offset + limit);
-
-  return {
-    page,
-    limit,
-    totalItems: safeTotal,
-    totalPages,
-    offset,
-    startItem,
-    endItem,
-    hasPrev: page > 1,
-    hasNext: page < totalPages,
-  };
+  return JSON.parse(
+    getWasmSync().compute_pagination_state_json(
+      rawPage,
+      rawLimit,
+      totalItems,
+      explicitTotalPages !== undefined,
+      explicitTotalPages ?? 0
+    )
+  ) as PaginationComputation;
 }
 
-/**
- * Builds compact page number tokens with ellipses (e.g. `[1, 'ellipsis-left', 4, 5, 6, 'ellipsis-right', 20]`).
- */
 export function buildPaginationRange(
   currentPage: number,
   totalPages: number,
   siblingCount = 1
 ): PaginationToken[] {
-  const total = Math.max(1, Math.floor(totalPages));
-  const current = Math.min(total, Math.max(1, Math.floor(currentPage)));
-  const siblings = Math.max(0, Math.floor(siblingCount));
-
-  // Total slots when no ellipsis is needed: first + last + current + 2*siblings + 2 ellipses
-  const maxSimplePages = siblings * 2 + 5;
-  if (total <= maxSimplePages) {
-    return Array.from({ length: total }, (_, i) => i + 1);
-  }
-
-  const leftSibling = Math.max(current - siblings, 1);
-  const rightSibling = Math.min(current + siblings, total);
-  const showLeftEllipsis = leftSibling > 2;
-  const showRightEllipsis = rightSibling < total - 1;
-
-  if (!showLeftEllipsis && showRightEllipsis) {
-    const leftCount = 3 + 2 * siblings;
-    const leftPages = Array.from({ length: leftCount }, (_, i) => i + 1);
-    return [...leftPages, 'ellipsis-right', total];
-  }
-
-  if (showLeftEllipsis && !showRightEllipsis) {
-    const rightCount = 3 + 2 * siblings;
-    const start = total - rightCount + 1;
-    const rightPages = Array.from({ length: rightCount }, (_, i) => start + i);
-    return [1, 'ellipsis-left', ...rightPages];
-  }
-
-  const middlePages = Array.from(
-    { length: rightSibling - leftSibling + 1 },
-    (_, i) => leftSibling + i
-  );
-  return [1, 'ellipsis-left', ...middlePages, 'ellipsis-right', total];
+  return JSON.parse(
+    getWasmSync().build_pagination_range_json(currentPage, totalPages, siblingCount)
+  ) as PaginationToken[];
 }
 
 export interface UsePaginationOptions {

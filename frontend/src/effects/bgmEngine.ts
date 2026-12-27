@@ -1,4 +1,5 @@
-import { BGM_PACKS_CATALOG, getBgmPackById, type BgmPackConfig } from '@/catalog';
+import { BGM_PACKS_CATALOG, getBgmPackById } from '@/catalog';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 type WebkitAudioWindow = Window &
   typeof globalThis & {
@@ -12,10 +13,29 @@ interface ActiveLayer {
   cleanup: () => void;
 }
 
-/**
- * Persistent Web Audio procedural Focus BGM synthesizer supporting all 12 catalog soundscapes
- * with smooth crossfade transitions, seamless looping, and zero network dependency.
- */
+interface BgmCompiledNote {
+  freq: number;
+  wave: OscillatorType;
+  offset_sec: number;
+  attack_sec: number;
+  decay_sec: number;
+  peak_gain: number;
+  sustain_gain: number;
+}
+
+interface BgmCompiledStep {
+  pack_id: string;
+  mode: string;
+  noise_type: 'none' | 'pink' | 'brown' | 'ocean';
+  filter_type: BiquadFilterType;
+  filter_freq: number;
+  filter_q: number;
+  bed_gain: number;
+  beat_ms: number;
+  pad_notes: BgmCompiledNote[];
+  melody_note: BgmCompiledNote | null;
+}
+
 export class FocusBgmEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -35,9 +55,7 @@ export class FocusBgmEngine {
         this.masterGain.gain.value = this.muted ? 0.0001 : this.effectiveGain();
         this.masterGain.connect(this.ctx.destination);
       }
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume().catch(() => {});
-      }
+      if (this.ctx.state === 'suspended') void this.ctx.resume().catch(() => {});
       return this.ctx;
     } catch {
       return null;
@@ -60,8 +78,11 @@ export class FocusBgmEngine {
 
   private applyMasterGain(): void {
     if (!this.masterGain || !this.ctx || this.ctx.state === 'closed') return;
-    const target = this.muted ? 0.0001 : this.effectiveGain();
-    this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
+    this.masterGain.gain.setTargetAtTime(
+      this.muted ? 0.0001 : this.effectiveGain(),
+      this.ctx.currentTime,
+      0.08,
+    );
   }
 
   public isRunning(): boolean {
@@ -75,11 +96,9 @@ export class FocusBgmEngine {
   public start(packId: string, crossfadeSec = 0.75): boolean {
     const ctx = this.getOrCreateContext();
     if (!ctx || !this.masterGain) return false;
+    const resolvedId = getBgmPackById(packId)?.id ?? packId ?? BGM_PACKS_CATALOG[0]?.id;
+    if (!resolvedId) return false;
 
-    const item = getBgmPackById(packId) ?? BGM_PACKS_CATALOG[0];
-    if (!item) return false;
-
-    // Crossfade out previous layer smoothly
     if (this.currentLayer) {
       const prev = this.currentLayer;
       this.currentLayer = null;
@@ -89,14 +108,14 @@ export class FocusBgmEngine {
         prev.gainNode.gain.setValueAtTime(Math.max(0.0001, prev.gainNode.gain.value), now);
         prev.gainNode.gain.linearRampToValueAtTime(0.0001, now + crossfadeSec);
       } catch {
-        // node may already be disconnected
+        // ignore disconnected node
       }
       window.setTimeout(() => {
         try {
           prev.cleanup();
           prev.gainNode.disconnect();
         } catch {
-          // ignore disposal errors
+          // ignore
         }
       }, Math.ceil(crossfadeSec * 1000) + 80);
     }
@@ -107,12 +126,8 @@ export class FocusBgmEngine {
     layerGain.gain.linearRampToValueAtTime(1.0, now + Math.max(0.15, crossfadeSec));
     layerGain.connect(this.masterGain);
 
-    const cleanup = this.buildSoundscape(ctx, layerGain, item.config);
-    this.currentLayer = {
-      packId: item.id,
-      gainNode: layerGain,
-      cleanup,
-    };
+    const cleanup = this.buildSoundscape(ctx, layerGain, resolvedId);
+    this.currentLayer = { packId: resolvedId, gainNode: layerGain, cleanup };
     this.applyMasterGain();
     return true;
   }
@@ -128,7 +143,7 @@ export class FocusBgmEngine {
         prev.gainNode.gain.setValueAtTime(Math.max(0.0001, prev.gainNode.gain.value), now);
         prev.gainNode.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
       } catch {
-        // ignore ramp error
+        // ignore
       }
     }
     window.setTimeout(() => {
@@ -136,76 +151,44 @@ export class FocusBgmEngine {
         prev.cleanup();
         prev.gainNode.disconnect();
       } catch {
-        // ignore disposal error
+        // ignore
       }
     }, Math.ceil(fadeSec * 1000) + 60);
   }
 
   public dispose(): void {
     this.stop(0.05);
-    if (this.ctx && this.ctx.state !== 'closed') {
-      void this.ctx.close().catch(() => {});
-    }
+    if (this.ctx && this.ctx.state !== 'closed') void this.ctx.close().catch(() => {});
     this.ctx = null;
     this.masterGain = null;
   }
 
-  private buildSoundscape(ctx: AudioContext, dest: GainNode, cfg: BgmPackConfig): () => void {
+  private buildSoundscape(ctx: AudioContext, dest: GainNode, packId: string): () => void {
     const disposers: Array<() => void> = [];
+    const initStep = JSON.parse(
+      getWasmSync().audio_compile_bgm_step_json(packId, 0, ctx.sampleRate),
+    ) as BgmCompiledStep;
 
-    // 1. Optional atmospheric noise bed (rain / forest / ocean / cafe / aurora)
-    if (cfg.noiseType !== 'none') {
-      const durationSec = cfg.noiseType === 'ocean' ? 6 : 4;
-      const buf = ctx.createBuffer(1, ctx.sampleRate * durationSec, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-
-      if (cfg.noiseType === 'pink') {
-        let b0 = 0;
-        let b1 = 0;
-        let b2 = 0;
-        for (let i = 0; i < data.length; i += 1) {
-          const w = Math.random() * 2 - 1;
-          b0 = 0.996 * b0 + w * 0.032;
-          b1 = 0.985 * b1 + w * 0.03;
-          b2 = 0.94 * b2 + w * 0.045;
-          data[i] = (b0 + b1 + b2) * 1.1;
-        }
-      } else if (cfg.noiseType === 'ocean') {
-        let last = 0;
-        for (let i = 0; i < data.length; i += 1) {
-          const w = Math.random() * 2 - 1;
-          last = (last + 0.02 * w) / 1.02;
-          const waveEnv = 0.45 + 0.55 * Math.pow(0.5 + 0.5 * Math.sin((i / data.length) * Math.PI * 2), 1.6);
-          data[i] = last * 3.2 * waveEnv;
-        }
-      } else {
-        // Warm brown noise for forest / cafe / deep_space
-        let last = 0;
-        for (let i = 0; i < data.length; i += 1) {
-          const w = Math.random() * 2 - 1;
-          last = (last + 0.018 * w) / 1.018;
-          const sway = 0.78 + 0.22 * Math.sin((i / ctx.sampleRate) * 0.45);
-          data[i] = last * 2.5 * sway;
-        }
-      }
-
+    if (initStep.noise_type !== 'none') {
+      const dur = initStep.noise_type === 'ocean' ? 6 : 4;
+      const len = ctx.sampleRate * dur;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      buf.getChannelData(0).set(
+        getWasmSync().audio_generate_noise_bed_f32(initStep.noise_type, len, ctx.sampleRate, 42n),
+      );
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.loop = true;
-
       const filter = ctx.createBiquadFilter();
-      filter.type = cfg.mode === 'forest' ? 'bandpass' : 'lowpass';
-      filter.frequency.value = cfg.filterFreq;
-      filter.Q.value = cfg.mode === 'forest' ? 0.75 : 0.9;
-
+      filter.type = initStep.filter_type || 'lowpass';
+      filter.frequency.value = initStep.filter_freq;
+      filter.Q.value = initStep.filter_q;
       const bedGain = ctx.createGain();
-      bedGain.gain.value = cfg.mode === 'rain' || cfg.mode === 'ocean' ? 0.55 : 0.28;
-
+      bedGain.gain.value = initStep.bed_gain;
       src.connect(filter);
       filter.connect(bedGain);
       bedGain.connect(dest);
       src.start();
-
       disposers.push(() => {
         src.stop();
         src.disconnect();
@@ -214,28 +197,15 @@ export class FocusBgmEngine {
       });
     }
 
-    // 2. Warm harmonic pad / melodic cycle for musical focus soundscapes
-    const isMusical =
-      cfg.mode !== 'rain' && cfg.mode !== 'ocean';
-
-    if (isMusical) {
+    if (initStep.pad_notes.length > 0 || initStep.melody_note) {
       const padFilter = ctx.createBiquadFilter();
       padFilter.type = 'lowpass';
-      padFilter.frequency.value = cfg.filterFreq;
+      padFilter.frequency.value = initStep.filter_freq;
       padFilter.Q.value = 1.1;
       padFilter.connect(dest);
 
-      const chordProgressions: number[][] = [
-        [1, 1.25, 1.5, 1.875],
-        [0.89, 1.125, 1.333, 1.667],
-        [0.75, 1, 1.25, 1.5],
-        [0.84, 1.059, 1.25, 1.5],
-      ];
-
       let step = 0;
       let activeOscs: Array<{ osc: OscillatorNode; g: GainNode }> = [];
-      const beatMs = Math.max(2200, Math.round((60000 / Math.max(40, cfg.bpm)) * 4));
-
       const triggerChord = () => {
         if (ctx.state !== 'running') return;
         const now = ctx.currentTime;
@@ -244,74 +214,44 @@ export class FocusBgmEngine {
             g.gain.setTargetAtTime(0.0001, now, 0.12);
             osc.stop(now + 0.45);
           } catch {
-            // already stopped
+            // ignore
           }
         });
         activeOscs = [];
 
-        if (cfg.mode === 'forest') {
-          // Distant gentle chime shimmer in night forest
+        const compiled = JSON.parse(
+          getWasmSync().audio_compile_bgm_step_json(packId, step, ctx.sampleRate),
+        ) as BgmCompiledStep;
+        const allNotes = compiled.melody_note
+          ? [...compiled.pad_notes, compiled.melody_note]
+          : compiled.pad_notes;
+
+        for (const note of allNotes) {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.value = cfg.rootFreq * 8 * cfg.scaleRatios[step % cfg.scaleRatios.length];
-          g.gain.setValueAtTime(0.0001, now);
-          g.gain.linearRampToValueAtTime(0.035, now + 0.06);
-          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+          osc.type = note.wave || 'sine';
+          osc.frequency.value = Math.max(40, note.freq);
+          const start = now + Math.max(0, note.offset_sec);
+          g.gain.setValueAtTime(0.0001, start);
+          g.gain.linearRampToValueAtTime(Math.max(0.0005, note.peak_gain), start + Math.max(0.01, note.attack_sec));
+          g.gain.exponentialRampToValueAtTime(
+            Math.max(0.0001, note.sustain_gain),
+            start + Math.max(0.05, note.attack_sec + note.decay_sec),
+          );
           osc.connect(g);
           g.connect(padFilter);
-          osc.start(now);
-          osc.stop(now + 0.72);
-          step += 1;
-          return;
+          osc.start(start);
+          if (note === compiled.melody_note) {
+            osc.stop(start + note.attack_sec + note.decay_sec + 0.1);
+          } else {
+            activeOscs.push({ osc, g });
+          }
         }
-
-        const chord = chordProgressions[step % chordProgressions.length];
-        const durSec = beatMs / 1000;
-        const octaveMult = cfg.mode === 'deep_space' ? 0.5 : cfg.mode === 'lofi' || cfg.mode === 'cafe' ? 0.5 : 0.75;
-
-        chord.forEach((ratio, idx) => {
-          const osc = ctx.createOscillator();
-          const g = ctx.createGain();
-          osc.type = idx === 0 ? 'sine' : cfg.padWave;
-          osc.frequency.value = cfg.rootFreq * octaveMult * ratio;
-          const peak = cfg.mode === 'synthwave' ? 0.055 : 0.085;
-          g.gain.setValueAtTime(0.0001, now);
-          g.gain.linearRampToValueAtTime(peak, now + Math.min(0.9, durSec * 0.25));
-          g.gain.exponentialRampToValueAtTime(0.018, now + durSec * 0.96);
-          osc.connect(g);
-          g.connect(padFilter);
-          osc.start(now);
-          activeOscs.push({ osc, g });
-        });
-
-        // Subtle melodic motif pluck for piano / zen_chime / dan_tranh / cosmic_symphony
-        if (
-          cfg.mode === 'piano' ||
-          cfg.mode === 'zen_chime' ||
-          cfg.mode === 'dan_tranh' ||
-          cfg.mode === 'cosmic_symphony'
-        ) {
-          const noteRatio = cfg.scaleRatios[(step * 2 + 1) % cfg.scaleRatios.length];
-          const melodyOsc = ctx.createOscillator();
-          const melodyGain = ctx.createGain();
-          melodyOsc.type = cfg.mode === 'dan_tranh' ? 'triangle' : 'sine';
-          melodyOsc.frequency.value = cfg.rootFreq * 2 * noteRatio;
-          const noteStart = now + 0.35;
-          melodyGain.gain.setValueAtTime(0.0001, noteStart);
-          melodyGain.gain.linearRampToValueAtTime(0.065, noteStart + 0.025);
-          melodyGain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 1.4);
-          melodyOsc.connect(melodyGain);
-          melodyGain.connect(padFilter);
-          melodyOsc.start(noteStart);
-          melodyOsc.stop(noteStart + 1.5);
-        }
-
         step += 1;
       };
 
       triggerChord();
-      const timer = window.setInterval(triggerChord, beatMs);
+      const timer = window.setInterval(triggerChord, Math.max(1500, initStep.beat_ms));
       disposers.push(() => {
         window.clearInterval(timer);
         activeOscs.forEach(({ osc, g }) => {
@@ -332,7 +272,7 @@ export class FocusBgmEngine {
         try {
           fn();
         } catch {
-          // ignore cleanup failure
+          // ignore
         }
       }
     };

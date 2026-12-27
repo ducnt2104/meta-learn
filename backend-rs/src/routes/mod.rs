@@ -19,6 +19,7 @@ pub mod learning;
 pub mod library;
 pub mod profile_radar;
 pub mod quests;
+pub mod reports_v4;
 pub mod search;
 pub mod speed_focus;
 pub mod teacher;

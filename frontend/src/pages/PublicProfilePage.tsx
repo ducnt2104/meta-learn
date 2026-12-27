@@ -220,7 +220,7 @@ export function PublicProfilePage() {
           {/* Top Cover Zone (pure artwork + subtle status pill) */}
           <div style={bannerStyle} className="relative h-32 px-5 py-4 sm:h-40 sm:px-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/35 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3 py-1 text-xs font-semibold text-white">
                 <span
                   className={`h-2 w-2 rounded-full ${
                     profile.online ? 'bg-emerald-400' : 'bg-zinc-300'
@@ -229,7 +229,7 @@ export function PublicProfilePage() {
                 {profile.online ? 'Đang trực tuyến' : 'Ngoại tuyến'}
               </span>
               {bannerName && (
-                <span className="rounded-full bg-black/35 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
+                <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-[11px] font-medium text-white">
                   {bannerName}
                 </span>
               )}

@@ -45,6 +45,7 @@ import {
 } from '@/components/SettingsDrawer';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy, type EconomyEffectToggles } from '@/contexts/EconomyContext';
+import { useGraphics } from '@/contexts/GraphicsContext';
 import {
   BORDER_RADIUS_OPTIONS,
   FONT_SCALE_OPTIONS,
@@ -170,6 +171,7 @@ export function SettingsPage() {
     soundMuted,
     setSoundMuted,
   } = useEconomy();
+  const { ultraSmoothMode, setUltraSmoothMode, autoThrottled } = useGraphics();
   const toast = useToast();
 
   const tabFromUrl = searchParams.get('tab') as SettingsTabId | null;
@@ -565,6 +567,37 @@ export function SettingsPage() {
         {/* TAB 2: Giao diện & Kho đồ đã sở hữu */}
         {activeTab === 'appearance' && (
           <div className="space-y-6">
+            {/* Ultra-Smooth Battery Saver Toggle */}
+            <section className="card border-accent-500/35 bg-accent-50/40 p-5 dark:bg-accent-950/25">
+              <label className="flex cursor-pointer flex-wrap items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent-600 text-white shadow-sm">
+                    <Sparkles className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <h2 className="text-sm font-bold text-ink sm:text-base">
+                      Chế độ Siêu mượt (Tiết kiệm pin)
+                    </h2>
+                    <p className="mt-0.5 text-xs text-ink-muted">
+                      Ưu tiên phản hồi nhanh tức thì, tắt hạt nền và kính mờ nặng nhưng vẫn giữ trọn bảng màu sắc nét.
+                    </p>
+                    {autoThrottled && !ultraSmoothMode && (
+                      <p className="mt-1 text-[11px] font-semibold text-accent-700 dark:text-accent-300">
+                        Bộ bảo vệ hiệu năng tự động đang giảm nhẹ hiệu ứng nền để máy chạy êm hơn.
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={ultraSmoothMode}
+                  onChange={(e) => setUltraSmoothMode(e.target.checked)}
+                  aria-label="Bật Chế độ Siêu mượt (Tiết kiệm pin)"
+                  className="h-5 w-5 shrink-0 accent-accent-600"
+                />
+              </label>
+            </section>
+
             {/* Auto System Light/Dark Mode Selector (Zero-FOUC) */}
             <section className="card space-y-3 p-5 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">

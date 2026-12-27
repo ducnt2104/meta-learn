@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { Atom, Eye, Pause, Play, RotateCcw, Sparkles } from 'lucide-react';
 import type { LabEngineProps } from '@/labs-catalog/types';
 import { simComputeSync } from '@/labs-catalog/wasmBridge';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { attachWebGLContextLossGuard, useCanvasViewport } from '@/hooks/useCanvasViewport';
 import { clamp, safeDiv, sanitizeFinite } from '../labMath';
 
@@ -128,226 +129,19 @@ function pickParam(params: Record<string, number>, keys: string[], fallback: num
 
 function fallbackVsepr(
   formula: string,
-  central: string,
-  ligand: string,
-  bp: number,
-  lp: number,
+  _central: string,
+  _ligand: string,
+  _bp: number,
+  _lp: number,
   bondLen: number,
   bondOrder = 1,
 ): VseprComputed {
-  const key = `${bp}_${lp}`;
-  const table: Record<
-    string,
-    {
-      geometry: string;
-      hybridization: string;
-      ideal: number;
-      actual: number;
-      polar: boolean;
-      ligands: Array<[number, number, number]>;
-      lones: Array<[number, number, number]>;
-    }
-  > = {
-    '2_0': {
-      geometry: 'linear',
-      hybridization: 'sp',
-      ideal: 180,
-      actual: 180,
-      polar: false,
-      ligands: [[-1, 0, 0], [1, 0, 0]],
-      lones: [],
-    },
-    '3_0': {
-      geometry: 'trigonal_planar',
-      hybridization: 'sp2',
-      ideal: 120,
-      actual: 120,
-      polar: false,
-      ligands: [
-        [1, 0, 0],
-        [-0.5, 0.866, 0],
-        [-0.5, -0.866, 0],
-      ],
-      lones: [],
-    },
-    '2_1': {
-      geometry: 'bent_sp2',
-      hybridization: 'sp2',
-      ideal: 120,
-      actual: 117,
-      polar: true,
-      ligands: [
-        [0.8526, -0.5225, 0],
-        [-0.8526, -0.5225, 0],
-      ],
-      lones: [[0, 1, 0]],
-    },
-    '4_0': {
-      geometry: 'tetrahedral',
-      hybridization: 'sp3',
-      ideal: 109.5,
-      actual: 109.5,
-      polar: false,
-      ligands: [
-        [0.5774, 0.5774, 0.5774],
-        [0.5774, -0.5774, -0.5774],
-        [-0.5774, 0.5774, -0.5774],
-        [-0.5774, -0.5774, 0.5774],
-      ],
-      lones: [],
-    },
-    '3_1': {
-      geometry: 'trigonal_pyramidal',
-      hybridization: 'sp3',
-      ideal: 109.5,
-      actual: 107,
-      polar: true,
-      ligands: [
-        [0.933, -0.36, 0],
-        [-0.4665, -0.36, 0.808],
-        [-0.4665, -0.36, -0.808],
-      ],
-      lones: [[0, 1, 0]],
-    },
-    '2_2': {
-      geometry: 'bent_sp3',
-      hybridization: 'sp3',
-      ideal: 109.5,
-      actual: 104.5,
-      polar: true,
-      ligands: [
-        [0.7907, -0.6122, 0],
-        [-0.7907, -0.6122, 0],
-      ],
-      lones: [
-        [0, 0.5774, 0.8165],
-        [0, 0.5774, -0.8165],
-      ],
-    },
-    '5_0': {
-      geometry: 'trigonal_bipyramidal',
-      hybridization: 'sp3d',
-      ideal: 90,
-      actual: 90,
-      polar: false,
-      ligands: [
-        [0, 1, 0],
-        [0, -1, 0],
-        [1, 0, 0],
-        [-0.5, 0, 0.866],
-        [-0.5, 0, -0.866],
-      ],
-      lones: [],
-    },
-    '4_1': {
-      geometry: 'seesaw',
-      hybridization: 'sp3d',
-      ideal: 90,
-      actual: 87,
-      polar: true,
-      ligands: [
-        [0, 0.996, -0.087],
-        [0, -0.996, -0.087],
-        [0.838, 0, -0.545],
-        [-0.838, 0, -0.545],
-      ],
-      lones: [[0, 0, 1]],
-    },
-    '3_2': {
-      geometry: 't_shaped',
-      hybridization: 'sp3d',
-      ideal: 90,
-      actual: 86.2,
-      polar: true,
-      ligands: [
-        [0, 1, 0],
-        [0, -1, 0],
-        [1, 0, 0],
-      ],
-      lones: [
-        [-0.5, 0, 0.866],
-        [-0.5, 0, -0.866],
-      ],
-    },
-    '6_0': {
-      geometry: 'octahedral',
-      hybridization: 'sp3d2',
-      ideal: 90,
-      actual: 90,
-      polar: false,
-      ligands: [
-        [1, 0, 0],
-        [-1, 0, 0],
-        [0, 1, 0],
-        [0, -1, 0],
-        [0, 0, 1],
-        [0, 0, -1],
-      ],
-      lones: [],
-    },
-    '4_2': {
-      geometry: 'square_planar',
-      hybridization: 'sp3d2',
-      ideal: 90,
-      actual: 90,
-      polar: false,
-      ligands: [
-        [1, 0, 0],
-        [-1, 0, 0],
-        [0, 0, 1],
-        [0, 0, -1],
-      ],
-      lones: [
-        [0, 1, 0],
-        [0, -1, 0],
-      ],
-    },
-  };
-
-  const entry = table[key] ?? table['4_0'];
-  const cEn = (ELEMENT_DATA[central]?.en ?? 2.5);
-  const lEn = (ELEMENT_DATA[ligand]?.en ?? 2.2);
-  const deltaEn = lEn - cEn;
-
-  const atoms: VseprAtom[] = [{ id: 0, element: central, role: 'central', x: 0, y: 0, z: 0 }];
-  const bonds: VseprBond[] = [];
-  const dip: [number, number, number] = [0, 0, 0];
-
-  entry.ligands.forEach((d, idx) => {
-    const len = Math.hypot(d[0], d[1], d[2]) || 1;
-    const ux = d[0] / len;
-    const uy = d[1] / len;
-    const uz = d[2] / len;
-    atoms.push({
-      id: idx + 1,
-      element: ligand,
-      role: 'ligand',
-      x: ux * bondLen,
-      y: uy * bondLen,
-      z: uz * bondLen,
-    });
-    bonds.push({ from: 0, to: idx + 1, order: bondOrder, length_a: bondLen });
-    dip[0] += deltaEn * ux * bondLen;
-    dip[1] += deltaEn * uy * bondLen;
-    dip[2] += deltaEn * uz * bondLen;
-  });
-
-  const dipoleMag = Math.hypot(dip[0], dip[1], dip[2]) * 1.6;
+  const res = JSON.parse(
+    getWasmSync().lab_chem_vsepr_json(formula || 'CH4', bondLen / 1.15, true),
+  ) as VseprComputed;
   return {
-    formula: formula || `${central}${ligand}${bp}`,
-    steric_number: bp + lp,
-    bonding_pairs: bp,
-    lone_pairs: lp,
-    geometry: entry.geometry,
-    hybridization: entry.hybridization,
-    ideal_angle_deg: entry.ideal,
-    actual_angle_deg: entry.actual,
-    is_polar: entry.polar && dipoleMag > 0.08,
-    dipole_debye: Number(dipoleMag.toFixed(2)),
-    dipole_vector: dip,
-    atoms,
-    bonds,
-    lone_pair_positions: entry.lones.map((d) => [d[0] * 0.95, d[1] * 0.95, d[2] * 0.95]),
+    ...res,
+    bonds: (res.bonds || []).map((b) => ({ ...b, order: bondOrder || b.order })),
   };
 }
 
@@ -468,46 +262,31 @@ function Vsepr3DScene({
     }
   });
 
-  const angleArcPoints = useMemo(() => {
-    if (mode !== 'vsepr' || data.atoms.length < 3) return null;
-    const v1 = new THREE.Vector3(data.atoms[1].x, data.atoms[1].y, data.atoms[1].z).normalize();
-    const v2 = new THREE.Vector3(data.atoms[2].x, data.atoms[2].y, data.atoms[2].z).normalize();
-    const r = 0.78 * scaleFactor;
-    const pts: Array<[number, number, number]> = [];
-    for (let i = 0; i <= 18; i++) {
-      const t = i / 18;
-      const p = new THREE.Vector3().lerpVectors(v1, v2, t);
-      if (p.lengthSq() < 1e-4) p.set(0, 1, 0);
-      p.normalize().multiplyScalar(r);
-      pts.push([p.x, p.y, p.z]);
-    }
-    const mid = pts[Math.floor(pts.length / 2)];
-    return { pts, mid };
-  }, [mode, data.atoms, scaleFactor]);
-
-  const benzeneData = useMemo(() => {
-    const rC = 1.38;
-    const rH = 2.28;
-    const carbons: Array<[number, number, number]> = [];
-    const hydrogens: Array<[number, number, number]> = [];
-    for (let i = 0; i < 6; i++) {
-      const a = (i * Math.PI) / 3;
-      carbons.push([Math.cos(a) * rC, 0, Math.sin(a) * rC]);
-      hydrogens.push([Math.cos(a) * rH, 0, Math.sin(a) * rH]);
-    }
-    return { carbons, hydrogens };
-  }, []);
-
-  const isomerAtoms = useMemo(() => {
-    // 2-Butene cis vs trans around C=C double bond
-    const c1: [number, number, number] = [-0.66, 0, 0];
-    const c2: [number, number, number] = [0.66, 0, 0];
-    const ch3A: [number, number, number] = [-1.45, 1.05, 0];
-    const hA: [number, number, number] = [-1.25, -0.82, 0];
-    const ch3B: [number, number, number] = isTransIsomer ? [1.45, -1.05, 0] : [1.45, 1.05, 0];
-    const hB: [number, number, number] = isTransIsomer ? [1.25, 0.82, 0] : [1.25, -0.82, 0];
-    return { c1, c2, ch3A, hA, ch3B, hB };
-  }, [isTransIsomer]);
+  const auxScene = useMemo(
+    () =>
+      JSON.parse(
+        getWasmSync().lab_vsepr_aux_scene_json(
+          JSON.stringify(data.atoms.map((a) => ({ x: a.x, y: a.y, z: a.z }))),
+          scaleFactor,
+          isTransIsomer
+        )
+      ) as {
+        angleArc: { pts: Array<[number, number, number]>; mid: [number, number, number] } | null;
+        benzene: { carbons: Array<[number, number, number]>; hydrogens: Array<[number, number, number]> };
+        isomer: {
+          c1: [number, number, number];
+          c2: [number, number, number];
+          ch3A: [number, number, number];
+          hA: [number, number, number];
+          ch3B: [number, number, number];
+          hB: [number, number, number];
+        };
+      },
+    [data.atoms, scaleFactor, isTransIsomer]
+  );
+  const angleArcPoints = mode === 'vsepr' ? auxScene.angleArc : null;
+  const benzeneData = auxScene.benzene;
+  const isomerAtoms = auxScene.isomer;
 
   const bondColor = isDark ? '#94a3b8' : '#64748b';
 

@@ -5,6 +5,7 @@ import {
   isAbortError,
   setAiCachedValue,
 } from './aiLocalCache';
+import { getWasmSync } from './wasmRuntime';
 import type {
   AddStudentResponse,
   AdminAuditLogEntry,
@@ -116,74 +117,20 @@ export class ApiError extends Error {
   }
 }
 
-const TECHNICAL_ERROR_PATTERN =
-  /<!DOCTYPE|<html\b|<body\b|<head\b|<title\b|<\/(html|body|div|p|h1|title)>|\b(WASM|WebAssembly|IndexedDB|SQLite|OPFS|WebGPU|ONNX|CORS|JWT|BSON|MongoDB|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|HTTP_\d{3}|ERR_[A-Z0-9_]+|WORKER_[A-Z0-9_]+|TypeError|SyntaxError|ReferenceError|RangeError|AbortError|NetworkError|Failed to fetch|Failed to deserialize|Failed to parse|Load failed|Unexpected token|JSON\.parse|stack trace|panicked at|Internal server error|Bad Gateway|Service Unavailable|Gateway Time-?out|missing field|invalid type:|serde_json|axum::|hyper::|reqwest::|nginx|cloudflare)\b|(\n\s*at\s+\S+)|(\{\s*"(error|code|stack|detail)")/i;
-
-function friendlyMessageForHttpStatus(status: number, retryAfterSec?: number): string {
-  switch (status) {
-    case 0:
-      return 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra kết nối mạng và thử lại.';
-    case 400:
-      return 'Thông tin gửi lên chưa hợp lệ. Vui lòng kiểm tra lại và thử lại.';
-    case 401:
-      return 'Phiên đăng nhập đã hết hạn hoặc bạn chưa đăng nhập. Vui lòng đăng nhập lại.';
-    case 403:
-      return 'Bạn không có quyền thực hiện thao tác này.';
-    case 404:
-      return 'Không tìm thấy nội dung bạn yêu cầu.';
-    case 409:
-      return 'Dữ liệu bị trùng lặp hoặc đã có thay đổi. Vui lòng tải lại trang và thử lại.';
-    case 410:
-      return 'Nội dung hoặc phiên làm việc này không còn khả dụng.';
-    case 413:
-      return 'Tệp tải lên vượt quá dung lượng cho phép. Vui lòng chọn tệp nhỏ hơn.';
-    case 422:
-      return 'Dữ liệu chưa đúng định dạng yêu cầu. Vui lòng kiểm tra lại các trường thông tin.';
-    case 429:
-      return retryAfterSec && retryAfterSec > 0
-        ? `Bạn thao tác hơi nhanh. Vui lòng đợi khoảng ${Math.ceil(retryAfterSec)} giây rồi thử lại.`
-        : 'Hệ thống đang bận xử lý. Vui lòng đợi một lát rồi thử lại.';
-    default:
-      if (status >= 500) {
-        return 'Hệ thống đang gặp sự cố tạm thời. Vui lòng thử lại sau ít phút.';
-      }
-      return 'Không thể hoàn tất yêu cầu lúc này. Vui lòng thử lại sau.';
-  }
-}
-
-/**
- * Converts any caught error (ApiError, Error, raw string, or unknown) into a clean,
- * user-friendly Vietnamese message without leaking stack traces, HTTP codes, or technical jargon.
- */
 export function toFriendlyErrorMessage(
   err: unknown,
   fallback = 'Đã xảy ra sự cố tạm thời. Vui lòng thử lại sau.'
 ): string {
-  if (err instanceof ApiError) {
-    const raw = (err.message || '').trim();
-    if (
-      !raw ||
-      /^Yêu cầu thất bại\s*\(\d+\)$/i.test(raw) ||
-      /^Lỗi tải tệp\s*\(\d+\)$/i.test(raw) ||
-      TECHNICAL_ERROR_PATTERN.test(raw)
-    ) {
-      return friendlyMessageForHttpStatus(err.status, err.retryAfterSec);
-    }
-    return raw.split('\n')[0].trim().slice(0, 240);
-  }
-
+  const isApi = err instanceof ApiError;
   const raw =
-    err instanceof Error
-      ? (err.message || '').trim()
-      : typeof err === 'string'
-      ? err.trim()
-      : '';
-
-  if (!raw || TECHNICAL_ERROR_PATTERN.test(raw)) {
-    return fallback;
-  }
-  const firstLine = raw.split('\n')[0].trim();
-  return firstLine ? firstLine.slice(0, 240) : fallback;
+    err instanceof Error ? err.message || '' : typeof err === 'string' ? err : '';
+  return getWasmSync().friendly_error_message_wasm(
+    raw,
+    isApi ? err.status : 0,
+    isApi ? err.retryAfterSec ?? 0 : 0,
+    isApi,
+    fallback
+  );
 }
 
 export function getAuthToken(): string | null {
@@ -271,112 +218,24 @@ export interface CursorResponse<T> {
   next_cursor: string | null;
 }
 
-/**
- * Normalizes both v4 `{ totalPages }` and legacy `{ total_pages }` or bare-array API responses.
- */
 export function normalizePageResponse<T>(
   raw: unknown,
   fallbackLimit = 24,
   fallbackPage = 1
 ): PageResponse<T> {
-  const safeFallbackLimit =
-    Number.isFinite(fallbackLimit) && fallbackLimit > 0 ? Math.floor(fallbackLimit) : 24;
-  const safeFallbackPage =
-    Number.isFinite(fallbackPage) && fallbackPage > 0 ? Math.floor(fallbackPage) : 1;
-
-  if (Array.isArray(raw)) {
-    const total = raw.length;
-    const totalPages = Math.max(1, Math.ceil(total / safeFallbackLimit));
-    return {
-      items: raw as T[],
-      page: Math.min(totalPages, safeFallbackPage),
-      limit: safeFallbackLimit,
-      total,
-      totalPages,
-      total_pages: totalPages,
-    };
-  }
-  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const items = (
-    Array.isArray(obj.items)
-      ? obj.items
-      : Array.isArray(obj.data)
-      ? obj.data
-      : Array.isArray(obj.results)
-      ? obj.results
-      : []
-  ) as T[];
-  const page =
-    typeof obj.page === 'number' && Number.isFinite(obj.page) && obj.page > 0
-      ? Math.floor(obj.page)
-      : safeFallbackPage;
-  const limit =
-    typeof obj.limit === 'number' && Number.isFinite(obj.limit) && obj.limit > 0
-      ? Math.floor(obj.limit)
-      : safeFallbackLimit;
-  const total =
-    typeof obj.total === 'number' && Number.isFinite(obj.total) && obj.total >= 0
-      ? Math.floor(obj.total)
-      : items.length;
-  const rawTotalPages =
-    typeof obj.totalPages === 'number' && Number.isFinite(obj.totalPages) && obj.totalPages > 0
-      ? obj.totalPages
-      : typeof obj.total_pages === 'number' && Number.isFinite(obj.total_pages) && obj.total_pages > 0
-      ? obj.total_pages
-      : Math.max(1, Math.ceil(total / limit));
-  const totalPages = Math.max(1, Math.floor(rawTotalPages));
-
-  return {
-    items,
-    page,
-    limit,
-    total,
-    totalPages,
-    total_pages: totalPages,
-  };
+  return JSON.parse(
+    getWasmSync().normalize_page_envelope_json(
+      JSON.stringify(raw ?? null),
+      fallbackPage,
+      fallbackLimit
+    )
+  ) as PageResponse<T>;
 }
 
-/**
- * Normalizes both v4 `{ hasMore, nextBeforeId }` and legacy `{ has_more, next_cursor, messages }` cursor payloads.
- */
 export function normalizeCursorResponse<T>(raw: unknown): CursorResponse<T> {
-  if (Array.isArray(raw)) {
-    return {
-      items: raw as T[],
-      hasMore: false,
-      has_more: false,
-      nextBeforeId: null,
-      next_cursor: null,
-    };
-  }
-  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const items = (
-    Array.isArray(obj.items)
-      ? obj.items
-      : Array.isArray(obj.messages)
-      ? obj.messages
-      : []
-  ) as T[];
-  const nextBeforeId =
-    typeof obj.nextBeforeId === 'string' && obj.nextBeforeId
-      ? obj.nextBeforeId
-      : typeof obj.next_cursor === 'string' && obj.next_cursor
-      ? obj.next_cursor
-      : null;
-  const hasMore =
-    typeof obj.hasMore === 'boolean'
-      ? obj.hasMore
-      : typeof obj.has_more === 'boolean'
-      ? obj.has_more
-      : Boolean(nextBeforeId);
-
-  return {
-    items,
-    hasMore,
-    has_more: hasMore,
-    nextBeforeId,
-    next_cursor: nextBeforeId,
-  };
+  return JSON.parse(
+    getWasmSync().normalize_cursor_envelope_json(JSON.stringify(raw ?? null))
+  ) as CursorResponse<T>;
 }
 
 export interface AiRequestOptions {
@@ -422,7 +281,10 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
   if (isBlob) {
     if (!res.ok) {
-      throw new ApiError(friendlyMessageForHttpStatus(res.status), res.status);
+      throw new ApiError(
+        getWasmSync().friendly_error_message_wasm('', res.status, 0, true, ''),
+        res.status
+      );
     }
     return (await res.blob()) as unknown as T;
   }
@@ -451,10 +313,13 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       (typeof errObj.error === 'string' && errObj.error.trim()) ||
       (typeof errObj.message === 'string' && errObj.message.trim()) ||
       '';
-    const message =
-      rawServerMsg && !TECHNICAL_ERROR_PATTERN.test(rawServerMsg)
-        ? rawServerMsg.split('\n')[0].trim().slice(0, 240)
-        : friendlyMessageForHttpStatus(res.status, retryAfterSec);
+    const message = getWasmSync().friendly_error_message_wasm(
+      rawServerMsg,
+      res.status,
+      retryAfterSec ?? 0,
+      true,
+      ''
+    );
     const code = typeof errObj.code === 'string' ? errObj.code : `HTTP_${res.status}`;
     throw new ApiError(message, res.status, code, retryAfterSec);
   }
@@ -531,10 +396,13 @@ export async function apiStreamPost(
         : Number.isFinite(headerRetry) && headerRetry > 0
         ? headerRetry
         : undefined;
-    const msg =
-      rawMsg && !TECHNICAL_ERROR_PATTERN.test(rawMsg)
-        ? rawMsg.split('\n')[0].trim().slice(0, 240)
-        : friendlyMessageForHttpStatus(res.status, retryAfterSec);
+    const msg = getWasmSync().friendly_error_message_wasm(
+      rawMsg,
+      res.status,
+      retryAfterSec ?? 0,
+      true,
+      ''
+    );
     throw new ApiError(msg, res.status, code, retryAfterSec);
   }
 
@@ -2488,35 +2356,185 @@ export const settleExamBounty = (examId: string, closeExamNow = true) =>
 
 export interface ExamShopResponse {
   items: import('@/types').ExamShopItem[];
-  owned_items: string[];
+  owned_items?: string[];
   exam_equipped: import('@/types').ExamEquippedLoadout;
   balance: number;
 }
 
-export const getExamShop = () => api.get<ExamShopResponse>('/api/economy/exam-shop');
+export function normalizeExamEquipped(
+  raw?: import('@/types').ExamEquippedLoadout | null
+): import('@/types').ExamEquippedLoadout {
+  if (!raw) return {};
+  const timer = raw.timer_skin ?? raw.timer_style ?? null;
+  return {
+    exam_theme: raw.exam_theme ?? null,
+    answer_effect: raw.answer_effect ?? null,
+    transition_effect: raw.transition_effect ?? null,
+    timer_skin: timer,
+    timer_style: timer,
+    celebration_effect: raw.celebration_effect ?? null,
+  };
+}
 
-export const purchaseExamShopItem = (itemId: string, idempotencyKey?: string) =>
-  api.post<{
-    ok: boolean;
-    purchased: boolean;
-    already_owned: boolean;
-    balance: number;
-    owned_items: string[];
-    exam_equipped: import('@/types').ExamEquippedLoadout;
-    item_id: string;
-  }>('/api/economy/exam-shop/purchase', {
+function normalizeExamShopPayload(raw: ExamShopResponse): ExamShopResponse {
+  const items = Array.isArray(raw?.items)
+    ? raw.items.map((it) => ({
+        ...it,
+        preview_colors: it.preview_colors || it.preview_tokens || [],
+        preview_tokens: it.preview_tokens || it.preview_colors || [],
+        skin_key: it.skin_key || it.css_key || 'default',
+        css_key: it.css_key || it.skin_key || 'default',
+      }))
+    : [];
+  const ownedFromFlags = items.filter((it) => it.owned).map((it) => it.id);
+  const ownedCombined = Array.from(
+    new Set([...(Array.isArray(raw?.owned_items) ? raw.owned_items : []), ...ownedFromFlags])
+  );
+  return {
+    items,
+    owned_items: ownedCombined,
+    exam_equipped: normalizeExamEquipped(raw?.exam_equipped),
+    balance: typeof raw?.balance === 'number' ? raw.balance : 0,
+  };
+}
+
+export const getExamShop = async (): Promise<ExamShopResponse> => {
+  const raw = await api.get<ExamShopResponse>('/api/economy/exam-shop');
+  return normalizeExamShopPayload(raw);
+};
+
+/**
+ * Fetches Unified Shop Catalog (`/api/shop/catalog?tab=exam_room`) with `If-None-Match` ETag support
+ * and automatic fallback to `/api/economy/exam-shop`.
+ */
+export async function getUnifiedShopCatalogWithEtag(
+  etag?: string | null
+): Promise<{ notModified: boolean; data?: ExamShopResponse; etag?: string | null }> {
+  const token = getAuthToken();
+  const buildHeaders = (withEtag: boolean): HeadersInit => {
+    const h: Record<string, string> = { Accept: 'application/json' };
+    if (token) h.Authorization = `Bearer ${token}`;
+    if (withEtag && etag) h['If-None-Match'] = etag;
+    return h;
+  };
+
+  try {
+    const res = await fetch('/api/shop/catalog?tab=exam_room', {
+      method: 'GET',
+      headers: buildHeaders(true),
+    });
+    if (res.status === 304) {
+      return { notModified: true, etag: res.headers.get('etag') || etag || null };
+    }
+    if (res.ok) {
+      const json = (await res.json()) as ExamShopResponse & {
+        exam_items?: import('@/types').ExamShopItem[];
+        equipped_exam_loadout?: import('@/types').ExamEquippedLoadout;
+      };
+      const normalized = normalizeExamShopPayload({
+        items: Array.isArray(json.exam_items)
+          ? json.exam_items
+          : Array.isArray(json.items)
+          ? json.items
+          : [],
+        owned_items: json.owned_items,
+        exam_equipped: json.exam_equipped || json.equipped_exam_loadout || {},
+        balance: json.balance ?? 0,
+      });
+      return {
+        notModified: false,
+        data: normalized,
+        etag: res.headers.get('etag') || null,
+      };
+    }
+  } catch {
+    // Fallback to /api/economy/exam-shop below
+  }
+
+  const fallbackRes = await fetch('/api/economy/exam-shop', {
+    method: 'GET',
+    headers: buildHeaders(true),
+  });
+  if (fallbackRes.status === 304) {
+    return { notModified: true, etag: fallbackRes.headers.get('etag') || etag || null };
+  }
+  if (!fallbackRes.ok) {
+    throw new ApiError('Không thể tải danh mục cửa hàng lúc này.', fallbackRes.status);
+  }
+  const fallbackJson = (await fallbackRes.json()) as ExamShopResponse;
+  return {
+    notModified: false,
+    data: normalizeExamShopPayload(fallbackJson),
+    etag: fallbackRes.headers.get('etag') || null,
+  };
+}
+
+export const purchaseExamShopItem = async (itemId: string, idempotencyKey?: string) => {
+  const payload = {
     item_id: itemId,
     idempotency_key: idempotencyKey,
-  });
+  };
+  try {
+    const res = await api.post<{
+      ok: boolean;
+      purchased: boolean;
+      already_owned: boolean;
+      balance: number;
+      owned_items?: string[];
+      exam_equipped?: import('@/types').ExamEquippedLoadout;
+      item_id: string;
+    }>('/api/shop/purchase', payload);
+    return {
+      ...res,
+      exam_equipped: normalizeExamEquipped(res.exam_equipped),
+    };
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      const res = await api.post<{
+        ok: boolean;
+        purchased: boolean;
+        already_owned: boolean;
+        balance: number;
+        owned_items?: string[];
+        exam_equipped?: import('@/types').ExamEquippedLoadout;
+        item_id: string;
+      }>('/api/economy/exam-shop/purchase', payload);
+      return {
+        ...res,
+        exam_equipped: normalizeExamEquipped(res.exam_equipped),
+      };
+    }
+    throw err;
+  }
+};
 
-export const equipExamShopItem = (itemId: string, category?: string) =>
-  api.put<{
-    ok: boolean;
-    exam_equipped: import('@/types').ExamEquippedLoadout;
-  }>('/api/economy/exam-shop/equip', {
-    item_id: itemId,
-    category,
-  });
+export const equipExamShopItem = async (itemId: string, category?: string) => {
+  const payload = { item_id: itemId, category };
+  try {
+    const res = await api.put<{
+      ok: boolean;
+      exam_equipped?: import('@/types').ExamEquippedLoadout;
+      balance?: number;
+    }>('/api/shop/equip', payload);
+    return {
+      ...res,
+      exam_equipped: normalizeExamEquipped(res.exam_equipped),
+    };
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      const res = await api.put<{
+        ok: boolean;
+        exam_equipped?: import('@/types').ExamEquippedLoadout;
+        balance?: number;
+      }>('/api/economy/exam-shop/equip', payload);
+      return {
+        ...res,
+        exam_equipped: normalizeExamEquipped(res.exam_equipped),
+      };
+    }
+    throw err;
+  }
+};
 
 export interface MlcLedgerPageResponse {
   items: import('@/types').MlcLedgerItem[];

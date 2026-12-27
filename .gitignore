@@ -19,6 +19,16 @@ dist-ssr/
 .env
 .env.*
 !.env.example
+.env.atlas.bak
+.env.local.server
+
+# Local Production Home Server backups, runtime media & process logs
+backups/
+*.gz
+*.archive
+media_data/
+logs/
+scripts/home-server/*.pid
 
 # Logs & temporary files
 *.log

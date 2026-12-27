@@ -643,6 +643,16 @@ pub struct Exam {
     pub dynamic_matrix_enabled: bool,
     #[serde(default)]
     pub bounty_pool: Option<ExamBountyPool>,
+    #[serde(
+        default = "default_exam_theme_id",
+        deserialize_with = "deserialize_exam_theme_id"
+    )]
+    pub exam_theme_id: String,
+    #[serde(
+        default = "default_true",
+        deserialize_with = "deserialize_bool_default_true"
+    )]
+    pub allow_student_theme: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1282,6 +1292,68 @@ pub fn default_true() -> bool {
     true
 }
 
+pub fn default_exam_theme_id() -> String {
+    "exam_theme_default".to_string()
+}
+
+/// Validates and normalizes an Exam Room theme ID or slug into its canonical `exam_theme_*` ID.
+/// Unknown or empty values safely fall back to `"exam_theme_default"`.
+pub fn sanitize_exam_theme_id(raw: Option<&str>) -> String {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default_exam_theme_id();
+    };
+    let norm = val.to_ascii_lowercase().replace('_', "-");
+    match norm.as_str() {
+        "default" | "exam-theme-default" => "exam_theme_default".to_string(),
+        "minimal-zen" | "exam-theme-minimal-zen" => "exam_theme_minimal_zen".to_string(),
+        "pastel" | "exam-theme-pastel" => "exam_theme_pastel".to_string(),
+        "classic-paper" | "exam-theme-classic-paper" => "exam_theme_classic_paper".to_string(),
+        "cyberpunk-neon" | "exam-theme-cyberpunk-neon" => "exam_theme_cyberpunk_neon".to_string(),
+        "galaxy" | "exam-theme-galaxy" => "exam_theme_galaxy".to_string(),
+        _ => default_exam_theme_id(),
+    }
+}
+
+/// Computes the effective exam room theme ID for a student taking an exam:
+/// - When `allow_student_theme == false`, the teacher's `exam_theme_id` is strictly enforced.
+/// - When `allow_student_theme == true`, a student's equipped non-default theme overrides the teacher's theme.
+pub fn resolve_effective_exam_theme_id(
+    exam_theme_id: &str,
+    allow_student_theme: bool,
+    student_equipped_theme: Option<&str>,
+) -> String {
+    let teacher_theme = sanitize_exam_theme_id(Some(exam_theme_id));
+    if !allow_student_theme {
+        return teacher_theme;
+    }
+    if let Some(student_raw) = student_equipped_theme
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let student_theme = sanitize_exam_theme_id(Some(student_raw));
+        if student_theme != "exam_theme_default" {
+            return student_theme;
+        }
+    }
+    teacher_theme
+}
+
+fn deserialize_exam_theme_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<String>::deserialize(deserializer)?;
+    Ok(sanitize_exam_theme_id(opt.as_deref()))
+}
+
+fn deserialize_bool_default_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<bool>::deserialize(deserializer)?;
+    Ok(opt.unwrap_or(true))
+}
+
 pub fn default_medium() -> String {
     "medium".to_string()
 }
@@ -1510,6 +1582,50 @@ mod tests {
         assert!(legacy_exam.original_code.is_empty());
         assert_eq!(legacy_exam.questions[0].passage_id, None);
         assert!(legacy_exam.questions[0].media_urls.is_empty());
+        assert_eq!(legacy_exam.exam_theme_id, "exam_theme_default");
+        assert!(legacy_exam.allow_student_theme);
+
+        // Explicit null exam_theme_id / allow_student_theme in legacy MongoDB BSON also defaults safely
+        let legacy_bson = doc! {
+            "id": "ex-legacy-bson",
+            "title": "Đề BSON cũ",
+            "creator_id": "u1",
+            "share_code": "LEG002",
+            "exam_theme_id": Bson::Null,
+            "allow_student_theme": Bson::Null,
+            "created_at": "2025-01-01T00:00:00Z",
+            "updated_at": "2025-01-01T00:00:00Z"
+        };
+        let decoded_bson: Exam = from_document(legacy_bson).expect("legacy bson exam");
+        assert_eq!(decoded_bson.exam_theme_id, "exam_theme_default");
+        assert!(decoded_bson.allow_student_theme);
+
+        // sanitize_exam_theme_id normalizes both canonical IDs and slugs, rejecting invalid values
+        assert_eq!(sanitize_exam_theme_id(None), "exam_theme_default");
+        assert_eq!(sanitize_exam_theme_id(Some("")), "exam_theme_default");
+        assert_eq!(sanitize_exam_theme_id(Some("default")), "exam_theme_default");
+        assert_eq!(sanitize_exam_theme_id(Some("minimal-zen")), "exam_theme_minimal_zen");
+        assert_eq!(sanitize_exam_theme_id(Some("exam_theme_minimal_zen")), "exam_theme_minimal_zen");
+        assert_eq!(sanitize_exam_theme_id(Some("pastel")), "exam_theme_pastel");
+        assert_eq!(sanitize_exam_theme_id(Some("classic-paper")), "exam_theme_classic_paper");
+        assert_eq!(sanitize_exam_theme_id(Some("cyberpunk-neon")), "exam_theme_cyberpunk_neon");
+        assert_eq!(sanitize_exam_theme_id(Some("GALAXY")), "exam_theme_galaxy");
+        assert_eq!(sanitize_exam_theme_id(Some("exam_theme_galaxy")), "exam_theme_galaxy");
+        assert_eq!(sanitize_exam_theme_id(Some("invalid_theme_xss")), "exam_theme_default");
+
+        // Teacher lock vs student override resolution
+        assert_eq!(
+            resolve_effective_exam_theme_id("exam_theme_classic_paper", false, Some("exam_theme_galaxy")),
+            "exam_theme_classic_paper"
+        );
+        assert_eq!(
+            resolve_effective_exam_theme_id("exam_theme_classic_paper", true, Some("exam_theme_galaxy")),
+            "exam_theme_galaxy"
+        );
+        assert_eq!(
+            resolve_effective_exam_theme_id("exam_theme_classic_paper", true, None),
+            "exam_theme_classic_paper"
+        );
 
         // Rich exam with ReadingPassage round-trips cleanly
         let passage = ReadingPassage {

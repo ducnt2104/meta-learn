@@ -1,0 +1,669 @@
+//! Mechanics, Thermodynamics/Nuclear, Biology Genetics/Ecology, and Electrochemistry Canvas2D Scene Compilers.
+
+use crate::lab_canvas2d::commands::{clamp_f, fin, r2, safe_div, safe_mod, Scene2D};
+use serde::Deserialize;
+use serde_json::json;
+use std::f64::consts::PI;
+
+// =========================================================================
+// 1. PHYSICS MECHANICS ENGINE (Projectile, Pendulum, Double Pendulum, Spring, Collision)
+// =========================================================================
+
+#[derive(Debug, Deserialize)]
+struct MechanicsReq {
+    #[serde(default = "def_proj")]
+    mode: String,
+    #[serde(default = "def_640")]
+    width: f64,
+    #[serde(default = "def_360")]
+    height: f64,
+    #[serde(default)]
+    time: f64,
+    #[serde(default)]
+    is_dark: bool,
+    #[serde(default = "def_981")]
+    g: f64,
+    #[serde(default = "def_15")]
+    mass: f64,
+    #[serde(default = "def_22")]
+    v0: f64,
+    #[serde(default = "def_45")]
+    angle_deg: f64,
+    #[serde(default)]
+    y0: f64,
+    #[serde(default = "def_16")]
+    length: f64,
+    #[serde(default = "def_40")]
+    theta0_deg: f64,
+    #[serde(default = "def_004")]
+    damping: f64,
+    #[serde(default = "def_24")]
+    spring_k: f64,
+    #[serde(default = "def_16")]
+    x0: f64,
+    #[serde(default = "def_25")]
+    m2: f64,
+    #[serde(default = "def_5")]
+    v1x: f64,
+    #[serde(default = "def_m2")]
+    v2x: f64,
+    #[serde(default = "def_095")]
+    restitution: f64,
+}
+
+fn def_proj() -> String { "projectile".to_string() }
+fn def_640() -> f64 { 640.0 }
+fn def_360() -> f64 { 360.0 }
+fn def_981() -> f64 { 9.81 }
+fn def_15() -> f64 { 1.5 }
+fn def_22() -> f64 { 22.0 }
+fn def_45() -> f64 { 45.0 }
+fn def_16() -> f64 { 1.6 }
+fn def_40() -> f64 { 40.0 }
+fn def_004() -> f64 { 0.04 }
+fn def_24() -> f64 { 24.0 }
+fn def_25() -> f64 { 2.5 }
+fn def_5() -> f64 { 5.0 }
+fn def_m2() -> f64 { -2.0 }
+fn def_095() -> f64 { 0.95 }
+
+pub fn lab_mechanics_frame_json_impl(req_json: &str) -> String {
+    let Ok(req) = serde_json::from_str::<MechanicsReq>(req_json) else {
+        return Scene2D::new(640.0, 360.0).to_json();
+    };
+    let w = clamp_f(req.width, 300.0, 1800.0);
+    let h = clamp_f(req.height, 240.0, 1200.0);
+    let t = fin(req.time, 0.0).max(0.0);
+    let mut s = Scene2D::new(w, h);
+    s.clear(if req.is_dark { "#0b1120" } else { "#f8fafc" });
+
+    let ink = if req.is_dark { "#e2e8f0" } else { "#0f172a" };
+    let muted = if req.is_dark { "#64748b" } else { "#94a3b8" };
+    let g = fin(req.g, 9.81).max(1.0);
+    let m = fin(req.mass, 1.5).max(0.1);
+
+    let (ke, pe): (f64, f64);
+
+    match req.mode.as_str() {
+        "pendulum" | "double_pendulum" => {
+            let l = fin(req.length, 1.6).max(0.3);
+            let th0 = clamp_f(req.theta0_deg, -165.0, 165.0) * PI / 180.0;
+            let damp = clamp_f(req.damping, 0.0, 2.0);
+            let omega0 = (g / l).sqrt();
+            let decay = (-damp * t * 0.5).exp();
+            let theta = th0 * decay * (omega0 * t).cos();
+            let omega = -th0 * decay * omega0 * (omega0 * t).sin();
+            ke = 0.5 * m * (l * omega).powi(2);
+            pe = m * g * l * (1.0 - theta.cos()).max(0.0);
+
+            let piv_x = w * 0.5;
+            let piv_y = 46.0;
+            let px_len = (h * 0.58).min(200.0);
+            let bx = piv_x + px_len * theta.sin();
+            let by = piv_y + px_len * theta.cos();
+
+            s.line(piv_x - 50.0, piv_y, piv_x + 50.0, piv_y, muted, 4.0);
+            s.dashed_line(piv_x, piv_y, piv_x, piv_y + px_len + 20.0, muted, 1.0, vec![4.0, 4.0]);
+            s.line(piv_x, piv_y, bx, by, "#38bdf8", 2.8);
+            s.circle(bx, by, 14.0, Some("#2563eb"), Some("#ffffff"), 2.0);
+            if req.mode == "double_pendulum" {
+                let th2 = th0 * 0.7 * ((omega0 * 1.45) * t + 0.5).cos();
+                let b2x = bx + (px_len * 0.55) * th2.sin();
+                let b2y = by + (px_len * 0.55) * th2.cos();
+                s.line(bx, by, b2x, b2y, "#f59e0b", 2.4);
+                s.circle(b2x, b2y, 11.0, Some("#f43f5e"), Some("#ffffff"), 1.8);
+            }
+        }
+        "spring" => {
+            let k = fin(req.spring_k, 24.0).max(1.0);
+            let x0 = fin(req.x0, 1.6);
+            let damp = clamp_f(req.damping, 0.0, 4.0);
+            let omega = (k / m).sqrt();
+            let decay = (-damp * t / (2.0 * m)).exp();
+            let x = x0 * decay * (omega * t).cos();
+            let v = -x0 * decay * omega * (omega * t).sin();
+            ke = 0.5 * m * v * v;
+            pe = 0.5 * k * x * x;
+
+            let cy = h * 0.52;
+            let eq_x = w * 0.5;
+            let bx = clamp_f(eq_x + x * 46.0, 80.0, w - 60.0);
+            s.line(30.0, cy - 42.0, 30.0, cy + 42.0, muted, 4.0);
+            let mut pts = vec![[30.0, cy]];
+            for i in 1..=14 {
+                let sx = 30.0 + ((bx - 22.0 - 30.0) * (i as f64)) / 14.0;
+                pts.push([sx, cy + if i % 2 == 0 { -14.0 } else { 14.0 }]);
+            }
+            pts.push([bx - 22.0, cy]);
+            s.polyline(pts, Some("#38bdf8"), 2.4, false, None);
+            s.round_rect(bx - 22.0, cy - 22.0, 44.0, 44.0, 8.0, Some("#2563eb"), Some("#ffffff"), 2.0);
+            s.arrow(bx, cy - 30.0, bx + v * 12.0, cy - 30.0, "#f59e0b", 2.2, false, Some("v".to_string()));
+        }
+        "collision_2d" => {
+            let m2 = fin(req.m2, 2.5).max(0.2);
+            let v1_0 = fin(req.v1x, 5.0);
+            let v2_0 = fin(req.v2x, -2.0);
+            let e = clamp_f(req.restitution, 0.0, 1.0);
+            let t_loop = safe_mod(t, 4.0, 0.0);
+            let t_col = 1.6;
+            let v1_after = safe_div(m * v1_0 + m2 * v2_0 + m2 * e * (v2_0 - v1_0), m + m2, 0.0);
+            let v2_after = safe_div(m * v1_0 + m2 * v2_0 + m * e * (v1_0 - v2_0), m + m2, 0.0);
+            let (x1, x2, cv1, cv2) = if t_loop < t_col {
+                let rem = t_col - t_loop;
+                (w * 0.5 - 24.0 - v1_0 * rem * 22.0, w * 0.5 + 24.0 - v2_0 * rem * 22.0, v1_0, v2_0)
+            } else {
+                let dt_c = t_loop - t_col;
+                (w * 0.5 - 24.0 + v1_after * dt_c * 22.0, w * 0.5 + 24.0 + v2_after * dt_c * 22.0, v1_after, v2_after)
+            };
+            ke = 0.5 * m * cv1 * cv1 + 0.5 * m2 * cv2 * cv2;
+            pe = 0.0;
+            let track_y = h * 0.56;
+            s.line(20.0, track_y + 24.0, w - 20.0, track_y + 24.0, muted, 2.5);
+            s.circle(clamp_f(x1, 30.0, w - 30.0), track_y, 20.0, Some("#38bdf8"), Some("#ffffff"), 2.0);
+            s.circle(clamp_f(x2, 30.0, w - 30.0), track_y, 24.0, Some("#f43f5e"), Some("#ffffff"), 2.0);
+        }
+        _ => {
+            let v0 = fin(req.v0, 22.0).max(1.0);
+            let ang = clamp_f(req.angle_deg, 5.0, 85.0) * PI / 180.0;
+            let y0 = fin(req.y0, 0.0).max(0.0);
+            let vx = v0 * ang.cos();
+            let vy0 = v0 * ang.sin();
+            let t_flight = safe_div(vy0 + (vy0 * vy0 + 2.0 * g * y0).max(0.0).sqrt(), g, 1.0);
+            let range = (vx * t_flight).max(5.0);
+            let h_max = (y0 + safe_div(vy0 * vy0, 2.0 * g, 0.0)).max(5.0);
+
+            let cur_t = safe_mod(t, t_flight + 0.5, 0.0).min(t_flight);
+            let x = vx * cur_t;
+            let y = (y0 + vy0 * cur_t - 0.5 * g * cur_t * cur_t).max(0.0);
+            let vy = vy0 - g * cur_t;
+            ke = 0.5 * m * (vx * vx + vy * vy);
+            pe = m * g * y;
+
+            let gy = h - 36.0;
+            let sx0 = 42.0;
+            let sc = safe_div(w - 84.0, range, 6.0).min(safe_div(h - 90.0, h_max, 6.0));
+            s.line(20.0, gy, w - 20.0, gy, muted, 2.0);
+            let mut pts = Vec::with_capacity(61);
+            for i in 0..=60 {
+                let tt = t_flight * (i as f64) / 60.0;
+                let tx = sx0 + vx * tt * sc;
+                let ty = gy - (y0 + vy0 * tt - 0.5 * g * tt * tt).max(0.0) * sc;
+                pts.push([tx, ty]);
+            }
+            s.polyline(pts, Some("#38bdf8"), 2.2, false, None);
+            let bx = sx0 + x * sc;
+            let by = gy - y * sc;
+            s.arrow(bx, by, bx + vx * 1.4, by - vy * 1.4, "#f59e0b", 2.0, false, Some("v".to_string()));
+            s.circle(bx, by, 7.0, Some("#f43f5e"), Some("#ffffff"), 1.8);
+        }
+    }
+
+    let total = (ke + pe).max(1e-6);
+    s.text(
+        16.0,
+        24.0,
+        format!("Wđ = {:.1} J · Wt = {:.1} J · W = {:.1} J", ke, pe, ke + pe),
+        ink,
+        Some("bold 11px ui-monospace, monospace"),
+        None,
+    );
+    s.hud = Some(json!({ "ke": r2(ke), "pe": r2(pe), "total": r2(total), "t": r2(t) }));
+    s.to_json()
+}
+
+// =========================================================================
+// 2. PHYSICS THERMO & NUCLEAR ENGINE (Ideal Gas, PV Cycle, Radioactive Decay)
+// =========================================================================
+
+#[derive(Debug, Deserialize)]
+struct ThermoReq {
+    #[serde(default = "def_gas")]
+    mode: String,
+    #[serde(default = "def_640")]
+    width: f64,
+    #[serde(default = "def_360")]
+    height: f64,
+    #[serde(default)]
+    time: f64,
+    #[serde(default)]
+    is_dark: bool,
+    #[serde(default = "def_300")]
+    temp_k: f64,
+    #[serde(default = "def_1")]
+    volume_l: f64,
+    #[serde(default = "def_1")]
+    moles: f64,
+    #[serde(default = "def_600")]
+    t_hot: f64,
+    #[serde(default = "def_300")]
+    t_cold: f64,
+    #[serde(default = "def_14")]
+    gamma: f64,
+    #[serde(default = "def_5")]
+    half_life: f64,
+    #[serde(default = "def_100u")]
+    n0: u32,
+}
+
+fn def_gas() -> String { "ideal_gas".to_string() }
+fn def_300() -> f64 { 300.0 }
+fn def_1() -> f64 { 1.0 }
+fn def_600() -> f64 { 600.0 }
+fn def_14() -> f64 { 1.4 }
+fn def_100u() -> u32 { 100 }
+
+pub fn lab_thermo_nuclear_frame_json_impl(req_json: &str) -> String {
+    let Ok(req) = serde_json::from_str::<ThermoReq>(req_json) else {
+        return Scene2D::new(640.0, 360.0).to_json();
+    };
+    let w = clamp_f(req.width, 300.0, 1800.0);
+    let h = clamp_f(req.height, 240.0, 1200.0);
+    let t = fin(req.time, 0.0).max(0.0);
+    let mut s = Scene2D::new(w, h);
+    s.clear(if req.is_dark { "#0b1120" } else { "#f8fafc" });
+
+    let ink = if req.is_dark { "#e2e8f0" } else { "#0f172a" };
+    let muted = if req.is_dark { "#64748b" } else { "#94a3b8" };
+
+    match req.mode.as_str() {
+        "pv_cycle" => {
+            let th = clamp_f(req.t_hot, 320.0, 1200.0);
+            let tc = clamp_f(req.t_cold, 100.0, th - 20.0);
+            let eff = clamp_f(1.0 - safe_div(tc, th, 0.5), 0.0, 0.99);
+            let pad_l = 48.0;
+            let _pad_b = 34.0;
+            let pw = (w - pad_l - 28.0).max(120.0);
+            let ph = (h - 68.0).max(100.0);
+            s.line(pad_l, 32.0, pad_l, 32.0 + ph, muted, 1.5);
+            s.line(pad_l, 32.0 + ph, pad_l + pw, 32.0 + ph, muted, 1.5);
+
+            // Hot & cold isotherms
+            let mut hot_pts = Vec::with_capacity(41);
+            let mut cold_pts = Vec::with_capacity(41);
+            for i in 0..=40 {
+                let u = 0.15 + 0.8 * (i as f64) / 40.0;
+                let ph_y = 32.0 + ph - clamp_f(safe_div(0.24 * (th / 600.0), u, 0.2), 0.05, 0.95) * ph;
+                let pc_y = 32.0 + ph - clamp_f(safe_div(0.24 * (tc / 600.0), u, 0.1), 0.05, 0.95) * ph;
+                hot_pts.push([pad_l + u * pw, ph_y]);
+                cold_pts.push([pad_l + u * pw, pc_y]);
+            }
+            s.polyline(hot_pts, Some("#f43f5e"), 2.4, false, None);
+            s.polyline(cold_pts, Some("#38bdf8"), 2.4, false, None);
+            s.text(
+                pad_l + 8.0,
+                22.0,
+                format!("Chu trình Carnot · T_nóng={:.0}K · T_lạnh={:.0}K · Hiệu suất η = {:.1}%", th, tc, eff * 100.0),
+                ink,
+                Some("bold 11px ui-monospace, monospace"),
+                None,
+            );
+            s.hud = Some(json!({ "efficiencyPct": r2(eff * 100.0), "gamma": r2(req.gamma) }));
+        }
+        "nuclear_decay" => {
+            let hl = fin(req.half_life, 5.0).max(0.2);
+            let n0 = req.n0.clamp(16, 400) as usize;
+            let rem_frac = (0.5_f64).powf(safe_div(t, hl, 0.0));
+            let rem_n = ((n0 as f64) * rem_frac).round() as usize;
+
+            // Left grid of undecayed / decayed nuclei
+            let cols = (n0 as f64).sqrt().ceil() as usize;
+            let cell = ((w * 0.42) / (cols as f64)).min((h - 64.0) / (cols as f64)).max(6.0);
+            for i in 0..n0 {
+                let r = i / cols;
+                let c = i % cols;
+                let decayed = ((i * 37 + 13) % n0) >= rem_n;
+                s.circle(
+                    24.0 + (c as f64 + 0.5) * cell,
+                    40.0 + (r as f64 + 0.5) * cell,
+                    (cell * 0.36).max(2.0),
+                    Some(if decayed { "#64748b" } else { "#10b981" }),
+                    None,
+                    0.0,
+                );
+            }
+
+            // Right decay curve N(t) = N0 * 2^(-t/T)
+            let gx = w * 0.52;
+            let gy = 40.0;
+            let gw = (w - gx - 20.0).max(120.0);
+            let gh = (h - 74.0).max(100.0);
+            s.stroke_rect(gx, gy, gw, gh, muted, 1.2);
+            let t_span = hl * 5.0;
+            let mut pts = Vec::with_capacity(61);
+            for i in 0..=60 {
+                let u = (i as f64) / 60.0;
+                let y = gy + gh - (0.5_f64).powf(u * 5.0) * gh;
+                pts.push([gx + u * gw, y]);
+            }
+            s.polyline(pts, Some("#10b981"), 2.4, false, None);
+            let cx = gx + clamp_f(t / t_span, 0.0, 1.0) * gw;
+            let cy = gy + gh - rem_frac * gh;
+            s.circle(cx, cy, 5.5, Some("#f43f5e"), Some("#ffffff"), 1.6);
+            s.text(
+                18.0,
+                24.0,
+                format!("N(t) = {} / {} ({:.1}%) · T₁/₂ = {:.1} s", rem_n, n0, rem_frac * 100.0, hl),
+                ink,
+                Some("bold 11px ui-monospace, monospace"),
+                None,
+            );
+            s.hud = Some(json!({ "remaining": rem_n, "remainingPct": r2(rem_frac * 100.0) }));
+        }
+        _ => {
+            // Ideal gas piston cylinder
+            let tk = clamp_f(req.temp_k, 100.0, 1200.0);
+            let vol = clamp_f(req.volume_l, 0.4, 4.0);
+            let moles = clamp_f(req.moles, 0.2, 5.0);
+            let pressure_kpa = safe_div(moles * 8.314 * tk, vol, 101.3);
+
+            let cyl_x = 40.0;
+            let cyl_y = 44.0;
+            let max_w = w - 80.0;
+            let cyl_h = h - 88.0;
+            let piston_x = cyl_x + clamp_f(vol / 4.0, 0.2, 0.95) * max_w;
+            s.stroke_rect(cyl_x, cyl_y, max_w, cyl_h, muted, 2.0);
+            s.rect(piston_x, cyl_y, 12.0, cyl_h, "#f59e0b");
+
+            let count = ((moles * 16.0).round() as usize).clamp(12, 60);
+            let speed = (tk / 300.0).sqrt() * 75.0;
+            let span_x = (piston_x - cyl_x - 16.0).max(20.0);
+            let span_y = (cyl_h - 16.0).max(20.0);
+            for i in 0..count {
+                let fi = i as f64;
+                let ang = (fi * 2.39996) % (2.0 * PI);
+                let mx = safe_mod((fi * 43.0) % span_x + ang.cos() * speed * t, span_x * 2.0, 0.0);
+                let my = safe_mod((fi * 29.0) % span_y + ang.sin() * speed * t, span_y * 2.0, 0.0);
+                let px = cyl_x + 8.0 + if mx > span_x { 2.0 * span_x - mx } else { mx };
+                let py = cyl_y + 8.0 + if my > span_y { 2.0 * span_y - my } else { my };
+                s.circle(px, py, 4.5, Some(if tk > 500.0 { "#f43f5e" } else { "#38bdf8" }), None, 0.0);
+            }
+            s.text(
+                cyl_x,
+                26.0,
+                format!("P = {:.1} kPa · V = {:.2} L · T = {:.0} K · n = {:.1} mol", pressure_kpa, vol, tk, moles),
+                ink,
+                Some("bold 11px ui-monospace, monospace"),
+                None,
+            );
+            s.hud = Some(json!({ "pressureKpa": r2(pressure_kpa) }));
+        }
+    }
+
+    s.to_json()
+}
+
+// =========================================================================
+// 3. BIOLOGY GENETICS & ECOLOGY ENGINE (Hardy-Weinberg + Lotka-Volterra RK4)
+// =========================================================================
+
+#[derive(Debug, Deserialize)]
+struct BioGeneticsReq {
+    #[serde(default = "def_lv")]
+    mode: String,
+    #[serde(default = "def_640")]
+    width: f64,
+    #[serde(default = "def_340")]
+    height: f64,
+    #[serde(default)]
+    is_dark: bool,
+    #[serde(default = "def_06")]
+    allele_p: f64,
+    #[serde(default = "def_11")]
+    alpha: f64,
+    #[serde(default = "def_04")]
+    beta: f64,
+    #[serde(default = "def_04")]
+    delta: f64,
+    #[serde(default = "def_01")]
+    gamma_pred: f64,
+    #[serde(default = "def_10")]
+    prey0: f64,
+    #[serde(default = "def_5")]
+    pred0: f64,
+}
+
+fn def_lv() -> String { "lotka_volterra".to_string() }
+fn def_340() -> f64 { 340.0 }
+fn def_06() -> f64 { 0.6 }
+fn def_11() -> f64 { 1.1 }
+fn def_04() -> f64 { 0.4 }
+fn def_01() -> f64 { 0.1 }
+fn def_10() -> f64 { 10.0 }
+
+pub fn lab_bio_genetics_frame_json_impl(req_json: &str) -> String {
+    let Ok(req) = serde_json::from_str::<BioGeneticsReq>(req_json) else {
+        return Scene2D::new(640.0, 340.0).to_json();
+    };
+    let w = clamp_f(req.width, 300.0, 1800.0);
+    let h = clamp_f(req.height, 220.0, 1200.0);
+    let mut s = Scene2D::new(w, h);
+    s.clear(if req.is_dark { "#0b1120" } else { "#f8fafc" });
+
+    let ink = if req.is_dark { "#e2e8f0" } else { "#0f172a" };
+    let muted = if req.is_dark { "#64748b" } else { "#94a3b8" };
+
+    if req.mode == "hardy_weinberg" {
+        let p = clamp_f(req.allele_p, 0.0, 1.0);
+        let q = 1.0 - p;
+        let aa_dom = p * p;
+        let aa_het = 2.0 * p * q;
+        let aa_rec = q * q;
+
+        let pad_l = 42.0;
+        let pad_t = 34.0;
+        let pw = (w - pad_l - 24.0).max(120.0);
+        let ph = (h - 70.0).max(100.0);
+        s.stroke_rect(pad_l, pad_t, pw, ph, muted, 1.2);
+
+        let mut p_aa = Vec::with_capacity(51);
+        let mut p_het = Vec::with_capacity(51);
+        let mut p_rec = Vec::with_capacity(51);
+        for i in 0..=50 {
+            let u = (i as f64) / 50.0;
+            let qv = 1.0 - u;
+            let x = pad_l + u * pw;
+            p_aa.push([x, pad_t + ph - (u * u) * ph]);
+            p_het.push([x, pad_t + ph - (2.0 * u * qv) * ph]);
+            p_rec.push([x, pad_t + ph - (qv * qv) * ph]);
+        }
+        s.polyline(p_aa, Some("#38bdf8"), 2.4, false, None);
+        s.polyline(p_het, Some("#10b981"), 2.4, false, None);
+        s.polyline(p_rec, Some("#f43f5e"), 2.4, false, None);
+
+        let cur_x = pad_l + p * pw;
+        s.dashed_line(cur_x, pad_t, cur_x, pad_t + ph, "#f59e0b", 1.5, vec![4.0, 4.0]);
+        s.circle(cur_x, pad_t + ph - aa_dom * ph, 5.0, Some("#38bdf8"), Some("#ffffff"), 1.5);
+        s.circle(cur_x, pad_t + ph - aa_het * ph, 5.0, Some("#10b981"), Some("#ffffff"), 1.5);
+        s.circle(cur_x, pad_t + ph - aa_rec * ph, 5.0, Some("#f43f5e"), Some("#ffffff"), 1.5);
+        s.text(
+            pad_l,
+            22.0,
+            format!("p(A)={:.2} · AA={:.1}% · Aa={:.1}% · aa={:.1}%", p, aa_dom * 100.0, aa_het * 100.0, aa_rec * 100.0),
+            ink,
+            Some("bold 11px ui-monospace, monospace"),
+            None,
+        );
+        s.hud = Some(json!({ "aaDom": r2(aa_dom), "aaHet": r2(aa_het), "aaRec": r2(aa_rec) }));
+        return s.to_json();
+    }
+
+    // Lotka-Volterra RK4 Predator-Prey Time Series
+    let alpha = clamp_f(req.alpha, 0.1, 3.0);
+    let beta = clamp_f(req.beta, 0.05, 2.0);
+    let delta = clamp_f(req.delta, 0.05, 2.0);
+    let gamma = clamp_f(req.gamma_pred, 0.05, 2.0);
+    let mut x = clamp_f(req.prey0, 0.5, 80.0);
+    let mut y = clamp_f(req.pred0, 0.5, 80.0);
+    let dt = 0.08;
+    let steps = 160usize;
+    let mut series: Vec<(f64, f64)> = Vec::with_capacity(steps + 1);
+    let mut max_pop = 10.0_f64;
+
+    for _ in 0..=steps {
+        series.push((x, y));
+        max_pop = max_pop.max(x).max(y);
+        let dx1 = alpha * x - beta * x * y;
+        let dy1 = delta * x * y - gamma * y;
+        let x2 = (x + 0.5 * dt * dx1).max(0.01);
+        let y2 = (y + 0.5 * dt * dy1).max(0.01);
+        let dx2 = alpha * x2 - beta * x2 * y2;
+        let dy2 = delta * x2 * y2 - gamma * y2;
+        let x3 = (x + 0.5 * dt * dx2).max(0.01);
+        let y3 = (y + 0.5 * dt * dy2).max(0.01);
+        let dx3 = alpha * x3 - beta * x3 * y3;
+        let dy3 = delta * x3 * y3 - gamma * y3;
+        let x4 = (x + dt * dx3).max(0.01);
+        let y4 = (y + dt * dy3).max(0.01);
+        let dx4 = alpha * x4 - beta * x4 * y4;
+        let dy4 = delta * x4 * y4 - gamma * y4;
+        x = clamp_f(x + (dt / 6.0) * (dx1 + 2.0 * dx2 + 2.0 * dx3 + dx4), 0.01, 200.0);
+        y = clamp_f(y + (dt / 6.0) * (dy1 + 2.0 * dy2 + 2.0 * dy3 + dy4), 0.01, 200.0);
+    }
+
+    let pad_l = 42.0;
+    let pad_t = 34.0;
+    let pw = (w - pad_l - 20.0).max(120.0);
+    let ph = (h - 70.0).max(100.0);
+    s.stroke_rect(pad_l, pad_t, pw, ph, muted, 1.2);
+    let mut prey_pts = Vec::with_capacity(series.len());
+    let mut pred_pts = Vec::with_capacity(series.len());
+    for (i, &(px, py)) in series.iter().enumerate() {
+        let sx = pad_l + safe_div(i as f64, steps as f64, 0.0) * pw;
+        prey_pts.push([sx, pad_t + ph - safe_div(px, max_pop, 0.0) * ph * 0.92]);
+        pred_pts.push([sx, pad_t + ph - safe_div(py, max_pop, 0.0) * ph * 0.92]);
+    }
+    s.polyline(prey_pts, Some("#10b981"), 2.4, false, None);
+    s.polyline(pred_pts, Some("#f43f5e"), 2.4, false, None);
+    s.text(pad_l, 22.0, "Quần thể Con mồi (xanh) vs Vật ăn thịt (đỏ)", ink, Some("bold 11px ui-monospace, monospace"), None);
+    s.hud = Some(json!({ "maxPop": r2(max_pop), "finalPrey": r2(x), "finalPred": r2(y) }));
+    s.to_json()
+}
+
+// =========================================================================
+// 4. CHEMISTRY ELECTROCHEMISTRY ENGINE (Galvanic Cell + Nernst + Ion Flow)
+// =========================================================================
+
+#[derive(Debug, Deserialize)]
+struct ElectrochemReq {
+    #[serde(default = "def_640")]
+    width: f64,
+    #[serde(default = "def_340")]
+    height: f64,
+    #[serde(default)]
+    time: f64,
+    #[serde(default)]
+    is_dark: bool,
+    #[serde(default = "def_e_an")]
+    e0_anode: f64,
+    #[serde(default = "def_e_cat")]
+    e0_cathode: f64,
+    #[serde(default = "def_1")]
+    conc_anode: f64,
+    #[serde(default = "def_1")]
+    conc_cathode: f64,
+    #[serde(default = "def_2u")]
+    n_electrons: u32,
+    #[serde(default = "def_298")]
+    temp_k: f64,
+}
+
+fn def_e_an() -> f64 { -0.76 }
+fn def_e_cat() -> f64 { 0.34 }
+fn def_2u() -> u32 { 2 }
+fn def_298() -> f64 { 298.15 }
+
+pub fn lab_electrochem_frame_json_impl(req_json: &str) -> String {
+    let Ok(req) = serde_json::from_str::<ElectrochemReq>(req_json) else {
+        return Scene2D::new(640.0, 340.0).to_json();
+    };
+    let w = clamp_f(req.width, 300.0, 1800.0);
+    let h = clamp_f(req.height, 240.0, 1200.0);
+    let t = fin(req.time, 0.0);
+    let mut s = Scene2D::new(w, h);
+    s.clear(if req.is_dark { "#0b1120" } else { "#f8fafc" });
+
+    let ink = if req.is_dark { "#e2e8f0" } else { "#0f172a" };
+    let glass = if req.is_dark { "#94a3b8" } else { "#475569" };
+    let e0_cell = fin(req.e0_cathode, 0.34) - fin(req.e0_anode, -0.76);
+    let ca = fin(req.conc_anode, 1.0).max(1e-9);
+    let cc = fin(req.conc_cathode, 1.0).max(1e-9);
+    let n = req.n_electrons.max(1) as f64;
+    let tk = clamp_f(req.temp_k, 250.0, 450.0);
+    let q = safe_div(ca, cc, 1.0).max(1e-12);
+    let e_cell = e0_cell - safe_div(8.31446 * tk, n * 96485.33, 0.0) * q.ln();
+
+    // Two half-cell beakers
+    let bw = (w * 0.30).clamp(110.0, 210.0);
+    let bh = (h * 0.48).clamp(100.0, 175.0);
+    let by = h - bh - 24.0;
+    let lx = w * 0.14;
+    let rx = w - lx - bw;
+
+    s.rect(lx + 3.0, by + bh * 0.32, bw - 6.0, bh * 0.68 - 2.0, "rgba(148,163,184,0.22)");
+    s.rect(rx + 3.0, by + bh * 0.32, bw - 6.0, bh * 0.68 - 2.0, "rgba(56,189,248,0.34)");
+    s.stroke_rect(lx, by, bw, bh, glass, 2.2);
+    s.stroke_rect(rx, by, bw, bh, glass, 2.2);
+
+    // Electrodes
+    let an_x = lx + bw * 0.32;
+    let cat_x = rx + bw * 0.68;
+    s.rect(an_x - 8.0, by - 14.0, 16.0, bh * 0.85, "#94a3b8");
+    s.rect(cat_x - 8.0, by - 14.0, 16.0, bh * 0.85, "#d97706");
+
+    // Salt bridge
+    let sb_y = by - 20.0;
+    s.polyline(
+        vec![
+            [lx + bw * 0.72, by + bh * 0.55],
+            [lx + bw * 0.72, sb_y],
+            [rx + bw * 0.28, sb_y],
+            [rx + bw * 0.28, by + bh * 0.55],
+        ],
+        Some("#eab308"),
+        10.0,
+        false,
+        None,
+    );
+
+    // External wire + Voltmeter + animated electrons
+    let top_y = 48.0;
+    s.polyline(vec![[an_x, by - 14.0], [an_x, top_y], [cat_x, top_y], [cat_x, by - 14.0]], Some(glass), 2.5, false, None);
+    let vmx = w * 0.5;
+    s.circle(vmx, top_y, 26.0, Some(if req.is_dark { "#1e293b" } else { "#ffffff" }), Some("#38bdf8"), 2.4);
+    s.text(vmx, top_y + 4.0, format!("{:.2}V", e_cell), ink, Some("bold 11px monospace"), Some("center"));
+
+    let dir = if e_cell >= 0.0 { 1.0 } else { -1.0 };
+    for k in 0..6 {
+        let u = safe_mod(t * 0.35 * dir + (k as f64) / 6.0, 1.0, 0.0);
+        let ex = an_x + u * (cat_x - an_x);
+        if (ex - vmx).abs() > 28.0 {
+            s.circle(ex, top_y, 3.6, Some("#facc15"), None, 0.0);
+        }
+    }
+
+    s.text(lx + bw * 0.5, h - 8.0, "Anot (−) · Oxi hóa", ink, Some("bold 11px sans-serif"), Some("center"));
+    s.text(rx + bw * 0.5, h - 8.0, "Catot (+) · Khử", ink, Some("bold 11px sans-serif"), Some("center"));
+    s.hud = Some(json!({ "e0Cell": r2(e0_cell), "eCell": r2(e_cell), "spontaneous": e_cell > 0.0 }));
+    s.to_json()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiles_mech_thermo_bio_electro_cleanly() {
+        for m in ["projectile", "pendulum", "double_pendulum", "spring", "collision_2d"] {
+            assert!(!lab_mechanics_frame_json_impl(&json!({ "mode": m, "time": 0.7 }).to_string()).contains("NaN"));
+        }
+        for m in ["ideal_gas", "pv_cycle", "nuclear_decay"] {
+            assert!(!lab_thermo_nuclear_frame_json_impl(&json!({ "mode": m, "time": 1.0 }).to_string()).contains("NaN"));
+        }
+        for m in ["hardy_weinberg", "lotka_volterra"] {
+            assert!(!lab_bio_genetics_frame_json_impl(&json!({ "mode": m }).to_string()).contains("NaN"));
+        }
+        let ec = lab_electrochem_frame_json_impl(&json!({ "e0_anode": -0.76, "e0_cathode": 0.34 }).to_string());
+        let v: serde_json::Value = serde_json::from_str(&ec).unwrap();
+        assert!((v["hud"]["eCell"].as_f64().unwrap() - 1.1).abs() < 0.02);
+    }
+}

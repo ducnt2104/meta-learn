@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Delete, X } from 'lucide-react';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 export interface A50ValidationResult {
   valid: boolean;
@@ -7,128 +8,19 @@ export interface A50ValidationResult {
   error?: string;
 }
 
-/**
- * Validates and normalizes a Bộ GD&ĐT A50 Part III Short Answer.
- * Rules:
- * - Maximum 4 characters
- * - Only characters from 0-9, '-' (index 0 only), and ',' ('.' auto-normalized to ',')
- * - At most one ',' and cannot be leading, trailing, or immediately after '-'
- * - Standalone '-' is invalid
- */
 export function validateA50ShortAnswer(val: string): A50ValidationResult {
-  const normalized = (val || '').replace(/\s+/g, '').replace(/\./g, ',');
-  if (!normalized) {
-    return { valid: true, normalized: '' };
-  }
-  if (normalized.length > 4) {
-    return {
-      valid: false,
-      normalized: normalized.slice(0, 4),
-      error: 'Đáp án trả lời ngắn chỉ gồm tối đa 4 ký tự.',
-    };
-  }
-  if (!/^[0-9,-]+$/.test(normalized)) {
-    return {
-      valid: false,
-      normalized,
-      error: 'Chỉ được nhập chữ số (0–9), dấu trừ (-) và dấu phẩy (,).',
-    };
-  }
-  const minusIndex = normalized.indexOf('-');
-  if (minusIndex > 0 || normalized.lastIndexOf('-') > 0) {
-    return {
-      valid: false,
-      normalized,
-      error: 'Dấu trừ (-) chỉ được đặt ở ô đầu tiên.',
-    };
-  }
-  if (normalized === '-') {
-    return {
-      valid: false,
-      normalized,
-      error: 'Cần nhập thêm chữ số sau dấu trừ (-).',
-    };
-  }
-  const commaFirst = normalized.indexOf(',');
-  const commaLast = normalized.lastIndexOf(',');
-  if (commaFirst !== commaLast) {
-    return {
-      valid: false,
-      normalized,
-      error: 'Chỉ được dùng tối đa một dấu phẩy (,).',
-    };
-  }
-  if (commaFirst === 0) {
-    return {
-      valid: false,
-      normalized,
-      error: 'Dấu phẩy (,) không thể đặt ở ô đầu tiên.',
-    };
-  }
-  if (commaFirst === normalized.length - 1) {
-    return {
-      valid: false,
-      normalized,
-      error: 'Dấu phẩy (,) không thể nằm ở vị trí cuối cùng.',
-    };
-  }
-  if (normalized.startsWith('-,')) {
-    return {
-      valid: false,
-      normalized,
-      error: 'Sau dấu trừ (-) phải là chữ số trước dấu phẩy (,).',
-    };
-  }
-  return { valid: true, normalized };
+  return JSON.parse(getWasmSync().a50_validate_short_answer_json(val || '')) as A50ValidationResult;
 }
 
-/**
- * Filters arbitrary pasted text into up to 4 valid progressive A50 characters.
- */
 export function sanitizeA50Paste(raw: string): string {
-  const cleaned = (raw || '').replace(/\s+/g, '').replace(/\./g, ',');
-  let out = '';
-  let hasComma = false;
-
-  for (const ch of cleaned) {
-    if (out.length >= 4) break;
-    if (ch >= '0' && ch <= '9') {
-      out += ch;
-    } else if (ch === '-' && out.length === 0) {
-      out += '-';
-    } else if (ch === ',' && !hasComma && out.length > 0 && out !== '-' && out.length < 3) {
-      out += ',';
-      hasComma = true;
-    }
-  }
-  return out;
+  return getWasmSync().a50_sanitize_paste_wasm(raw || '');
 }
 
 function canInsertCharAt(chars: string[], idx: number, ch: string): { ok: boolean; reason?: string } {
-  if (ch >= '0' && ch <= '9') return { ok: true };
-  if (ch === '-') {
-    if (idx !== 0) {
-      return { ok: false, reason: 'Dấu trừ (-) chỉ được đặt ở ô đầu tiên.' };
-    }
-    return { ok: true };
-  }
-  if (ch === ',') {
-    if (idx === 0) {
-      return { ok: false, reason: 'Dấu phẩy (,) không thể đặt ở ô đầu tiên.' };
-    }
-    if (idx === 3) {
-      return { ok: false, reason: 'Dấu phẩy (,) không thể đặt ở ô cuối cùng.' };
-    }
-    if (idx === 1 && chars[0] === '-') {
-      return { ok: false, reason: 'Sau dấu trừ (-) phải là chữ số.' };
-    }
-    const otherHasComma = chars.some((c, i) => i !== idx && c === ',');
-    if (otherHasComma) {
-      return { ok: false, reason: 'Mỗi đáp án chỉ có tối đa 1 dấu phẩy (,).' };
-    }
-    return { ok: true };
-  }
-  return { ok: false, reason: 'Chỉ chấp nhận chữ số 0–9, dấu trừ (-) và dấu phẩy (,).' };
+  return JSON.parse(getWasmSync().a50_can_insert_char_json(JSON.stringify(chars), idx, ch)) as {
+    ok: boolean;
+    reason?: string;
+  };
 }
 
 export interface A50ShortAnswerInputProps {

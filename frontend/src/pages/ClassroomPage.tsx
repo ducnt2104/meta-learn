@@ -1130,14 +1130,14 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                   <div className="flex flex-wrap gap-2">
                     <Link
                       to={`/chat?channel=${encodeURIComponent(`class:${activeClass.id}`)}`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-white/20 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-sm hover:bg-white/30"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-black/30 px-3 py-1.5 text-xs font-semibold text-white hover:bg-black/45"
                     >
                       <MessageCircle className="h-3.5 w-3.5" /> Chat lớp
                     </Link>
                     <button
                       type="button"
                       onClick={() => setShowQrModal(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-white/20 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm hover:bg-white/30"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-black/30 px-3 py-1.5 text-xs font-medium text-white hover:bg-black/45"
                     >
                       <QrCode className="h-3.5 w-3.5" /> Mã QR & Link mời
                     </button>

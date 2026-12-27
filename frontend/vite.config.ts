@@ -1,9 +1,46 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 
+/**
+ * Injects `<link rel="preload" as="fetch" type="application/wasm" crossorigin>`
+ * for the emitted `wasm_core*.wasm` asset so browsers stream-compile WASM
+ * in parallel with the entry JavaScript bundle.
+ */
+function wasmPreloadPlugin(): Plugin {
+  let wasmPublicHref = '';
+  return {
+    name: 'metalearn-wasm-preload',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      for (const fileName of Object.keys(bundle)) {
+        if (fileName.endsWith('.wasm') && fileName.includes('wasm_core')) {
+          wasmPublicHref = `/${fileName.replace(/^\/+/, '')}`;
+          break;
+        }
+      }
+    },
+    transformIndexHtml(html) {
+      if (!wasmPublicHref) return html;
+      return [
+        {
+          tag: 'link',
+          attrs: {
+            rel: 'preload',
+            href: wasmPublicHref,
+            as: 'fetch',
+            type: 'application/wasm',
+            crossorigin: '',
+          },
+          injectTo: 'head-prepend',
+        },
+      ];
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), wasmPreloadPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),
@@ -42,6 +79,7 @@ export default defineConfig({
             return 'vendor';
           }
           if (normalized.includes('node_modules/lucide-react/')) return 'icons';
+          if (normalized.includes('node_modules/@tanstack/react-virtual/')) return 'virtual';
           if (normalized.includes('node_modules/framer-motion/')) return 'motion';
           if (
             normalized.includes('node_modules/three/') ||
@@ -65,7 +103,6 @@ export default defineConfig({
           if (normalized.includes('node_modules/xlsx/')) return 'xlsx';
           if (normalized.includes('node_modules/pdfjs-dist/')) return 'pdfjs';
           if (normalized.includes('node_modules/tesseract.js/')) return 'tesseract';
-          if (normalized.includes('/src/catalog/phase2Expansion.ts')) return 'shop-catalog-p2';
           if (normalized.includes('/src/catalog/')) return 'shop-catalog';
           if (normalized.includes('/src/effects/')) return 'effects-engine';
         },

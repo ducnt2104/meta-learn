@@ -41,6 +41,11 @@ import { QuestionMediaBlocksRenderer } from '@/components/exams/QuestionMediaBlo
 import { A50AnswerSheet, isQuestionAnswered } from '@/components/A50AnswerSheet';
 import { A50ShortAnswerInput } from '@/components/A50ShortAnswerInput';
 import { LeaderboardPanel } from '@/components/LeaderboardPanel';
+import {
+  PreExamThemePicker,
+  buildInitialExamPresentation,
+  type ActiveExamPresentation,
+} from '@/components/exams/PreExamThemePicker';
 import { DiagnosticGapReportCard } from '@/components/exams/DiagnosticGapReportCard';
 import { PostExamSectionAnalytics } from '@/components/exams/PostExamSectionAnalytics';
 import { EmptyState, LoadingSpinner } from '@/components/EmptyState';
@@ -84,6 +89,8 @@ import { createId } from '@/lib/id';
 import { enqueueOfflineSubmission } from '@/lib/offlineQueue';
 import { flushExamSessionOutbox } from '@/lib/outboxSync';
 import { formatDurationSeconds, formatScore, optionLetter } from '@/lib/format';
+import { compileExamThemeTokensWasm, examMonotonicTimerSyncWasm } from '@/lib/wasm';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import type {
   ExamSessionSnapshot,
   ExamStartResponse,
@@ -136,24 +143,16 @@ const CONFETTI_PIECES = Array.from({ length: 22 }, (_, i) => ({
 }));
 
 function buildAnswerPayload(state: AttemptAnswerState, questions: Question[]) {
-  return questions.map((q) => {
-    const qt = q.question_type || 'MCQ_SINGLE';
-    if (qt === 'MCQ_SINGLE') {
-      return { question_id: q.id, selected_index: state.mcq[q.id] ?? null };
-    }
-    if (qt === 'TRUE_FALSE_GROUP') {
-      return { question_id: q.id, selected_index: null, tf_answers: state.tf[q.id] || {} };
-    }
-    if (qt === 'SHORT_ANSWER') {
-      return { question_id: q.id, selected_index: null, short_answer: state.short[q.id] || '' };
-    }
-    return {
-      question_id: q.id,
-      selected_index: null,
-      essay_text: state.essayText[q.id] || '',
-      essay_media_ids: (state.essayMedia[q.id] || []).map((m) => m.id),
-    };
-  });
+  return JSON.parse(
+    getWasmSync().exam_build_answer_payload_json(JSON.stringify(state), JSON.stringify(questions))
+  ) as Array<{
+    question_id: string;
+    selected_index: number | null;
+    tf_answers?: Record<string, boolean>;
+    short_answer?: string;
+    essay_text?: string;
+    essay_media_ids?: string[];
+  }>;
 }
 
 function isUnlimitedExam(durationMinutes?: number | null, expiresAtMs?: number | null): boolean {
@@ -163,43 +162,15 @@ function isUnlimitedExam(durationMinutes?: number | null, expiresAtMs?: number |
 }
 
 function canViewFullReview(result: SubmissionResult): boolean {
-  const access = String(result.review_access || '').toUpperCase();
-  if (access === 'DISABLED' || access === 'SCORE_ONLY' || access === 'AFTER_DEADLINE') {
-    return false;
-  }
-  if (
-    access === 'FULL' ||
-    access === 'IMMEDIATE_FULL' ||
-    access === 'SCORE_AND_ANSWERS' ||
-    access === 'FULL_REVIEW'
-  ) {
-    return true;
-  }
-  const policy = String(result.review_policy || '').toUpperCase();
-  if (policy === 'IMMEDIATE_FULL' || policy === 'FULL') return true;
-  return Boolean(result.show_result_immediately);
+  return getWasmSync().exam_can_view_full_review_wasm(JSON.stringify(result));
 }
 
 function extractSseDelta(raw: string): { chunk: string; full?: string; done?: boolean } {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === '[DONE]') return { chunk: '', done: trimmed === '[DONE]' };
-  try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    if (typeof parsed.delta === 'string') return { chunk: parsed.delta };
-    if (typeof parsed.chunk === 'string') return { chunk: parsed.chunk };
-    if (typeof parsed.token === 'string') return { chunk: parsed.token };
-    if (typeof parsed.text === 'string') return { chunk: parsed.text };
-    if (typeof parsed.explanation_markdown === 'string') {
-      return { chunk: '', full: parsed.explanation_markdown };
-    }
-    if (typeof parsed.explanation === 'string') {
-      return { chunk: '', full: parsed.explanation };
-    }
-    if (parsed.done === true) return { chunk: '', done: true };
-  } catch {
-    return { chunk: raw };
-  }
-  return { chunk: '' };
+  return JSON.parse(getWasmSync().exam_extract_sse_delta_json(raw || '')) as {
+    chunk: string;
+    full?: string;
+    done?: boolean;
+  };
 }
 
 export function ExamRoomPage() {
@@ -216,7 +187,7 @@ export function ExamRoomPage() {
 
   const { user, isAuthenticated } = useAuth();
   const { settings } = useTheme();
-  const { tier: graphicsTier, spec: graphicsSpec } = useGraphics();
+  const { tier: graphicsTier, spec: graphicsSpec, ultraSmoothMode } = useGraphics();
   const { wallet, syncNow } = useEconomy();
   const toast = useToast();
 
@@ -236,7 +207,49 @@ export function ExamRoomPage() {
   const [visibleQuestionWindow, setVisibleQuestionWindow] = useState<number>(50);
   const localDraftDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const [presentation, setPresentation] = useState<ActiveExamPresentation>(() =>
+    buildInitialExamPresentation(null, true, wallet.exam_equipped)
+  );
+  const presentationInitializedRef = useRef(false);
+
+  // Initialize / reconcile presentation when exam metadata or student's equipped loadout loads
+  useEffect(() => {
+    if (!exam) return;
+    if (!presentationInitializedRef.current) {
+      presentationInitializedRef.current = true;
+      setPresentation(
+        buildInitialExamPresentation(
+          exam.exam_theme_id,
+          exam.allow_student_theme,
+          wallet.exam_equipped
+        )
+      );
+      return;
+    }
+    if (exam.allow_student_theme === false) {
+      setPresentation(
+        buildInitialExamPresentation(exam.exam_theme_id, false, wallet.exam_equipped)
+      );
+    }
+  }, [exam, wallet.exam_equipped]);
+
   const activeExamSkin = wallet.exam_equipped?.exam_theme || '';
+
+  const compiledExamTheme = useMemo(
+    () =>
+      compileExamThemeTokensWasm(
+        {
+          exam_theme: presentation.themeId,
+          answer_effect: presentation.answerFx,
+          transition_effect: presentation.transitionFx,
+          timer_skin: presentation.timerSkin,
+          celebration_effect: presentation.celebrationFx,
+        },
+        graphicsTier,
+        ultraSmoothMode
+      ),
+    [presentation, graphicsTier, ultraSmoothMode]
+  );
 
   const toggleFocusMode = useCallback(() => {
     setFocusMode((prev) => {
@@ -313,6 +326,11 @@ export function ExamRoomPage() {
 
   const autoSubmitRef = useRef(false);
   const startedAtClientRef = useRef<number>(Date.now());
+  const timerAnchorRef = useRef<{
+    serverNowMs: number;
+    expiresAtMs: number;
+    perfAnchorMs: number;
+  } | null>(null);
   const focusedStartRef = useRef<{ qId: string | null; at: number }>({ qId: null, at: Date.now() });
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const proctorWsRef = useRef<WebSocket | null>(null);
@@ -643,6 +661,12 @@ export function ExamRoomPage() {
                 startedAtClientRef.current = Date.now() - initElapsed * 1000;
                 setElapsedSec(initElapsed);
               } else {
+                const sNow = resumed.server_time_ms || Date.now();
+                timerAnchorRef.current = {
+                  serverNowMs: sNow,
+                  expiresAtMs: resumed.expires_at_ms,
+                  perfAnchorMs: typeof performance !== 'undefined' ? performance.now() : 0,
+                };
                 setExpiresAtClientMs(endsAt);
                 setRemainingSec(remSec);
               }
@@ -1135,7 +1159,19 @@ export function ExamRoomPage() {
     }
     autoSubmitRef.current = false;
     const tick = () => {
-      const left = Math.max(0, Math.ceil((expiresAtClientMs - Date.now()) / 1000));
+      const anchor = timerAnchorRef.current;
+      let left: number;
+      if (anchor && typeof performance !== 'undefined') {
+        const synced = examMonotonicTimerSyncWasm(
+          anchor.serverNowMs,
+          anchor.expiresAtMs,
+          anchor.perfAnchorMs,
+          performance.now()
+        );
+        left = synced.remaining_seconds;
+      } else {
+        left = Math.max(0, Math.ceil((expiresAtClientMs - Date.now()) / 1000));
+      }
       setRemainingSec(left);
       const bucket = Math.floor(left / HEARTBEAT_INTERVAL_SEC);
       if (bucket !== lastHeartbeatBucket) {
@@ -1337,10 +1373,17 @@ export function ExamRoomPage() {
       let initialEndsAt: number | null = null;
       let initialRemSec = 0;
       if (unlimited) {
+        timerAnchorRef.current = null;
         setExpiresAtClientMs(null);
         setRemainingSec(0);
       } else {
-        const serverDeltaMs = res.expires_at_ms - (res.server_time_ms || startedNow);
+        const sNow = res.server_time_ms || startedNow;
+        const serverDeltaMs = res.expires_at_ms - sNow;
+        timerAnchorRef.current = {
+          serverNowMs: sNow,
+          expiresAtMs: res.expires_at_ms,
+          perfAnchorMs: typeof performance !== 'undefined' ? performance.now() : 0,
+        };
         initialEndsAt = startedNow + Math.max(1000, serverDeltaMs);
         initialRemSec = Math.max(1, Math.ceil(serverDeltaMs / 1000));
         setExpiresAtClientMs(initialEndsAt);
@@ -1791,6 +1834,14 @@ export function ExamRoomPage() {
                     />
                   </div>
                 )}
+
+                <PreExamThemePicker
+                  teacherThemeId={exam.exam_theme_id}
+                  allowStudentTheme={exam.allow_student_theme !== false}
+                  value={presentation}
+                  onChange={setPresentation}
+                />
+
                 <button type="submit" disabled={starting} className="btn-accent w-full py-2.5">
                   {starting ? 'Đang khởi tạo phòng thi...' : 'Bắt đầu làm bài ngay'}
                 </button>
@@ -1921,9 +1972,16 @@ export function ExamRoomPage() {
 
     return (
       <Layout>
-        <div className="mx-auto max-w-3xl space-y-6">
+        <div
+          className="exam-room-shell mx-auto max-w-3xl space-y-6"
+          data-exam-theme={presentation.themeSkinKey}
+          data-celebration-fx={presentation.celebrationFx}
+        >
           {/* Score Hero Card */}
-          <div className="card relative overflow-hidden p-6 text-center sm:p-8">
+          <div
+            data-celebration-fx={presentation.celebrationFx}
+            className="card exam-celebration-hero relative overflow-hidden p-6 text-center sm:p-8"
+          >
             {showCelebration && (
               <div className="pointer-events-none absolute inset-x-0 top-12 flex justify-center" aria-hidden="true">
                 {CONFETTI_PIECES.map((p) => (
@@ -2646,7 +2704,12 @@ export function ExamRoomPage() {
     <Layout>
       <div
         className={`exam-room-shell space-y-5 pb-20 lg:pb-0 ${focusMode ? 'mx-auto max-w-6xl px-2 pt-2' : ''}`}
-        data-exam-skin={activeExamSkin || undefined}
+        style={compiledExamTheme.css_vars as React.CSSProperties}
+        data-exam-theme={compiledExamTheme.skin_key}
+        data-answer-fx={compiledExamTheme.answer_fx}
+        data-transition-fx={compiledExamTheme.transition_fx}
+        data-timer-skin={compiledExamTheme.timer_skin}
+        data-exam-skin={activeExamSkin || compiledExamTheme.data_exam_skin || undefined}
       >
         {/* Sticky Top Control Bar */}
         <div className="card sticky top-2 z-30 flex flex-wrap items-center justify-between gap-3 px-4 py-3 shadow-sm">
@@ -2748,7 +2811,7 @@ export function ExamRoomPage() {
 
             {isUnlimitedTime ? (
               <div
-                className="flex items-center gap-1.5 rounded-lg border border-line bg-surface-muted px-3 py-1.5 text-xs font-semibold text-ink"
+                className="exam-timer-pill flex items-center gap-1.5 rounded-lg border border-line bg-surface-muted px-3 py-1.5 text-xs font-semibold text-ink"
                 title="Đề thi không giới hạn thời gian"
               >
                 <InfinityIcon className="h-4 w-4 text-accent-600 dark:text-accent-400" />
@@ -2759,7 +2822,7 @@ export function ExamRoomPage() {
               </div>
             ) : (
               <div
-                className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-sm font-bold tabular-nums ${
+                className={`exam-timer-pill flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-sm font-bold tabular-nums ${
                   urgent
                     ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
                     : 'border-line bg-surface-muted text-ink'
@@ -2903,7 +2966,7 @@ export function ExamRoomPage() {
                           id={`exam-q-${idx}`}
                           onClick={() => setFocusedIdx(idx)}
                           className={`card exam-q-card scroll-mt-24 space-y-4 p-5 ${
-                            idx === focusedIdx ? 'border-accent-500' : ''
+                            idx === focusedIdx ? 'exam-q-focused border-accent-500' : ''
                           }`}
                         >
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3005,7 +3068,7 @@ export function ExamRoomPage() {
                                   }}
                                   className={`flex min-h-[50px] items-start gap-2.5 rounded-xl border px-4 py-3 text-left text-base transition-colors ${
                                     selected
-                                      ? `${graphicsTier >= 3 ? 'exam-opt-selected-fx ' : ''}border-accent-500 bg-accent-50 text-ink dark:border-accent-500 dark:bg-accent-950/45`
+                                      ? `${graphicsTier >= 2 ? 'exam-opt-selected-fx ' : ''}border-accent-500 bg-accent-50 text-ink dark:border-accent-500 dark:bg-accent-950/45`
                                       : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted'
                                   }`}
                                 >

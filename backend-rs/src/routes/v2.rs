@@ -24,7 +24,8 @@ use crate::media::{
     decode_exam_media_data_url, load_media, save_media, validate_exam_image_bytes,
 };
 use crate::models::{
-    compute_sm2_next, now_iso, AnswerEntry, AttemptSnapshot, CheatLogEntry, CognitiveLevel, Exam,
+    compute_sm2_next, default_exam_theme_id, now_iso, AnswerEntry, AttemptSnapshot, CheatLogEntry,
+    CognitiveLevel, Exam,
     ExamAttempt, ExamMatrix, ExamMode, ExamSection, GradedBy, GradingStatus, LeaderboardMode,
     MatrixRule, MistakeNotebookEntry, Question, QuestionBank, QuestionBankItem, QuestionTiming,
     QuestionType, ReviewPolicy, Role, RubricCriterion, ScoringRule, SharedMistakeDeck,
@@ -32,9 +33,10 @@ use crate::models::{
 };
 use crate::pagination::{compute_total_pages, PageQuery, PageResponse};
 use crate::routes::exams::{
-    bank_item_to_question, build_remedial_practice_exam, exam_to_public_meta, find_owned_exam,
-    load_exam_by_code_cached, sanitize_questions, serialize_rich_submission_detail,
-    snapshot_q_to_started, start_exam_inner, unique_share_code, StartExamRequest,
+    apply_student_theme_to_public_meta, bank_item_to_question, build_remedial_practice_exam,
+    exam_to_public_meta, find_owned_exam, load_exam_by_code_cached, sanitize_questions,
+    serialize_rich_submission_detail, snapshot_q_to_started, start_exam_inner, unique_share_code,
+    StartExamRequest,
 };
 use crate::scoring::{
     centi_to_points, is_short_answer_match, points_to_centi, recompute_submission_totals,
@@ -121,7 +123,15 @@ pub async fn get_exam_take(
             ));
         }
     }
-    Ok(Json(exam_to_public_meta(exam)))
+    let mut meta = exam_to_public_meta(exam);
+    if let Some(ref user) = opt_auth.0 {
+        if meta.allow_student_theme {
+            let loadout =
+                crate::routes::economy::load_user_exam_loadout_readonly(&db, &user.id).await;
+            apply_student_theme_to_public_meta(&mut meta, Some(&loadout.exam_theme));
+        }
+    }
+    Ok(Json(meta))
 }
 
 pub async fn start_exam_by_id(
@@ -3274,6 +3284,8 @@ pub async fn create_exam_from_public_matrix(
         sub_exam_code: None,
         dynamic_matrix_enabled: false,
         bounty_pool: None,
+        exam_theme_id: default_exam_theme_id(),
+        allow_student_theme: true,
         created_at: now.clone(),
         updated_at: now,
     };
@@ -3837,6 +3849,8 @@ pub async fn create_mistake_review_exam(
         sub_exam_code: None,
         dynamic_matrix_enabled: false,
         bounty_pool: None,
+        exam_theme_id: default_exam_theme_id(),
+        allow_student_theme: true,
         created_at: now.clone(),
         updated_at: now,
     };

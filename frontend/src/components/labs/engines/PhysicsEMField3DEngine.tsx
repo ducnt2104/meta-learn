@@ -5,9 +5,9 @@ import * as THREE from 'three';
 import { Atom, Magnet, Pause, Play, RotateCcw, Zap } from 'lucide-react';
 import type { LabEngineProps } from '@/labs-catalog/types';
 import { formatLabNumber } from '@/labs-catalog/expr';
-import { simComputeSync } from '@/labs-catalog/wasmBridge';
 import { attachWebGLContextLossGuard, useCanvasViewport } from '@/hooks/useCanvasViewport';
-import { rk4Step, safeDiv, safeSqrt, sanitizeFinite } from '../labMath';
+import { getWasmSync } from '@/lib/wasmRuntime';
+import { safeDiv, sanitizeFinite } from '../labMath';
 
 type EmMode = 'lorentz_3d' | 'biot_savart' | 'coulomb';
 
@@ -17,12 +17,10 @@ interface FieldArrow {
   mag: number;
 }
 
-interface WasmEmRes {
-  cyclotron_radius?: number;
-  cyclotron_omega?: number;
-  b_center_ut?: number;
-  trajectory?: Array<{ x: number; y: number; z: number }>;
-  vectors?: Array<{ x: number; y: number; z: number; bx?: number; by?: number; bz?: number; ex?: number; ey?: number; mag_ut?: number }>;
+interface WasmEmLattice {
+  arrows?: FieldArrow[];
+  trajectory?: Array<[number, number, number]>;
+  cyclotronRadius?: number;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -294,145 +292,29 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
     const currentA = pickParam(params, ['current_a', 'I', 'i', 'current'], 6.0);
     const loopR = Math.max(0.6, Math.min(2.4, pickParam(params, ['radius', 'r', 'R'], 1.45)));
 
-    const wasm = simComputeSync<WasmEmRes>('phys_em_field_3d', {
-      mode: mode === 'lorentz_3d' ? 'lorentz_rk4' : mode,
-      source: sourceKind,
-      q: safeQ,
-      mass,
-      vx0,
-      vy0: 0,
-      vz0,
-      ex: 0,
-      ey,
-      ez: 0,
-      bx: 0,
-      by: 0,
-      bz: safeBz,
-      current_a: currentA,
-      radius: loopR,
-      grid: mode === 'biot_savart' ? 5 : 7,
-      extent: 2.3,
-      steps: 220,
-      dt: 0.032,
-    });
+    const raw = JSON.parse(
+      getWasmSync().em_field_3d_lattice_json(
+        JSON.stringify({
+          mode,
+          charge_q: safeQ,
+          mass_m: mass,
+          b_field: safeBz,
+          v_perp: vx0,
+          v_para: vz0,
+          current_i: currentA,
+          loop_r: loopR,
+        })
+      )
+    ) as WasmEmLattice;
 
-    const arrows: FieldArrow[] = [];
-    let trajectory: Array<[number, number, number]> = [];
-    let cyclotronR = safeDiv(mass * Math.abs(vx0), Math.abs(safeQ * safeBz), 0);
-    let cyclotronW = safeDiv(Math.abs(safeQ) * Math.abs(safeBz), mass, 0);
-    const bCenterUt = sanitizeFinite(wasm?.b_center_ut ?? safeDiv(0.2 * Math.PI * currentA, loopR, 0), 0);
-
-    if (mode === 'lorentz_3d') {
-      if (wasm?.trajectory && wasm.trajectory.length > 5) {
-        // Normalize trajectory cleanly into viewport
-        const raw = wasm.trajectory.map((pt) => [
-          sanitizeFinite(pt.x, 0),
-          sanitizeFinite(pt.z, 0),
-          sanitizeFinite(pt.y, 0),
-        ] as [number, number, number]);
-        const maxC = Math.max(2.5, ...raw.flatMap((pt) => [Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2])]));
-        const sc = safeDiv(2.6, maxC, 1);
-        const midY = raw[raw.length - 1][1] * 0.5;
-        trajectory = raw.map((pt) => [pt[0] * sc, (pt[1] - midY) * sc, pt[2] * sc]);
-        cyclotronR = sanitizeFinite(wasm.cyclotron_radius ?? cyclotronR, cyclotronR);
-        cyclotronW = sanitizeFinite(wasm.cyclotron_omega ?? cyclotronW, cyclotronW);
-      } else {
-        // Genuine 4th-order RK4 Lorentz helix (preserves cyclotron radius & kinetic energy)
-        let s = [0, 0, 0, vx0, 0, vz0];
-        const qm = safeDiv(safeQ, mass, 1);
-        const dt = 0.032;
-        const lorentzDeriv = (st: readonly number[]): readonly number[] => [
-          st[3],
-          st[4],
-          st[5],
-          qm * (st[4] * safeBz),
-          qm * (ey - st[3] * safeBz),
-          0,
-        ];
-        const raw: Array<[number, number, number]> = [];
-        for (let i = 0; i < 220; i++) {
-          raw.push([s[0], s[2], s[1]]);
-          s = rk4Step(s, dt, lorentzDeriv);
-        }
-        const maxC = Math.max(2.5, ...raw.flatMap((pt) => [Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2])]));
-        const sc = safeDiv(2.6, maxC, 1);
-        const midY = raw[raw.length - 1][1] * 0.5;
-        trajectory = raw.map((pt) => [pt[0] * sc, (pt[1] - midY) * sc, pt[2] * sc]);
-      }
-
-      // 3D uniform B-field arrow lattice along Y-axis (mapped from Z)
-      const coords = [-2, 0, 2];
-      for (const x of coords) {
-        for (const z of coords) {
-          for (const y of [-1.4, 0.2, 1.8]) {
-            arrows.push({
-              pos: [x, y, z],
-              dir: [0, Math.sign(safeBz) || 1, 0],
-              mag: Math.abs(safeBz),
-            });
-          }
-        }
-      }
-    } else if (mode === 'biot_savart') {
-      if (wasm?.vectors && wasm.vectors.length > 0) {
-        for (const v of wasm.vectors) {
-          const bx = sanitizeFinite(v.bx ?? 0, 0);
-          const by = sanitizeFinite(v.by ?? 0, 0);
-          const bzVal = sanitizeFinite(v.bz ?? 0, 0);
-          const mag = sanitizeFinite(v.mag_ut ?? Math.hypot(bx, by, bzVal), 0);
-          if (mag > 0.01) {
-            arrows.push({
-              pos: [sanitizeFinite(v.x, 0), sanitizeFinite(v.y, 0), sanitizeFinite(v.z, 0)],
-              dir: [bx, by, bzVal],
-              mag,
-            });
-          }
-        }
-      } else {
-        const gPts = [-2, -1, 0, 1, 2];
-        for (const x of gPts) {
-          for (const y of gPts) {
-            for (const z of [-1.5, 0, 1.5]) {
-              const r = Math.max(0.35, Math.hypot(x, y));
-              let bx = 0;
-              let by = 0;
-              let bzVal = 0;
-              if (sourceKind === 'wire') {
-                bx = safeDiv(-y, r * r, 0) * currentA;
-                by = safeDiv(x, r * r, 0) * currentA;
-              } else {
-                const dist = Math.hypot(r - loopR, z) + 0.5;
-                bzVal = safeDiv(currentA * loopR * loopR, Math.pow(r * r + z * z + loopR * loopR, 1.5), 0);
-                bx = safeDiv(x * z * currentA, dist ** 3 * 3, 0);
-                by = safeDiv(y * z * currentA, dist ** 3 * 3, 0);
-              }
-              const mag = Math.hypot(bx, by, bzVal);
-              if (mag > 0.02) arrows.push({ pos: [x, y, z], dir: [bx, by, bzVal], mag });
-            }
-          }
-        }
-      }
-    } else {
-      // Coulomb 3D electric field around dipole (+q at -1.4, -q at +1.4)
-      const xs = [-2.2, -1.1, 0, 1.1, 2.2];
-      const ys = [-1.6, -0.5, 0.5, 1.6];
-      const zs = [-1.2, 0, 1.2];
-      for (const x of xs) {
-        for (const y of ys) {
-          for (const z of zs) {
-            const r1Sq = Math.max(0.35, (x + 1.4) ** 2 + y * y + z * z);
-            const r2Sq = Math.max(0.35, (x - 1.4) ** 2 + y * y + z * z);
-            const r1 = safeSqrt(r1Sq);
-            const r2 = safeSqrt(r2Sq);
-            const ex = safeDiv(safeQ * (x + 1.4), r1Sq * r1, 0) - safeDiv(safeQ * (x - 1.4), r2Sq * r2, 0);
-            const eyVal = safeDiv(safeQ * y, r1Sq * r1, 0) - safeDiv(safeQ * y, r2Sq * r2, 0);
-            const ez = safeDiv(safeQ * z, r1Sq * r1, 0) - safeDiv(safeQ * z, r2Sq * r2, 0);
-            const mag = Math.hypot(ex, eyVal, ez);
-            if (mag > 0.05) arrows.push({ pos: [x, y, z], dir: [ex, eyVal, ez], mag });
-          }
-        }
-      }
-    }
+    const arrows = Array.isArray(raw.arrows) ? raw.arrows : [];
+    const trajectory = Array.isArray(raw.trajectory) ? raw.trajectory : [];
+    const cyclotronR = sanitizeFinite(
+      raw.cyclotronRadius ?? safeDiv(mass * Math.abs(vx0), Math.abs(safeQ * safeBz), 0),
+      0
+    );
+    const cyclotronW = safeDiv(Math.abs(safeQ) * Math.abs(safeBz), mass, 0);
+    const bCenterUt = sanitizeFinite(safeDiv(0.2 * Math.PI * currentA, loopR, 0), 0);
 
     return {
       safeQ,
@@ -447,7 +329,7 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
       bCenterUt,
       lorentzF: Math.abs(safeQ * vx0 * safeBz),
     };
-  }, [params, mode, sourceKind]);
+  }, [params, mode]);
 
   return (
     <div className={`flex flex-col gap-3 rounded-2xl border p-3 ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-100' : 'border-slate-200 bg-white text-slate-900'}`}>
@@ -581,7 +463,7 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
             <OrbitControls makeDefault enableDamping dampingFactor={0.08} minDistance={2.8} maxDistance={14} />
           </Canvas>
         )}
-        <div className="pointer-events-none absolute bottom-2 left-2 rounded-lg bg-slate-900/80 px-2.5 py-1 text-[11px] text-slate-200 backdrop-blur">
+        <div className="pointer-events-none absolute bottom-2 left-2 rounded-lg bg-slate-900/90 px-2.5 py-1 text-[11px] text-slate-200">
           Kéo xoay trường 3D · Màu mũi tên biểu thị cường độ trường (Xanh → Vàng → Đỏ)
         </div>
       </div>

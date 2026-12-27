@@ -1,12 +1,13 @@
 use crate::auth::{AuthUser, OptionalAuthUser};
+use crate::bounty;
 use crate::catalog_registry::{self, CatalogFilterOptions};
 use crate::economy_tx::{build_wallet_ws_patch, capture_profile_snapshot, run_mlc_transaction, MlcTxSpec};
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::now_iso;
 use crate::models_v3::{
-    CoinLedgerEntry, EquippedLoadout, LoadoutPreset, RewardLedgerDoc, SyncOutboxMutation,
-    UserWalletDoc,
+    CanonicalExamLoadout, CoinLedgerEntry, EquippedLoadout, ExamEquippedLoadout, ExamShopItemDoc,
+    LoadoutPreset, RewardLedgerDoc, SyncOutboxMutation, UserWalletDoc,
 };
 use crate::pagination::compute_total_pages;
 use crate::routes::profile_radar::{apply_bonus_pct_i64, compute_pet_buffs_for_wallet};
@@ -809,9 +810,35 @@ where
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub struct ExamLoadoutPatch {
+    #[serde(default, alias = "theme")]
+    pub exam_theme: Option<String>,
+    #[serde(default)]
+    pub answer_effect: Option<String>,
+    #[serde(default, alias = "transition")]
+    pub transition_effect: Option<String>,
+    #[serde(default, alias = "timer_style")]
+    pub timer_skin: Option<String>,
+    #[serde(default, alias = "celebration")]
+    pub celebration_effect: Option<String>,
+}
+
+impl ExamLoadoutPatch {
+    pub fn has_any(&self) -> bool {
+        self.exam_theme.is_some()
+            || self.answer_effect.is_some()
+            || self.transition_effect.is_some()
+            || self.timer_skin.is_some()
+            || self.celebration_effect.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct EquipRequest {
     #[serde(default)]
     pub equipped: Option<EquippedLoadout>,
+    #[serde(default, alias = "exam_equipped")]
+    pub equipped_exam_loadout: Option<ExamLoadoutPatch>,
     #[serde(default)]
     pub presets: Option<Vec<LoadoutPreset>>,
     #[serde(default)]
@@ -832,6 +859,7 @@ pub struct EquipResponse {
     pub applied: bool,
     pub conflict_resolved: bool,
     pub wallet: UserWalletDoc,
+    pub equipped_exam_loadout: CanonicalExamLoadout,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -895,6 +923,18 @@ pub struct SyncOutboxResponse {
 // =========================================================================
 // WALLET INITIALIZATION & DAILY CAP ROLLOVER
 // =========================================================================
+
+/// Lightweight read-only lookup of a user's `ExamEquippedLoadout` (no wallet creation write side-effects).
+/// Safely returns `ExamEquippedLoadout::default()` if the user does not have a wallet document yet.
+pub async fn load_user_exam_loadout_readonly(db: &Database, user_id: &str) -> ExamEquippedLoadout {
+    db.collection::<UserWalletDoc>("user_wallets")
+        .find_one(doc! { "user_id": user_id })
+        .await
+        .ok()
+        .flatten()
+        .map(|w| w.exam_equipped)
+        .unwrap_or_default()
+}
 
 pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserWalletDoc> {
     let col = db.collection::<UserWalletDoc>("user_wallets");
@@ -1816,6 +1856,11 @@ async fn process_equip(
         None => None,
     };
 
+    let sanitized_exam_loadout = match req.equipped_exam_loadout {
+        Some(ref patch) if patch.has_any() => Some(validate_exam_loadout_ownership(&wallet, patch)?),
+        _ => None,
+    };
+
     let apply_lww = should_apply_equip_update(wallet.updated_at_ms, req.updated_at_ms);
 
     // Monotonic progress fields always merge safely (never regress onboarding or lose read chapters)
@@ -1833,11 +1878,13 @@ async fn process_equip(
         .unwrap_or(false);
 
     if !apply_lww && !onboarding_changed && !chapters_changed {
+        let canonical = wallet.exam_equipped.to_canonical();
         return Ok(EquipResponse {
             ok: true,
             applied: false,
             conflict_resolved: true,
             wallet,
+            equipped_exam_loadout: canonical,
         });
     }
 
@@ -1877,6 +1924,13 @@ async fn process_equip(
                 );
             }
         }
+        if let Some(ex_eq) = sanitized_exam_loadout {
+            set_doc.insert(
+                "exam_equipped",
+                to_bson(&ex_eq)
+                    .map_err(|_| AppError::internal("Không thể mã hóa cấu hình phòng thi."))?,
+            );
+        }
         if let Some(presets) = sanitized_presets {
             if !(presets.is_empty() && !wallet.presets.is_empty() && !explicit_clear) {
                 set_doc.insert(
@@ -1909,11 +1963,13 @@ async fn process_equip(
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ví MetaLearn Coin."))?;
 
+    let canonical = updated_wallet.exam_equipped.to_canonical();
     Ok(EquipResponse {
         ok: true,
         applied: apply_lww,
         conflict_resolved: !apply_lww,
         wallet: updated_wallet,
+        equipped_exam_loadout: canonical,
     })
 }
 
@@ -1949,6 +2005,7 @@ pub async fn get_catalog(
             (Vec::new(), HashSet::new())
         };
         let payload = catalog_registry::build_catalog_payload_filtered(&CatalogFilterOptions {
+            tab: None,
             mega_group: q.mega_group.as_deref(),
             category: q.category.as_deref(),
             rarity: q.rarity.as_deref(),
@@ -2010,6 +2067,7 @@ pub async fn get_catalog(
     } else {
         state.cache.record_miss();
         let built = catalog_registry::build_catalog_payload_filtered(&CatalogFilterOptions {
+            tab: None,
             mega_group: q.mega_group.as_deref(),
             category: q.category.as_deref(),
             rarity: q.rarity.as_deref(),
@@ -2263,12 +2321,21 @@ pub async fn equip_preset_by_id(
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ví."))?;
 
+    let canonical = updated.exam_equipped.to_canonical();
     Ok(Json(EquipResponse {
         ok: true,
         applied: true,
         conflict_resolved: false,
         wallet: updated,
+        equipped_exam_loadout: canonical,
     }))
+}
+
+#[derive(Serialize)]
+struct WalletWithExamLoadoutResponse {
+    #[serde(flatten)]
+    wallet: UserWalletDoc,
+    equipped_exam_loadout: CanonicalExamLoadout,
 }
 
 /// `GET /api/economy/wallet` (with Weak ETag + `private, no-cache`)
@@ -2279,9 +2346,14 @@ pub async fn get_wallet(
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
     let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let equipped_exam_loadout = wallet.exam_equipped.to_canonical();
+    let payload = WalletWithExamLoadoutResponse {
+        wallet,
+        equipped_exam_loadout,
+    };
     Ok(json_response_with_etag(
         &headers,
-        &wallet,
+        &payload,
         CachePolicy::PRIVATE_REVALIDATE,
         None,
     ))
@@ -2678,30 +2750,16 @@ pub async fn get_economy_info(
     ))
 }
 
-/// `GET /api/economy/rotation` — Weekly Rotating Limited Shop (Hard Sink, deterministic per ISO week).
-pub async fn get_weekly_rotation(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> AppResult<Response> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
+/// Builds deterministic weekly rotating shop payload (15% MLC discount) for a given epoch-ms.
+pub fn build_weekly_rotation_payload(now_ms: i64) -> serde_json::Value {
     let (_, week_key, _, next_week_ms) = crate::routes::quests::current_utc7_periods(now_ms);
-    let cache_key = format!("rotation:{week_key}");
-    if let Some(cached) = state.cache.economy_config.get(&cache_key).await {
-        state.cache.record_hit();
-        return Ok(json_response_with_etag(
-            &headers,
-            &cached,
-            CachePolicy::PUBLIC_CATALOG,
-            Some("HIT"),
-        ));
-    }
-    state.cache.record_miss();
-
     let rare_pool: Vec<&catalog_registry::CatalogItem> = catalog_registry::all_items()
         .iter()
         .filter(|it| !it.free && matches!(it.rarity, "epic" | "legendary" | "mythic"))
         .collect();
-    let week_seed: usize = week_key.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let week_seed: usize = week_key
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
     let mut featured = Vec::new();
     if !rare_pool.is_empty() {
         for slot in 0..6usize {
@@ -2719,17 +2777,59 @@ pub async fn get_weekly_rotation(
                 "rarity": it.rarity,
                 "original_price_mlc": it.price,
                 "rotation_price_mlc": ((it.price as f64) * 0.85).round() as i64,
+                "discount_pct": 15,
                 "mlg_cost": mlg_bonus_cost,
                 "limited_tag": format!("Xoay vòng tuần {week_key}"),
             }));
         }
     }
 
-    let payload = json!({
+    json!({
         "week_key": week_key,
         "resets_at_ms": next_week_ms,
+        "discount_pct": 15,
         "items": featured,
-    });
+    })
+}
+
+/// Returns the discounted `-15%` MLC price if `item_id` is currently featured in this week's rotation.
+pub fn lookup_weekly_rotation_price(item_id: &str, now_ms: i64) -> Option<i64> {
+    let rot = build_weekly_rotation_payload(now_ms);
+    let items = rot.get("items")?.as_array()?;
+    let target = item_id.trim();
+    for entry in items {
+        let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id.eq_ignore_ascii_case(target)
+            || id
+                .strip_prefix("theme:")
+                .is_some_and(|bare| bare.eq_ignore_ascii_case(target))
+        {
+            return entry.get("rotation_price_mlc").and_then(|v| v.as_i64());
+        }
+    }
+    None
+}
+
+/// `GET /api/economy/rotation` — Weekly Rotating Limited Shop (Hard Sink, deterministic per ISO week).
+pub async fn get_weekly_rotation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (_, week_key, _, _) = crate::routes::quests::current_utc7_periods(now_ms);
+    let cache_key = format!("rotation:{week_key}");
+    if let Some(cached) = state.cache.economy_config.get(&cache_key).await {
+        state.cache.record_hit();
+        return Ok(json_response_with_etag(
+            &headers,
+            &cached,
+            CachePolicy::PUBLIC_CATALOG,
+            Some("HIT"),
+        ));
+    }
+    state.cache.record_miss();
+
+    let payload = build_weekly_rotation_payload(now_ms);
     state
         .cache
         .economy_config
@@ -2741,6 +2841,814 @@ pub async fn get_weekly_rotation(
         CachePolicy::PUBLIC_CATALOG,
         Some("MISS"),
     ))
+}
+
+// =========================================================================
+// UNIFIED SHOP v4 SINGLE SOURCE OF TRUTH (/api/shop/catalog, /purchase, /equip)
+// =========================================================================
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct UnifiedShopCatalogQuery {
+    pub tab: Option<String>,
+    #[serde(alias = "megaGroup")]
+    pub mega_group: Option<String>,
+    pub category: Option<String>,
+    pub rarity: Option<String>,
+    pub style: Option<String>,
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub sort: Option<String>,
+    pub page: Option<u64>,
+    pub limit: Option<u64>,
+}
+
+fn filter_exam_items_for_unified_catalog(
+    all_exam_items: &[ExamShopItemDoc],
+    q: &UnifiedShopCatalogQuery,
+    owned_set: Option<&HashSet<String>>,
+    exam_equipped: Option<&ExamEquippedLoadout>,
+) -> Vec<ExamShopItemDoc> {
+    let tab_norm = q
+        .tab
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let cat_norm = q
+        .category
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let rarity_norm = q
+        .rarity
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let status_norm = q
+        .status
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let query_norm = q
+        .q
+        .as_deref()
+        .map(crate::matching::normalize_vn)
+        .filter(|s| !s.is_empty());
+
+    // Only apply sub-filters to exam_items when the caller specifically queries `tab=exam_room`
+    // (otherwise return all 21 exam room items so a unified `/api/shop/catalog` call receives the full Exam Room set).
+    if tab_norm.as_deref() != Some("exam_room") {
+        return all_exam_items.to_vec();
+    }
+
+    let mut filtered: Vec<ExamShopItemDoc> = all_exam_items
+        .iter()
+        .filter(|it| match cat_norm.as_deref() {
+            None => true,
+            Some(c) => bounty::exam_shop_category_matches(it, c),
+        })
+        .filter(|it| match rarity_norm.as_deref() {
+            None => true,
+            Some("unique") | Some("mythic") => {
+                it.rarity.eq_ignore_ascii_case("mythic") || it.rarity.eq_ignore_ascii_case("unique")
+            }
+            Some(r) => it.rarity.eq_ignore_ascii_case(r),
+        })
+        .filter(|it| match status_norm.as_deref() {
+            None => true,
+            Some("owned") => {
+                it.price_mlc == 0 || owned_set.map(|s| s.contains(&it.id)).unwrap_or(false)
+            }
+            Some("unowned") => {
+                it.price_mlc > 0 && !owned_set.map(|s| s.contains(&it.id)).unwrap_or(false)
+            }
+            Some("equipped") => exam_equipped
+                .map(|eq| match it.category.as_str() {
+                    "exam_theme" => {
+                        eq.exam_theme == it.id || (eq.exam_theme.is_empty() && it.price_mlc == 0)
+                    }
+                    "answer_effect" => {
+                        eq.answer_effect == it.id
+                            || (eq.answer_effect.is_empty() && it.price_mlc == 0)
+                    }
+                    "transition_effect" => {
+                        eq.transition_effect == it.id
+                            || (eq.transition_effect.is_empty() && it.price_mlc == 0)
+                    }
+                    "timer_skin" => {
+                        eq.timer_skin == it.id || (eq.timer_skin.is_empty() && it.price_mlc == 0)
+                    }
+                    "celebration_effect" => {
+                        eq.celebration_effect == it.id
+                            || (eq.celebration_effect.is_empty() && it.price_mlc == 0)
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false),
+            _ => true,
+        })
+        .filter(|it| match query_norm.as_deref() {
+            None => true,
+            Some(qn) => {
+                let name_norm = crate::matching::normalize_vn(&it.name);
+                let desc_norm = crate::matching::normalize_vn(&bounty::sanitize_exam_shop_description(
+                    &it.id,
+                    &it.description,
+                ));
+                let id_norm = it.id.to_ascii_lowercase();
+                name_norm.contains(qn)
+                    || desc_norm.contains(qn)
+                    || id_norm.contains(qn)
+                    || it.skin_key.to_ascii_lowercase().contains(qn)
+                    || it.category.to_ascii_lowercase().contains(qn)
+            }
+        })
+        .cloned()
+        .collect();
+
+    if let Some(sort_mode) = q.sort.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+        match sort_mode.as_str() {
+            "price_asc" => filtered.sort_by(|a, b| a.price_mlc.cmp(&b.price_mlc).then_with(|| a.sort_order.cmp(&b.sort_order))),
+            "price_desc" => filtered.sort_by(|a, b| b.price_mlc.cmp(&a.price_mlc).then_with(|| a.sort_order.cmp(&b.sort_order))),
+            "name_asc" | "name" => filtered.sort_by(|a, b| a.name.cmp(&b.name)),
+            _ => {}
+        }
+    }
+
+    filtered
+}
+
+/// Pure unified catalog builder for `GET /api/shop/catalog` (1,080 Shop items + 21 Exam Room items).
+pub fn build_unified_shop_catalog_payload(
+    q: &UnifiedShopCatalogQuery,
+    all_exam_items: &[ExamShopItemDoc],
+    wallet: Option<&UserWalletDoc>,
+    now_ms: i64,
+) -> serde_json::Value {
+    let owned_slice = wallet.map(|w| w.owned_items.as_slice());
+    let owned_set: Option<HashSet<String>> =
+        wallet.map(|w| w.owned_items.iter().cloned().collect());
+    let equipped_ids: Option<HashSet<String>> = wallet.map(|w| collect_equipped_ids(&w.equipped));
+    let exam_equipped_ref = wallet.map(|w| &w.exam_equipped);
+
+    let mut base = catalog_registry::build_catalog_payload_filtered(&CatalogFilterOptions {
+        tab: q.tab.as_deref(),
+        mega_group: q.mega_group.as_deref(),
+        category: q.category.as_deref(),
+        rarity: q.rarity.as_deref(),
+        style: q.style.as_deref(),
+        status: q.status.as_deref(),
+        query: q.q.as_deref(),
+        sort: q.sort.as_deref(),
+        page: q.page,
+        limit: q.limit,
+        owned_items: owned_slice,
+        equipped_ids: equipped_ids.as_ref(),
+    });
+
+    let filtered_exam = filter_exam_items_for_unified_catalog(
+        all_exam_items,
+        q,
+        owned_set.as_ref(),
+        exam_equipped_ref,
+    );
+    let exam_items_json =
+        bounty::build_exam_shop_items_json(&filtered_exam, owned_set.as_ref(), exam_equipped_ref);
+
+    let weekly_rotation = build_weekly_rotation_payload(now_ms);
+    let tab_counts = catalog_registry::compute_shop_tab_counts(owned_slice, all_exam_items);
+    let shop_items_count = catalog_registry::all_items().len();
+    let exam_items_count = all_exam_items.len();
+    let combined_total_items = shop_items_count + exam_items_count;
+
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("total_items".to_string(), json!(combined_total_items));
+        obj.insert("shop_items_count".to_string(), json!(shop_items_count));
+        obj.insert("exam_items_count".to_string(), json!(exam_items_count));
+        obj.insert("exam_items".to_string(), json!(exam_items_json));
+        obj.insert("weekly_rotation".to_string(), weekly_rotation);
+        obj.insert("tab_counts".to_string(), tab_counts);
+
+        if q.tab
+            .as_deref()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("exam_room"))
+        {
+            let ex_len = filtered_exam.len() as u64;
+            obj.insert("filtered_count".to_string(), json!(ex_len));
+            obj.insert("total".to_string(), json!(ex_len));
+        }
+
+        if let Some(w) = wallet {
+            obj.insert("owned_items".to_string(), json!(w.owned_items));
+            obj.insert("equipped".to_string(), json!(w.equipped));
+            obj.insert("exam_equipped".to_string(), json!(w.exam_equipped));
+            obj.insert(
+                "equipped_exam_loadout".to_string(),
+                json!(w.exam_equipped.to_canonical()),
+            );
+            obj.insert("balance".to_string(), json!(w.balance));
+        }
+    }
+
+    base
+}
+
+/// `GET /api/shop/catalog` — Unified Shop & Exam Room Single Source of Truth (Moka cached + Weak ETag 304).
+pub async fn get_unified_shop_catalog(
+    State(state): State<AppState>,
+    opt_auth: OptionalAuthUser,
+    headers: HeaderMap,
+    Query(q): Query<UnifiedShopCatalogQuery>,
+) -> AppResult<Response> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let all_exam_items = bounty::all_exam_shop_items();
+
+    if let Some(ref user) = opt_auth.0 {
+        let db = state.db.get().await?;
+        let wallet = get_or_init_wallet(&db, &user.id).await?;
+        let payload =
+            build_unified_shop_catalog_payload(&q, all_exam_items, Some(&wallet), now_ms);
+        return Ok(json_response_with_etag(
+            &headers,
+            &payload,
+            CachePolicy::PRIVATE_REVALIDATE,
+            Some("BYPASS"),
+        ));
+    }
+
+    let (_, week_key, _, _) = crate::routes::quests::current_utc7_periods(now_ms);
+    let tab_key = q
+        .tab
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mg_key = q
+        .mega_group
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let cat_key = q
+        .category
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let rarity_key = q
+        .rarity
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let style_key = q
+        .style
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let status_key = q
+        .status
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let q_key = q
+        .q
+        .as_deref()
+        .map(crate::matching::normalize_vn)
+        .unwrap_or_default();
+    let sort_key = q
+        .sort
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let cache_key = format!(
+        "v4shop|wk={week_key}|t={tab_key}|mg={mg_key}|c={cat_key}|r={rarity_key}|st={style_key}|s={status_key}|q={q_key}|o={sort_key}|p={:?}|l={:?}",
+        q.page, q.limit
+    );
+
+    let (payload, hit) = if let Some(cached) = state.cache.shop_catalog.get(&cache_key).await {
+        state.cache.record_hit();
+        (cached, true)
+    } else {
+        state.cache.record_miss();
+        let built = build_unified_shop_catalog_payload(&q, all_exam_items, None, now_ms);
+        state.cache.shop_catalog.insert(cache_key, built.clone()).await;
+        (built, false)
+    };
+
+    Ok(json_response_with_etag(
+        &headers,
+        &payload,
+        CachePolicy::PUBLIC_CATALOG,
+        Some(if hit { "HIT" } else { "MISS" }),
+    ))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UnifiedShopPurchaseRequest {
+    pub item_id: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Ignored by server (price is ALWAYS resolved from server-side registry).
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub price: Option<i64>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub use_weekly_rotation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnifiedPurchaseValidation {
+    Proceed {
+        item_id: String,
+        item_name: String,
+        item_kind: &'static str,
+        category: String,
+        item_keys: Vec<String>,
+        authoritative_price: i64,
+    },
+    AlreadyOwned {
+        item_id: String,
+        item_kind: &'static str,
+    },
+    InsufficientCoins {
+        balance: i64,
+        price: i64,
+    },
+}
+
+/// Validates a unified purchase request against BOTH Exam Room Shop (21 items) and Main Shop Catalog (1,080 items).
+/// Strictly uses server-side pricing (never trusts client `price`).
+pub fn validate_unified_shop_purchase(
+    wallet: &UserWalletDoc,
+    item_id: &str,
+    requested_category: Option<&str>,
+    use_weekly_rotation: bool,
+    now_ms: i64,
+) -> AppResult<UnifiedPurchaseValidation> {
+    let clean_item = item_id.trim();
+    if clean_item.is_empty()
+        || clean_item.len() > MAX_ITEM_ID_LEN
+        || clean_item.chars().any(char::is_control)
+    {
+        return Err(AppError::validation(
+            "INVALID_ITEM_ID",
+            "Mã vật phẩm không hợp lệ.",
+        ));
+    }
+
+    // 1. Check authoritative Exam Room Shop registry first (`exam_theme_*`, `ans_fx_*`, `trans_fx_*`, `timer_skin_*`, `celeb_fx_*`)
+    if let Some(exam_item) = bounty::lookup_exam_shop_item(clean_item) {
+        if let Some(req_cat) = requested_category.map(str::trim).filter(|s| !s.is_empty()) {
+            if !bounty::exam_shop_category_matches(exam_item, req_cat) {
+                return Err(AppError::validation(
+                    "INVALID_CATEGORY",
+                    "Danh mục vật phẩm phòng thi không khớp với danh mục trên máy chủ.",
+                ));
+            }
+        }
+        if bounty::is_exam_shop_item_owned(&wallet.owned_items, exam_item) {
+            return Ok(UnifiedPurchaseValidation::AlreadyOwned {
+                item_id: exam_item.id.clone(),
+                item_kind: "exam_room",
+            });
+        }
+        if wallet.balance < exam_item.price_mlc {
+            return Ok(UnifiedPurchaseValidation::InsufficientCoins {
+                balance: wallet.balance,
+                price: exam_item.price_mlc,
+            });
+        }
+        return Ok(UnifiedPurchaseValidation::Proceed {
+            item_id: exam_item.id.clone(),
+            item_name: exam_item.name.clone(),
+            item_kind: "exam_room",
+            category: exam_item.category.clone(),
+            item_keys: vec![exam_item.id.clone()],
+            authoritative_price: exam_item.price_mlc,
+        });
+    }
+
+    // 2. Check authoritative Main Shop Catalog registry (1,080 items)
+    let catalog_item = catalog_registry::lookup_item(clean_item).ok_or_else(|| {
+        AppError::validation(
+            "UNKNOWN_ITEM",
+            format!("Vật phẩm '{clean_item}' không tồn tại trong danh mục cửa hàng."),
+        )
+    })?;
+
+    if let Some(req_cat) = requested_category.map(str::trim).filter(|s| !s.is_empty()) {
+        if !catalog_registry::category_matches(catalog_item, req_cat) {
+            return Err(AppError::validation(
+                "INVALID_CATEGORY",
+                "Danh mục vật phẩm không khớp với danh mục trên máy chủ.",
+            ));
+        }
+    }
+
+    if catalog_item.free || catalog_registry::is_item_owned(&wallet.owned_items, catalog_item.id) {
+        return Ok(UnifiedPurchaseValidation::AlreadyOwned {
+            item_id: catalog_item.id.to_string(),
+            item_kind: "shop",
+        });
+    }
+
+    let authoritative_price = if use_weekly_rotation {
+        lookup_weekly_rotation_price(catalog_item.id, now_ms).unwrap_or(catalog_item.price)
+    } else {
+        catalog_item.price
+    };
+
+    if wallet.balance < authoritative_price {
+        return Ok(UnifiedPurchaseValidation::InsufficientCoins {
+            balance: wallet.balance,
+            price: authoritative_price,
+        });
+    }
+
+    Ok(UnifiedPurchaseValidation::Proceed {
+        item_id: catalog_item.id.to_string(),
+        item_name: catalog_item.name.to_string(),
+        item_kind: "shop",
+        category: catalog_item.category.to_string(),
+        item_keys: catalog_registry::canonical_ownership_keys(catalog_item),
+        authoritative_price,
+    })
+}
+
+/// `POST /api/shop/purchase` — Unified atomic purchase for both Shop (1,080) and Exam Room (21) items.
+pub async fn unified_shop_purchase(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UnifiedShopPurchaseRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let (item_id, item_name, item_kind, category, item_keys, authoritative_price) =
+        match validate_unified_shop_purchase(
+            &wallet,
+            &req.item_id,
+            req.category.as_deref(),
+            req.use_weekly_rotation,
+            now_ms,
+        )? {
+            UnifiedPurchaseValidation::AlreadyOwned { item_id, item_kind } => {
+                let canonical = wallet.exam_equipped.to_canonical();
+                return Ok(Json(json!({
+                    "ok": true,
+                    "purchased": false,
+                    "already_owned": true,
+                    "duplicate": true,
+                    "item_id": item_id,
+                    "item_kind": item_kind,
+                    "price_paid_mlc": 0,
+                    "balance": wallet.balance,
+                    "owned_items": wallet.owned_items,
+                    "equipped": wallet.equipped,
+                    "exam_equipped": wallet.exam_equipped,
+                    "equipped_exam_loadout": canonical,
+                })));
+            }
+            UnifiedPurchaseValidation::InsufficientCoins { balance, price } => {
+                return Err(AppError::validation(
+                    "INSUFFICIENT_COINS",
+                    format!(
+                        "Số dư MetaLearn Coin không đủ (cần {price} MLC, hiện có {balance} MLC)."
+                    ),
+                ));
+            }
+            UnifiedPurchaseValidation::Proceed {
+                item_id,
+                item_name,
+                item_kind,
+                category,
+                item_keys,
+                authoritative_price,
+            } => (
+                item_id,
+                item_name,
+                item_kind,
+                category,
+                item_keys,
+                authoritative_price,
+            ),
+        };
+
+    let idemp = match req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => validate_idempotency_key(raw)?,
+        None => format!("shop_buy:{}:{}", auth.user.id, item_id),
+    };
+
+    let title_vi = if item_kind == "exam_room" {
+        format!("Mua giao diện phòng thi \"{item_name}\"")
+    } else {
+        format!("Mua vật phẩm cửa hàng \"{item_name}\"")
+    };
+
+    let outcome = run_mlc_transaction(
+        &db,
+        MlcTxSpec {
+            user_id: auth.user.id.clone(),
+            idempotency_key: idemp,
+            kind: "SHOP_PURCHASE".to_string(),
+            delta_mlc: -authoritative_price,
+            grant_items: item_keys.clone(),
+            require_unowned_grant_items: true,
+            flow_type: Some("sink".to_string()),
+            metadata: json!({
+                "item_id": &item_id,
+                "item_kind": item_kind,
+                "category": &category,
+                "price_mlc": authoritative_price,
+                "item_keys": &item_keys,
+                "title_vi": title_vi,
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    if !outcome.duplicate {
+        let ws_patch = build_wallet_ws_patch(&outcome.wallet, "shop_purchase", &item_keys);
+        state.realtime.push_user(
+            &auth.user.id,
+            crate::realtime::RealtimeEvent::new("wallet:updated", None, ws_patch),
+        );
+    }
+
+    let canonical = outcome.wallet.exam_equipped.to_canonical();
+    Ok(Json(json!({
+        "ok": true,
+        "purchased": !outcome.duplicate,
+        "already_owned": outcome.duplicate,
+        "duplicate": outcome.duplicate,
+        "item_id": item_id,
+        "item_kind": item_kind,
+        "price_paid_mlc": if outcome.duplicate { 0 } else { authoritative_price },
+        "balance": outcome.wallet.balance,
+        "owned_items": outcome.wallet.owned_items,
+        "equipped": outcome.wallet.equipped,
+        "exam_equipped": outcome.wallet.exam_equipped,
+        "equipped_exam_loadout": canonical,
+    })))
+}
+
+/// Validates and merges an incoming `ExamLoadoutPatch` against `wallet.owned_items`.
+/// Strictly rejects any unowned paid or unknown Exam Room item with HTTP `403 ITEM_NOT_OWNED`.
+pub fn validate_exam_loadout_ownership(
+    wallet: &UserWalletDoc,
+    patch: &ExamLoadoutPatch,
+) -> AppResult<ExamEquippedLoadout> {
+    let mut next = wallet.exam_equipped.clone();
+
+    let resolve_slot = |category: &str, raw_opt: &Option<String>, current: &str| -> AppResult<String> {
+        let Some(raw) = raw_opt.as_deref() else {
+            return Ok(current.to_string());
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(String::new());
+        }
+        if let Some(it) = bounty::lookup_exam_shop_item_for_slot(category, trimmed) {
+            if !bounty::is_exam_shop_item_owned(&wallet.owned_items, it) {
+                return Err(AppError::item_not_owned(
+                    it.id.clone(),
+                    format!(
+                        "Bạn chưa sở hữu vật phẩm phòng thi '{}' nên không thể trang bị.",
+                        it.name
+                    ),
+                ));
+            }
+            return Ok(it.id.clone());
+        }
+        // Check if caller passed an exam item belonging to a DIFFERENT category
+        if let Some(other) = bounty::lookup_exam_shop_item(trimmed) {
+            return Err(AppError::validation(
+                "INVALID_CATEGORY",
+                format!(
+                    "Vật phẩm '{}' thuộc danh mục '{}', không thể gắn vào ô '{}'.",
+                    other.id, other.category, category
+                ),
+            ));
+        }
+        // Unknown / forged item ID is strictly blocked with 403 ITEM_NOT_OWNED
+        Err(AppError::item_not_owned(
+            trimmed.to_string(),
+            format!("Bạn chưa sở hữu vật phẩm phòng thi '{trimmed}' nên không thể trang bị."),
+        ))
+    };
+
+    next.exam_theme = resolve_slot("exam_theme", &patch.exam_theme, &next.exam_theme)?;
+    next.answer_effect = resolve_slot("answer_effect", &patch.answer_effect, &next.answer_effect)?;
+    next.transition_effect = resolve_slot(
+        "transition_effect",
+        &patch.transition_effect,
+        &next.transition_effect,
+    )?;
+    next.timer_skin = resolve_slot("timer_skin", &patch.timer_skin, &next.timer_skin)?;
+    next.celebration_effect = resolve_slot(
+        "celebration_effect",
+        &patch.celebration_effect,
+        &next.celebration_effect,
+    )?;
+
+    Ok(next)
+}
+
+/// Validates a 1-click single-item equip across both Exam Room and Main Shop catalogs.
+/// Strictly returns `403 ITEM_NOT_OWNED` if the item is paid/unknown and not owned.
+pub fn validate_single_item_equip(
+    wallet: &UserWalletDoc,
+    raw_item_id: &str,
+) -> AppResult<(Option<EquippedLoadout>, Option<ExamEquippedLoadout>)> {
+    let trimmed = raw_item_id.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_ITEM_ID_LEN || trimmed.chars().any(char::is_control) {
+        return Err(AppError::validation(
+            "INVALID_ITEM_ID",
+            "Mã vật phẩm cần trang bị không hợp lệ.",
+        ));
+    }
+
+    // 1. Exam Room item?
+    if let Some(exam_item) = bounty::lookup_exam_shop_item(trimmed) {
+        if !bounty::is_exam_shop_item_owned(&wallet.owned_items, exam_item) {
+            return Err(AppError::item_not_owned(
+                exam_item.id.clone(),
+                format!(
+                    "Bạn chưa sở hữu vật phẩm phòng thi '{}' nên không thể trang bị.",
+                    exam_item.name
+                ),
+            ));
+        }
+        let mut next_exam = wallet.exam_equipped.clone();
+        match exam_item.category.as_str() {
+            "exam_theme" => next_exam.exam_theme = exam_item.id.clone(),
+            "answer_effect" => next_exam.answer_effect = exam_item.id.clone(),
+            "transition_effect" => next_exam.transition_effect = exam_item.id.clone(),
+            "timer_skin" => next_exam.timer_skin = exam_item.id.clone(),
+            "celebration_effect" => next_exam.celebration_effect = exam_item.id.clone(),
+            _ => {
+                return Err(AppError::validation(
+                    "INVALID_CATEGORY",
+                    "Danh mục phòng thi không hợp lệ.",
+                ));
+            }
+        }
+        return Ok((None, Some(next_exam)));
+    }
+
+    // 2. Main Shop Catalog item?
+    if let Some(cat_item) = catalog_registry::lookup_item(trimmed) {
+        if !catalog_registry::is_item_owned(&wallet.owned_items, cat_item.id) {
+            return Err(AppError::item_not_owned(
+                cat_item.id.to_string(),
+                format!(
+                    "Bạn chưa sở hữu vật phẩm '{}' nên không thể trang bị.",
+                    cat_item.name
+                ),
+            ));
+        }
+        let mut next_eq = wallet.equipped.clone();
+        let val = cat_item
+            .id
+            .strip_prefix("theme:")
+            .unwrap_or(cat_item.id)
+            .to_string();
+        match cat_item.category {
+            "titles" => next_eq.title = val,
+            "badges" => next_eq.badge = val,
+            "ui_effects" => next_eq.ui_effect = val,
+            "sound_packs" => next_eq.sound_pack = val,
+            "backgrounds" => next_eq.background = val,
+            "task_effects" => next_eq.task_effect = val,
+            "cursor_trails" => next_eq.cursor_trail = val,
+            "click_effects" => next_eq.click_effect = val,
+            "avatars" => next_eq.avatar = val,
+            "avatar_frames" => next_eq.avatar_frame = val,
+            "themes" => next_eq.theme = val,
+            "animated_themes" => next_eq.animated_theme = val,
+            "banners" => next_eq.banner = val,
+            "chat_bubbles" => next_eq.chat_bubble = val,
+            "pets" => next_eq.pet_id = val,
+            "bgm_packs" => next_eq.bgm_pack = val,
+            "stickers" => {
+                if !next_eq.stickers.iter().any(|s| s == &val) && next_eq.stickers.len() < MAX_STICKERS
+                {
+                    next_eq.stickers.push(val);
+                }
+            }
+            _ => {
+                return Err(AppError::validation(
+                    "INVALID_CATEGORY",
+                    "Danh mục vật phẩm không hỗ trợ trang bị trực tiếp.",
+                ));
+            }
+        }
+        return Ok((Some(next_eq), None));
+    }
+
+    Err(AppError::item_not_owned(
+        trimmed.to_string(),
+        format!("Bạn chưa sở hữu vật phẩm '{trimmed}' nên không thể trang bị."),
+    ))
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UnifiedShopEquipRequest {
+    #[serde(default)]
+    pub item_id: Option<String>,
+    #[serde(default)]
+    pub equipped: Option<EquippedLoadout>,
+    #[serde(default, alias = "exam_equipped")]
+    pub equipped_exam_loadout: Option<ExamLoadoutPatch>,
+    #[serde(default)]
+    pub presets: Option<Vec<LoadoutPreset>>,
+    #[serde(default)]
+    pub onboarding_completed_v1: Option<bool>,
+    #[serde(default)]
+    pub read_handbook_chapters: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub custom_avatar_url: Option<Option<String>>,
+    #[serde(default)]
+    pub updated_at_ms: Option<i64>,
+    #[serde(default)]
+    pub explicit_clear: Option<bool>,
+}
+
+/// `PUT /api/shop/equip` — Unified equip for both profile/space/audio (`equipped`) and Exam Room (`equipped_exam_loadout`).
+/// Strictly enforces ownership lock with HTTP `403 ITEM_NOT_OWNED`.
+pub async fn unified_shop_equip(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UnifiedShopEquipRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+
+    let mut effective_equipped = req.equipped;
+    let mut effective_exam_patch = req.equipped_exam_loadout;
+
+    if let Some(ref single_id) = req.item_id {
+        if !single_id.trim().is_empty() {
+            let (eq_opt, ex_opt) = validate_single_item_equip(&wallet, single_id)?;
+            if let Some(eq) = eq_opt {
+                if effective_equipped.is_none() {
+                    effective_equipped = Some(eq);
+                }
+            }
+            if let Some(ex) = ex_opt {
+                let patch = effective_exam_patch.get_or_insert_with(ExamLoadoutPatch::default);
+                if patch.exam_theme.is_none() && ex.exam_theme != wallet.exam_equipped.exam_theme {
+                    patch.exam_theme = Some(ex.exam_theme);
+                }
+                if patch.answer_effect.is_none()
+                    && ex.answer_effect != wallet.exam_equipped.answer_effect
+                {
+                    patch.answer_effect = Some(ex.answer_effect);
+                }
+                if patch.transition_effect.is_none()
+                    && ex.transition_effect != wallet.exam_equipped.transition_effect
+                {
+                    patch.transition_effect = Some(ex.transition_effect);
+                }
+                if patch.timer_skin.is_none() && ex.timer_skin != wallet.exam_equipped.timer_skin {
+                    patch.timer_skin = Some(ex.timer_skin);
+                }
+                if patch.celebration_effect.is_none()
+                    && ex.celebration_effect != wallet.exam_equipped.celebration_effect
+                {
+                    patch.celebration_effect = Some(ex.celebration_effect);
+                }
+            }
+        }
+    }
+
+    let equip_req = EquipRequest {
+        equipped: effective_equipped,
+        equipped_exam_loadout: effective_exam_patch,
+        presets: req.presets,
+        onboarding_completed_v1: req.onboarding_completed_v1,
+        read_handbook_chapters: req.read_handbook_chapters,
+        custom_avatar_url: req.custom_avatar_url,
+        updated_at_ms: req.updated_at_ms,
+        explicit_clear: req.explicit_clear,
+    };
+
+    let resp = process_equip(&db, &auth.user.id, equip_req).await?;
+    Ok(Json(json!({
+        "ok": resp.ok,
+        "applied": resp.applied,
+        "conflict_resolved": resp.conflict_resolved,
+        "balance": resp.wallet.balance,
+        "equipped": resp.wallet.equipped,
+        "exam_equipped": resp.wallet.exam_equipped,
+        "equipped_exam_loadout": resp.equipped_exam_loadout,
+        "wallet": resp.wallet,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -3309,5 +4217,179 @@ mod tests {
         assert_eq!(mlg_for_streak_milestone(1), 0);
         assert_eq!(mlg_for_streak_milestone(7), 3);
         assert_eq!(mlg_for_streak_milestone(30), 15);
+    }
+
+    #[test]
+    fn unified_shop_purchase_enforces_insufficient_coins_duplicate_and_server_price() {
+        let now_ms = 1_766_700_000_000_i64;
+        let wallet = sample_wallet(300, vec!["exam_theme_pastel", "theme:nord"]);
+
+        // 1. Insufficient MLC for Exam Room item (`exam_theme_galaxy` costs 1500 MLC)
+        assert_eq!(
+            validate_unified_shop_purchase(&wallet, "exam_theme_galaxy", None, false, now_ms)
+                .unwrap(),
+            UnifiedPurchaseValidation::InsufficientCoins {
+                balance: 300,
+                price: 1500
+            }
+        );
+
+        // 2. Insufficient MLC for Main Shop item (`cyberpunk` costs 450 MLC)
+        assert_eq!(
+            validate_unified_shop_purchase(&wallet, "cyberpunk", Some("theme"), false, now_ms)
+                .unwrap(),
+            UnifiedPurchaseValidation::InsufficientCoins {
+                balance: 300,
+                price: 450
+            }
+        );
+
+        // 3. Duplicate / already owned (exam room & shop & free item) -> idempotent AlreadyOwned
+        assert_eq!(
+            validate_unified_shop_purchase(&wallet, "exam_theme_pastel", None, false, now_ms)
+                .unwrap(),
+            UnifiedPurchaseValidation::AlreadyOwned {
+                item_id: "exam_theme_pastel".to_string(),
+                item_kind: "exam_room",
+            }
+        );
+        assert_eq!(
+            validate_unified_shop_purchase(&wallet, "exam_theme_default", None, false, now_ms)
+                .unwrap(),
+            UnifiedPurchaseValidation::AlreadyOwned {
+                item_id: "exam_theme_default".to_string(),
+                item_kind: "exam_room",
+            }
+        );
+        assert_eq!(
+            validate_unified_shop_purchase(&wallet, "nord", None, false, now_ms).unwrap(),
+            UnifiedPurchaseValidation::AlreadyOwned {
+                item_id: "theme:nord".to_string(),
+                item_kind: "shop",
+            }
+        );
+
+        // 4. Valid Exam Room item purchase within balance (`trans_fx_smooth_slide` = 160 MLC)
+        assert_eq!(
+            validate_unified_shop_purchase(&wallet, "trans_fx_smooth_slide", None, false, now_ms)
+                .unwrap(),
+            UnifiedPurchaseValidation::Proceed {
+                item_id: "trans_fx_smooth_slide".to_string(),
+                item_name: "Trượt Mượt Lụa".to_string(),
+                item_kind: "exam_room",
+                category: "transition_effect".to_string(),
+                item_keys: vec!["trans_fx_smooth_slide".to_string()],
+                authoritative_price: 160,
+            }
+        );
+    }
+
+    #[test]
+    fn unified_shop_equip_rejects_unowned_exam_and_shop_items_with_403_item_not_owned() {
+        let wallet = sample_wallet(0, vec!["exam_theme_minimal_zen", "ans_fx_ripple", "theme:nord"]);
+
+        // Free & owned Exam Room items succeed (supports both canonical IDs and skin slugs!)
+        let patch_ok: ExamLoadoutPatch = serde_json::from_value(json!({
+            "theme": "minimal-zen",
+            "answer_effect": "ans_fx_ripple",
+            "transition": "default",
+            "timer_style": "timer_skin_default",
+            "celebration": "celeb_fx_default"
+        }))
+        .unwrap();
+        let resolved = validate_exam_loadout_ownership(&wallet, &patch_ok).expect("owned + free ok");
+        assert_eq!(resolved.exam_theme, "exam_theme_minimal_zen");
+        assert_eq!(resolved.answer_effect, "ans_fx_ripple");
+        assert_eq!(resolved.transition_effect, "trans_fx_default");
+        assert_eq!(resolved.timer_skin, "timer_skin_default");
+        assert_eq!(resolved.celebration_effect, "celeb_fx_default");
+
+        // Unowned paid Exam Room theme MUST return 403 ITEM_NOT_OWNED
+        let patch_unowned: ExamLoadoutPatch = serde_json::from_value(json!({
+            "theme": "exam_theme_galaxy"
+        }))
+        .unwrap();
+        let err = validate_exam_loadout_ownership(&wallet, &patch_unowned).unwrap_err();
+        let (code, _, item_id) = app_error_parts(&err);
+        assert_eq!(code, "ITEM_NOT_OWNED");
+        assert_eq!(item_id.as_deref(), Some("exam_theme_galaxy"));
+        assert_eq!(err.into_response().status(), StatusCode::FORBIDDEN);
+
+        // Single-item equip rejects unowned Exam Room & Shop items with 403 ITEM_NOT_OWNED
+        let err_single_exam = validate_single_item_equip(&wallet, "celeb_fx_aurora").unwrap_err();
+        assert_eq!(err_single_exam.code_str(), "ITEM_NOT_OWNED");
+        assert_eq!(err_single_exam.into_response().status(), StatusCode::FORBIDDEN);
+
+        let err_single_shop = validate_single_item_equip(&wallet, "cyberpunk").unwrap_err();
+        assert_eq!(err_single_shop.code_str(), "ITEM_NOT_OWNED");
+        assert_eq!(err_single_shop.into_response().status(), StatusCode::FORBIDDEN);
+
+        // Single-item equip allows owned Shop item
+        let (eq_opt, ex_opt) = validate_single_item_equip(&wallet, "nord").expect("owned nord");
+        assert_eq!(eq_opt.unwrap().theme, "nord");
+        assert!(ex_opt.is_none());
+    }
+
+    #[test]
+    fn unified_shop_catalog_builds_complete_payload_and_returns_weak_etag_304() {
+        let now_ms = 1_766_700_000_000_i64;
+        let all_exam = bounty::all_exam_shop_items();
+        let wallet = sample_wallet(850, vec!["exam_theme_pastel", "theme:cyberpunk"]);
+
+        let q = UnifiedShopCatalogQuery {
+            page: Some(1),
+            limit: Some(12),
+            ..Default::default()
+        };
+        let payload = build_unified_shop_catalog_payload(&q, all_exam, Some(&wallet), now_ms);
+
+        // Combined 1,080 Shop items + 21 Exam Room items = 1,101
+        assert_eq!(
+            payload["total_items"].as_u64().unwrap() as usize,
+            catalog_registry::all_items().len() + 21
+        );
+        assert_eq!(payload["exam_items"].as_array().unwrap().len(), 21);
+        assert_eq!(payload["items"].as_array().unwrap().len(), 12);
+        assert_eq!(payload["weekly_rotation"]["discount_pct"], 15);
+        assert_eq!(payload["tab_counts"]["exam_room"], 21);
+        assert!(payload["tab_counts"]["profile"].as_u64().unwrap() > 0);
+        assert!(payload["tab_counts"]["space_audio"].as_u64().unwrap() > 0);
+        assert!(payload["tab_counts"]["inventory"].as_u64().unwrap() > 0);
+        assert_eq!(payload["balance"], 850);
+        assert_eq!(
+            payload["equipped_exam_loadout"]["theme"],
+            "exam_theme_default"
+        );
+
+        // Weak ETag generation + 304 Not Modified on matching If-None-Match
+        let empty_headers = HeaderMap::new();
+        let resp_200 = json_response_with_etag(
+            &empty_headers,
+            &payload,
+            CachePolicy::PUBLIC_CATALOG,
+            Some("MISS"),
+        );
+        assert_eq!(resp_200.status(), StatusCode::OK);
+        let etag = resp_200
+            .headers()
+            .get(axum::http::header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(etag.starts_with("W/\""));
+
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(
+            axum::http::header::IF_NONE_MATCH,
+            axum::http::HeaderValue::from_str(&etag).unwrap(),
+        );
+        let resp_304 = json_response_with_etag(
+            &req_headers,
+            &payload,
+            CachePolicy::PUBLIC_CATALOG,
+            Some("HIT"),
+        );
+        assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
     }
 }

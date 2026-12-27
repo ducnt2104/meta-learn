@@ -2,48 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, MapPin, Pause, Play, Plus, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { InteractiveMindmap } from '@/components/InteractiveMindmap';
 import { useTheme } from '@/contexts/ThemeContext';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import type { MindmapNode } from '@/types';
 import { safeDiv } from './labMath';
 import { LabQuickQuizCard, type QuickQuizQuestion } from './LabQuickQuizCard';
-
-const HISTORY_QUIZ: QuickQuizQuestion[] = [
-  {
-    id: 'hist-legacy-q1',
-    question: 'Chiến thắng Điện Biên Phủ (07/05/1954) đã tạo điều kiện quyết định cho sự kiện ngoại giao quan trọng nào sau đây?',
-    options: [
-      'Ký kết Hiệp định Sơ bộ 1946',
-      'Ký kết Hiệp định Giơnevơ 1954 về chấm dứt chiến tranh ở Đông Dương',
-      'Ký kết Hiệp định Pari 1973',
-      'Thành lập Mặt trận Việt Minh 1941',
-    ],
-    answerIndex: 1,
-    explanation: 'Chiến thắng Điện Biên Phủ đập tan kế hoạch Nava, buộc thực dân Pháp ký Hiệp định Giơnevơ (7/1954) công nhận độc lập, chủ quyền ba nước Đông Dương.',
-  },
-  {
-    id: 'hist-legacy-q2',
-    question: 'Trong lịch sử khoa học thế giới, công trình Principia (1687) của Isaac Newton đặt nền tảng cho lĩnh vực nào?',
-    options: [
-      'Cơ học cổ điển và định luật vạn vật hấp dẫn',
-      'Bảng tuần hoàn các nguyên tố hóa học',
-      'Cấu trúc xoắn kép ADN',
-      'Hệ thống World Wide Web',
-    ],
-    answerIndex: 0,
-    explanation: 'Principia (1687) trình bày ba định luật chuyển động Newton và định luật vạn vật hấp dẫn — nền móng vật lí cổ điển.',
-  },
-  {
-    id: 'hist-legacy-q3',
-    question: 'Sự kiện ngày 30/04/1975 đánh dấu mốc lịch sử trọng đại nào của dân tộc Việt Nam?',
-    options: [
-      'Khai sinh nước Việt Nam Dân chủ Cộng hòa',
-      'Chiến dịch Hồ Chí Minh toàn thắng, giải phóng hoàn toàn miền Nam, thống nhất đất nước',
-      'Bắt đầu công cuộc Đổi mới toàn diện',
-      'Gia nhập Hiệp hội các quốc gia Đông Nam Á (ASEAN)',
-    ],
-    answerIndex: 1,
-    explanation: 'Đại thắng Mùa Xuân 30/04/1975 kết thúc thắng lợi 21 năm kháng chiến chống Mỹ, thu non sông về một mối.',
-  },
-];
 
 interface TimelineMilestone {
   id: string;
@@ -61,110 +23,25 @@ interface TimelineDeck {
   items: TimelineMilestone[];
 }
 
-const PRESET_DECKS: TimelineDeck[] = [
-  {
-    id: 'vn_modern',
-    label: 'Lịch sử Việt Nam hiện đại (1930–1975)',
-    items: [
-      {
-        id: 'm1',
-        year: '03/02/1930',
-        title: 'Thành lập Đảng Cộng sản Việt Nam',
-        era: 'Đấu tranh giành độc lập',
-        location: 'Cửu Long (Hương Cảng)',
-        summary: 'Hội nghị hợp nhất các tổ chức cộng sản dưới sự chủ trì của Nguyễn Ái Quốc, thông qua Cương lĩnh chính trị đầu tiên.',
-        significance: 'Chấm dứt khủng hoảng về đường lối cứu nước và giai cấp lãnh đạo cách mạng Việt Nam.',
-      },
-      {
-        id: 'm2',
-        year: '02/09/1945',
-        title: 'Cách mạng tháng Tám & Tuyên ngôn Độc lập',
-        era: 'Khai sinh nước Việt Nam mới',
-        location: 'Quảng trường Ba Đình, Hà Nội',
-        summary: 'Chủ tịch Hồ Chí Minh đọc bản Tuyên ngôn Độc lập, khai sinh nước Việt Nam Dân chủ Cộng hòa.',
-        significance: 'Mở ra kỷ nguyên độc lập, tự do; nhân dân từ thân phận nô lệ trở thành người làm chủ đất nước.',
-      },
-      {
-        id: 'm3',
-        year: '07/05/1954',
-        title: 'Chiến thắng lịch sử Điện Biên Phủ',
-        era: 'Kháng chiến chống Pháp',
-        location: 'Điện Biên Phủ',
-        summary: '56 ngày đêm chiến đấu anh dũng, tiêu diệt hoàn toàn tập đoàn cứ điểm mạnh nhất Đông Dương của thực dân Pháp.',
-        significance: 'Quyết định thắng lợi tại Hội nghị Giơnevơ 1954, chấm dứt ách thống trị thực dân cũ ở Đông Dương.',
-      },
-      {
-        id: 'm4',
-        year: '27/01/1973',
-        title: 'Ký kết Hiệp định Pari về Việt Nam',
-        era: 'Kháng chiến chống Mỹ',
-        location: 'Pari, Pháp',
-        summary: 'Hoa Kỳ cam kết tôn trọng độc lập, chủ quyền, thống nhất và toàn vẹn lãnh thổ Việt Nam; rút hết quân viễn chinh.',
-        significance: 'Tạo bước ngoặt so sánh lực lượng có lợi để tiến tới giải phóng hoàn toàn miền Nam.',
-      },
-      {
-        id: 'm5',
-        year: '30/04/1975',
-        title: 'Đại thắng Mùa Xuân 1975',
-        era: 'Thống nhất đất nước',
-        location: 'Sài Gòn – Gia Định',
-        summary: 'Chiến dịch Hồ Chí Minh toàn thắng, giải phóng hoàn toàn miền Nam, thống nhất non sông.',
-        significance: 'Mở ra kỷ nguyên độc lập, thống nhất, cả nước đi lên xây dựng và phát triển.',
-      },
-    ],
-  },
-  {
-    id: 'world_science',
-    label: 'Lịch sử Khoa học & Công nghệ Thế giới',
-    items: [
-      {
-        id: 's1',
-        year: '1687',
-        title: 'Isaac Newton công bố Principia',
-        era: 'Cách mạng Khoa học',
-        location: 'Anh',
-        summary: 'Thiết lập 3 định luật chuyển động cơ học cổ điển và định luật vạn vật hấp dẫn.',
-        significance: 'Đặt nền tảng toán học cho vật lý học hiện đại và thiên văn học trong hơn hai thế kỷ.',
-      },
-      {
-        id: 's2',
-        year: '1869',
-        title: 'Mendeleev lập Bảng tuần hoàn nguyên tố',
-        era: 'Hóa học hiện đại',
-        location: 'Nga',
-        summary: 'Sắp xếp các nguyên tố theo quy luật tuần hoàn và dự đoán chính xác tính chất nhiều nguyên tố chưa tìm thấy.',
-        significance: 'Hệ thống hóa toàn bộ hóa học vô cơ thành một cấu trúc logic chặt chẽ.',
-      },
-      {
-        id: 's3',
-        year: '1905',
-        title: 'Thuyết Tương đối hẹp & Hiệu ứng quang điện',
-        era: 'Vật lý hiện đại',
-        location: 'Thụy Sĩ',
-        summary: 'Albert Einstein công bố phương trình E = mc² và lượng tử ánh sáng.',
-        significance: 'Thay đổi căn bản nhận thức về không gian, thời gian, năng lượng và mở đường cho cơ học lượng tử.',
-      },
-      {
-        id: 's4',
-        year: '1953',
-        title: 'Khám phá cấu trúc xoắn kép ADN',
-        era: 'Sinh học phân tử',
-        location: 'Cambridge, Anh',
-        summary: 'Công bố mô hình chuỗi xoắn kép dựa trên dữ liệu nhiễu xạ tia X của Rosalind Franklin.',
-        significance: 'Giải mã cơ chế lưu trữ và nhân đôi thông tin di truyền của mọi sinh vật.',
-      },
-      {
-        id: 's5',
-        year: '1989',
-        title: 'Ra đời World Wide Web (WWW)',
-        era: 'Kỷ nguyên số',
-        location: 'CERN, Thụy Sĩ',
-        summary: 'Tim Berners-Lee đề xuất hệ thống siêu văn bản toàn cầu kết nối tri thức qua Internet.',
-        significance: 'Kết nối hàng tỷ người học và tạo nên cuộc cách mạng thông tin & trí tuệ nhân tạo ngày nay.',
-      },
-    ],
-  },
-];
+const RAW_HISTORY_BUNDLE = JSON.parse(getWasmSync().lab_history_decks_json()) as {
+  decks: TimelineDeck[];
+  quiz: Array<{
+    id: string;
+    question: string;
+    options: string[];
+    answer_index: number;
+    explanation: string;
+  }>;
+};
+
+const PRESET_DECKS: TimelineDeck[] = RAW_HISTORY_BUNDLE.decks;
+const HISTORY_QUIZ: QuickQuizQuestion[] = RAW_HISTORY_BUNDLE.quiz.map((q) => ({
+  id: q.id,
+  question: q.question,
+  options: q.options,
+  answerIndex: q.answer_index,
+  explanation: q.explanation,
+}));
 
 export default function HistoryTimelineLab() {
   const { effectiveReducedMotion } = useTheme();

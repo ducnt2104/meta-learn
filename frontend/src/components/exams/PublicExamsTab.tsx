@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Bookmark,
   Clock,
@@ -187,6 +188,147 @@ export function PublicExamsTab() {
     query || subject || grade || chapter || difficulty || durationBucket !== 'all' || bookmarkedOnly
   );
 
+  const listParentRef = useRef<HTMLDivElement | null>(null);
+  const [cols, setCols] = useState<number>(() => {
+    if (typeof window === 'undefined') return 3;
+    if (window.innerWidth < 640) return 1;
+    if (window.innerWidth < 1024) return 2;
+    return 3;
+  });
+
+  useEffect(() => {
+    const el = listParentRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width || 0;
+      if (w < 540) setCols(1);
+      else if (w < 920) setCols(2);
+      else setCols(3);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const useVirtual = items.length > 20;
+  const rows = useMemo(() => {
+    const out: PublicExamCard[][] = [];
+    for (let i = 0; i < items.length; i += cols) {
+      out.push(items.slice(i, i + cols));
+    }
+    return out;
+  }, [items, cols]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: useVirtual ? rows.length : 0,
+    getScrollElement: () => listParentRef.current,
+    estimateSize: () => 256,
+    overscan: 3,
+  });
+
+  const renderExamCard = (exam: PublicExamCard) => (
+    <article
+      key={exam.id}
+      onPointerEnter={() => scheduleExamPrefetch(exam.code)}
+      onPointerLeave={() => cancelExamPrefetch(exam.code)}
+      onFocus={() => scheduleExamPrefetch(exam.code)}
+      onBlur={() => cancelExamPrefetch(exam.code)}
+      className="card ml-virtual-card flex flex-col justify-between gap-3.5 p-4 transition-colors hover:border-accent-500/60"
+    >
+      <div className="space-y-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {exam.subject && (
+              <span className="rounded-full bg-accent-500/15 px-2.5 py-0.5 font-semibold text-accent-700 dark:text-accent-300">
+                {exam.subject}
+              </span>
+            )}
+            {exam.grade && (
+              <span className="rounded-full bg-surface-muted px-2 py-0.5 font-medium text-ink-secondary">
+                {exam.grade}
+              </span>
+            )}
+            <span className="rounded-full border border-line px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+              {examDifficultyLabel(exam.difficulty)}
+            </span>
+            {exam.bounty_pool?.enabled && exam.bounty_pool.remaining_balance > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                <Coins className="h-3 w-3" />
+                {exam.bounty_pool.remaining_balance.toLocaleString('vi-VN')} MLC
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={bookmarkBusyId === exam.id}
+            onClick={() => void handleToggleBookmark(exam)}
+            className={`rounded-lg p-1.5 transition-colors ${
+              exam.is_bookmarked
+                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+            }`}
+            title={exam.is_bookmarked ? 'Bỏ lưu đề thi' : 'Lưu đề thi yêu thích'}
+            aria-label={exam.is_bookmarked ? 'Bỏ lưu đề thi' : 'Lưu đề thi yêu thích'}
+          >
+            <Bookmark
+              className={`h-4 w-4 ${exam.is_bookmarked ? 'fill-amber-500' : ''}`}
+            />
+          </button>
+        </div>
+
+        <div>
+          <h3 className="line-clamp-2 text-base font-bold text-ink">{exam.title}</h3>
+          {exam.chapter && (
+            <p className="mt-0.5 truncate text-[11px] text-ink-muted">
+              Chương: {exam.chapter}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
+          <span className="inline-flex items-center gap-1">
+            <Clock className="h-3.5 w-3.5 text-accent-600" />
+            {exam.duration_minutes}p
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <FileText className="h-3.5 w-3.5 text-emerald-600" />
+            {exam.question_count} câu
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Users className="h-3.5 w-3.5 text-sky-600" />
+            {exam.attempts_count} lượt
+          </span>
+          <span className="inline-flex items-center gap-1 font-mono">
+            <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
+            {exam.rating_count > 0 ? exam.rating_avg.toFixed(1) : '—'}
+          </span>
+        </div>
+      </div>
+
+      <div className="space-y-2.5 border-t border-line pt-3">
+        <div className="flex items-center justify-between text-[11px] text-ink-muted">
+          <span className="truncate">Tác giả: {exam.creator_name}</span>
+          <span className="font-mono text-[10px]">{exam.bookmark_count} lưu</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPreviewExamId(exam.id)}
+            className="btn-secondary min-h-[34px] flex-1 px-2.5 py-1.5 text-xs"
+          >
+            <Eye className="h-3.5 w-3.5" /> Xem trước
+          </button>
+          <Link
+            to={`/exam/${encodeURIComponent(exam.code)}`}
+            className="btn-accent min-h-[34px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
+          >
+            <Play className="h-3.5 w-3.5" /> Bắt đầu thi
+          </Link>
+        </div>
+      </div>
+    </article>
+  );
+
   return (
     <div className="space-y-4">
       {/* Multi-Facet Filters Bar */}
@@ -352,111 +494,44 @@ export function PublicExamsTab() {
             ) : undefined
           }
         />
+      ) : useVirtual ? (
+        <div
+          ref={listParentRef}
+          className="max-h-[72vh] overflow-y-auto pr-1"
+        >
+          <div
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              width: '100%',
+              position: 'relative',
+            }}
+          >
+            {rowVirtualizer.getVirtualItems().map((vRow) => {
+              const rowExams = rows[vRow.index] || [];
+              return (
+                <div
+                  key={vRow.key}
+                  data-index={vRow.index}
+                  ref={rowVirtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${vRow.start}px)`,
+                    gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                  }}
+                  className="grid gap-4 pb-4"
+                >
+                  {rowExams.map((exam) => renderExamCard(exam))}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {items.map((exam) => (
-            <article
-              key={exam.id}
-              onMouseEnter={() => scheduleExamPrefetch(exam.code)}
-              onMouseLeave={() => cancelExamPrefetch(exam.code)}
-              onFocus={() => scheduleExamPrefetch(exam.code)}
-              onBlur={() => cancelExamPrefetch(exam.code)}
-              className="card flex flex-col justify-between gap-3.5 p-4 transition-colors hover:border-accent-500/60"
-            >
-              <div className="space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    {exam.subject && (
-                      <span className="rounded-full bg-accent-500/15 px-2.5 py-0.5 font-semibold text-accent-700 dark:text-accent-300">
-                        {exam.subject}
-                      </span>
-                    )}
-                    {exam.grade && (
-                      <span className="rounded-full bg-surface-muted px-2 py-0.5 font-medium text-ink-secondary">
-                        {exam.grade}
-                      </span>
-                    )}
-                    <span className="rounded-full border border-line px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-                      {examDifficultyLabel(exam.difficulty)}
-                    </span>
-                    {exam.bounty_pool?.enabled && exam.bounty_pool.remaining_balance > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                        <Coins className="h-3 w-3" />
-                        {exam.bounty_pool.remaining_balance.toLocaleString('vi-VN')} MLC
-                      </span>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={bookmarkBusyId === exam.id}
-                    onClick={() => void handleToggleBookmark(exam)}
-                    className={`rounded-lg p-1.5 transition-colors ${
-                      exam.is_bookmarked
-                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                        : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
-                    }`}
-                    title={exam.is_bookmarked ? 'Bỏ lưu đề thi' : 'Lưu đề thi yêu thích'}
-                    aria-label={exam.is_bookmarked ? 'Bỏ lưu đề thi' : 'Lưu đề thi yêu thích'}
-                  >
-                    <Bookmark
-                      className={`h-4 w-4 ${exam.is_bookmarked ? 'fill-amber-500' : ''}`}
-                    />
-                  </button>
-                </div>
-
-                <div>
-                  <h3 className="line-clamp-2 text-base font-bold text-ink">{exam.title}</h3>
-                  {exam.chapter && (
-                    <p className="mt-0.5 truncate text-[11px] text-ink-muted">
-                      Chương: {exam.chapter}
-                    </p>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="h-3.5 w-3.5 text-accent-600" />
-                    {exam.duration_minutes}p
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <FileText className="h-3.5 w-3.5 text-emerald-600" />
-                    {exam.question_count} câu
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Users className="h-3.5 w-3.5 text-sky-600" />
-                    {exam.attempts_count} lượt
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-mono">
-                    <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
-                    {exam.rating_count > 0 ? exam.rating_avg.toFixed(1) : '—'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-2.5 border-t border-line pt-3">
-                <div className="flex items-center justify-between text-[11px] text-ink-muted">
-                  <span className="truncate">Tác giả: {exam.creator_name}</span>
-                  <span className="font-mono text-[10px]">{exam.bookmark_count} lưu</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewExamId(exam.id)}
-                    className="btn-secondary min-h-[34px] flex-1 px-2.5 py-1.5 text-xs"
-                  >
-                    <Eye className="h-3.5 w-3.5" /> Xem trước
-                  </button>
-                  <Link
-                    to={`/exam/${encodeURIComponent(exam.code)}`}
-                    className="btn-accent min-h-[34px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
-                  >
-                    <Play className="h-3.5 w-3.5" /> Bắt đầu thi
-                  </Link>
-                </div>
-              </div>
-            </article>
-          ))}
+        <div ref={listParentRef} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {items.map((exam) => renderExamCard(exam))}
         </div>
       )}
 

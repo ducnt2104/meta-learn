@@ -1,35 +1,71 @@
 import { Link } from 'react-router-dom';
-import { BellDot, Compass, GraduationCap, Lock, MessageCircle } from 'lucide-react';
+import { Compass, GraduationCap, MessageCircle } from 'lucide-react';
 import { useNotifications } from '@/contexts/NotificationContext';
+import { prefetchRoute } from '@/lib/routePrefetch';
 
-export type CommunityTabId = 'discover' | 'groups' | 'classes' | 'chat' | 'requests';
+export type CommunityTabId =
+  | 'spaces'
+  | 'discover'
+  | 'messages'
+  // Legacy tab aliases preserved for deep-link & component compatibility
+  | 'groups'
+  | 'classes'
+  | 'chat'
+  | 'requests'
+  | 'inbox';
+
+export type CommunityTopGroup = 'spaces' | 'discover' | 'messages';
+
+export function resolveCommunityTopGroup(tab: CommunityTabId): CommunityTopGroup {
+  if (tab === 'discover') return 'discover';
+  if (tab === 'messages' || tab === 'chat' || tab === 'requests' || tab === 'inbox') {
+    return 'messages';
+  }
+  return 'spaces';
+}
 
 export function CommunityNavTabs({
   activeTab,
   onSelectTab,
+  unreadMailCount = 0,
 }: {
   activeTab: CommunityTabId;
   onSelectTab?: (tab: CommunityTabId) => void;
+  unreadMailCount?: number;
 }) {
   const { pendingCommunityRequestCount } = useNotifications();
+  const topActive = resolveCommunityTopGroup(activeTab);
+  const messageBadge = pendingCommunityRequestCount + Math.max(0, unreadMailCount);
 
   const tabs: Array<{
-    id: CommunityTabId;
+    id: CommunityTopGroup;
+    targetTab: CommunityTabId;
     label: string;
     to: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }> = [
-    { id: 'discover', label: 'Khám phá công khai', to: '/community?tab=discover', icon: Compass },
-    { id: 'groups', label: 'Nhóm kín', to: '/community?tab=groups', icon: Lock },
-    { id: 'classes', label: 'Lớp học của tôi', to: '/community?tab=classes', icon: GraduationCap },
-    { id: 'chat', label: 'Nhắn tin', to: '/community?tab=chat', icon: MessageCircle },
     {
-      id: 'requests',
-      label: 'Lời mời & Yêu cầu',
-      to: '/community?tab=requests',
-      icon: BellDot,
-      badge: pendingCommunityRequestCount,
+      id: 'spaces',
+      targetTab: 'classes',
+      label: 'Lớp học & Nhóm',
+      to: '/community?tab=classes',
+      icon: GraduationCap,
+    },
+    {
+      id: 'discover',
+      targetTab: 'discover',
+      label: 'Khám phá',
+      to: '/community?tab=discover',
+      icon: Compass,
+    },
+    {
+      id: 'messages',
+      targetTab: 'chat',
+      label: 'Hòm thư & Tin nhắn',
+      to: '/community?tab=chat',
+      icon: MessageCircle,
+      badge: messageBadge,
     },
   ];
 
@@ -40,8 +76,8 @@ export function CommunityNavTabs({
     >
       {tabs.map((t) => {
         const Icon = t.icon;
-        const active = activeTab === t.id;
-        const cls = `inline-flex min-h-[38px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-colors ${
+        const active = topActive === t.id;
+        const cls = `inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2 transition-colors ${
           active
             ? 'bg-accent-600 text-white shadow-sm'
             : 'text-ink-secondary hover:bg-surface hover:text-ink'
@@ -68,7 +104,9 @@ export function CommunityNavTabs({
             <button
               key={t.id}
               type="button"
-              onClick={() => onSelectTab(t.id)}
+              onPointerEnter={() => prefetchRoute(t.to)}
+              onTouchStart={() => prefetchRoute(t.to)}
+              onClick={() => onSelectTab(t.targetTab)}
               className={cls}
             >
               {inner}
@@ -77,7 +115,13 @@ export function CommunityNavTabs({
         }
 
         return (
-          <Link key={t.id} to={t.to} className={cls}>
+          <Link
+            key={t.id}
+            to={t.to}
+            onPointerEnter={() => prefetchRoute(t.to)}
+            onTouchStart={() => prefetchRoute(t.to)}
+            className={cls}
+          >
             {inner}
           </Link>
         );

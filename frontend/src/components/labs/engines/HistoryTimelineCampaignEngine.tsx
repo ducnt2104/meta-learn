@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Compass, Flag, Map as MapIcon, Pause, Play, RotateCcw } from 'lucide-react';
 import type { LabCatalogItem, LabEngineProps } from '@/labs-catalog/types';
 import { useTheme } from '@/contexts/ThemeContext';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 interface CampaignPhase {
   period: string;
@@ -19,7 +20,7 @@ interface RouteArrow {
   ctrl: [number, number];
   label: string;
   side: 'ally' | 'enemy' | 'trade';
-  activateAt: number; // phase index 0..3
+  activateAt: number;
 }
 
 interface CampaignScenario {
@@ -29,212 +30,55 @@ interface CampaignScenario {
   routes: RouteArrow[];
 }
 
+interface RawWasmCampaign {
+  scenario_id: string;
+  heading: string;
+  terrain_kind: 'river' | 'basin' | 'vietnam' | 'world';
+  phases: Array<{
+    period: string;
+    title: string;
+    detail: string;
+    key_figures: string;
+    outcome: string;
+    x: number;
+    y: number;
+  }>;
+  routes: Array<{
+    from: [number, number];
+    to: [number, number];
+    ctrl: [number, number];
+    label: string;
+    side: 'ally' | 'enemy' | 'trade';
+    activate_at: number;
+  }>;
+}
+
 function resolveScenario(item: LabCatalogItem): CampaignScenario {
-  const s = `${item.id} ${item.title} ${item.scene}`.toLowerCase();
-
-  if (s.includes('điện biên phủ') && !s.includes('trên không')) {
-    return {
-      heading: 'Chiến dịch Điện Biên Phủ (13/3 – 7/5/1954)',
-      terrainKind: 'basin',
-      phases: [
-        {
-          period: '1/1954',
-          title: 'Chuyển phương châm tác chiến',
-          detail: 'Đại tướng Võ Nguyên Giáp quyết định chuyển từ "Đánh nhanh, thắng nhanh" sang "Đánh chắc, tiến chắc", kéo pháo ra và xây dựng hệ thống giao thông hào.',
-          keyFigures: 'Hồ Chí Minh, Võ Nguyên Giáp',
-          outcome: 'Bao vây chặt tập đoàn cứ điểm Mường Thanh.',
-          x: 110,
-          y: 205,
-        },
-        {
-          period: '13/3 – 17/3/1954',
-          title: 'Đợt 1: Mở màn Him Lam – Độc Lập',
-          detail: 'Pháo binh ta bất ngờ chế áp cụm cứ điểm phía Bắc (Him Lam, Độc Lập, Bản Kéo), mở toang cửa ngõ thung lũng Mường Thanh.',
-          keyFigures: 'Đại đoàn 312, 308, 351',
-          outcome: 'Tiêu diệt hoàn toàn phân khu Bắc.',
-          x: 245,
-          y: 95,
-        },
-        {
-          period: '30/3 – 26/4/1954',
-          title: 'Đợt 2: Tiến công khu Đông & Đồi A1',
-          detail: 'Giao tranh ác liệt trên các cứ điểm phía Đông (C1, D1, E1, A1), đào hào cắt đôi sân bay Mường Thanh triệt nguồn tiếp viện đường không.',
-          keyFigures: 'Đại đoàn 316, 312',
-          outcome: 'Sân bay Mường Thanh bị tê liệt hoàn toàn.',
-          x: 375,
-          y: 145,
-        },
-        {
-          period: '1/5 – 7/5/1954',
-          title: 'Đợt 3: Tổng công kích hầm De Castries',
-          detail: 'Cho nổ khối bộc phá 960 kg trên Đồi A1 đêm 6/5; 17h30 ngày 7/5/1954 bắt sống tướng De Castries và toàn bộ Bộ Tham mưu.',
-          keyFigures: 'Tạ Quốc Luật, Hoàng Đăng Vinh',
-          outcome: 'Thắng lợi "Lừng lẫy năm châu, chấn động địa cầu", dẫn tới Hiệp định Genève.',
-          x: 470,
-          y: 185,
-        },
-      ],
-      routes: [
-        { from: [95, 210], to: [240, 96], ctrl: [145, 115], label: 'Mũi tiến công Bắc', side: 'ally', activateAt: 1 },
-        { from: [120, 215], to: [370, 145], ctrl: [240, 210], label: 'Đào hào siết vây Đông', side: 'ally', activateAt: 2 },
-        { from: [375, 145], to: [466, 184], ctrl: [435, 130], label: 'Tổng công kích A1 → Mường Thanh', side: 'ally', activateAt: 3 },
-        { from: [515, 70], to: [468, 178], ctrl: [520, 125], label: 'Cầu hàng không tiếp viện (bị cắt)', side: 'enemy', activateAt: 1 },
-      ],
-    };
-  }
-
-  if (s.includes('bạch đằng')) {
-    return {
-      heading: 'Trận quyết chiến trên sông Bạch Đằng',
-      terrainKind: 'river',
-      phases: [
-        {
-          period: 'Giai đoạn 1',
-          title: 'Bố trí trận địa bãi cọc ngầm',
-          detail: 'Lợi dụng quy luật thủy triều lên xuống mạnh ở cửa sông Bạch Đằng, đóng hàng nghìn cọc gỗ đầu bịt sắt nhọn ngập dưới nước triều lên.',
-          keyFigures: s.includes('1288') ? 'Trần Hưng Đạo' : 'Ngô Quyền',
-          outcome: 'Hình thành cái bẫy thủy chiến bất ngờ.',
-          x: 130,
-          y: 165,
-        },
-        {
-          period: 'Giai đoạn 2',
-          title: 'Nhử địch vào sâu trận địa khi triều lên',
-          detail: 'Dùng thuyền nhẹ ra khiêu chiến rồi giả vờ rút lui, dẫn đoàn chiến thuyền hạng nặng của đối phương vượt qua bãi cọc ngầm.',
-          keyFigures: 'Đội thuyền tiên phong Đại Việt',
-          outcome: 'Đoàn thuyền địch tiến sâu vào khúc sông hẹp.',
-          x: 270,
-          y: 130,
-        },
-        {
-          period: 'Giai đoạn 3',
-          title: 'Phản công dồn dập khi thủy triều rút',
-          detail: 'Nước triều rút nhanh, cọc nhọn nhô lên; đại quân từ hai bờ và thượng nguồn đồng loạt đổ ra đánh chặn đường rút.',
-          keyFigures: 'Quân thủy bộ hai bờ sông',
-          outcome: 'Chiến thuyền địch va cọc vỡ đắm, đội hình tan rã.',
-          x: 390,
-          y: 165,
-        },
-        {
-          period: 'Kết thúc',
-          title: 'Toàn thắng khẳng định nền độc lập',
-          detail: 'Đập tan hoàn toàn ý đồ xâm lược, bảo vệ vững chắc chủ quyền và mở ra kỷ nguyên độc lập lâu dài của dân tộc.',
-          keyFigures: 'Toàn quân và dân Đại Việt',
-          outcome: 'Mốc son chói lọi trong lịch sử quân sự Việt Nam.',
-          x: 490,
-          y: 120,
-        },
-      ],
-      routes: [
-        { from: [520, 185], to: [275, 132], ctrl: [410, 210], label: 'Thuyền địch tiến vào lúc triều lên', side: 'enemy', activateAt: 1 },
-        { from: [128, 165], to: [265, 132], ctrl: [185, 110], label: 'Thuyền nhẹ nhử địch', side: 'ally', activateAt: 1 },
-        { from: [260, 72], to: [388, 160], ctrl: [330, 82], label: 'Phục binh bờ Bắc đổ ra', side: 'ally', activateAt: 2 },
-        { from: [315, 232], to: [392, 170], ctrl: [365, 225], label: 'Chặn đánh khi triều rút', side: 'ally', activateAt: 3 },
-      ],
-    };
-  }
-
-  if (s.includes('hồ chí minh') || s.includes('1975')) {
-    return {
-      heading: 'Chiến dịch Hồ Chí Minh lịch sử (26/4 – 30/4/1975)',
-      terrainKind: 'vietnam',
-      phases: [
-        {
-          period: '4/3 – 24/3/1975',
-          title: 'Chiến dịch Tây Nguyên (Buôn Ma Thuột)',
-          detail: 'Đòn điểm huyệt bất ngờ giải phóng Buôn Ma Thuột, làm tan rã hệ thống phòng thủ Tây Nguyên, chuyển sang Tổng tiến công.',
-          keyFigures: 'Bộ Tư lệnh Chiến dịch Tây Nguyên',
-          outcome: 'Mở toang chiến trường miền Trung.',
-          x: 170,
-          y: 95,
-        },
-        {
-          period: '21/3 – 29/3/1975',
-          title: 'Chiến dịch Huế – Đà Nẵng',
-          detail: 'Tiến công thần tốc giải phóng Huế (26/3) và căn cứ liên hợp quân sự Đà Nẵng (29/3).',
-          keyFigures: 'Quân đoàn 2, Quân khu 5',
-          outcome: 'Phá vỡ thế phòng thủ chiến lược miền Trung.',
-          x: 295,
-          y: 105,
-        },
-        {
-          period: '26/4 – 29/4/1975',
-          title: '5 cánh quân đột phá vòng ngoài Sài Gòn',
-          detail: '5 cánh quân chủ lực đồng loạt chọc thủng tuyến phòng thủ Xuân Lộc – Phan Rang, tiến sát nội đô Sài Gòn.',
-          keyFigures: 'Quân đoàn 1, 2, 3, 4 & Đoàn 232',
-          outcome: 'Áp sát 5 mục tiêu chiến lược trọng yếu.',
-          x: 395,
-          y: 175,
-        },
-        {
-          period: '11h30 · 30/4/1975',
-          title: 'Cắm cờ trên nóc Dinh Độc Lập',
-          detail: 'Xe tăng 390 và 843 tiến vào Dinh Độc Lập, hoàn toàn giải phóng miền Nam, thống nhất đất nước.',
-          keyFigures: 'Lữ đoàn xe tăng 203, Đại đội 4',
-          outcome: 'Kết thúc 21 năm kháng chiến chống Mỹ, thu non sông về một mối.',
-          x: 475,
-          y: 215,
-        },
-      ],
-      routes: [
-        { from: [170, 95], to: [292, 105], ctrl: [230, 75], label: 'Tây Nguyên → Huế - Đà Nẵng', side: 'ally', activateAt: 1 },
-        { from: [295, 108], to: [392, 172], ctrl: [365, 120], label: 'Duyên hải thần tốc', side: 'ally', activateAt: 2 },
-        { from: [230, 215], to: [470, 214], ctrl: [345, 240], label: 'Đoàn 232 (Tây Nam)', side: 'ally', activateAt: 2 },
-        { from: [398, 178], to: [474, 212], ctrl: [445, 185], label: '5 cánh quân → Dinh Độc Lập', side: 'ally', activateAt: 3 },
-      ],
-    };
-  }
-
-  // Generic data-driven historical timeline & campaign/trade arc built directly from the catalog item
-  const isTrade = s.includes('trade') || s.includes('tơ lụa') || s.includes('phát kiến') || s.includes('hàng hải');
-  const isWorld = s.includes('thế giới') || s.includes('pháp') || s.includes('công nghiệp') || s.includes('lạnh') || s.includes('asean') || s.includes('lhq') || s.includes('ww');
+  const raw = JSON.parse(
+    getWasmSync().lab_history_campaign_json(item.id, `${item.title} ${item.scene}`),
+  ) as RawWasmCampaign;
   const steps = item.guided_experiment_steps ?? [];
+  const isGeneric = raw.scenario_id === 'generic' || raw.scenario_id === 'custom';
   return {
-    heading: item.title,
-    terrainKind: isWorld ? 'world' : 'vietnam',
-    phases: [
-      {
-        period: 'Bối cảnh khởi đầu',
-        title: 'Nguyên nhân & Điều kiện lịch sử',
-        detail: item.summary,
-        keyFigures: item.chapter,
-        outcome: 'Định hình tương quan lực lượng và mục tiêu chiến lược.',
-        x: 105,
-        y: 185,
-      },
-      {
-        period: 'Giai đoạn phát triển',
-        title: 'Bước ngoặt & Triển khai chiến lược',
-        detail: steps[0]?.instruction ?? 'Phân tích chuyển biến then chốt của tiến trình lịch sử theo tham số thời gian.',
-        keyFigures: item.tags.slice(0, 2).join(', ') || 'Các lực lượng lịch sử',
-        outcome: 'Thay đổi cục diện khu vực và tương quan lực lượng.',
-        x: 235,
-        y: 112,
-      },
-      {
-        period: 'Cao trào quyết định',
-        title: 'Sự kiện trung tâm tạo bước ngoặt',
-        detail: steps[1]?.instruction ?? 'Đỉnh điểm diễn biến quyết định thắng lợi và sự chuyển giao giai đoạn lịch sử.',
-        keyFigures: item.tags.slice(1, 3).join(', ') || 'Lãnh đạo & nhân dân',
-        outcome: 'Xác lập cục diện mới mang tính quyết định.',
-        x: 375,
-        y: 168,
-      },
-      {
-        period: 'Kết quả & Ý nghĩa',
-        title: 'Di sản và Bài học lịch sử',
-        detail: steps[2]?.instruction ?? 'Tổng kết giá trị thời đại, ảnh hưởng lâu dài đến tiến trình dân tộc và thế giới.',
-        keyFigures: `Lịch sử lớp ${item.grade}`,
-        outcome: 'Mở ra kỷ nguyên phát triển mới.',
-        x: 495,
-        y: 108,
-      },
-    ],
-    routes: [
-      { from: [105, 185], to: [232, 114], ctrl: [155, 118], label: isTrade ? 'Tuyến giao thương 1' : 'Giai đoạn 1', side: isTrade ? 'trade' : 'ally', activateAt: 1 },
-      { from: [238, 114], to: [372, 166], ctrl: [315, 110], label: isTrade ? 'Hải trình mở rộng' : 'Đột phá chiến lược', side: isTrade ? 'trade' : 'ally', activateAt: 2 },
-      { from: [378, 166], to: [492, 110], ctrl: [445, 165], label: isTrade ? 'Kết nối toàn cầu' : 'Quyết định thắng lợi', side: isTrade ? 'trade' : 'ally', activateAt: 3 },
-    ],
+    heading: isGeneric ? item.title : raw.heading,
+    terrainKind: raw.terrain_kind || 'vietnam',
+    phases: raw.phases.map((p, idx) => ({
+      period: p.period,
+      title: p.title,
+      detail: isGeneric && idx === 0 ? item.summary : isGeneric && steps[idx - 1]?.instruction ? steps[idx - 1].instruction : p.detail,
+      keyFigures: isGeneric && idx === 0 ? item.chapter : p.key_figures,
+      outcome: p.outcome,
+      x: p.x,
+      y: p.y,
+    })),
+    routes: raw.routes.map((r) => ({
+      from: r.from,
+      to: r.to,
+      ctrl: r.ctrl,
+      label: r.label,
+      side: r.side,
+      activateAt: r.activate_at,
+    })),
   };
 }
 

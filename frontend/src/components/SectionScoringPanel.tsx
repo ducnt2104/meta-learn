@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Calculator, CheckCircle2, Layers, Sparkles, XCircle } from 'lucide-react';
 import { validateExamScoring } from '@/lib/wasm';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import type {
   ExamScoringValidationResult,
   ExamSection,
@@ -19,12 +20,8 @@ const SECTION_DESCRIPTIONS: Record<ExamSection, string> = {
   PART_IV: 'Tự luận',
 };
 
-function pointsToMilli(raw: string): number {
-  const cleaned = raw.replace(/,/g, '.').trim();
-  const n = Number(cleaned);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.round(n * 1000);
-}
+const mutateScoring = (op: string, payload: Record<string, unknown>): SectionScoringConfig =>
+  JSON.parse(getWasmSync().exam_section_scoring_mutate_json(op, JSON.stringify(payload))) as SectionScoringConfig;
 
 function milliToInputString(milli: number | undefined): string {
   if (milli === undefined || !Number.isFinite(milli)) return '0';
@@ -111,110 +108,32 @@ export function SectionScoringPanel({
   };
 
   const setSectionTotal = (sec: ExamSection, rawPoints: string) => {
-    const milli = pointsToMilli(rawPoints);
-    const next: SectionScoringConfig = {
-      ...normalizedConfig,
-      section_totals_milli: {
-        ...normalizedConfig.section_totals_milli,
-        [sec]: milli,
-      },
-    };
-    onChange(next, validation ?? undefined);
+    onChange(
+      mutateScoring('set_section_total', { config: normalizedConfig, section: sec, rawPoints }),
+      validation ?? undefined
+    );
   };
 
   const setPerQuestion = (sec: ExamSection, rawPoints: string) => {
-    const milli = pointsToMilli(rawPoints);
-    const nextTiers: [number, number, number, number, number] = [
-      ...normalizedConfig.tf_tiers_milli,
-    ];
-    // Keep 4/4 tier synced when teacher edits Part II per-question score
-    if (sec === 'PART_II' && milli > 0 && nextTiers[4] > 0 && nextTiers[4] !== milli) {
-      const ratio = milli / nextTiers[4];
-      nextTiers[1] = Math.round(nextTiers[1] * ratio);
-      nextTiers[2] = Math.round(nextTiers[2] * ratio);
-      nextTiers[3] = Math.round(nextTiers[3] * ratio);
-      nextTiers[4] = milli;
-    }
-    const next: SectionScoringConfig = {
-      ...normalizedConfig,
-      per_question_milli: {
-        ...normalizedConfig.per_question_milli,
-        [sec]: milli,
-      },
-      tf_tiers_milli: nextTiers,
-    };
-    onChange(next, validation ?? undefined);
+    onChange(
+      mutateScoring('set_per_question', { config: normalizedConfig, section: sec, rawPoints }),
+      validation ?? undefined
+    );
   };
 
   const setTfTier = (idx: 0 | 1 | 2 | 3 | 4, rawPoints: string) => {
-    const milli = pointsToMilli(rawPoints);
-    const nextTiers: [number, number, number, number, number] = [
-      ...normalizedConfig.tf_tiers_milli,
-    ];
-    nextTiers[idx] = milli;
-    const nextPerQ =
-      idx === 4
-        ? { ...normalizedConfig.per_question_milli, PART_II: milli }
-        : normalizedConfig.per_question_milli;
     onChange(
-      {
-        ...normalizedConfig,
-        per_question_milli: nextPerQ,
-        tf_tiers_milli: nextTiers,
-      },
+      mutateScoring('set_tf_tier', { config: normalizedConfig, tierIdx: idx, rawPoints }),
       validation ?? undefined
     );
   };
 
   const applyStandardPreset = () => {
-    onChange({
-      mode: 'per_question_by_part',
-      section_totals_milli: {
-        PART_I: sectionCounts.PART_I * 250,
-        PART_II: sectionCounts.PART_II * 1000,
-        PART_III: sectionCounts.PART_III * 500,
-        PART_IV: sectionCounts.PART_IV * 1000,
-      },
-      per_question_milli: {
-        PART_I: 250,
-        PART_II: 1000,
-        PART_III: 500,
-        PART_IV: 1000,
-      },
-      tf_tiers_milli: [0, 100, 250, 500, 1000],
-    });
+    onChange(mutateScoring('standard_preset', { config: normalizedConfig, sectionCounts }));
   };
 
   const applyEvenTenPreset = () => {
-    const activeSecs = SECTIONS.filter((s) => sectionCounts[s] > 0);
-    const totalQ = activeSecs.reduce((acc, s) => acc + sectionCounts[s], 0);
-    const totals: Partial<Record<ExamSection, number>> = {
-      PART_I: 0,
-      PART_II: 0,
-      PART_III: 0,
-      PART_IV: 0,
-    };
-    if (totalQ > 0) {
-      let distributed = 0;
-      activeSecs.forEach((sec, idx) => {
-        if (idx === activeSecs.length - 1) {
-          totals[sec] = Math.max(0, 10000 - distributed);
-        } else {
-          const share = Math.round((10000 * sectionCounts[sec]) / totalQ);
-          totals[sec] = share;
-          distributed += share;
-        }
-      });
-    } else {
-      totals.PART_I = 3000;
-      totals.PART_II = 4000;
-      totals.PART_III = 3000;
-    }
-    onChange({
-      ...normalizedConfig,
-      mode: 'per_section_total',
-      section_totals_milli: totals,
-    });
+    onChange(mutateScoring('even_ten_preset', { config: normalizedConfig, sectionCounts }));
   };
 
   const breakdownBySection = useMemo(() => {

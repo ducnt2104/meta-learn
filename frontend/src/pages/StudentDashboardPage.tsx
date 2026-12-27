@@ -17,6 +17,7 @@ import {
   FilePlus2,
   Flame,
   FlaskConical,
+  GraduationCap,
   KeyRound,
   LayoutGrid,
   MessageCircle,
@@ -29,16 +30,8 @@ import {
   User as UserIcon,
   Users,
 } from 'lucide-react';
-import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { Layout } from '@/components/Layout';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { SkeletonDashboard } from '@/components/Skeleton';
 import { EmptyState } from '@/components/EmptyState';
 import { QrModal } from '@/components/QrModal';
@@ -54,15 +47,17 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
 import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
 import { api, getExamsSummary, getQuests, saveDashboardLayout } from '@/lib/api';
+import { fetchWithSwr } from '@/lib/swrCache';
 import { formatDateShort, formatDateTime, formatDurationSeconds, formatScore } from '@/lib/format';
-import type {
-  ClassItem,
-  DashboardLayoutConfig,
-  DashboardWidgetId,
-  Exam,
-  LearningPath,
-  QuestItem,
-  SubmissionResult,
+import {
+  isTeacherOrAboveRole,
+  type ClassItem,
+  type DashboardLayoutConfig,
+  type DashboardWidgetId,
+  type Exam,
+  type LearningPath,
+  type QuestItem,
+  type SubmissionResult,
 } from '@/types';
 
 const DASHBOARD_LAYOUT_KEY = 'metalearn_dashboard_layout_v3';
@@ -129,7 +124,7 @@ interface OverviewResponse {
 
 export function StudentDashboardPage() {
   const { user } = useAuth();
-  const { settings } = useTheme();
+  const { settings, isDark } = useTheme();
   const {
     wallet,
     checkedInToday,
@@ -190,11 +185,19 @@ export function StudentDashboardPage() {
     setLoading(true);
     try {
       const [subRes, pathRes, clsRes, exRes, ovRes, qRes] = await Promise.allSettled([
-        api.get<SubmissionResult[] | { submissions?: SubmissionResult[] }>('/api/submissions/mine?summary=true'),
+        fetchWithSwr(
+          'dashboard:submissions:mine',
+          () => api.get<SubmissionResult[] | { submissions?: SubmissionResult[] }>('/api/submissions/mine?summary=true'),
+          { staleTimeMs: 45_000, persistIdb: true }
+        ),
         api.get<LearningPath[] | { paths?: LearningPath[] }>('/api/learning/paths'),
         api.get<ClassItem[] | { classes?: ClassItem[] }>('/api/classes'),
         getExamsSummary({ limit: 40, include_questions: false }),
-        api.get<OverviewResponse>('/api/analytics/overview'),
+        fetchWithSwr(
+          'dashboard:analytics:overview',
+          () => api.get<OverviewResponse>('/api/analytics/overview'),
+          { staleTimeMs: 45_000, persistIdb: true }
+        ),
         getQuests(),
       ]);
       if (subRes.status === 'fulfilled') {
@@ -350,8 +353,16 @@ export function StudentDashboardPage() {
               )}
             </div>
 
-            <Link to="/shop" className="btn-accent min-h-[38px] text-xs">
-              <ShoppingBag className="h-3.5 w-3.5" /> Cửa hàng
+            {isTeacherOrAboveRole(user?.role) && (
+              <Link
+                to="/teacher"
+                className="btn-accent min-h-[38px] text-xs font-semibold shadow-sm"
+              >
+                <GraduationCap className="h-4 w-4" /> Góc Giảng dạy
+              </Link>
+            )}
+            <Link to="/shop" className="btn-secondary min-h-[38px] text-xs">
+              <ShoppingBag className="h-3.5 w-3.5 text-accent-600" /> Cửa hàng
             </Link>
             <button
               type="button"
@@ -669,33 +680,19 @@ export function StudentDashboardPage() {
                 <div className="card p-5">
                   <h2 className="text-base font-semibold text-ink">Tiến bộ điểm số theo thời gian</h2>
                   {chartData.length > 0 ? (
-                    <div className="mt-4 h-64 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={chartData} margin={{ top: 10, right: 16, left: -12, bottom: 0 }}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border))" />
-                          <XAxis dataKey="label" tick={{ fontSize: 12, fill: 'rgb(var(--color-text-muted))' }} />
-                          <YAxis domain={[0, 10]} tick={{ fontSize: 12, fill: 'rgb(var(--color-text-muted))' }} />
-                          <Tooltip
-                            contentStyle={{
-                              backgroundColor: 'rgb(var(--color-surface))',
-                              borderColor: 'rgb(var(--color-border))',
-                              borderRadius: '0.75rem',
-                              color: 'rgb(var(--color-text))',
-                              fontSize: '12px',
-                            }}
-                          />
-                          <Line
-                            type="monotone"
-                            dataKey="score"
-                            name="Điểm"
-                            stroke="rgb(var(--accent-600))"
-                            strokeWidth={2.5}
-                            dot={{ r: 4, fill: 'rgb(var(--accent-600))' }}
-                            isAnimationActive={!settings.lowSpecMode}
-                          />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    </div>
+                    <div
+                      className="mt-4 h-64 w-full"
+                      dangerouslySetInnerHTML={{
+                        __html: getWasmSync().analytics_trend_area_svg_wasm(
+                          JSON.stringify(
+                            chartData.map((c) => ({ label: c.label, value: c.score }))
+                          ),
+                          560,
+                          256,
+                          isDark
+                        ),
+                      }}
+                    />
                   ) : (
                     <div className="mt-4">
                       <EmptyState

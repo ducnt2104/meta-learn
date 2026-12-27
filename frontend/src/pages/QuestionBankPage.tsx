@@ -61,7 +61,7 @@ function visLabel(v?: Visibility): string {
   return VISIBILITY_LABELS[v] || String(v);
 }
 
-export function QuestionBankPage() {
+export function QuestionBankPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -544,19 +544,28 @@ export function QuestionBankPage() {
   const isOwner = (ownerId?: string) =>
     Boolean(user && (user.role === 'ADMIN' || (ownerId && user.id === ownerId)));
 
-  return (
-    <Layout>
+  const content = (
+    <>
       <div className="space-y-6">
         {/* Top Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-semibold text-ink">
-              Ngân hàng câu hỏi & Ma trận đề thi
-            </h1>
-            <p className="mt-1 text-sm text-ink-muted">
-              Quản lý kho câu hỏi cá nhân, chia sẻ công khai và khai thác Thư viện Cộng đồng.
-            </p>
-          </div>
+          {!embedded ? (
+            <div>
+              <h1 className="text-2xl font-semibold text-ink">
+                Ngân hàng câu hỏi & Ma trận đề thi
+              </h1>
+              <p className="mt-1 text-sm text-ink-muted">
+                Quản lý kho câu hỏi cá nhân, chia sẻ công khai và khai thác Thư viện Cộng đồng.
+              </p>
+            </div>
+          ) : (
+            <div>
+              <h2 className="text-base font-bold text-ink">Ngân hàng câu hỏi & Ma trận đề thi</h2>
+              <p className="text-xs text-ink-muted">
+                Tổ chức kho câu hỏi, sinh nhiều mã đề con theo ma trận và chia sẻ cùng cộng đồng.
+              </p>
+            </div>
+          )}
           {mainTab === 'mine' && (
             <button
               type="button"
@@ -1508,6 +1517,8 @@ export function QuestionBankPage() {
         subtitle={qrModal?.subtitle}
         onClose={() => setQrModal(null)}
       />
-    </Layout>
+    </>
   );
+
+  return embedded ? content : <Layout>{content}</Layout>;
 }

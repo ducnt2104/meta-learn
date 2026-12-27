@@ -21,6 +21,7 @@ import {
   getLabProgress,
   saveLabProgress as saveLocalLabProgress,
 } from '@/labs-catalog/offlineStore';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 export interface QuickQuizQuestion {
   id: string;
@@ -62,101 +63,30 @@ export interface LabQuickQuizCardProps {
   onCompleted?: (labId: string, reward: NormalizedLabReward) => void;
 }
 
-/**
- * Normalizes any lab ID or Vietnamese title into a safe backend-accepted ASCII slug (`<= 120` chars).
- */
 export function sanitizeLabSlug(raw: string, fallback = 'interactive-lab'): string {
-  const normalized = (raw || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9\-_.:/]+/g, '-')
-    .replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 120);
-  return normalized.length > 0 ? normalized : fallback;
+  return getWasmSync().sanitize_lab_slug_wasm(raw || '', fallback);
 }
 
-/**
- * Pure deterministic scorer for LabQuickQuizCard (unit-tested in Phase 5 suite).
- */
 export function gradeQuickQuiz(
   questions: readonly QuickQuizQuestion[],
   answers: Readonly<Record<string, number>>,
   passThresholdPct = 100,
 ): QuickQuizGradeResult {
-  const totalCount = questions.length;
-  if (totalCount === 0) {
-    return {
-      answeredCount: 0,
-      totalCount: 0,
-      correctCount: 0,
-      scorePct: 0,
-      passed: false,
-      allAnswered: false,
-    };
-  }
-
-  let answeredCount = 0;
-  let correctCount = 0;
-
-  for (const q of questions) {
-    const picked = answers[q.id];
-    if (typeof picked === 'number' && Number.isInteger(picked) && picked >= 0 && picked < q.options.length) {
-      answeredCount += 1;
-      if (picked === q.answerIndex) {
-        correctCount += 1;
-      }
-    }
-  }
-
-  const allAnswered = answeredCount === totalCount;
-  const scorePct = Math.round((correctCount / totalCount) * 100);
-  const clampedThreshold = Math.max(1, Math.min(100, Number.isFinite(passThresholdPct) ? passThresholdPct : 100));
-  const passed = allAnswered && scorePct >= clampedThreshold;
-
-  return {
-    answeredCount,
-    totalCount,
-    correctCount,
-    scorePct,
-    passed,
-    allAnswered,
-  };
+  return JSON.parse(
+    getWasmSync().grade_quick_quiz_json(
+      JSON.stringify(questions),
+      JSON.stringify(answers),
+      passThresholdPct
+    )
+  ) as QuickQuizGradeResult;
 }
 
-/**
- * Extracts consistent reward telemetry from `POST /api/library/progress` response.
- */
 export function normalizeLabProgressReward(
   res: SaveLabProgressResponse | null | undefined,
 ): NormalizedLabReward {
-  if (!res) {
-    return {
-      completed: false,
-      rewarded: false,
-      alreadyRewarded: false,
-      mlcAwarded: 0,
-      expAwarded: 0,
-    };
-  }
-  const mlcRaw = res.mlc_awarded ?? res.awarded_mlc ?? res.coins_awarded ?? 0;
-  const mlcAwarded = Number.isFinite(mlcRaw) && mlcRaw > 0 ? Math.round(mlcRaw) : 0;
-  const expRaw = res.exp_awarded ?? 0;
-  const expAwarded = Number.isFinite(expRaw) && expRaw > 0 ? Math.round(expRaw) : 0;
-  const rewarded = Boolean(res.rewarded) || mlcAwarded > 0 || expAwarded > 0;
-  const alreadyRewarded = Boolean(res.already_rewarded) && !rewarded;
-  const completed = Boolean(res.completed ?? res.quiz_passed ?? res.ok);
-  return {
-    completed,
-    rewarded,
-    alreadyRewarded,
-    mlcAwarded,
-    expAwarded,
-  };
+  return JSON.parse(
+    getWasmSync().normalize_lab_reward_json(JSON.stringify(res ?? null))
+  ) as NormalizedLabReward;
 }
 
 export const LabQuickQuizCard: React.FC<LabQuickQuizCardProps> = ({

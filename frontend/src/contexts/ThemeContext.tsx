@@ -4,6 +4,7 @@ import {
   resolvePhase2VisualMeta,
   subscribePhase2Expansion,
 } from '@/catalog/phase2ExpansionLoader';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 export type CanonicalThemeId =
   | 'light'
@@ -61,36 +62,9 @@ export function computeEffectBudget(
   mode: PerformanceMode,
   effectiveReducedMotion: boolean
 ): EffectBudget {
-  if (mode === 'eco') {
-    return {
-      maxParticles: 0,
-      enable3D: false,
-      enableHeavyShaders: false,
-      targetFps: 30,
-    };
-  }
-  if (effectiveReducedMotion) {
-    return {
-      maxParticles: 0,
-      enable3D: mode === 'high',
-      enableHeavyShaders: false,
-      targetFps: 30,
-    };
-  }
-  if (mode === 'high') {
-    return {
-      maxParticles: 640,
-      enable3D: true,
-      enableHeavyShaders: true,
-      targetFps: 60,
-    };
-  }
-  return {
-    maxParticles: 240,
-    enable3D: true,
-    enableHeavyShaders: false,
-    targetFps: 60,
-  };
+  return JSON.parse(
+    getWasmSync().compute_effect_budget_json(mode, effectiveReducedMotion)
+  ) as EffectBudget;
 }
 
 /** Backwards-compatible aliases */
@@ -130,235 +104,9 @@ export const BORDER_RADIUS_OPTIONS: BorderRadiusMeta[] = [
   { id: 'pill', label: 'Bo mềm', hint: 'Mềm mại, thân thiện (24px)' },
 ];
 
-export const THEME_CATALOG: ThemeMeta[] = [
-  // ── 1. Cơ bản (4 Free) ──────────────────────────────────────────────
-  {
-    id: 'light',
-    label: 'Sáng Tinh Khiết',
-    shortLabel: 'Sáng',
-    description: 'Nền sáng thoáng, sắc nét tối ưu cho học ban ngày',
-    category: 'basic',
-    free: true,
-    coinPrice: 0,
-    isDark: false,
-    swatches: ['#F8FAFC', '#FFFFFF', '#4F46E5'],
-  },
-  {
-    id: 'dark',
-    label: 'Tối OLED',
-    shortLabel: 'Tối OLED',
-    description: 'Nền đen sâu dịu mắt, tiết kiệm pin khi học ban đêm',
-    category: 'basic',
-    free: true,
-    coinPrice: 0,
-    isDark: true,
-    swatches: ['#05070D', '#0E1320', '#6366F1'],
-  },
-  {
-    id: 'paper',
-    label: 'Giấy Đọc Sách',
-    shortLabel: 'Giấy sách',
-    description: 'Sắc giấy ngà ấm giảm ánh sáng xanh khi đọc tài liệu dài',
-    category: 'basic',
-    free: true,
-    coinPrice: 0,
-    isDark: false,
-    swatches: ['#F7F2E7', '#FFFDF8', '#9A3412'],
-  },
-  {
-    id: 'high-contrast',
-    label: 'Tương Phản Cao',
-    shortLabel: 'Tương phản',
-    description: 'Chuẩn dễ đọc tối đa với viền rõ và độ tương phản mạnh',
-    category: 'basic',
-    free: true,
-    coinPrice: 0,
-    isDark: false,
-    swatches: ['#FFFFFF', '#000000', '#002B99'],
-  },
-
-  // ── 2. Hiện đại (8 Unlockable) ──────────────────────────────────────
-  {
-    id: 'glass-ice',
-    label: 'Glassmorphism Băng Giá',
-    shortLabel: 'Băng Giá',
-    description: 'Kính mờ băng thanh khiết kết hợp xanh lam lạnh tươi mới',
-    category: 'modern',
-    free: false,
-    coinPrice: 250,
-    isDark: false,
-    swatches: ['#E8F3FC', '#F7FBFF', '#0284C7'],
-  },
-  {
-    id: 'cyberpunk',
-    label: 'Cyberpunk Neon',
-    shortLabel: 'Cyberpunk',
-    description: 'Tương lai rực rỡ với hồng neon và xanh điện quang sắc lẹm',
-    category: 'modern',
-    free: false,
-    coinPrice: 450,
-    isDark: true,
-    swatches: ['#090614', '#DB2777', '#06B6D4'],
-  },
-  {
-    id: 'synthwave',
-    label: 'Synthwave 80s',
-    shortLabel: 'Synthwave',
-    description: 'Hoài niệm thập niên 80 với tím hoàng hôn và cam rực lửa',
-    category: 'modern',
-    free: false,
-    coinPrice: 400,
-    isDark: true,
-    swatches: ['#140B29', '#C026D3', '#F97316'],
-  },
-  {
-    id: 'bento-pastel',
-    label: 'Bento Pastel',
-    shortLabel: 'Bento Pastel',
-    description: 'Sắc tím oải hương và bạc hà nhẹ nhàng đầy cảm hứng',
-    category: 'modern',
-    free: false,
-    coinPrice: 200,
-    isDark: false,
-    swatches: ['#FAF6FF', '#7C3AED', '#14B8A6'],
-  },
-  {
-    id: 'nord',
-    label: 'Nord Bắc Âu',
-    shortLabel: 'Nord',
-    description: 'Tông xám băng Bắc Âu tối giản, êm dịu cho lập trình & học tập',
-    category: 'modern',
-    free: false,
-    coinPrice: 300,
-    isDark: true,
-    swatches: ['#2E3440', '#3B4252', '#88C0D0'],
-  },
-  {
-    id: 'tokyo-night',
-    label: 'Tokyo Night',
-    shortLabel: 'Tokyo Night',
-    description: 'Sắc đêm Tokyo hiện đại với lam sáng và tím dịu mắt',
-    category: 'modern',
-    free: false,
-    coinPrice: 350,
-    isDark: true,
-    swatches: ['#1A1B26', '#24283B', '#7AA2F7'],
-  },
-  {
-    id: 'dracula',
-    label: 'Dracula',
-    shortLabel: 'Dracula',
-    description: 'Bảng màu tối huyền thoại với tím hoa cà và hồng sắc nét',
-    category: 'modern',
-    free: false,
-    coinPrice: 350,
-    isDark: true,
-    swatches: ['#282A36', '#BD93F9', '#FF79C6'],
-  },
-  {
-    id: 'catppuccin',
-    label: 'Catppuccin Mocha',
-    shortLabel: 'Catppuccin',
-    description: 'Tông tối pastel dịu ngọt, cân bằng hoàn hảo cho mắt',
-    category: 'modern',
-    free: false,
-    coinPrice: 350,
-    isDark: true,
-    swatches: ['#1E1E2E', '#CBA6F7', '#74C7EC'],
-  },
-
-  // ── 3. Thiên nhiên & Nghệ thuật (2 Free + 2 Unlockable) ─────────────
-  {
-    id: 'cattien',
-    label: 'Rừng Nhiệt Đới — Đại ngàn Cát Tiên',
-    shortLabel: 'Cát Tiên',
-    description: 'Xanh rừng ngọc & hổ phách ấm áp lấy cảm hứng từ thiên nhiên',
-    category: 'nature',
-    free: true,
-    coinPrice: 0,
-    isDark: false,
-    swatches: ['#F2F7F4', '#065F46', '#D97706'],
-  },
-  {
-    id: 'ocean',
-    label: 'Đại Dương Sâu',
-    shortLabel: 'Đại Dương',
-    description: 'Xanh lam học thuật mát mẻ giúp giữ tập trung cao độ',
-    category: 'nature',
-    free: true,
-    coinPrice: 0,
-    isDark: false,
-    swatches: ['#F1F7FC', '#0369A1', '#0D9488'],
-  },
-  {
-    id: 'nebula',
-    label: 'Vũ Trụ Tinh Vân',
-    shortLabel: 'Tinh Vân',
-    description: 'Chiều sâu ngân hà cùng dải tinh vân tím và ánh lam cực quang',
-    category: 'nature',
-    free: false,
-    coinPrice: 500,
-    isDark: true,
-    swatches: ['#0A0618', '#7C3AED', '#22D3EE'],
-  },
-  {
-    id: 'eclipse',
-    label: 'Nhật Thực Vàng Đen',
-    shortLabel: 'Nhật Thực',
-    description: 'Đen huyền bí kết hợp hào quang vàng kim sang trọng',
-    category: 'nature',
-    free: false,
-    coinPrice: 600,
-    isDark: true,
-    swatches: ['#08080A', '#D97706', '#FBBF24'],
-  },
-
-  // ── 4. Theo Mùa & Lễ Hội (4 Unlockable) ─────────────────────────────
-  {
-    id: 'tet',
-    label: 'Tết Nguyên Đán',
-    shortLabel: 'Tết',
-    description: 'Đỏ son may mắn và vàng mai rực rỡ chào đón năm mới',
-    category: 'seasonal',
-    free: false,
-    coinPrice: 300,
-    isDark: false,
-    swatches: ['#FFFAF3', '#B91C1C', '#F59E0B'],
-  },
-  {
-    id: 'xmas',
-    label: 'Giáng Sinh Tuyết Rơi',
-    shortLabel: 'Giáng Sinh',
-    description: 'Xanh thông mùa đông ấm cúng điểm sắc đỏ lễ hội',
-    category: 'seasonal',
-    free: false,
-    coinPrice: 300,
-    isDark: false,
-    swatches: ['#F3FAF6', '#166534', '#B91C1C'],
-  },
-  {
-    id: 'mid-autumn',
-    label: 'Trung Thu Đêm Trăng',
-    shortLabel: 'Trung Thu',
-    description: 'Bầu trời thu thẫm sâu rực ánh trăng rằm và đèn lồng vàng',
-    category: 'seasonal',
-    free: false,
-    coinPrice: 350,
-    isDark: true,
-    swatches: ['#0D1326', '#D97706', '#EF4444'],
-  },
-  {
-    id: 'sakura',
-    label: 'Hoa Anh Đào Mùa Xuân',
-    shortLabel: 'Hoa Anh Đào',
-    description: 'Hồng phấn thanh tao của sắc hoa anh đào đầu xuân',
-    category: 'seasonal',
-    free: false,
-    coinPrice: 300,
-    isDark: false,
-    swatches: ['#FFF5F8', '#DB2777', '#F472B6'],
-  },
-];
+export const THEME_CATALOG: ThemeMeta[] = JSON.parse(
+  getWasmSync().theme_catalog_json()
+) as ThemeMeta[];
 
 export const FREE_THEME_IDS: ReadonlySet<CanonicalThemeId> = new Set(
   THEME_CATALOG.filter((t) => t.free).map((t) => t.id)
@@ -387,19 +135,15 @@ export function resolveCanonicalThemeId(
   theme: ThemeId | string | undefined,
   festiveVariant: FestiveVariant = 'tet'
 ): CanonicalThemeId {
-  if (theme === 'festive') {
-    return festiveVariant === 'xmas' ? 'xmas' : 'tet';
-  }
-  if (typeof theme === 'string') {
-    const bare = normalizeThemeKey(theme);
-    if (CANONICAL_THEME_SET.has(bare)) {
-      return bare as CanonicalThemeId;
-    }
-    if (isPhase2ThemeId(bare)) {
-      return resolvePhase2VisualMeta(bare).isDark ? 'dark' : 'light';
-    }
-  }
-  return 'light';
+  const isP2Dark =
+    typeof theme === 'string' && isPhase2ThemeId(theme)
+      ? resolvePhase2VisualMeta(normalizeThemeKey(theme)).isDark
+      : false;
+  return getWasmSync().resolve_canonical_theme_id_wasm(
+    theme ?? '',
+    festiveVariant,
+    isP2Dark
+  ) as CanonicalThemeId;
 }
 
 export function isThemeDark(theme: ThemeId, highContrastDark = false, festiveVariant: FestiveVariant = 'tet'): boolean {
@@ -540,83 +284,15 @@ function getSystemReduceMotion(): boolean {
 }
 
 export function normalizeSettings(raw: Partial<AppearanceSettings>): AppearanceSettings {
-  const inferredFestiveVariant: FestiveVariant =
-    raw.festiveVariant === 'xmas' || raw.themePack === 'xmas' || raw.theme === 'xmas' ? 'xmas' : 'tet';
-
-  const wantsSystem =
-    raw.colorMode === 'system' &&
-    (!raw.theme || raw.theme === 'light' || raw.theme === 'dark') &&
-    !raw.customThemeId;
-
-  let canonicalTheme: CanonicalThemeId;
-  if (wantsSystem) {
-    canonicalTheme = resolveSystemThemeId(getSystemPrefersDark());
-  } else if (raw.theme === 'festive') {
-    canonicalTheme = inferredFestiveVariant;
-  } else if (typeof raw.theme === 'string' && CANONICAL_THEME_SET.has(raw.theme)) {
-    canonicalTheme = raw.theme as CanonicalThemeId;
-  } else if (raw.themePack === 'tet' || raw.themePack === 'xmas') {
-    canonicalTheme = raw.themePack;
-  } else if (raw.colorMode === 'dark') {
-    canonicalTheme = 'dark';
-  } else {
-    canonicalTheme = 'light';
-  }
-
-  const festiveVariant: FestiveVariant =
-    canonicalTheme === 'xmas' ? 'xmas' : canonicalTheme === 'tet' ? 'tet' : inferredFestiveVariant;
-
-  const borderRadius: BorderRadiusMode =
-    raw.borderRadius === 'sharp' || raw.borderRadius === 'rounded' || raw.borderRadius === 'pill'
-      ? raw.borderRadius
-      : 'rounded';
-
-  const fontScale: FontScaleLevel =
-    raw.fontScale === 'sm' || raw.fontScale === 'md' || raw.fontScale === 'lg' || raw.fontScale === 'xl'
-      ? raw.fontScale
-      : typeof raw.fontSize === 'number'
-      ? pxToFontScale(raw.fontSize)
-      : 'md';
-
-  const fontFamily: FontFamilyOption =
-    raw.fontFamily && raw.fontFamily in FONT_MAP ? raw.fontFamily : 'inter';
-
-  const lowSpecMode = Boolean(raw.lowSpecMode);
-  const reduceMotion =
-    lowSpecMode || (typeof raw.reduceMotion === 'boolean' ? raw.reduceMotion : getSystemReduceMotion());
-  const highContrastDark = Boolean(raw.highContrastDark);
-  const showFocusBar = Boolean(raw.showFocusBar);
-
-  const themePack: ThemePack =
-    canonicalTheme === 'tet' ? 'tet' : canonicalTheme === 'xmas' ? 'xmas' : 'default';
-  const darkActive = isThemeDark(canonicalTheme, highContrastDark, festiveVariant);
-  const colorMode: ColorMode = wantsSystem ? 'system' : darkActive ? 'dark' : 'light';
-  const lineHeight: LineHeightOption =
-    raw.lineHeight === 'compact' || raw.lineHeight === 'relaxed' ? raw.lineHeight : 'normal';
-
-  const customThemeId =
-    typeof raw.customThemeId === 'string' && isPhase2ThemeId(raw.customThemeId)
-      ? raw.customThemeId.startsWith('theme:')
-        ? raw.customThemeId
-        : `theme:${raw.customThemeId}`
-      : null;
-
-  return {
-    theme: canonicalTheme,
-    customThemeId,
-    festiveVariant,
-    highContrastDark,
-    borderRadius,
-    fontScale,
-    fontFamily,
-    reduceMotion,
-    lowSpecMode,
-    showFocusBar,
-    colorMode,
-    themePack,
-    fontSize: SCALE_TO_PX[fontScale],
-    lineHeight,
-  };
+  return JSON.parse(
+    getWasmSync().normalize_theme_settings_json(
+      JSON.stringify({
+        ...raw,
+        _systemPrefersDark: getSystemPrefersDark(),
+        _systemReduceMotion: getSystemReduceMotion(),
+      })
+    )
+  ) as AppearanceSettings;
 }
 
 function defaultSettings(): AppearanceSettings {

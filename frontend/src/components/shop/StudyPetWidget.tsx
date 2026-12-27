@@ -23,6 +23,7 @@ import { useAudioOptional } from '@/contexts/AudioContext';
 import { StudyPetRenderer, resolvePetOrPhase2, type PetMood } from '@/effects/StudyPetRenderer';
 import { api, getAuthToken } from '@/lib/api';
 import { formatCompactNumber, formatExactNumber } from '@/lib/format';
+import { shopComputePetBuffsWasm } from '@/lib/wasm';
 import type { PublicProfilePetBuffs, StudyPetState } from '@/types';
 
 const PET_LOCAL_KEY = 'metalearn_study_pet_v3';
@@ -36,75 +37,42 @@ export interface PetBuffs {
   wrongReviewReminder: boolean;
 }
 
-/**
- * Exact 1:1 parity with backend `backend-rs/src/routes/profile_radar.rs::compute_pet_buffs`:
- * - mythic / unique: `10 + 6*st` MLC%, `15 + 8*st` EXP%, `streakShield = true`
- * - legendary:       `6 + 5*st`  MLC%, `10 + 6*st` EXP%, `streakShield = st >= 2`
- * - epic:            `4 + 4*st`  MLC%, `6 + 5*st`  EXP%, `streakShield = st >= 4`
- * - rare:            `2 + 3*st`  MLC%, `4 + 4*st`  EXP%, `streakShield = false`
- * - common:          `2*st`      MLC%, `3*st`      EXP%, `streakShield = false`
- * - `wrongReviewReminder = st >= 2 || /cu_|meo|robot|soc/.test(petId)`
- */
+const STAGE_TO_XP: Record<number, number> = { 1: 0, 2: 200, 3: 600, 4: 1500 };
+
 export function computePetBuffs(
   petId?: string | null,
   xp = 0,
   options?: { stageOverride?: number; rarityOverride?: Rarity | 'unique' }
 ): PetBuffs {
-  const trimmed = (petId || '').trim();
-  const resolvedId = trimmed || PETS_CATALOG[0].id;
-  const legacyPet = getPetById(resolvedId);
-  const p2Pet = !legacyPet && isPhase2ItemId(resolvedId) ? getCachedPhase2ItemById(resolvedId) : undefined;
-  const stageInfo = resolvePetEvolutionStage(Math.max(0, xp), legacyPet ?? PETS_CATALOG[0]);
-  const st = Math.max(
-    1,
-    Math.min(
-      4,
-      typeof options?.stageOverride === 'number' && Number.isFinite(options.stageOverride)
-        ? Math.floor(options.stageOverride)
-        : stageInfo.stage
-    )
-  );
-  const rarity: string = options?.rarityOverride ?? legacyPet?.rarity ?? p2Pet?.rarity ?? 'common';
-
-  let mlcBonusPct: number;
-  let expBonusPct: number;
-  let streakShield: boolean;
-
-  if (rarity === 'mythic' || rarity === 'unique') {
-    mlcBonusPct = 10 + st * 6;
-    expBonusPct = 15 + st * 8;
-    streakShield = true;
-  } else if (rarity === 'legendary') {
-    mlcBonusPct = 6 + st * 5;
-    expBonusPct = 10 + st * 6;
-    streakShield = st >= 2;
-  } else if (rarity === 'epic') {
-    mlcBonusPct = 4 + st * 4;
-    expBonusPct = 6 + st * 5;
-    streakShield = st >= 4;
-  } else if (rarity === 'rare') {
-    mlcBonusPct = 2 + st * 3;
-    expBonusPct = 4 + st * 4;
-    streakShield = false;
-  } else {
-    mlcBonusPct = st * 2;
-    expBonusPct = st * 3;
-    streakShield = false;
+  const resolvedId = (petId || '').trim() || PETS_CATALOG[0].id;
+  const effectiveXp =
+    typeof options?.stageOverride === 'number' && Number.isFinite(options.stageOverride)
+      ? STAGE_TO_XP[Math.max(1, Math.min(4, Math.floor(options.stageOverride)))] ?? xp
+      : xp;
+  const res = shopComputePetBuffsWasm(resolvedId, effectiveXp);
+  if (!options?.rarityOverride) {
+    return {
+      mlcBonusPct: res.mlc_bonus_pct,
+      expBonusPct: res.exp_bonus_pct,
+      streakShield: res.streak_shield,
+      wrongReviewReminder: res.wrong_review_reminder,
+    };
   }
-
-  const wrongReviewReminder =
-    st >= 2 ||
-    resolvedId.includes('cu_') ||
-    resolvedId.includes('meo') ||
-    resolvedId.includes('robot') ||
-    resolvedId.includes('soc');
-
-  return {
-    mlcBonusPct,
-    expBonusPct,
-    streakShield,
-    wrongReviewReminder,
-  };
+  const st = res.stage;
+  const r = options.rarityOverride;
+  if (r === 'mythic' || r === 'unique') {
+    return { mlcBonusPct: 10 + st * 6, expBonusPct: 15 + st * 8, streakShield: true, wrongReviewReminder: res.wrong_review_reminder };
+  }
+  if (r === 'legendary') {
+    return { mlcBonusPct: 6 + st * 5, expBonusPct: 10 + st * 6, streakShield: st >= 2, wrongReviewReminder: res.wrong_review_reminder };
+  }
+  if (r === 'epic') {
+    return { mlcBonusPct: 4 + st * 4, expBonusPct: 6 + st * 5, streakShield: st >= 4, wrongReviewReminder: res.wrong_review_reminder };
+  }
+  if (r === 'rare') {
+    return { mlcBonusPct: 2 + st * 3, expBonusPct: 4 + st * 4, streakShield: false, wrongReviewReminder: res.wrong_review_reminder };
+  }
+  return { mlcBonusPct: st * 2, expBonusPct: st * 3, streakShield: false, wrongReviewReminder: res.wrong_review_reminder };
 }
 
 function isRecognizedPetId(id?: string | null): id is string {

@@ -73,6 +73,7 @@ import {
   subscribeOutboxStatus,
 } from '@/lib/outboxSync';
 import { generateUuidV7 } from '@/lib/uuidv7';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import {
   COIN_REWARD_RULES,
   computeStreakMultiplier,
@@ -248,6 +249,10 @@ export interface EconomyContextValue {
   previewOverride: EffectsPreviewOverride | null;
   setPreviewOverride: (override: EffectsPreviewOverride | null) => void;
   triggerTaskCelebration: (x?: number, y?: number, effectId?: string) => void;
+  updateExamEquipped: (
+    nextExamEquipped: import('@/types').ExamEquippedLoadout,
+    opts?: { ownedItems?: string[]; balance?: number }
+  ) => void;
   refreshWallet: () => Promise<void>;
   syncNow: () => Promise<void>;
 }
@@ -256,25 +261,8 @@ export interface EconomyContextValue {
 // Pure Date, Wallet & Preference Helpers
 // ============================================================
 
-/** Formats a UTC millisecond timestamp as Vietnam Standard Time (UTC+7) `YYYY-MM-DD`. */
 export function getUtc7DateString(tsMs = Date.now()): string {
-  const shifted = new Date(tsMs + 7 * 60 * 60 * 1000);
-  const y = shifted.getUTCFullYear();
-  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(shifted.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function diffDaysYmd(aYmd: string, bYmd: string): number {
-  const parse = (s: string): number | null => {
-    const parts = s.trim().split('-').map(Number);
-    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
-    return Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2]) / 86_400_000);
-  };
-  const a = parse(aYmd);
-  const b = parse(bYmd);
-  if (a === null || b === null) return 999;
-  return a - b;
+  return getWasmSync().utc7_date_string_wasm(tsMs);
 }
 
 function computeNextStreakLocal(
@@ -282,20 +270,9 @@ function computeNextStreakLocal(
   currentStreak: number,
   todayYmd: string
 ): { nextStreak: number; alreadyCheckedIn: boolean } {
-  if (!lastCheckinDate || !lastCheckinDate.trim()) {
-    return { nextStreak: 1, alreadyCheckedIn: false };
-  }
-  const diff = diffDaysYmd(todayYmd, lastCheckinDate);
-  if (diff === 0) {
-    return { nextStreak: Math.max(1, currentStreak), alreadyCheckedIn: true };
-  }
-  if (diff === 1) {
-    return { nextStreak: Math.max(1, currentStreak + 1), alreadyCheckedIn: false };
-  }
-  if (diff < 0) {
-    return { nextStreak: Math.max(1, currentStreak), alreadyCheckedIn: true };
-  }
-  return { nextStreak: 1, alreadyCheckedIn: false };
+  return JSON.parse(
+    getWasmSync().compute_next_streak_json(lastCheckinDate || '', currentStreak, todayYmd)
+  ) as { nextStreak: number; alreadyCheckedIn: boolean };
 }
 
 function createDefaultWallet(): UserWallet {
@@ -349,11 +326,6 @@ function createDefaultWallet(): UserWallet {
   };
 }
 
-/**
- * Safely merges a partial WebSocket or reward API payload onto the current wallet WITHOUT
- * ever wiping equipped loadout, custom avatar, presets, streak, owned_items, or milestones.
- * (Pillar 1 Root Cause Fix!)
- */
 export function mergeWalletPatch(
   prev: UserWallet,
   incoming: Partial<UserWallet> & {
@@ -365,153 +337,29 @@ export function mergeWalletPatch(
     Boolean(incoming.patch_only) ||
     !Array.isArray(incoming.owned_items) ||
     !incoming.equipped;
-
-  if (isPartialPatch) {
-    const ownedSet = new Set<string>(prev.owned_items || []);
-    if (Array.isArray(incoming.items_granted)) {
-      for (const id of incoming.items_granted) {
-        if (typeof id === 'string' && id.trim()) ownedSet.add(id.trim());
-      }
-    }
-    if (Array.isArray(incoming.owned_items)) {
-      for (const id of incoming.owned_items) {
-        if (typeof id === 'string' && id.trim()) ownedSet.add(id.trim());
-      }
-    }
-    return {
-      ...prev,
-      balance:
-        typeof incoming.balance === 'number' && Number.isFinite(incoming.balance)
-          ? Math.max(0, Math.round(incoming.balance))
-          : prev.balance,
-      mlg_balance:
-        typeof incoming.mlg_balance === 'number' && Number.isFinite(incoming.mlg_balance)
-          ? Math.max(0, Math.round(incoming.mlg_balance))
-          : prev.mlg_balance ?? 0,
-      total_earned:
-        typeof incoming.total_earned === 'number' && Number.isFinite(incoming.total_earned)
-          ? Math.max(prev.total_earned, Math.round(incoming.total_earned))
-          : prev.total_earned,
-      mlg_total_earned:
-        typeof incoming.mlg_total_earned === 'number' && Number.isFinite(incoming.mlg_total_earned)
-          ? Math.max(prev.mlg_total_earned ?? 0, Math.round(incoming.mlg_total_earned))
-          : prev.mlg_total_earned ?? 0,
-      exp:
-        typeof incoming.exp === 'number' && Number.isFinite(incoming.exp)
-          ? Math.max(0, Math.round(incoming.exp))
-          : prev.exp,
-      daily_streak:
-        typeof incoming.daily_streak === 'number' && Number.isFinite(incoming.daily_streak)
-          ? Math.max(0, Math.round(incoming.daily_streak))
-          : prev.daily_streak,
-      streak_freezes:
-        typeof incoming.streak_freezes === 'number'
-          ? incoming.streak_freezes
-          : prev.streak_freezes,
-      ai_pro_credits:
-        typeof incoming.ai_pro_credits === 'number'
-          ? incoming.ai_pro_credits
-          : prev.ai_pro_credits,
-      arena_tickets:
-        typeof incoming.arena_tickets === 'number'
-          ? incoming.arena_tickets
-          : prev.arena_tickets,
-      daily_mlc_earned:
-        typeof incoming.daily_mlc_earned === 'number'
-          ? incoming.daily_mlc_earned
-          : prev.daily_mlc_earned,
-      owned_items: Array.from(ownedSet),
-      version:
-        typeof incoming.version === 'number'
-          ? Math.max(prev.version, incoming.version)
-          : prev.version,
-      updated_at_ms: Math.max(prev.updated_at_ms, Date.now()),
-    };
+  if (!isPartialPatch) {
+    return normalizeWallet(incoming);
   }
-
-  return normalizeWallet(incoming);
+  const merged = JSON.parse(
+    getWasmSync().merge_wallet_patch_json(JSON.stringify(prev), JSON.stringify(incoming))
+  ) as UserWallet;
+  return {
+    ...merged,
+    updated_at_ms: Math.max(prev.updated_at_ms, merged.updated_at_ms || 0, Date.now()),
+  };
 }
 
 function normalizeWallet(raw: Partial<UserWallet> | null | undefined): UserWallet {
   const base = createDefaultWallet();
   if (!raw) return base;
-  const today = getUtc7DateString();
-  const capsDate = raw.daily_caps_date || today;
-  const capsReset = capsDate !== today;
-
-  const ownedSet = new Set<string>(base.owned_items);
-  for (const item of raw.owned_items || []) {
-    if (typeof item === 'string' && item.trim()) {
-      ownedSet.add(item.trim());
-    }
-  }
-
-  const equippedRaw = raw.equipped || {};
-  const equipped: EquippedLoadout = {
-    title: equippedRaw.title !== undefined ? equippedRaw.title : base.equipped.title,
-    badge: equippedRaw.badge !== undefined ? equippedRaw.badge : base.equipped.badge,
-    ui_effect: equippedRaw.ui_effect !== undefined ? equippedRaw.ui_effect : base.equipped.ui_effect,
-    sound_pack:
-      equippedRaw.sound_pack !== undefined ? equippedRaw.sound_pack : base.equipped.sound_pack,
-    background:
-      equippedRaw.background !== undefined ? equippedRaw.background : base.equipped.background,
-    task_effect:
-      equippedRaw.task_effect !== undefined ? equippedRaw.task_effect : base.equipped.task_effect,
-    cursor_trail:
-      equippedRaw.cursor_trail !== undefined ? equippedRaw.cursor_trail : base.equipped.cursor_trail,
-    click_effect:
-      equippedRaw.click_effect !== undefined ? equippedRaw.click_effect : base.equipped.click_effect,
-    avatar: equippedRaw.avatar !== undefined ? equippedRaw.avatar : base.equipped.avatar,
-    avatar_frame:
-      equippedRaw.avatar_frame !== undefined ? equippedRaw.avatar_frame : base.equipped.avatar_frame,
-    theme: equippedRaw.theme !== undefined ? equippedRaw.theme : base.equipped.theme,
-    custom_avatar_url:
-      equippedRaw.custom_avatar_url !== undefined ? equippedRaw.custom_avatar_url : null,
-    banner: equippedRaw.banner !== undefined ? equippedRaw.banner : null,
-    chat_bubble: equippedRaw.chat_bubble !== undefined ? equippedRaw.chat_bubble : null,
-    stickers: Array.isArray(equippedRaw.stickers)
-      ? equippedRaw.stickers.filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
-      : [],
-    pet_id: equippedRaw.pet_id !== undefined ? equippedRaw.pet_id : null,
-    bgm_pack: equippedRaw.bgm_pack !== undefined ? equippedRaw.bgm_pack : null,
-    animated_theme:
-      equippedRaw.animated_theme !== undefined ? equippedRaw.animated_theme : null,
-  };
-
-  return {
-    id: raw.id,
-    user_id: raw.user_id,
-    balance: Math.max(0, Math.round(Number(raw.balance) || 0)),
-    total_earned: Math.max(0, Math.round(Number(raw.total_earned) || 0)),
-    mlg_balance: Math.max(0, Math.round(Number(raw.mlg_balance) || 0)),
-    mlg_total_earned: Math.max(0, Math.round(Number(raw.mlg_total_earned) || 0)),
-    exp: Math.max(0, Math.round(Number(raw.exp) || 0)),
-    daily_streak: Math.max(0, Math.round(Number(raw.daily_streak) || 0)),
-    last_checkin_date: raw.last_checkin_date ?? null,
-    owned_items: Array.from(ownedSet),
-    equipped,
-    presets: Array.isArray(raw.presets) ? raw.presets.slice(0, MAX_LOADOUT_PRESETS) : [],
-    onboarding_completed_v1: Boolean(raw.onboarding_completed_v1),
-    read_handbook_chapters: Array.isArray(raw.read_handbook_chapters)
-      ? Array.from(new Set(raw.read_handbook_chapters.filter((s) => typeof s === 'string' && s.trim())))
-      : [],
-    claimed_milestones: Array.isArray(raw.claimed_milestones)
-      ? Array.from(new Set(raw.claimed_milestones.filter((s) => typeof s === 'string' && s.trim())))
-      : [],
-    daily_caps_date: today,
-    daily_caps_used: capsReset ? {} : { ...(raw.daily_caps_used || {}) },
-    daily_mlc_earned: capsReset ? 0 : Math.max(0, Math.round(Number(raw.daily_mlc_earned) || 0)),
-    daily_target_counts: capsReset ? {} : { ...(raw.daily_target_counts || {}) },
-    cosmetic_tiers: raw.cosmetic_tiers ? { ...raw.cosmetic_tiers } : {},
-    arena_tickets: Math.max(0, Math.round(Number(raw.arena_tickets) || 0)),
-    streak_freezes: Math.max(0, Math.round(Number(raw.streak_freezes) || 0)),
-    ai_pro_credits: Math.max(0, Math.round(Number(raw.ai_pro_credits) || 0)),
-    schema_version: Math.max(1, Math.round(Number(raw.schema_version) || 3)),
-    version: Math.max(1, Math.round(Number(raw.version) || 1)),
-    updated_at_ms: Math.max(0, Math.round(Number(raw.updated_at_ms) || Date.now())),
-    created_at: raw.created_at,
-    updated_at: raw.updated_at,
-  };
+  return JSON.parse(
+    getWasmSync().normalize_full_wallet_json(
+      JSON.stringify(raw),
+      JSON.stringify(base.equipped),
+      JSON.stringify(base.owned_items),
+      Date.now()
+    )
+  ) as UserWallet;
 }
 
 function defaultEffectsPrefs(): StoredEffectsPrefs {
@@ -923,6 +771,43 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       await refreshWallet();
     }
   }, [refreshWallet]);
+
+  const updateExamEquipped = useCallback(
+    (
+      nextExamEquipped: import('@/types').ExamEquippedLoadout,
+      opts?: { ownedItems?: string[]; balance?: number }
+    ) => {
+      const current = walletRef.current;
+      const mergedOwned = Array.isArray(opts?.ownedItems)
+        ? Array.from(new Set([...(current.owned_items || []), ...opts.ownedItems]))
+        : current.owned_items;
+      const timer =
+        nextExamEquipped.timer_skin ??
+        nextExamEquipped.timer_style ??
+        current.exam_equipped?.timer_skin ??
+        null;
+      const mergedExamEquipped: import('@/types').ExamEquippedLoadout = {
+        ...(current.exam_equipped || {}),
+        ...nextExamEquipped,
+        timer_skin: timer,
+        timer_style: timer,
+      };
+      const nextWallet: UserWallet = {
+        ...current,
+        balance:
+          typeof opts?.balance === 'number' && Number.isFinite(opts.balance)
+            ? Math.max(0, Math.round(opts.balance))
+            : current.balance,
+        owned_items: mergedOwned,
+        exam_equipped: mergedExamEquipped,
+        updated_at_ms: Date.now(),
+      };
+      walletRef.current = nextWallet;
+      setWallet(nextWallet);
+      void saveLocalWalletState(nextWallet, 'current');
+    },
+    []
+  );
 
   // Derived check-in & streak metrics
   const todayYmd = getUtc7DateString();
@@ -2036,6 +1921,7 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       previewOverride,
       setPreviewOverride,
       triggerTaskCelebration,
+      updateExamEquipped,
       refreshWallet,
       syncNow,
     }),
@@ -2079,6 +1965,7 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       setSoundMuted,
       previewOverride,
       triggerTaskCelebration,
+      updateExamEquipped,
       refreshWallet,
       syncNow,
     ]
@@ -2149,52 +2036,39 @@ export function GlobalEffectsOverlay(): React.ReactElement | null {
   );
 }
 
-/**
- * Pure preset loadout sanitizer restoring all 10 core slots + theme (incl. Phase 2 `theme:theme_p2_*`)
- * + `custom_avatar_url` + all v3/v4 slots (`banner`, `chat_bubble`, `pet_id`, `bgm_pack`, `animated_theme`, `stickers`).
- */
 export function buildSanitizedPresetLoadout(
   current: EquippedLoadout,
   presetEquipped: EquippedLoadout,
   isOwnedFn: (itemId: string) => boolean,
   isThemeOwnedFn: (themeId: string) => boolean
 ): EquippedLoadout {
-  const sanitized: EquippedLoadout = { ...current };
+  const ownedIds = new Set<string>();
   for (const catMeta of SHOP_CATEGORY_LIST) {
     const val = presetEquipped[catMeta.equipSlot];
-    if (val === null || val === undefined || isOwnedFn(val)) {
-      sanitized[catMeta.equipSlot] = val ?? null;
+    if (typeof val === 'string' && val && isOwnedFn(val)) ownedIds.add(val);
+  }
+  for (const slot of ['banner', 'chat_bubble', 'pet_id', 'bgm_pack', 'animated_theme'] as const) {
+    const val = presetEquipped[slot];
+    if (typeof val === 'string' && val && isOwnedFn(val)) ownedIds.add(val);
+  }
+  if (Array.isArray(presetEquipped.stickers)) {
+    for (const id of presetEquipped.stickers) {
+      if (id && isOwnedFn(id)) ownedIds.add(id);
     }
   }
   if (presetEquipped.theme && isThemeOwnedFn(presetEquipped.theme)) {
-    const rawTheme = presetEquipped.theme;
-    if (isPhase2ThemeId(rawTheme)) {
-      sanitized.theme = rawTheme.startsWith('theme:') ? rawTheme : `theme:${rawTheme}`;
-    } else {
-      sanitized.theme = resolveCanonicalThemeId(rawTheme as ThemeId);
-    }
-  }
-  if (presetEquipped.custom_avatar_url !== undefined) {
-    sanitized.custom_avatar_url = presetEquipped.custom_avatar_url;
-  }
-
-  const v3SingleSlots = [
-    'banner',
-    'chat_bubble',
-    'pet_id',
-    'bgm_pack',
-    'animated_theme',
-  ] as const;
-  for (const slot of v3SingleSlots) {
-    const val = presetEquipped[slot];
-    if (val === null || val === undefined || isOwnedFn(val)) {
-      sanitized[slot] = val ?? null;
-    }
-  }
-  if (Array.isArray(presetEquipped.stickers)) {
-    sanitized.stickers = Array.from(
-      new Set(presetEquipped.stickers.filter((id) => Boolean(id) && isOwnedFn(id)))
+    ownedIds.add(presetEquipped.theme);
+    ownedIds.add(
+      presetEquipped.theme.startsWith('theme:')
+        ? presetEquipped.theme.slice(6)
+        : `theme:${presetEquipped.theme}`
     );
   }
-  return sanitized;
+  return JSON.parse(
+    getWasmSync().sanitize_preset_loadout_json(
+      JSON.stringify(current),
+      JSON.stringify(presetEquipped),
+      JSON.stringify(Array.from(ownedIds))
+    )
+  ) as EquippedLoadout;
 }

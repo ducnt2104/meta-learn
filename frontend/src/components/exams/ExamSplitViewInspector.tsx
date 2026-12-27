@@ -27,6 +27,7 @@ import {
 } from '@/lib/examFileIngest';
 import { createId } from '@/lib/id';
 import { optionLetter } from '@/lib/format';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import type {
   CognitiveLevel,
   ExamAstMetadata,
@@ -76,73 +77,30 @@ function makeRandomExamCode(len = 8): string {
   return s;
 }
 
-/**
- * Pure helper to determine whether a question needs teacher review (`yellow` vs `green`).
- * Exported for unit tests and consistent badge rendering.
- */
 export function evaluateQuestionConfidence(q: Question): {
   status: 'green' | 'yellow';
   reasons: string[];
 } {
-  const reasons = new Set<string>(Array.isArray(q.review_reasons) ? q.review_reasons : []);
-  const qt = q.question_type || 'MCQ_SINGLE';
-
-  if (!q.content || q.content.trim().length < 4) {
-    reasons.add('Nội dung câu hỏi quá ngắn hoặc bị trống');
-  }
-  if (qt === 'MCQ_SINGLE') {
-    if (!q.options || q.options.filter((o) => o.trim()).length < 2) {
-      reasons.add('Thiếu phương án trắc nghiệm');
-    }
-    if (q.correct_index === null || q.correct_index === undefined || q.correct_index < 0) {
-      reasons.add('Chưa xác định đáp án đúng');
-    }
-  } else if (qt === 'TRUE_FALSE_GROUP') {
-    const items = q.true_false_items || [];
-    if (items.length < 4) {
-      reasons.add('Chưa đủ 4 mệnh đề Đúng/Sai (a, b, c, d)');
-    }
-  } else if (qt === 'SHORT_ANSWER') {
-    const ans = q.accepted_answers || [];
-    if (ans.length === 0) {
-      reasons.add('Chưa có đáp án trả lời ngắn');
-    } else {
-      for (const a of ans) {
-        const chk = validateA50ShortAnswer(a);
-        if (!chk.valid && chk.error) reasons.add(chk.error);
-      }
-    }
-  }
-
-  // If teacher already resolved missing answer key, drop stale missing-answer warning
-  if (qt === 'MCQ_SINGLE' && typeof q.correct_index === 'number' && q.correct_index >= 0) {
-    for (const r of Array.from(reasons)) {
-      if (/chưa.*đáp án|thiếu đáp án/i.test(r)) reasons.delete(r);
-    }
-  }
-  if (qt === 'SHORT_ANSWER' && (q.accepted_answers || []).length > 0) {
-    for (const r of Array.from(reasons)) {
-      if (/chưa.*đáp án|thiếu đáp án/i.test(r)) reasons.delete(r);
-    }
-  }
-
-  const list = Array.from(reasons);
-  return {
-    status: list.length === 0 ? 'green' : 'yellow',
-    reasons: list,
-  };
+  return JSON.parse(
+    getWasmSync().exam_evaluate_question_confidence_json(JSON.stringify(q))
+  ) as { status: 'green' | 'yellow'; reasons: string[] };
 }
 
 export function filterQuestionsByReviewMode<T extends Question>(
   items: readonly T[],
   onlyNeedsReview: boolean
-): Array<{ question: T; originalIndex: number; confidence: { status: 'green' | 'yellow'; reasons: string[] } }> {
-  const mapped = items.map((question, originalIndex) => ({
-    question,
-    originalIndex,
-    confidence: evaluateQuestionConfidence(question),
-  }));
-  return onlyNeedsReview ? mapped.filter((x) => x.confidence.status === 'yellow') : mapped;
+): Array<{
+  question: T;
+  originalIndex: number;
+  confidence: { status: 'green' | 'yellow'; reasons: string[] };
+}> {
+  return JSON.parse(
+    getWasmSync().exam_filter_review_questions_json(JSON.stringify(items), onlyNeedsReview)
+  ) as Array<{
+    question: T;
+    originalIndex: number;
+    confidence: { status: 'green' | 'yellow'; reasons: string[] };
+  }>;
 }
 
 export function ExamSplitViewInspector({
@@ -225,29 +183,21 @@ export function ExamSplitViewInspector({
     [evaluatedList, onlyReview]
   );
 
-  const stats = useMemo(() => {
-    const yellowCount = evaluatedList.filter((x) => x.confidence.status === 'yellow').length;
-    const greenCount = evaluatedList.length - yellowCount;
-    const partCounts: Record<ExamSection, number> = {
-      PART_I: 0,
-      PART_II: 0,
-      PART_III: 0,
-      PART_IV: 0,
-    };
-    const bloomCounts: Record<CognitiveLevel, number> = {
-      REMEMBER: 0,
-      UNDERSTAND: 0,
-      APPLY: 0,
-      HIGH_APPLY: 0,
-    };
-    for (const q of questions) {
-      const sec = (q.section || 'PART_I') as ExamSection;
-      if (sec in partCounts) partCounts[sec] += 1;
-      const cog = (q.cognitive_level || 'UNDERSTAND') as CognitiveLevel;
-      if (cog in bloomCounts) bloomCounts[cog] += 1;
-    }
-    return { greenCount, yellowCount, partCounts, bloomCounts };
-  }, [evaluatedList, questions]);
+  const stats = useMemo(
+    () =>
+      JSON.parse(
+        getWasmSync().splitview_inspector_op_json(
+          'stats',
+          JSON.stringify({ evaluatedList, questions })
+        )
+      ) as {
+        greenCount: number;
+        yellowCount: number;
+        partCounts: Record<ExamSection, number>;
+        bloomCounts: Record<CognitiveLevel, number>;
+      },
+    [evaluatedList, questions]
+  );
 
   const sourceLines = useMemo(
     () => (draft.combinedSourceText || '').split('\n'),
@@ -256,18 +206,13 @@ export function ExamSplitViewInspector({
 
   const jumpSourceToQuestion = (q: QuestionWithSource, idx: number) => {
     setActiveQuestionIdx(idx);
-    let targetLine = typeof q.source_line === 'number' && q.source_line > 0 ? q.source_line : -1;
-    if (targetLine < 0 && q.source_snippet) {
-      const needle = q.source_snippet.slice(0, 24).toLowerCase();
-      const found = sourceLines.findIndex((l) => l.toLowerCase().includes(needle));
-      if (found >= 0) targetLine = found + 1;
-    }
-    if (targetLine < 0 && q.content) {
-      const needle = q.content.slice(0, 24).toLowerCase();
-      const found = sourceLines.findIndex((l) => l.toLowerCase().includes(needle));
-      if (found >= 0) targetLine = found + 1;
-    }
-    if (targetLine > 0) {
+    const { targetLine } = JSON.parse(
+      getWasmSync().splitview_inspector_op_json(
+        'find_source_line',
+        JSON.stringify({ question: q, sourceLines })
+      )
+    ) as { targetLine: number | null };
+    if (typeof targetLine === 'number' && targetLine > 0) {
       setHighlightedLine(targetLine);
       const lineEl = sourcePaneRef.current?.querySelector(`[data-source-line="${targetLine}"]`);
       if (lineEl && typeof lineEl.scrollIntoView === 'function') {
@@ -310,44 +255,20 @@ export function ExamSplitViewInspector({
         },
         (ev) => {
           if (ev.event === 'question_enriched' || ev.event === 'question') {
-            const d = ev.data;
-            const targetId = String(d.id || d.question_id || '');
-            const targetIdx = typeof d.index === 'number' ? d.index : -1;
             enrichedCount += 1;
             setEnrichProgress((prev) => ({
               done: Math.max(prev.done + 1, enrichedCount),
               total: prev.total || questions.length,
             }));
-            setQuestions((prev) =>
-              prev.map((q, qi) => {
-                const match = (targetId && q.id === targetId) || (targetIdx >= 0 && qi === targetIdx);
-                if (!match) return q;
-                return {
-                  ...q,
-                  explanation:
-                    typeof d.explanation === 'string' && d.explanation.trim()
-                      ? d.explanation.trim()
-                      : q.explanation,
-                  hint:
-                    typeof d.hint === 'string' && d.hint.trim() ? d.hint.trim() : q.hint,
-                  topic_tag:
-                    typeof d.topic_tag === 'string' && d.topic_tag.trim()
-                      ? d.topic_tag.trim()
-                      : q.topic_tag,
-                  cognitive_level:
-                    typeof d.cognitive_level === 'string' &&
-                    ['REMEMBER', 'UNDERSTAND', 'APPLY', 'HIGH_APPLY'].includes(d.cognitive_level)
-                      ? (d.cognitive_level as CognitiveLevel)
-                      : q.cognitive_level,
-                  correct_index:
-                    q.correct_index === null || q.correct_index === undefined
-                      ? typeof d.suggested_correct_index === 'number'
-                        ? d.suggested_correct_index
-                        : q.correct_index
-                      : q.correct_index,
-                };
-              })
-            );
+            setQuestions((prev) => {
+              const out = JSON.parse(
+                getWasmSync().splitview_inspector_op_json(
+                  'apply_enrich_event',
+                  JSON.stringify({ questions: prev, delta: ev.data })
+                )
+              ) as { questions: QuestionWithSource[] };
+              return out.questions;
+            });
           } else if (ev.event === 'progress') {
             const completed = Number(ev.data.completed ?? ev.data.done ?? enrichedCount);
             const total = Number(ev.data.total ?? questions.length);
@@ -383,81 +304,64 @@ export function ExamSplitViewInspector({
 
   // Upload any embedded local data:image/... WebP figures before publishing
   const uploadPendingMediaAndPublish = async () => {
-    if (!metadata.title?.trim()) {
-      toast.warning('Vui lòng nhập tiêu đề đề thi trước khi xuất bản.');
-      return;
-    }
-    if (questions.length === 0) {
-      toast.warning('Chưa có câu hỏi nào để xuất bản.');
-      return;
-    }
-    if (customCode.trim() && !codeValidation.valid) {
-      toast.warning(codeValidation.error || 'Mã phòng thi chưa hợp lệ.');
-      return;
-    }
-    if (codeAvail && !codeAvail.available) {
-      toast.warning('Mã phòng thi này đã được sử dụng. Hãy bấm Sinh mã khác.');
-      return;
-    }
-    const invalidMcqIdx = questions.findIndex((q) => {
-      const qt = q.question_type || 'MCQ_SINGLE';
-      if (qt !== 'MCQ_SINGLE') return false;
-      const filled = (q.options || []).filter((o) => o.trim().length > 0);
-      return filled.length < 2;
-    });
-    if (invalidMcqIdx >= 0) {
-      toast.warning(
-        `Câu ${invalidMcqIdx + 1} (Trắc nghiệm) cần ít nhất 2 phương án có nội dung trước khi xuất bản.`
-      );
-      setActiveQuestionIdx(invalidMcqIdx);
+    const check = JSON.parse(
+      getWasmSync().splitview_inspector_op_json(
+        'validate_pre_publish',
+        JSON.stringify({
+          metadata,
+          questions,
+          passages,
+          customCode,
+          codeValid: codeValidation.valid,
+          codeError: codeValidation.error,
+          codeAvailable: codeAvail ? codeAvail.available : true,
+        })
+      )
+    ) as {
+      ok: boolean;
+      warning: string | null;
+      invalidQuestionIdx: number | null;
+      pendingDataUrls: string[];
+    };
+    if (!check.ok) {
+      if (check.warning) toast.warning(check.warning);
+      if (typeof check.invalidQuestionIdx === 'number') setActiveQuestionIdx(check.invalidQuestionIdx);
       return;
     }
 
     setPublishing(true);
     try {
-      const uploadedUrlMap = new Map<string, string>();
-      const dataUrls = new Set<string>();
-      for (const q of questions) {
-        if (q.image_url?.startsWith('data:image/')) dataUrls.add(q.image_url);
-        for (const u of q.media_urls || []) {
-          if (u.startsWith('data:image/')) dataUrls.add(u);
-        }
-      }
-      for (const p of passages) {
-        for (const u of p.media_urls || []) {
-          if (u.startsWith('data:image/')) dataUrls.add(u);
-        }
-      }
-
-      if (dataUrls.size > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
-        let idx = 0;
-        for (const dataUrl of dataUrls) {
-          idx += 1;
+      const urlMap: Record<string, string> = {};
+      if (check.pendingDataUrls.length > 0 && (typeof navigator === 'undefined' || navigator.onLine)) {
+        for (let idx = 0; idx < check.pendingDataUrls.length; idx += 1) {
+          const dataUrl = check.pendingDataUrls[idx];
           try {
             const up = await uploadExamMedia({
               data_url: dataUrl,
-              filename: `figure-${idx}.webp`,
+              filename: `figure-${idx + 1}.webp`,
             });
-            if (up?.url) uploadedUrlMap.set(dataUrl, up.url);
+            if (up?.url) urlMap[dataUrl] = up.url;
           } catch {
             // Keep inline data_url gracefully if offline/quota hit
           }
         }
       }
 
-      const replaceUrl = (u?: string | null) => (u ? uploadedUrlMap.get(u) || u : u);
-      const base = buildPayload();
+      const hydratedParts = JSON.parse(
+        getWasmSync().splitview_inspector_op_json(
+          'hydrate_uploaded_media',
+          JSON.stringify({ passages, questions, urlMap })
+        )
+      ) as { passages: ReadingPassage[]; questions: Question[] };
       const hydrated: SplitViewPublishPayload = {
-        ...base,
-        passages: base.passages.map((p) => ({
-          ...p,
-          media_urls: (p.media_urls || []).map((u) => replaceUrl(u) || u),
-        })),
-        questions: base.questions.map((q) => ({
-          ...q,
-          image_url: replaceUrl(q.image_url) || null,
-          media_urls: (q.media_urls || []).map((u) => replaceUrl(u) || u),
-        })),
+        metadata: {
+          ...metadata,
+          custom_slug: codeValidation.normalized || undefined,
+          shuffle_questions: shuffleQuestions,
+          shuffle_options: shuffleOptions,
+        },
+        passages: hydratedParts.passages,
+        questions: hydratedParts.questions,
       };
 
       await onPublishNow(hydrated);

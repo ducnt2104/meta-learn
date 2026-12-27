@@ -904,6 +904,8 @@ pub async fn transition_group_draft_status(
             sub_exam_code: None,
             dynamic_matrix_enabled: false,
             bounty_pool: None,
+            exam_theme_id: crate::models::default_exam_theme_id(),
+            allow_student_theme: true,
             created_at: now.clone(),
             updated_at: now.clone(),
         };

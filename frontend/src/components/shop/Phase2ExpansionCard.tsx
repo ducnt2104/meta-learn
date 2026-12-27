@@ -51,7 +51,7 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
       ref={ref}
       onMouseEnter={() => onHoverStart?.(item.id)}
       onMouseLeave={() => onHoverEnd?.()}
-      className={`card flex flex-col justify-between p-3.5 transition-all ${
+      className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-all ${
         isPreviewing
           ? 'ring-2 ring-accent-500 shadow-lg'
           : equipped
@@ -155,14 +155,14 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = ({
                   className="pointer-events-none absolute inset-0 animate-pulse bg-white/10"
                 />
               )}
-              <span className="absolute bottom-1.5 right-2 rounded-md bg-black/45 px-1.5 py-0.5 text-[9px] font-semibold text-white backdrop-blur-sm">
+              <span className="absolute bottom-1.5 right-2 rounded-md bg-black/65 px-1.5 py-0.5 text-[9px] font-semibold text-white">
                 {ENGINE_LABELS[item.engine]}
               </span>
             </div>
           )}
 
           {!owned && item.price > 0 && (
-            <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
+            <span className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white">
               <Lock className="h-3 w-3" />
             </span>
           )}

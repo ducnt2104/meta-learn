@@ -15,7 +15,7 @@ pub struct CacheStats {
     pub hit_rate: f64,
 }
 
-/// Memory-bounded Moka caches sized safely for 512MB Render RAM instances.
+/// Memory-bounded Moka caches sized safely for <256MB Render RAM instances.
 pub struct AppCache {
     pub user_sessions: Cache<String, User>,
     pub public_exams: Cache<String, PublicExamMeta>,
@@ -49,11 +49,11 @@ impl AppCache {
     pub fn new() -> Self {
         Self {
             user_sessions: Cache::builder()
-                .max_capacity(2000)
+                .max_capacity(1000)
                 .time_to_live(Duration::from_secs(45))
                 .build(),
             public_exams: Cache::builder()
-                .max_capacity(200)
+                .max_capacity(128)
                 .time_to_live(Duration::from_secs(120))
                 .build(),
             featured_exams: Cache::builder()
@@ -61,63 +61,63 @@ impl AppCache {
                 .time_to_live(Duration::from_secs(45))
                 .build(),
             public_exams_list: Cache::builder()
-                .max_capacity(128)
+                .max_capacity(64)
                 .time_to_live(Duration::from_secs(45))
                 .build(),
             public_classes_list: Cache::builder()
-                .max_capacity(128)
+                .max_capacity(64)
                 .time_to_live(Duration::from_secs(45))
                 .build(),
             global_search: Cache::builder()
-                .max_capacity(128)
+                .max_capacity(64)
                 .time_to_live(Duration::from_secs(30))
                 .build(),
             exams_by_code: Cache::builder()
-                .max_capacity(200)
+                .max_capacity(128)
                 .time_to_live(Duration::from_secs(120))
                 .build(),
             leaderboards: Cache::builder()
-                .max_capacity(200)
+                .max_capacity(128)
                 .time_to_live(Duration::from_secs(15))
                 .build(),
             exam_submissions_lb: Cache::builder()
-                .max_capacity(200)
+                .max_capacity(64)
                 .time_to_live(Duration::from_secs(15))
                 .build(),
             public_banks: Cache::builder()
-                .max_capacity(100)
-                .time_to_live(Duration::from_secs(60))
-                .build(),
-            public_matrices: Cache::builder()
-                .max_capacity(100)
-                .time_to_live(Duration::from_secs(60))
-                .build(),
-            shared_library_manifest: Cache::builder()
-                .max_capacity(16)
-                .time_to_live(Duration::from_secs(60))
-                .build(),
-            shared_library_list: Cache::builder()
                 .max_capacity(64)
                 .time_to_live(Duration::from_secs(60))
                 .build(),
+            public_matrices: Cache::builder()
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(60))
+                .build(),
+            shared_library_manifest: Cache::builder()
+                .max_capacity(8)
+                .time_to_live(Duration::from_secs(60))
+                .build(),
+            shared_library_list: Cache::builder()
+                .max_capacity(32)
+                .time_to_live(Duration::from_secs(60))
+                .build(),
             shared_library_item: Cache::builder()
-                .max_capacity(100)
+                .max_capacity(64)
                 .time_to_live(Duration::from_secs(300))
                 .build(),
             shared_library_all_items: Cache::builder()
-                .max_capacity(2)
+                .max_capacity(1)
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             ai_cache: Cache::builder()
-                .max_capacity(500)
+                .max_capacity(256)
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
             ai_diagnostic_cache: Cache::builder()
-                .max_capacity(150)
+                .max_capacity(96)
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
             shop_catalog: Cache::builder()
-                .max_capacity(128)
+                .max_capacity(64)
                 .time_to_live(Duration::from_secs(600))
                 .build(),
             active_global_mails: Cache::builder()
@@ -129,7 +129,7 @@ impl AppCache {
                 .time_to_live(Duration::from_secs(120))
                 .build(),
             public_profiles: Cache::builder()
-                .max_capacity(256)
+                .max_capacity(128)
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             economy_config: Cache::builder()

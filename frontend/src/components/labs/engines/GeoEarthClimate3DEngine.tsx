@@ -10,7 +10,9 @@ import {
   useCanvasViewport,
   type CanvasFrameInfo,
 } from '@/hooks/useCanvasViewport';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { clamp, safeAcos, safeDiv, safeMod, safeTanDeg } from '../labMath';
+import { renderWasmScene2D, type WasmScene2D } from '../wasmCanvasPresenter';
 
 type GeoViewMode = 'globe_solar' | 'globe_tectonics' | 'globe_tides' | 'terrain_monsoon';
 
@@ -22,65 +24,14 @@ function pickParam(params: Record<string, number>, keys: string[], fallback: num
   return fallback;
 }
 
-/** Procedural CanvasTexture for crisp zero-network-dependency Earth globe */
 function createEarthTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    // Deep ocean gradient
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0, '#0f3d6e');
-    grad.addColorStop(0.5, '#0369a1');
-    grad.addColorStop(1, '#0f3d6e');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 256);
-
-    // Latitude / Longitude graticule
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-    ctx.lineWidth = 1;
-    for (let x = 0; x <= 512; x += 32) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, 256);
-      ctx.stroke();
-    }
-    for (let y = 0; y <= 256; y += 32) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(512, y);
-      ctx.stroke();
-    }
-
-    // Stylized Continents
-    ctx.fillStyle = '#22c55e';
-    const blobs: Array<[number, number, number, number]> = [
-      [115, 78, 55, 34], // North America
-      [148, 165, 28, 44], // South America
-      [272, 74, 38, 22], // Europe
-      [282, 134, 34, 42], // Africa
-      [365, 86, 68, 36], // Asia (incl. Vietnam)
-      [412, 174, 30, 20], // Australia
-    ];
-    blobs.forEach(([x, y, rx, ry]) => {
-      ctx.beginPath();
-      ctx.ellipse(x, y, rx, ry, 0.15, 0, Math.PI * 2);
-      ctx.fill();
-    });
-
-    // Polar Ice Caps
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(0, 0, 512, 16);
-    ctx.fillRect(0, 240, 512, 16);
-
-    // Equator highlight
-    ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(0, 128);
-    ctx.lineTo(512, 128);
-    ctx.stroke();
+    const rgba = getWasmSync().geo_earth_texture_rgba(512, 256);
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), 512, 256), 0, 0);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
@@ -332,100 +283,23 @@ export const GeoEarthClimate3DEngine: React.FC<LabEngineProps> = ({
     };
   }, [latDeg, elevM, monsoonStrength]);
 
-  // 2D Terrain Cross-Section & Foehn / Monsoon Airflow managed by useCanvasViewport
   const drawTerrainFrame = useCallback(
     (ctx: CanvasRenderingContext2D, frame: CanvasFrameInfo) => {
       if (mode !== 'terrain_monsoon') return;
-      const W = Math.max(320, frame.width);
-      const H = Math.max(300, frame.height);
-      const t = frame.time;
-
-      const sky = ctx.createLinearGradient(0, 0, W, 0);
-      sky.addColorStop(0, isDark ? '#082f49' : '#bae6fd');
-      sky.addColorStop(0.55, isDark ? '#0f172a' : '#e0f2fe');
-      sky.addColorStop(1, isDark ? '#451a03' : '#fef3c7');
-      ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, W, H);
-
-      const groundY = H - 46;
-      const peakX = W * 0.52;
-      const peakH = Math.min(H * 0.58, 70 + safeDiv(elevM, 4500, 0.5) * 140);
-      const peakY = groundY - peakH;
-
-      ctx.fillStyle = '#0284c7';
-      ctx.fillRect(0, groundY - 8, W * 0.16, 54);
-
-      ctx.fillStyle = isDark ? '#334155' : '#78716c';
-      ctx.beginPath();
-      ctx.moveTo(W * 0.14, groundY + 46);
-      ctx.lineTo(W * 0.14, groundY);
-      ctx.quadraticCurveTo(W * 0.34, groundY - peakH * 0.35, peakX, peakY);
-      ctx.quadraticCurveTo(W * 0.7, groundY - peakH * 0.35, W * 0.88, groundY);
-      ctx.lineTo(W, groundY);
-      ctx.lineTo(W, H);
-      ctx.closePath();
-      ctx.fill();
-
-      for (let i = 0; i < 6; i++) {
-        const u = safeMod(i / 6 + t * 0.25 * monsoonStrength, 1);
-        const ax = W * 0.08 + u * (W * 0.84);
-        let ay = groundY - 26;
-        if (ax < peakX) {
-          const frac = clamp(safeDiv(ax - W * 0.14, peakX - W * 0.14, 0), 0, 1);
-          ay = groundY - 26 - frac * (peakH + 14);
-        } else {
-          const frac = clamp(safeDiv(ax - peakX, W * 0.88 - peakX, 0), 0, 1);
-          ay = peakY - 22 + frac * (peakH + 8);
-        }
-
-        const isWindward = ax < peakX;
-        ctx.fillStyle = isWindward ? '#38bdf8' : '#f97316';
-        ctx.beginPath();
-        ctx.arc(ax, ay, 5.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      const cloudCx = peakX - 66;
-      const cloudCy = peakY - 12;
-      ctx.fillStyle = isDark ? 'rgba(148,163,184,0.85)' : 'rgba(241,245,249,0.92)';
-      [
-        [-28, 8, 22],
-        [0, 0, 28],
-        [28, 10, 22],
-      ].forEach(([dx, dy, r]) => {
-        ctx.beginPath();
-        ctx.arc(cloudCx + dx, cloudCy + dy, r, 0, Math.PI * 2);
-        ctx.fill();
-      });
-
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1.6;
-      for (let r = 0; r < 9; r++) {
-        const rx = cloudCx - 36 + r * 9;
-        const dropOff = safeMod(t * 70 + r * 17, 44);
-        ctx.beginPath();
-        ctx.moveTo(rx, cloudCy + 26 + dropOff);
-        ctx.lineTo(rx - 3, cloudCy + 35 + dropOff);
-        ctx.stroke();
-      }
-
-      const tSea = 28;
-      const tPeak = tSea - (elevM / 100) * 0.6;
-      const tLee = tPeak + (elevM / 100) * 1.0;
-
-      ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
-      ctx.font = '700 11px ui-sans-serif, system-ui';
-      ctx.fillText(`Đón gió ẩm: ${tSea.toFixed(1)}°C`, 16, groundY - 24);
-      ctx.fillText(`Đỉnh ${Math.round(elevM)}m: ${tPeak.toFixed(1)}°C`, peakX - 52, Math.max(20, peakY - 34));
-      ctx.fillStyle = '#f97316';
-      ctx.fillText(`Khuất gió (Phơn): ${tLee.toFixed(1)}°C`, W - 155, groundY - 24);
-
-      ctx.fillStyle = isDark ? '#cbd5e1' : '#334155';
-      ctx.font = '10px ui-monospace, monospace';
-      ctx.fillText('−0.6°C / 100m (ẩm)', W * 0.2, H - 14);
-      ctx.fillText('+1.0°C / 100m (khô nóng)', W * 0.66, H - 14);
+      const raw = getWasmSync().geo_monsoon_terrain_frame_json(
+        JSON.stringify({
+          width: Math.max(320, frame.width),
+          height: Math.max(300, frame.height),
+          time: frame.time,
+          is_dark: isDark,
+          sea_temp_c: 28,
+          peak_m: elevM,
+          humidity_pct: clamp(monsoonStrength * 65, 25, 100),
+        })
+      );
+      renderWasmScene2D(ctx, JSON.parse(raw) as WasmScene2D);
     },
-    [mode, isDark, elevM, monsoonStrength],
+    [mode, isDark, elevM, monsoonStrength]
   );
 
   const isTerrain = mode === 'terrain_monsoon';
@@ -539,7 +413,7 @@ export const GeoEarthClimate3DEngine: React.FC<LabEngineProps> = ({
         ) : contextLost ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-xs">
             <p className="font-semibold text-amber-400">
-              Ngữ cảnh đồ họa WebGL tạm thời bị gián đoạn.
+              Ngữ cảnh đồ họa 3D tạm thời bị gián đoạn.
             </p>
             <button
               type="button"

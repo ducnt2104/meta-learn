@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { optionLetter } from '@/lib/format';
 import { aiEnrichExam } from '@/lib/api';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import { useToast } from '@/contexts/ToastContext';
 import { validateA50ShortAnswer } from './A50ShortAnswerInput';
 import type { Question } from '@/types';
@@ -63,34 +64,17 @@ export function ImportPreviewModal({
     setItems((prev) => prev.map((q, i) => (i === idx ? { ...q, ...patch } : q)));
   };
 
-  // Compute live validation warnings (missing answers, Part III > 4 chars A50)
-  const liveWarnings: string[] = [...(preview.warnings || [])];
-  items.forEach((q, idx) => {
-    const qt = q.question_type || 'MCQ_SINGLE';
-    if (qt === 'MCQ_SINGLE' && (q.correct_index === null || q.correct_index === undefined)) {
-      liveWarnings.push(`Câu ${idx + 1} (Phần I): Chưa chọn đáp án đúng.`);
-    }
-    if (qt === 'SHORT_ANSWER') {
-      const ans = q.accepted_answers || [];
-      if (ans.length === 0) {
-        liveWarnings.push(`Câu ${idx + 1} (Phần III): Chưa có đáp án trả lời ngắn.`);
-      } else {
-        for (const a of ans) {
-          const check = validateA50ShortAnswer(a);
-          if (!check.valid) {
-            liveWarnings.push(`Câu ${idx + 1} (Phần III - "${a}"): ${check.error}`);
-          }
-        }
-      }
-    }
-  });
-
-  const partCounts = {
-    PART_I: items.filter((q) => (q.section || 'PART_I') === 'PART_I').length,
-    PART_II: items.filter((q) => q.section === 'PART_II').length,
-    PART_III: items.filter((q) => q.section === 'PART_III').length,
-    PART_IV: items.filter((q) => q.section === 'PART_IV').length,
+  const diagnostics = JSON.parse(
+    getWasmSync().exam_import_preview_diagnostics_json(
+      JSON.stringify(items),
+      JSON.stringify(preview.warnings || [])
+    )
+  ) as {
+    warnings: string[];
+    partCounts: { PART_I: number; PART_II: number; PART_III: number; PART_IV: number };
   };
+  const liveWarnings = diagnostics.warnings;
+  const partCounts = diagnostics.partCounts;
 
   const handleAiEnrich = async () => {
     if (items.length === 0 || enriching) return;

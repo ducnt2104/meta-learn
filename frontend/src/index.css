@@ -1459,52 +1459,251 @@ html[data-theme='sakura'] .festive-ribbon {
 }
 
 /* =========================================================================
-   Exam Room Shop Skins (data-exam-skin)
+   Performance Virtual Card Utility & Ultra-Smooth Power Saver Guard
    ========================================================================= */
-.exam-room-shell[data-exam-skin='skin_cyberpunk_neon'] {
-  background-image: radial-gradient(circle at 12% 10%, rgba(219, 39, 119, 0.12), transparent 42%),
-    radial-gradient(circle at 88% 8%, rgba(6, 182, 212, 0.14), transparent 45%);
+.ml-virtual-card {
+  content-visibility: auto;
+  contain: layout style paint;
 }
-.exam-room-shell[data-exam-skin='skin_cyberpunk_neon'] .exam-q-card {
-  border-color: rgba(6, 182, 212, 0.4);
-  box-shadow: 0 0 0 1px rgba(219, 39, 119, 0.16);
+
+html[data-ultra-smooth='true'] *,
+html[data-ultra-smooth='true'] *::before,
+html[data-ultra-smooth='true'] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
-.exam-room-shell[data-exam-skin='skin_classic_paper'] {
-  background-color: #fbf7ee;
+
+html[data-ultra-smooth='true'] canvas.seasonal-canvas,
+html[data-ultra-smooth='true'] .ml-tier-canvas,
+html[data-ultra-smooth='true'] .ml-exam-ambient {
+  display: none !important;
 }
-.dark .exam-room-shell[data-exam-skin='skin_classic_paper'] {
+
+/* =========================================================================
+   Exam Room Theme System ([data-exam-theme], [data-answer-fx],
+   [data-transition-fx], [data-timer-skin], [data-celebration-fx])
+   Pure GPU transform & opacity (< 220ms cubic-bezier(0.23, 1, 0.32, 1))
+   ========================================================================= */
+.exam-room-shell {
+  border-radius: var(--app-radius-card, 0.75rem);
+  transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* 1. Default — Phòng thi Tiêu chuẩn */
+.exam-room-shell[data-exam-theme='default'] {
+  --exam-accent: #4f46e5;
+  --exam-accent-soft: rgba(79, 70, 229, 0.1);
+}
+
+/* 2. Minimalist Zen */
+.exam-room-shell[data-exam-theme='minimal-zen'] {
+  --exam-accent: #0f766e;
+  --exam-accent-soft: rgba(15, 118, 110, 0.1);
+  background-color: #f6f6f1;
+  padding: 0.75rem;
+}
+.dark .exam-room-shell[data-exam-theme='minimal-zen'] {
+  background-color: #121716;
+}
+.exam-room-shell[data-exam-theme='minimal-zen'] .exam-q-card {
+  border-color: rgba(15, 118, 110, 0.32);
+  box-shadow: none;
+}
+
+/* 3. Pastel Dịu Mắt */
+.exam-room-shell[data-exam-theme='pastel'] {
+  --exam-accent: #9333ea;
+  --exam-accent-soft: rgba(147, 51, 234, 0.12);
+  background: radial-gradient(circle at 12% 10%, rgba(244, 114, 182, 0.14), transparent 46%),
+    radial-gradient(circle at 88% 12%, rgba(167, 139, 250, 0.16), transparent 46%),
+    #faf5ff;
+  padding: 0.75rem;
+}
+.dark .exam-room-shell[data-exam-theme='pastel'] {
+  background: radial-gradient(circle at 12% 10%, rgba(244, 114, 182, 0.12), transparent 46%),
+    radial-gradient(circle at 88% 12%, rgba(167, 139, 250, 0.14), transparent 46%),
+    #1b1424;
+}
+.exam-room-shell[data-exam-theme='pastel'] .exam-q-card {
+  border-color: rgba(168, 85, 247, 0.38);
+}
+
+/* 4. Giấy thi Cổ điển */
+.exam-room-shell[data-exam-theme='classic-paper'] {
+  --exam-accent: #9a3412;
+  --exam-accent-soft: rgba(154, 52, 18, 0.1);
+  background-color: #f7f1e3;
+  padding: 0.75rem;
+}
+.dark .exam-room-shell[data-exam-theme='classic-paper'] {
   background-color: #1c1914;
+}
+.exam-room-shell[data-exam-theme='classic-paper'] .exam-q-card {
+  border-color: rgba(180, 145, 92, 0.5);
+  background-color: #fffdf7;
+  color: #292118;
+  font-family: 'Merriweather', Georgia, serif;
+}
+.dark .exam-room-shell[data-exam-theme='classic-paper'] .exam-q-card {
+  background-color: #241f18;
+  color: #f5efe6;
+}
+
+/* 5. Cyberpunk Neon */
+.exam-room-shell[data-exam-theme='cyberpunk-neon'] {
+  --exam-accent: #06b6d4;
+  --exam-accent-soft: rgba(6, 182, 212, 0.18);
+  --color-canvas: 9 6 20;
+  --color-surface: 18 12 36;
+  --color-surface-muted: 28 19 54;
+  --color-border: 56 38 96;
+  --color-border-strong: 236 72 153;
+  --color-text: 248 250 252;
+  --color-text-secondary: 226 232 240;
+  --color-text-muted: 148 163 184;
+  background: radial-gradient(circle at 12% 8%, rgba(236, 72, 153, 0.18), transparent 44%),
+    radial-gradient(circle at 88% 12%, rgba(6, 182, 212, 0.2), transparent 46%),
+    #090614;
+  color: #f8fafc;
+  padding: 0.75rem;
+}
+.exam-room-shell[data-exam-theme='cyberpunk-neon'] .exam-q-card {
+  border-color: rgba(6, 182, 212, 0.52);
+  box-shadow: 0 0 0 1px rgba(236, 72, 153, 0.24);
+}
+
+/* 6. Vũ trụ Galaxy */
+.exam-room-shell[data-exam-theme='galaxy'] {
+  --exam-accent: #6366f1;
+  --exam-accent-soft: rgba(99, 102, 241, 0.2);
+  --color-canvas: 7 9 26;
+  --color-surface: 15 19 46;
+  --color-surface-muted: 24 30 68;
+  --color-border: 63 72 135;
+  --color-border-strong: 99 102 241;
+  --color-text: 241 245 249;
+  --color-text-secondary: 226 232 240;
+  --color-text-muted: 148 163 184;
+  background: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.24), transparent 48%),
+    radial-gradient(circle at 84% 18%, rgba(34, 211, 238, 0.18), transparent 44%),
+    #07091a;
+  color: #f1f5f9;
+  padding: 0.75rem;
+}
+.exam-room-shell[data-exam-theme='galaxy'] .exam-q-card {
+  border-color: rgba(129, 140, 248, 0.48);
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.18);
+}
+
+/* Legacy skin key fallback */
+.exam-room-shell[data-exam-skin='skin_cyberpunk_neon'] .exam-q-card {
+  border-color: rgba(6, 182, 212, 0.45);
 }
 .exam-room-shell[data-exam-skin='skin_classic_paper'] .exam-q-card {
   border-color: rgba(180, 145, 92, 0.45);
-  font-family: 'Merriweather', Georgia, serif;
-}
-.exam-room-shell[data-exam-skin='skin_cosmic_galaxy'] {
-  background-image: radial-gradient(circle at 20% 0%, rgba(124, 58, 237, 0.16), transparent 46%),
-    radial-gradient(circle at 82% 20%, rgba(34, 211, 238, 0.14), transparent 44%);
-}
-.exam-room-shell[data-exam-skin='skin_cosmic_galaxy'] .exam-q-card {
-  border-color: rgba(139, 92, 246, 0.42);
-}
-.exam-room-shell[data-exam-skin='skin_minimalist_zen'] .exam-q-card {
-  border-color: rgba(16, 185, 129, 0.28);
-  box-shadow: none;
-}
-.exam-room-shell[data-exam-skin='skin_pastel_dream'] {
-  background-image: radial-gradient(circle at 15% 15%, rgba(244, 114, 182, 0.12), transparent 45%),
-    radial-gradient(circle at 85% 12%, rgba(167, 139, 250, 0.14), transparent 45%);
-}
-.exam-room-shell[data-exam-skin='skin_pastel_dream'] .exam-q-card {
-  border-color: rgba(167, 139, 250, 0.4);
 }
 
+/* Answer Selection Micro-Effects ([data-answer-fx]) */
 @keyframes ml-answer-pop {
   0% { transform: scale(0.985); }
-  60% { transform: scale(1.012); }
+  65% { transform: scale(1.012); }
   100% { transform: scale(1); }
 }
-[data-graphics-tier='3'] .exam-opt-selected-fx,
-[data-graphics-tier='4'] .exam-opt-selected-fx,
-[data-graphics-tier='5'] .exam-opt-selected-fx {
-  animation: ml-answer-pop 180ms cubic-bezier(0.22, 1, 0.36, 1);
+
+@keyframes ml-answer-ripple {
+  0% { transform: scale(0.975); opacity: 0.85; }
+  60% { transform: scale(1.014); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes ml-answer-neon {
+  0% { transform: scale(0.98); opacity: 0.9; }
+  55% { transform: scale(1.016); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes ml-answer-starlight {
+  0% { transform: translateY(2px) scale(0.985); opacity: 0.9; }
+  60% { transform: translateY(-1px) scale(1.012); opacity: 1; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+.exam-room-shell[data-answer-fx='default'] .exam-opt-selected-fx {
+  animation: ml-answer-pop 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.exam-room-shell[data-answer-fx='ripple'] .exam-opt-selected-fx {
+  animation: ml-answer-ripple 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  border-color: #0ea5e9 !important;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.22);
+}
+
+.exam-room-shell[data-answer-fx='neon-pulse'] .exam-opt-selected-fx {
+  animation: ml-answer-neon 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  border-color: #ec4899 !important;
+  box-shadow: 0 0 0 2px rgba(236, 72, 153, 0.35), 0 0 14px -2px rgba(34, 211, 238, 0.45);
+}
+
+.exam-room-shell[data-answer-fx='starlight'] .exam-opt-selected-fx {
+  animation: ml-answer-starlight 210ms cubic-bezier(0.23, 1, 0.32, 1);
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.32), 0 0 16px -4px rgba(253, 224, 71, 0.45);
+}
+
+/* Question Transition Effects ([data-transition-fx]) */
+@keyframes ml-q-slide-in {
+  0% { opacity: 0.72; transform: translateY(8px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.exam-room-shell[data-transition-fx='smooth-slide'] .exam-q-focused {
+  animation: ml-q-slide-in 190ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.exam-room-shell[data-transition-fx='spotlight'] .exam-q-focused {
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.45), 0 8px 24px -10px rgba(16, 185, 129, 0.35);
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), opacity 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Timer Skins ([data-timer-skin]) */
+.exam-room-shell[data-timer-skin='minimal'] .exam-timer-pill {
+  border-radius: 9999px;
+  border-color: rgba(13, 148, 136, 0.45);
+  background: rgba(13, 148, 136, 0.08);
+  color: #0f766e;
+}
+.dark .exam-room-shell[data-timer-skin='minimal'] .exam-timer-pill,
+.exam-room-shell[data-exam-theme='cyberpunk-neon'][data-timer-skin='minimal'] .exam-timer-pill,
+.exam-room-shell[data-exam-theme='galaxy'][data-timer-skin='minimal'] .exam-timer-pill {
+  color: #5eead4;
+}
+
+.exam-room-shell[data-timer-skin='flip'] .exam-timer-pill {
+  background: #0f172a;
+  color: #fbbf24;
+  border-color: #334155;
+  letter-spacing: 0.08em;
+  box-shadow: inset 0 -2px 0 rgba(251, 191, 36, 0.35);
+}
+
+.exam-room-shell[data-timer-skin='neon-ring'] .exam-timer-pill {
+  border-radius: 9999px;
+  border-color: #06b6d4;
+  background: linear-gradient(135deg, rgba(6, 182, 212, 0.16), rgba(139, 92, 246, 0.18));
+  box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.25);
+}
+
+/* Celebration Hero Accents ([data-celebration-fx]) */
+.exam-celebration-hero[data-celebration-fx='gold-confetti'] {
+  border-color: rgba(245, 158, 11, 0.6);
+  background-image: radial-gradient(circle at 50% 0%, rgba(251, 191, 36, 0.2), transparent 62%);
+}
+.exam-celebration-hero[data-celebration-fx='aurora'] {
+  border-color: rgba(34, 211, 238, 0.55);
+  background-image: linear-gradient(135deg, rgba(34, 211, 238, 0.14), rgba(168, 85, 247, 0.16), transparent 72%);
+}
+.exam-celebration-hero[data-celebration-fx='galaxy-fireworks'] {
+  border-color: rgba(236, 72, 153, 0.55);
+  background-image: radial-gradient(circle at 20% 10%, rgba(236, 72, 153, 0.2), transparent 46%),
+    radial-gradient(circle at 80% 10%, rgba(99, 102, 241, 0.22), transparent 48%);
 }

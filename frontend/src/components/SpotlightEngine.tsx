@@ -10,6 +10,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 export const SPOTLIGHT_STEPS_EVENT = 'metalearn:spotlight-steps';
 
@@ -51,8 +52,6 @@ interface PopoverCoords {
 
 const CUTOUT_PADDING = 8;
 const CUTOUT_RADIUS = 14;
-const POPOVER_GAP = 16;
-const VIEWPORT_MARGIN = 12;
 const TARGET_RETRY_TIMEOUT_MS = 1500;
 const TARGET_RETRY_INTERVAL_MS = 90;
 
@@ -121,126 +120,9 @@ function computePopoverCoords(
   vh: number,
   popHeight: number
 ): PopoverCoords {
-  const maxWidth = vw < 420 ? Math.max(260, vw - VIEWPORT_MARGIN * 2) : Math.min(380, vw - VIEWPORT_MARGIN * 2);
-  const estHeight = Math.min(Math.max(popHeight, 180), vh - VIEWPORT_MARGIN * 2);
-
-  if (!cutout) {
-    return {
-      left: Math.round(Math.max(VIEWPORT_MARGIN, (vw - maxWidth) / 2)),
-      top: Math.round(Math.max(VIEWPORT_MARGIN, (vh - estHeight) / 2)),
-      width: Math.round(maxWidth),
-      placement: 'center',
-    };
-  }
-
-  const clampX = (x: number) =>
-    Math.round(Math.min(Math.max(x, VIEWPORT_MARGIN), Math.max(VIEWPORT_MARGIN, vw - maxWidth - VIEWPORT_MARGIN)));
-  const clampY = (y: number) =>
-    Math.round(Math.min(Math.max(y, VIEWPORT_MARGIN), Math.max(VIEWPORT_MARGIN, vh - estHeight - VIEWPORT_MARGIN)));
-
-  const targetCenterX = cutout.x + cutout.width / 2;
-  const targetCenterY = cutout.y + cutout.height / 2;
-
-  const spaceBelow = vh - (cutout.y + cutout.height) - VIEWPORT_MARGIN;
-  const spaceAbove = cutout.y - VIEWPORT_MARGIN;
-  const spaceRight = vw - (cutout.x + cutout.width) - VIEWPORT_MARGIN;
-  const spaceLeft = cutout.x - VIEWPORT_MARGIN;
-
-  // Compact mobile screens: always prefer above/below so popover stays centered and readable
-  if (vw < 640) {
-    if (spaceBelow >= estHeight + POPOVER_GAP || (spaceBelow >= spaceAbove && targetCenterY < vh * 0.55)) {
-      return {
-        left: clampX((vw - maxWidth) / 2),
-        top: clampY(cutout.y + cutout.height + POPOVER_GAP),
-        width: Math.round(maxWidth),
-        placement: 'bottom',
-      };
-    }
-    return {
-      left: clampX((vw - maxWidth) / 2),
-      top: clampY(cutout.y - estHeight - POPOVER_GAP),
-      width: Math.round(maxWidth),
-      placement: 'top',
-    };
-  }
-
-  // Desktop / Tablet smart 4-direction collision-aware placement
-  if (spaceBelow >= estHeight + POPOVER_GAP) {
-    return {
-      left: clampX(targetCenterX - maxWidth / 2),
-      top: clampY(cutout.y + cutout.height + POPOVER_GAP),
-      width: Math.round(maxWidth),
-      placement: 'bottom',
-    };
-  }
-
-  if (spaceAbove >= estHeight + POPOVER_GAP) {
-    return {
-      left: clampX(targetCenterX - maxWidth / 2),
-      top: clampY(cutout.y - estHeight - POPOVER_GAP),
-      width: Math.round(maxWidth),
-      placement: 'top',
-    };
-  }
-
-  if (spaceRight >= maxWidth + POPOVER_GAP) {
-    return {
-      left: clampX(cutout.x + cutout.width + POPOVER_GAP),
-      top: clampY(targetCenterY - estHeight / 2),
-      width: Math.round(maxWidth),
-      placement: 'right',
-    };
-  }
-
-  if (spaceLeft >= maxWidth + POPOVER_GAP) {
-    return {
-      left: clampX(cutout.x - maxWidth - POPOVER_GAP),
-      top: clampY(targetCenterY - estHeight / 2),
-      width: Math.round(maxWidth),
-      placement: 'left',
-    };
-  }
-
-  // Fallback: pick whichever vertical/horizontal side has the most space
-  const candidates: Array<{ dir: 'bottom' | 'top' | 'right' | 'left'; score: number }> = [
-    { dir: 'bottom', score: spaceBelow },
-    { dir: 'top', score: spaceAbove },
-    { dir: 'right', score: spaceRight },
-    { dir: 'left', score: spaceLeft },
-  ];
-  candidates.sort((a, b) => b.score - a.score);
-  const best = candidates[0].dir;
-
-  if (best === 'bottom') {
-    return {
-      left: clampX(targetCenterX - maxWidth / 2),
-      top: clampY(cutout.y + cutout.height + POPOVER_GAP),
-      width: Math.round(maxWidth),
-      placement: 'bottom',
-    };
-  }
-  if (best === 'top') {
-    return {
-      left: clampX(targetCenterX - maxWidth / 2),
-      top: clampY(cutout.y - estHeight - POPOVER_GAP),
-      width: Math.round(maxWidth),
-      placement: 'top',
-    };
-  }
-  if (best === 'right') {
-    return {
-      left: clampX(cutout.x + cutout.width + POPOVER_GAP),
-      top: clampY(targetCenterY - estHeight / 2),
-      width: Math.round(maxWidth),
-      placement: 'right',
-    };
-  }
-  return {
-    left: clampX(cutout.x - maxWidth - POPOVER_GAP),
-    top: clampY(targetCenterY - estHeight / 2),
-    width: Math.round(maxWidth),
-    placement: 'left',
-  };
+  return JSON.parse(
+    getWasmSync().spotlight_compute_popover_json(JSON.stringify(cutout), vw, vh, popHeight)
+  ) as PopoverCoords;
 }
 
 export function SpotlightEngine({

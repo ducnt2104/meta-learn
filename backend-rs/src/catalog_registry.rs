@@ -857,6 +857,7 @@ pub fn starter_free_item_ids() -> Vec<String> {
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogFilterOptions<'a> {
+    pub tab: Option<&'a str>,
     pub mega_group: Option<&'a str>,
     pub category: Option<&'a str>,
     pub rarity: Option<&'a str>,
@@ -868,6 +869,69 @@ pub struct CatalogFilterOptions<'a> {
     pub limit: Option<u64>,
     pub owned_items: Option<&'a [String]>,
     pub equipped_ids: Option<&'a HashSet<String>>,
+}
+
+/// Maps a Shop `mega_group` to its unified MetaLearn Shop v4 top-level tab (`profile` vs `space_audio`).
+pub fn tab_for_mega_group(mega_group: &str) -> &'static str {
+    match mega_group {
+        "profile_identity" | "social_chat" => "profile",
+        "spaces_bg" | "effects_fx" | "audio_focus" => "space_audio",
+        _ => "space_audio",
+    }
+}
+
+pub fn item_matches_tab(it: &CatalogItem, tab: &str, owned_items: Option<&[String]>) -> bool {
+    match tab {
+        "profile" => tab_for_mega_group(it.mega_group) == "profile",
+        "space_audio" => tab_for_mega_group(it.mega_group) == "space_audio",
+        "inventory" => owned_items
+            .map(|own| is_item_owned(own, it.id))
+            .unwrap_or(it.free),
+        "exam_room" => false,
+        _ => true,
+    }
+}
+
+/// Computes unified tab counts `{ exam_room, profile, space_audio, inventory }` across all 1,080 Shop items + 21 Exam Room items.
+pub fn compute_shop_tab_counts(
+    owned_items: Option<&[String]>,
+    exam_items: &[crate::models_v3::ExamShopItemDoc],
+) -> serde_json::Value {
+    let items = all_items();
+    let mut profile = 0usize;
+    let mut space_audio = 0usize;
+    let mut inventory = 0usize;
+
+    for it in items {
+        if tab_for_mega_group(it.mega_group) == "profile" {
+            profile += 1;
+        } else {
+            space_audio += 1;
+        }
+        let owned = owned_items
+            .map(|own| is_item_owned(own, it.id))
+            .unwrap_or(it.free);
+        if owned {
+            inventory += 1;
+        }
+    }
+
+    for ex in exam_items {
+        let owned = ex.price_mlc == 0
+            || owned_items
+                .map(|own| own.iter().any(|o| o == &ex.id))
+                .unwrap_or(false);
+        if owned {
+            inventory += 1;
+        }
+    }
+
+    json!({
+        "exam_room": exam_items.len(),
+        "profile": profile,
+        "space_audio": space_audio,
+        "inventory": inventory,
+    })
 }
 
 fn rarity_rank(rarity: &str) -> u8 {
@@ -913,6 +977,11 @@ pub fn build_catalog_payload(category_filter: Option<&str>) -> serde_json::Value
 /// Preserves legacy unpaginated behavior when `page` and `limit` are both omitted.
 pub fn build_catalog_payload_filtered(opts: &CatalogFilterOptions<'_>) -> serde_json::Value {
     let items = all_items();
+    let tab_norm = opts
+        .tab
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+
     let mega_norm = opts
         .mega_group
         .map(|s| s.trim().to_ascii_lowercase())
@@ -946,6 +1015,10 @@ pub fn build_catalog_payload_filtered(opts: &CatalogFilterOptions<'_>) -> serde_
     let mut filtered: Vec<(usize, &CatalogItem)> = items
         .iter()
         .enumerate()
+        .filter(|(_, it)| match tab_norm.as_deref() {
+            None => true,
+            Some(t) => item_matches_tab(it, t, opts.owned_items),
+        })
         .filter(|(_, it)| match mega_norm.as_deref() {
             None => true,
             Some(mg) => it.mega_group.eq_ignore_ascii_case(mg),

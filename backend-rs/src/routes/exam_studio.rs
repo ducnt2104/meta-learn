@@ -7,10 +7,10 @@ use crate::auth::{normalize_custom_code, AuthUser, OptionalAuthUser};
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::{
-    hydrate_mistake_entry, now_iso, AttemptSnapshot, ClassAssignment, Classroom, Exam,
-    MistakeNotebookEntry, PublicTrueFalseSubItem, Question, QuestionSnapshot, QuestionType,
-    ReadingPassage, ReviewPolicy, Role, ScoringRule, Sm2ReviewItem, Submission, SubmissionDetail,
-    Visibility,
+    hydrate_mistake_entry, now_iso, resolve_effective_exam_theme_id, sanitize_exam_theme_id,
+    AttemptSnapshot, ClassAssignment, Classroom, Exam, MistakeNotebookEntry,
+    PublicTrueFalseSubItem, Question, QuestionSnapshot, QuestionType, ReadingPassage, ReviewPolicy,
+    Role, ScoringRule, Sm2ReviewItem, Submission, SubmissionDetail, Visibility,
 };
 use crate::pagination::{compute_total_pages, PageResponse};
 use crate::routes::classroom::can_manage_class;
@@ -73,6 +73,8 @@ pub struct PublicExamCard {
     pub has_password: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounty_pool: Option<crate::models::ExamBountyPool>,
+    pub exam_theme_id: String,
+    pub allow_student_theme: bool,
     pub created_at: String,
     pub visibility: Visibility,
 }
@@ -124,6 +126,10 @@ pub struct PublicExamPreview {
     pub my_rating: Option<u8>,
     pub has_password: bool,
     pub visibility: Visibility,
+    pub exam_theme_id: String,
+    pub allow_student_theme: bool,
+    pub effective_exam_theme_id: String,
+    pub theme_locked_by_teacher: bool,
     pub part_counts: ExamPartCounts,
     pub passages: Vec<ReadingPassage>,
     pub sample_questions: Vec<SamplePreviewQuestion>,
@@ -149,6 +155,8 @@ pub struct MyExamStudioItem {
     pub rating_avg: f64,
     pub rating_count: u64,
     pub bookmark_count: u64,
+    pub exam_theme_id: String,
+    pub allow_student_theme: bool,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
@@ -253,6 +261,8 @@ pub fn build_safe_exam_preview(
         exam.grade_level.clone()
     };
 
+    let exam_theme_id = sanitize_exam_theme_id(Some(&exam.exam_theme_id));
+    let allow_student_theme = exam.allow_student_theme;
     PublicExamPreview {
         id: exam.id.clone(),
         code: exam.share_code.clone(),
@@ -278,6 +288,10 @@ pub fn build_safe_exam_preview(
         my_rating,
         has_password,
         visibility: exam.visibility,
+        effective_exam_theme_id: exam_theme_id.clone(),
+        exam_theme_id,
+        allow_student_theme,
+        theme_locked_by_teacher: !allow_student_theme,
         part_counts,
         passages: if hide_samples {
             Vec::new()
@@ -1000,6 +1014,8 @@ pub async fn list_public_exams(
                 bookmark_count: doc_u64(&d, "bookmark_count"),
                 has_password: doc_bool(&d, "has_password", false),
                 bounty_pool,
+                exam_theme_id: sanitize_exam_theme_id(d.get_str("exam_theme_id").ok()),
+                allow_student_theme: doc_bool(&d, "allow_student_theme", true),
                 created_at: doc_str(&d, "created_at"),
                 visibility: doc_visibility(&d),
             }
@@ -1107,8 +1123,19 @@ pub async fn get_public_exam_preview(
         .is_some_and(|s| !s.is_empty());
     let hide_samples = has_password && !is_owner_or_admin;
 
-    let preview =
+    let mut preview =
         build_safe_exam_preview(&exam, attempts_count, is_bookmarked, my_rating, hide_samples);
+    if let Some(ref user) = opt_auth.0 {
+        if preview.allow_student_theme {
+            let loadout =
+                crate::routes::economy::load_user_exam_loadout_readonly(&db, &user.id).await;
+            preview.effective_exam_theme_id = resolve_effective_exam_theme_id(
+                &preview.exam_theme_id,
+                preview.allow_student_theme,
+                Some(&loadout.exam_theme),
+            );
+        }
+    }
     let policy = if opt_auth.0.is_some() || is_owner_or_admin {
         CachePolicy::PRIVATE_REVALIDATE
     } else {
@@ -1540,6 +1567,8 @@ pub async fn list_my_exams_studio(
                 rating_avg: round2(doc_f64(&d, "rating_avg")),
                 rating_count: doc_u64(&d, "rating_count"),
                 bookmark_count: doc_u64(&d, "bookmark_count"),
+                exam_theme_id: sanitize_exam_theme_id(d.get_str("exam_theme_id").ok()),
+                allow_student_theme: doc_bool(&d, "allow_student_theme", true),
                 created_at: doc_str(&d, "created_at"),
                 updated_at: doc_str(&d, "updated_at"),
                 deleted_at,
@@ -2649,6 +2678,8 @@ mod tests {
             sub_exam_code: None,
             dynamic_matrix_enabled: false,
             bounty_pool: None,
+            exam_theme_id: crate::models::default_exam_theme_id(),
+            allow_student_theme: true,
             created_at: now.clone(),
             updated_at: now,
         }

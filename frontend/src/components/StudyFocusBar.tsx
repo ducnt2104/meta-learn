@@ -17,6 +17,7 @@ import { api, getAuthToken } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
 import { awardMetaLearnCoin } from '@/contexts/EconomyContext';
 import { formatDurationSeconds } from '@/lib/format';
+import { getWasmSync } from '@/lib/wasmRuntime';
 
 type AmbientTrack = 'off' | 'rain' | 'forest' | 'lofi';
 
@@ -81,7 +82,7 @@ function loadSavedState() {
 }
 
 export interface StudyFocusBarProps {
-  variant?: 'sidebar' | 'floating' | 'embedded' | 'topbar';
+  variant?: 'sidebar' | 'floating' | 'embedded' | 'topbar' | 'topbar-pill';
   onToggleZen?: () => void;
   zenMode?: boolean;
   /** When `variant="floating"`, keeps mobile clear of bottom navigation unless explicitly opted in. */
@@ -207,18 +208,9 @@ export function StudyFocusBar({
 
         if (next === 'rain') {
           const sampleRate = ctx.sampleRate;
-          const buffer = ctx.createBuffer(1, sampleRate * 3, sampleRate);
-          const data = buffer.getChannelData(0);
-          let b0 = 0;
-          let b1 = 0;
-          let b2 = 0;
-          for (let i = 0; i < data.length; i++) {
-            const w = Math.random() * 2 - 1;
-            b0 = 0.996 * b0 + w * 0.032;
-            b1 = 0.985 * b1 + w * 0.03;
-            b2 = 0.94 * b2 + w * 0.045;
-            data[i] = (b0 + b1 + b2) * 1.2;
-          }
+          const length = sampleRate * 3;
+          const buffer = ctx.createBuffer(1, length, sampleRate);
+          buffer.getChannelData(0).set(getWasmSync().audio_generate_noise_bed_f32('rain_soft', length, sampleRate, 13n));
           const src = ctx.createBufferSource();
           src.buffer = buffer;
           src.loop = true;
@@ -234,17 +226,10 @@ export function StudyFocusBar({
             filter.disconnect();
           });
         } else if (next === 'forest') {
-          // Gentle night forest breeze + soft distant harmonic shimmer
           const sampleRate = ctx.sampleRate;
-          const buffer = ctx.createBuffer(1, sampleRate * 4, sampleRate);
-          const data = buffer.getChannelData(0);
-          let last = 0;
-          for (let i = 0; i < data.length; i++) {
-            const w = Math.random() * 2 - 1;
-            last = (last + 0.018 * w) / 1.018;
-            const sway = 0.72 + 0.28 * Math.sin((i / sampleRate) * 0.45);
-            data[i] = last * 2.4 * sway;
-          }
+          const length = sampleRate * 4;
+          const buffer = ctx.createBuffer(1, length, sampleRate);
+          buffer.getChannelData(0).set(getWasmSync().audio_generate_noise_bed_f32('forest_breeze', length, sampleRate, 29n));
           const src = ctx.createBufferSource();
           src.buffer = buffer;
           src.loop = true;
@@ -659,7 +644,7 @@ export function StudyFocusBar({
       className={`card w-72 max-w-[calc(100vw-24px)] space-y-3 p-4 text-xs shadow-2xl ${
         variant === 'sidebar'
           ? 'absolute bottom-0 left-full z-[70] ml-2'
-          : variant === 'topbar'
+          : variant === 'topbar' || variant === 'topbar-pill'
           ? 'absolute right-0 top-full z-[70] mt-2'
           : 'absolute bottom-full left-0 z-[70] mb-2'
       }`}
@@ -700,24 +685,31 @@ export function StudyFocusBar({
     );
   }
 
-  if (variant === 'topbar') {
+  if (variant === 'topbar' || variant === 'topbar-pill') {
     return (
       <div ref={containerRef} data-tour-id="focus-study-bar" className={`relative ${className}`}>
-        <div className="flex items-center gap-1.5 rounded-full border border-line bg-surface-muted/70 px-2 py-1">
+        <div
+          className={`flex items-center gap-1 rounded-full border bg-surface px-1.5 py-1 transition-colors ${
+            running
+              ? 'border-accent-500/70 bg-accent-50/60 dark:bg-accent-950/35'
+              : 'border-line hover:border-line-strong'
+          }`}
+        >
           <button
             type="button"
             onClick={toggleRunning}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-600 text-white hover:bg-accent-700"
-            title={running ? 'Tạm dừng Pomodoro' : 'Bắt đầu Pomodoro'}
-            aria-label={running ? 'Tạm dừng Pomodoro' : 'Bắt đầu Pomodoro'}
+            title={running ? 'Tạm dừng đồng hồ tập trung' : 'Bắt đầu đồng hồ tập trung'}
+            aria-label={running ? 'Tạm dừng đồng hồ tập trung' : 'Bắt đầu đồng hồ tập trung'}
           >
             {running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
           </button>
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            className="flex items-center gap-1 pr-1 text-xs font-medium text-ink"
+            className="flex min-h-[26px] items-center gap-1 px-1 text-xs font-medium text-ink"
             aria-expanded={expanded}
+            title="Đồng hồ tập trung Pomodoro & Âm thanh nền"
           >
             <Timer className="h-3.5 w-3.5 text-accent-600" />
             <span className="font-mono font-semibold tabular-nums">{formatDurationSeconds(secondsLeft)}</span>

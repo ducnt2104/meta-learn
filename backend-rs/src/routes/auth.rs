@@ -7,6 +7,8 @@ use crate::email::OtpPurpose;
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::{now_iso, EmailOtpDoc, User, UserPublic};
+use crate::models_v3::{CanonicalExamLoadout, ExamEquippedLoadout};
+use crate::routes::economy::load_user_exam_loadout_readonly;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -84,6 +86,8 @@ pub struct AuthResponse {
 #[derive(Serialize)]
 pub struct MeResponse {
     pub user: UserPublic,
+    pub exam_equipped: ExamEquippedLoadout,
+    pub equipped_exam_loadout: CanonicalExamLoadout,
 }
 
 #[derive(Deserialize)]
@@ -616,9 +620,20 @@ pub async fn login(
     }))
 }
 
-pub async fn me(auth: AuthUser, headers: HeaderMap) -> Response {
+pub async fn me(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> Response {
+    let exam_equipped = match state.db.get().await {
+        Ok(db) => load_user_exam_loadout_readonly(&db, &auth.user.id).await,
+        Err(_) => ExamEquippedLoadout::default(),
+    };
+    let equipped_exam_loadout = exam_equipped.to_canonical();
     let body = MeResponse {
         user: UserPublic::from(auth.user),
+        exam_equipped,
+        equipped_exam_loadout,
     };
     json_response_with_etag(&headers, &body, CachePolicy::PRIVATE_REVALIDATE, None)
 }

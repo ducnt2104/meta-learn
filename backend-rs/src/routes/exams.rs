@@ -34,8 +34,8 @@ use crate::matrix::{
     sample_questions_by_matrix, validate_sub_exam_config,
 };
 use crate::models::{
-    default_duration, default_max_attempts, default_schema_v1, default_true, now_iso, AnswerEntry,
-    AntiCheatConfig,
+    default_duration, default_exam_theme_id, default_max_attempts, default_schema_v1, default_true,
+    now_iso, resolve_effective_exam_theme_id, sanitize_exam_theme_id, AnswerEntry, AntiCheatConfig,
     AttemptSnapshot, Exam, ExamAttempt, ExamBountyPool, ExamMatrix, ExamMode, ExamSection,
     InteractiveGraphSpec,
     LeaderboardConfig, LeaderboardMode, LiveParticipant, ProctorEvent, PublicQuestion,
@@ -160,6 +160,10 @@ pub struct ExamListItem {
     pub dynamic_matrix_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounty_pool: Option<ExamBountyPool>,
+    #[serde(default = "default_exam_theme_id")]
+    pub exam_theme_id: String,
+    #[serde(default = "default_true")]
+    pub allow_student_theme: bool,
     #[serde(default)]
     pub has_password: bool,
     #[serde(default)]
@@ -253,6 +257,8 @@ pub fn exam_to_list_item(exam: &Exam, submission_count: u64, include_questions: 
         sub_exam_code: exam.sub_exam_code.clone(),
         dynamic_matrix_enabled: exam.dynamic_matrix_enabled,
         bounty_pool: exam.bounty_pool.clone(),
+        exam_theme_id: sanitize_exam_theme_id(Some(&exam.exam_theme_id)),
+        allow_student_theme: exam.allow_student_theme,
         has_password: exam
             .access_password_hash
             .as_deref()
@@ -361,6 +367,10 @@ pub struct CreateExamRequest {
     pub dynamic_matrix_enabled: Option<bool>,
     #[serde(default)]
     pub bounty_pool: Option<ExamBountyPool>,
+    #[serde(default)]
+    pub exam_theme_id: Option<String>,
+    #[serde(default)]
+    pub allow_student_theme: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -410,6 +420,8 @@ pub struct UpdateExamRequest {
     pub matrix_id: Option<String>,
     pub dynamic_matrix_enabled: Option<bool>,
     pub bounty_pool: Option<ExamBountyPool>,
+    pub exam_theme_id: Option<String>,
+    pub allow_student_theme: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -486,6 +498,10 @@ pub struct PublicExamMeta {
     pub dynamic_matrix_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bounty_pool: Option<ExamBountyPool>,
+    pub exam_theme_id: String,
+    pub allow_student_theme: bool,
+    pub effective_exam_theme_id: String,
+    pub theme_locked_by_teacher: bool,
     pub creator_name: String,
 }
 
@@ -547,6 +563,10 @@ pub struct StartExamResponse {
     pub anti_cheat_config: AntiCheatConfig,
     pub passages: Vec<ReadingPassage>,
     pub questions: Vec<StartedQuestion>,
+    pub exam_theme_id: String,
+    pub allow_student_theme: bool,
+    pub effective_exam_theme_id: String,
+    pub theme_locked_by_teacher: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guest_session_id: Option<String>,
     pub attempt_seed: String,
@@ -1065,9 +1085,14 @@ pub async fn create_exam(
         sub_exam_code: None,
         dynamic_matrix_enabled: req.dynamic_matrix_enabled.unwrap_or(false),
         bounty_pool: None,
+        exam_theme_id: sanitize_exam_theme_id(req.exam_theme_id.as_deref()),
+        allow_student_theme: req.allow_student_theme.unwrap_or(true),
         created_at: now.clone(),
         updated_at: now,
     };
+
+    let mut exam = exam;
+    let _media_warnings = crate::rich_content::enrich_exam_questions_media(&mut exam);
 
     col.insert_one(&exam).await.map_err(|e| {
         if is_duplicate_key_error(&e) {
@@ -1555,8 +1580,17 @@ pub async fn update_exam(
     if let Some(v) = req.dynamic_matrix_enabled {
         set_doc.insert("dynamic_matrix_enabled", v);
     }
+    if let Some(v) = req.exam_theme_id {
+        set_doc.insert("exam_theme_id", sanitize_exam_theme_id(Some(&v)));
+    }
+    if let Some(v) = req.allow_student_theme {
+        set_doc.insert("allow_student_theme", v);
+    }
     let sanitized_questions_opt = if let Some(qs) = req.questions {
         let mut clean = sanitize_questions(qs)?;
+        for q in &mut clean {
+            let _ = crate::rich_content::enrich_single_question_media(q);
+        }
         if let Some(ref sc) = effective_section_scoring {
             crate::scoring::apply_section_scoring(&mut clean, sc)?;
         }
@@ -1969,6 +2003,10 @@ pub async fn featured_exams(
                 scoring_rule: item.scoring_rule,
                 dynamic_matrix_enabled: item.dynamic_matrix_enabled,
                 bounty_pool: item.bounty_pool,
+                exam_theme_id: sanitize_exam_theme_id(Some(&item.exam_theme_id)),
+                allow_student_theme: item.allow_student_theme,
+                effective_exam_theme_id: sanitize_exam_theme_id(Some(&item.exam_theme_id)),
+                theme_locked_by_teacher: !item.allow_student_theme,
                 creator_name: item.creator_name,
             });
         }
@@ -2051,6 +2089,8 @@ pub fn exam_to_public_meta(exam: Exam) -> PublicExamMeta {
         exam.questions.len()
     };
 
+    let clean_theme = sanitize_exam_theme_id(Some(&exam.exam_theme_id));
+    let allow_student_theme = exam.allow_student_theme;
     PublicExamMeta {
         id: exam.id,
         title: exam.title,
@@ -2093,8 +2133,24 @@ pub fn exam_to_public_meta(exam: Exam) -> PublicExamMeta {
         bounty_pool: exam
             .bounty_pool
             .filter(|bp| bp.enabled || bp.total_funded > 0),
+        effective_exam_theme_id: clean_theme.clone(),
+        exam_theme_id: clean_theme,
+        allow_student_theme,
+        theme_locked_by_teacher: !allow_student_theme,
         creator_name: exam.creator_name,
     }
+}
+
+pub fn apply_student_theme_to_public_meta(
+    meta: &mut PublicExamMeta,
+    student_equipped_theme: Option<&str>,
+) {
+    meta.effective_exam_theme_id = resolve_effective_exam_theme_id(
+        &meta.exam_theme_id,
+        meta.allow_student_theme,
+        student_equipped_theme,
+    );
+    meta.theme_locked_by_teacher = !meta.allow_student_theme;
 }
 
 /// Loads an exam by legacy 4-6 char code, new 8-12 char code, OR unlimited custom slug (case-insensitive).
@@ -2172,7 +2228,14 @@ pub async fn get_public_exam(
                 "Đề thi này đang ở chế độ riêng tư.",
             ));
         }
-        let meta = exam_to_public_meta(exam);
+        let mut meta = exam_to_public_meta(exam);
+        if let Some(ref user) = opt_auth.0 {
+            if meta.allow_student_theme {
+                let loadout =
+                    crate::routes::economy::load_user_exam_loadout_readonly(&db, &user.id).await;
+                apply_student_theme_to_public_meta(&mut meta, Some(&loadout.exam_theme));
+            }
+        }
         return Ok(json_response_with_etag(
             &headers,
             &meta,
@@ -2180,25 +2243,40 @@ pub async fn get_public_exam(
             Some("BYPASS"),
         ));
     }
-    if let Some(cached) = state.cache.public_exams.get(&cache_key).await {
-        state.cache.record_hit();
-        return Ok(json_response_with_etag(
-            &headers,
-            &cached,
-            CachePolicy::PUBLIC_FAST,
-            Some("HIT"),
-        ));
-    }
-    state.cache.record_miss();
 
-    let meta = exam_to_public_meta(exam);
-    state.cache.public_exams.insert(cache_key, meta.clone()).await;
+    let (mut meta, hit) = if let Some(cached) = state.cache.public_exams.get(&cache_key).await {
+        state.cache.record_hit();
+        (cached, true)
+    } else {
+        state.cache.record_miss();
+        let built = exam_to_public_meta(exam);
+        state
+            .cache
+            .public_exams
+            .insert(cache_key, built.clone())
+            .await;
+        (built, false)
+    };
+
+    if let Some(ref user) = opt_auth.0 {
+        if meta.allow_student_theme {
+            let loadout =
+                crate::routes::economy::load_user_exam_loadout_readonly(&db, &user.id).await;
+            apply_student_theme_to_public_meta(&mut meta, Some(&loadout.exam_theme));
+            return Ok(json_response_with_etag(
+                &headers,
+                &meta,
+                CachePolicy::PRIVATE_REVALIDATE,
+                Some("BYPASS"),
+            ));
+        }
+    }
 
     Ok(json_response_with_etag(
         &headers,
         &meta,
         CachePolicy::PUBLIC_FAST,
-        Some("MISS"),
+        Some(if hit { "HIT" } else { "MISS" }),
     ))
 }
 
@@ -2465,6 +2543,25 @@ pub async fn start_exam_inner(
         created_at: BsonDateTime::now(),
     };
 
+    let exam_theme_id = sanitize_exam_theme_id(Some(&exam.exam_theme_id));
+    let allow_student_theme = exam.allow_student_theme;
+    let student_equipped_theme = if allow_student_theme {
+        if let Some(ref user) = opt_auth.0 {
+            let loadout =
+                crate::routes::economy::load_user_exam_loadout_readonly(db, &user.id).await;
+            Some(loadout.exam_theme)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let effective_exam_theme_id = resolve_effective_exam_theme_id(
+        &exam_theme_id,
+        allow_student_theme,
+        student_equipped_theme.as_deref(),
+    );
+
     db.collection::<ExamAttempt>("exam_attempts")
         .insert_one(attempt)
         .await?;
@@ -2488,6 +2585,10 @@ pub async fn start_exam_inner(
         anti_cheat_config: exam.anti_cheat_config,
         passages: snapshot.passages,
         questions: started_questions,
+        exam_theme_id,
+        allow_student_theme,
+        effective_exam_theme_id,
+        theme_locked_by_teacher: !allow_student_theme,
         guest_session_id: guest_signed_token,
         attempt_seed,
     }))
@@ -4120,6 +4221,8 @@ pub fn build_remedial_practice_exam(
         sub_exam_code: None,
         dynamic_matrix_enabled: false,
         bounty_pool: None,
+        exam_theme_id: default_exam_theme_id(),
+        allow_student_theme: true,
         created_at: now.clone(),
         updated_at: now,
     }
@@ -5031,6 +5134,8 @@ mod tests {
             sub_exam_code: None,
             dynamic_matrix_enabled: false,
             bounty_pool: None,
+            exam_theme_id: default_exam_theme_id(),
+            allow_student_theme: true,
             created_at: now.clone(),
             updated_at: now,
         }
@@ -5113,6 +5218,10 @@ mod tests {
             anti_cheat_config: exam.anti_cheat_config,
             passages: snap.passages,
             questions: started_qs,
+            exam_theme_id: exam.exam_theme_id.clone(),
+            allow_student_theme: exam.allow_student_theme,
+            effective_exam_theme_id: exam.exam_theme_id,
+            theme_locked_by_teacher: !exam.allow_student_theme,
             guest_session_id: None,
             attempt_seed: "seed-1".into(),
         };

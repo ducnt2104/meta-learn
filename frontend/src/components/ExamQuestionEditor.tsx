@@ -6,7 +6,8 @@ import { MediaBlockInserterModal } from './exams/MediaBlockInserterModal';
 import { A50ShortAnswerInput, validateA50ShortAnswer } from './A50ShortAnswerInput';
 import { optionLetter } from '@/lib/format';
 import { createId } from '@/lib/id';
-import type { CognitiveLevel, Difficulty, ExamSection, Question, QuestionType } from '@/types';
+import { getWasmSync } from '@/lib/wasmRuntime';
+import type { CognitiveLevel, Difficulty, Question, QuestionType } from '@/types';
 import { COGNITIVE_LABELS } from '@/types/v2';
 
 interface ExamQuestionEditorProps {
@@ -59,42 +60,10 @@ export function ExamQuestionEditor({ question, index, onChange, onDelete }: Exam
   };
 
   const handleTypeChange = (nextType: QuestionType) => {
-    const secMap: Record<QuestionType, ExamSection> = {
-      MCQ_SINGLE: 'PART_I',
-      TRUE_FALSE_GROUP: 'PART_II',
-      SHORT_ANSWER: 'PART_III',
-      ESSAY: 'PART_IV',
-    };
-    onChange({
-      ...question,
-      question_type: nextType,
-      section: secMap[nextType],
-      points_centi: defaultCentiFor(nextType),
-      options:
-        nextType === 'MCQ_SINGLE'
-          ? question.options?.length >= 2
-            ? question.options
-            : ['', '', '', '']
-          : question.options,
-      true_false_items:
-        nextType === 'TRUE_FALSE_GROUP' &&
-        (!question.true_false_items || question.true_false_items.length === 0)
-          ? [
-              { id: 'a', content: '', is_true: true },
-              { id: 'b', content: '', is_true: false },
-              { id: 'c', content: '', is_true: true },
-              { id: 'd', content: '', is_true: false },
-            ]
-          : question.true_false_items,
-      accepted_answers:
-        nextType === 'SHORT_ANSWER' ? question.accepted_answers || [] : question.accepted_answers,
-      rubric_criteria:
-        nextType === 'ESSAY' &&
-        (!question.rubric_criteria || question.rubric_criteria.length === 0)
-          ? [{ id: createId('rub'), description: 'Trình bày lập luận đúng', max_score_centi: 100 }]
-          : question.rubric_criteria,
-      allow_essay_images: nextType === 'ESSAY' ? true : question.allow_essay_images,
-    });
+    const converted = JSON.parse(
+      getWasmSync().exam_editor_convert_type_json(JSON.stringify(question), nextType, createId('rub'))
+    ) as Question;
+    onChange(converted);
   };
 
   const togglePin = (optIdx: number) => {

@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { Layout } from '@/components/Layout';
+import { LearnSectionTabs } from '@/components/LearnSectionTabs';
 import { VirtualLabSandbox } from '@/components/VirtualLabSandbox';
 import { MarkdownRichBlock } from '@/components/MarkdownRichBlock';
 import { InteractiveMindmap } from '@/components/InteractiveMindmap';
@@ -485,7 +486,8 @@ export function LibraryPage() {
     if (!activeLabItem) return null;
     return (
       findUnifiedGroupByLabId(allUnifiedGroups, activeLabItem.id) ??
-      findUnifiedGroupByLabId(filteredUnifiedGroups, activeLabItem.id)
+      findUnifiedGroupByLabId(filteredUnifiedGroups, activeLabItem.id) ??
+      null
     );
   }, [activeLabItem, allUnifiedGroups, filteredUnifiedGroups]);
 
@@ -1050,39 +1052,15 @@ export function LibraryPage() {
     <Layout>
       <div className="library-page-body space-y-5">
         {/* Learning Navigation Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-          <div className="flex flex-wrap gap-1.5 rounded-xl bg-surface-muted p-1 text-xs font-medium">
-            <Link
-              to="/library"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-surface px-3.5 py-2 text-ink shadow-sm"
-            >
-              <Box className="h-3.5 w-3.5 text-accent-600" />
-              Thư viện 2D/3D
-            </Link>
-            <Link
-              to="/learn"
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-ink-muted transition-colors hover:text-ink"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Học thích ứng AI
-            </Link>
-            <Link
-              to="/mistakes"
-              className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-ink-muted transition-colors hover:text-ink"
-            >
-              <BookOpenCheck className="h-3.5 w-3.5" />
-              Sổ tay câu sai
-            </Link>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {canModerate && (
+        <LearnSectionTabs
+          rightSlot={
+            canModerate ? (
               <button type="button" onClick={openCreateModal} className="btn-accent text-xs">
                 <Plus className="h-3.5 w-3.5" /> Đóng góp học liệu
               </button>
-            )}
-          </div>
-        </div>
+            ) : undefined
+          }
+        />
 
         {/* Page Title & Mode Switcher */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
