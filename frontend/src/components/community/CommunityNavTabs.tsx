@@ -12,13 +12,22 @@ export type CommunityTabId =
   | 'classes'
   | 'chat'
   | 'requests'
-  | 'inbox';
+  | 'inbox'
+  | 'friends'
+  | 'weekly';
 
 export type CommunityTopGroup = 'spaces' | 'discover' | 'messages';
 
 export function resolveCommunityTopGroup(tab: CommunityTabId): CommunityTopGroup {
   if (tab === 'discover') return 'discover';
-  if (tab === 'messages' || tab === 'chat' || tab === 'requests' || tab === 'inbox') {
+  if (
+    tab === 'messages' ||
+    tab === 'chat' ||
+    tab === 'requests' ||
+    tab === 'inbox' ||
+    tab === 'friends' ||
+    tab === 'weekly'
+  ) {
     return 'messages';
   }
   return 'spaces';

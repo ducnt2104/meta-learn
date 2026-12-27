@@ -64,7 +64,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, logout } = useAuth();
   const { activeTheme } = useTheme();
   const { wallet, effectToggles } = useEconomy();
-  const { pendingCommunityRequestCount } = useNotifications();
+  const { pendingCommunityRequestCount, wsStatus } = useNotifications();
   const toast = useToast();
   const navigate = useNavigate();
   const location = useLocation();
@@ -233,10 +233,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <div className="app-shell flex min-h-screen bg-canvas text-ink">
       {/* Flat Minimal Desktop Sidebar (>= 768px): strictly 5 flat links + compact Profile Popover */}
       {!zenMode && (
-        <aside className="no-print hidden w-60 shrink-0 flex-col border-r border-line bg-surface md:sticky md:top-0 md:flex md:h-screen md:overflow-hidden">
+        <aside className="no-print hidden w-60 shrink-0 flex-col border-r border-line bg-surface md:sticky md:top-0 md:z-30 md:flex md:h-screen md:overflow-hidden">
           {isSeasonalRibbon && <div className="festive-ribbon no-print" aria-hidden="true" />}
 
-          <div className="flex h-14 items-center justify-between border-b border-line px-4">
+          <div className="flex h-[var(--header-height)] items-center justify-between border-b border-line bg-surface px-4">
             <Link to="/" className="flex items-center gap-2.5">
               <BrandLogo className="h-7 w-7" />
               <span className="flex items-center gap-1 text-sm font-semibold tracking-tight text-ink">
@@ -249,27 +249,42 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 )}
               </span>
             </Link>
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                !isOnline
-                  ? 'bg-status-danger/10 text-status-danger'
-                  : queuedCount > 0
-                  ? 'bg-status-warning/10 text-status-warning'
-                  : 'bg-status-success/10 text-status-success'
-              }`}
-              title={
-                !isOnline
-                  ? 'Đang ngoại tuyến — bài làm vẫn được tự động lưu nháp trên thiết bị'
-                  : queuedCount > 0
-                  ? `${queuedCount} bài nộp đang chờ đồng bộ`
-                  : 'Đang trực tuyến'
-              }
-            >
-              {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              <span className="sr-only">
-                {!isOnline ? 'Ngoại tuyến' : queuedCount > 0 ? `Chờ ${queuedCount}` : 'Trực tuyến'}
-              </span>
-            </span>
+            {(() => {
+              const wsLive = !isAuthenticated || wsStatus === 'connected';
+              const isReconnecting = isOnline && isAuthenticated && !wsLive;
+              return (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    !isOnline
+                      ? 'bg-status-danger/10 text-status-danger'
+                      : isReconnecting || queuedCount > 0
+                      ? 'bg-status-warning/15 text-status-warning'
+                      : 'bg-status-success/10 text-status-success'
+                  }`}
+                  title={
+                    !isOnline
+                      ? 'Đang ngoại tuyến — bài làm vẫn được tự động lưu nháp trên thiết bị'
+                      : isReconnecting
+                      ? 'Đang kết nối lại máy chủ thời gian thực...'
+                      : queuedCount > 0
+                      ? `${queuedCount} bài nộp đang chờ đồng bộ`
+                      : 'Đang trực tuyến (WebSocket ổn định)'
+                  }
+                >
+                  {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+                  {isReconnecting && <span className="max-w-[54px] truncate text-[9px]">Kết nối...</span>}
+                  <span className="sr-only">
+                    {!isOnline
+                      ? 'Ngoại tuyến'
+                      : isReconnecting
+                      ? 'Đang kết nối lại...'
+                      : queuedCount > 0
+                      ? `Chờ ${queuedCount}`
+                      : 'Trực tuyến'}
+                  </span>
+                </span>
+              );
+            })()}
           </div>
 
           <nav
@@ -423,9 +438,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="print-shell-col flex min-w-0 flex-1 flex-col">
         {isSeasonalRibbon && <div className="festive-ribbon no-print" aria-hidden="true" />}
 
-        {/* Desktop Topbar Header (>= 768px) */}
+        {/* Desktop Topbar Header (>= 768px) — solid opaque surface, strict z-30 */}
         {!zenMode && (
-          <header className="no-print sticky top-0 z-30 hidden h-14 items-center justify-between gap-3 border-b border-line bg-surface/95 px-5 md:flex">
+          <header className="no-print sticky top-0 z-30 hidden h-[var(--header-height)] items-center justify-between gap-3 border-b border-line bg-surface px-5 md:flex">
             <button
               type="button"
               data-tour-id="header-search-btn"
@@ -475,12 +490,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </header>
         )}
 
-        {/* Mobile Topbar (< 768px) — clean, compact, no duplicate sub-nav pill strip */}
+        {/* Mobile Topbar (< 768px) — solid opaque surface, strict z-30, 56px height */}
         {!(zenMode && isExamRoom) && (
-          <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-1.5 border-b border-line bg-surface/95 px-2.5 sm:gap-2 sm:px-4 md:hidden">
+          <header className="no-print sticky top-0 z-30 flex h-[var(--header-height)] items-center justify-between gap-1.5 border-b border-line bg-surface px-2.5 sm:gap-2 sm:px-4 md:hidden">
             <Link to="/" className="flex min-w-0 items-center gap-2">
               <BrandLogo className="h-6 w-6 shrink-0" />
-              <span className="hidden truncate text-sm font-semibold tracking-tight text-ink min-[380px]:inline">
+              <span className="hidden truncate text-sm font-semibold tracking-tight text-ink min-[440px]:inline">
                 MetaLearn <span className="text-accent-600">AI</span>
               </span>
             </Link>
@@ -490,7 +505,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => openHandbook()}
-                className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
                 aria-label="Mở hướng dẫn"
                 title="Hướng dẫn"
               >
@@ -500,7 +515,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 type="button"
                 data-tour-id="header-search-btn"
                 onClick={() => setPaletteOpen(true)}
-                className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
                 aria-label="Tìm nhanh"
               >
                 <Search className="h-4 w-4" />
@@ -509,7 +524,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 type="button"
                 data-tour-id="header-theme-btn"
                 onClick={() => setSettingsOpen(true)}
-                className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
                 aria-label="Cài đặt giao diện và cỡ chữ"
               >
                 <SlidersHorizontal className="h-4 w-4" />
@@ -518,7 +533,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <button
                   type="button"
                   onClick={() => setMobileAccountSheetOpen(true)}
-                  className="ml-0.5 flex h-10 w-10 items-center justify-center rounded-full border border-line bg-surface-muted/50"
+                  className="ml-0.5 flex h-11 w-11 items-center justify-center rounded-full border border-line bg-surface-muted/50"
                   aria-label="Mở menu tài khoản"
                 >
                   <AvatarRenderer
@@ -568,7 +583,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         {/* Global Admin Broadcasts & Maintenance Status */}
         <SystemBroadcastBanner />
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-24 sm:px-6 md:pb-8 lg:px-8">
+        <main className="relative z-10 mx-auto w-full max-w-6xl flex-1 px-4 py-5 pb-24 sm:px-6 md:pb-8 lg:px-8">
           {children}
         </main>
 
@@ -579,7 +594,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {!isExamRoom && !zenMode && (
         <nav
           aria-label="Điều hướng di động"
-          className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] md:hidden"
+          className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden"
         >
           <div className="grid h-16 grid-cols-5">
             {primaryNav.map((group) => {
@@ -622,7 +637,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {/* Mobile Account Bottom Sheet */}
       {mobileAccountSheetOpen && isAuthenticated && user && (
         <div
-          className="no-print fixed inset-0 z-[85] flex items-end bg-zinc-950/50 md:hidden"
+          className="no-print fixed inset-0 z-40 flex items-end bg-zinc-950/50 md:hidden"
           role="dialog"
           aria-modal="true"
           aria-label="Tài khoản của bạn"

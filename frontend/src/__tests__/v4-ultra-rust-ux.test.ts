@@ -198,7 +198,8 @@ describe('MetaLearn AI v4 — Edge Cases: Mobile 375px, Free Default Theme, Teac
     expect(layoutSrc).toContain('env(safe-area-inset-bottom)');
 
     const shopSrc = readSrc('pages/ShopPage.tsx');
-    expect(shopSrc).toContain('useWindowVirtualizer');
+    expect(shopSrc).toContain('SHOP_PAGE_SIZE = 24');
+    expect(shopSrc).toContain('visiblePaginatedItems');
     expect(shopSrc).toContain('ShopFilterBottomSheet');
     expect(shopSrc).toContain('ExamThemeLivePreviewModal');
     expect(shopSrc).toContain('shopFilterIndicesWorker');

@@ -9,6 +9,14 @@
    ===================================================================== */
 :root,
 html[data-font-scale='md'] {
+  --header-height: 64px;
+  --z-canvas-bg: 0;
+  --z-content: 10;
+  --z-sticky-filter: 20;
+  --z-header: 30;
+  --z-modal: 40;
+  --z-cursor: 45;
+  --z-toast: 50;
   --app-font-family: 'Inter', 'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-size-body: 16px;
   --font-size-reading: 17.5px;
@@ -855,11 +863,28 @@ html[data-theme='sakura'] {
 /* =====================================================================
    BASE, MOBILE-FIRST HYGIENE & READING TYPOGRAPHY
    ===================================================================== */
+@media (max-width: 767.98px) {
+  :root,
+  html[data-font-scale] {
+    --header-height: 56px;
+  }
+}
+
 @layer base {
   html,
   body {
     overflow-x: clip;
     max-width: 100%;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role='button'],
+  [role='tab'] {
+    touch-action: manipulation;
   }
 
   html {
@@ -1399,15 +1424,29 @@ html[data-theme='sakura'] .festive-ribbon {
   box-shadow: none !important;
 }
 
-/* Tier 2 — Light: basic 150ms UI transitions, no heavy glass blur or particles */
+/* Tier 2 — Light / Auto Mobile-Lite: basic 120ms UI transitions, zero blur, zero multi-layer shadow, zero particles */
 [data-graphics-tier='2'] *,
 [data-graphics-tier='2'] *::before,
 [data-graphics-tier='2'] *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+[data-graphics-tier='2'] .card,
+[data-graphics-tier='2'] .ml-glass,
+[data-graphics-tier='2'] .ml-tier-card-2,
+[data-graphics-tier='2'] .ml-tier-card-3,
+[data-graphics-tier='2'] .ml-tier-card-4 {
+  box-shadow: none !important;
+}
 [data-graphics-tier='2'] .ml-tier-canvas,
-[data-graphics-tier='2'] .ml-exam-ambient {
+[data-graphics-tier='2'] .ml-exam-ambient,
+[data-graphics-tier='2'] canvas.seasonal-canvas,
+[data-graphics-tier='2'] .ml-bg-effects-canvas {
+  display: none !important;
+}
+[data-graphics-tier='1'] canvas.seasonal-canvas,
+[data-graphics-tier='1'] .ml-bg-effects-canvas,
+[data-graphics-tier='1'] .ml-effects-canvas {
   display: none !important;
 }
 
@@ -1465,6 +1504,7 @@ html[data-theme='sakura'] .festive-ribbon {
    ========================================================================= */
 .ml-virtual-card {
   content-visibility: auto;
+  contain-intrinsic-size: 260px;
   contain: layout style paint;
 }
 
@@ -1728,7 +1768,7 @@ html {
 }
 
 .ml-shop-sticky-bar {
-  background-color: rgb(var(--color-canvas) / 0.97);
+  background-color: rgb(var(--color-surface));
   border-bottom: 1px solid rgb(var(--color-border));
-  box-shadow: 0 6px 18px -12px rgba(15, 23, 42, 0.22);
+  box-shadow: 0 4px 12px -8px rgba(15, 23, 42, 0.16);
 }

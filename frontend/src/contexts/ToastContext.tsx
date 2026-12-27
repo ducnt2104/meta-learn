@@ -22,6 +22,7 @@ interface ToastItem {
   message: string;
   variant: ToastVariant;
   action?: ToastAction;
+  batchCount?: number;
 }
 
 interface ToastContextValue {
@@ -35,18 +36,75 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
+const MAX_CONCURRENT_TOASTS = 2;
+const UNLOCK_BATCH_WINDOW_MS = 2_000;
+const SWIPE_DISMISS_PX = 42;
+
+/**
+ * Normalizes noisy/repeated messages (e.g., different MLC shortfall numbers or timeouts)
+ * to a single smart deduplication key so users NEVER see 4-5 stacked warning boxes.
+ */
+function resolveSmartDedupKey(variant: ToastVariant, message: string, explicitId?: string): string {
+  if (explicitId) return `id:${explicitId}`;
+  const lower = message.toLowerCase();
+  if (lower.includes('bạn cần thêm') && (lower.includes('mlc') || lower.includes('mld'))) {
+    return 'smart:insufficient_funds';
+  }
+  if (lower.includes('quá thời gian phản hồi')) {
+    return 'smart:server_timeout';
+  }
+  if (lower.includes('đã khôi phục phiên làm bài trước đó')) {
+    return 'smart:exam_restore';
+  }
+  if (lower.includes('lỗi thao tác cơ sở dữ liệu')) {
+    return 'smart:db_error';
+  }
+  if (lower.startsWith('đã trang bị ')) {
+    return 'smart:item_equipped';
+  }
+  return `${variant}:${message}`;
+}
+
+function isUnlockSuccessMessage(variant: ToastVariant, message: string): boolean {
+  if (variant !== 'success') return false;
+  return /^đã mở khóa\b/i.test(message.trim());
+}
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
   const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const unlockBatchRef = useRef<{ count: number; lastAtMs: number; toastId: string | null }>({
+    count: 0,
+    lastAtMs: 0,
+    toastId: null,
+  });
+  const swipeStartRef = useRef<Map<string, { x: number; moved: boolean }>>(new Map());
+  const [dragOffsets, setDragOffsets] = useState<Record<string, number>>({});
 
-  const remove = useCallback((id: string) => {
+  const clearTimer = useCallback((id: string) => {
     const existingTimer = timersRef.current.get(id);
     if (existingTimer !== undefined) {
       clearTimeout(existingTimer);
       timersRef.current.delete(id);
     }
-    setItems((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const remove = useCallback(
+    (id: string) => {
+      clearTimer(id);
+      if (unlockBatchRef.current.toastId === id) {
+        unlockBatchRef.current = { count: 0, lastAtMs: 0, toastId: null };
+      }
+      setDragOffsets((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setItems((prev) => prev.filter((item) => item.id !== id));
+    },
+    [clearTimer]
+  );
 
   useEffect(() => {
     const timers = timersRef.current;
@@ -56,24 +114,82 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const scheduleDismiss = useCallback(
+    (id: string, delayMs: number) => {
+      clearTimer(id);
+      timersRef.current.set(
+        id,
+        setTimeout(() => remove(id), delayMs)
+      );
+    },
+    [clearTimer, remove]
+  );
+
   const push = useCallback(
     (variant: ToastVariant, message: string, options?: ToastOptions) => {
       const normalizedMsg = message.trim();
       if (!normalizedMsg) return;
-      const dedupKey = options?.id ? `id:${options.id}` : `${variant}:${normalizedMsg}`;
+
+      const defaultDelay = variant === 'error' || variant === 'warning' ? 4000 : 2500;
+      const delay = options?.durationMs ?? defaultDelay;
+      const nowMs = Date.now();
+
+      // Smart 2-second batching for consecutive item unlocks ("Đã mở khóa X vật phẩm mới [Xem kho]")
+      if (isUnlockSuccessMessage(variant, normalizedMsg)) {
+        const batch = unlockBatchRef.current;
+        const withinWindow = nowMs - batch.lastAtMs <= UNLOCK_BATCH_WINDOW_MS && batch.count >= 1;
+        const nextCount = withinWindow ? batch.count + 1 : 1;
+        const batchToastId = withinWindow && batch.toastId ? batch.toastId : 'toast_unlock_batch';
+        unlockBatchRef.current = { count: nextCount, lastAtMs: nowMs, toastId: batchToastId };
+
+        const batchMsg =
+          nextCount > 1 ? `Đã mở khóa ${nextCount} vật phẩm mới` : normalizedMsg;
+        const batchAction: ToastAction | undefined =
+          nextCount > 1
+            ? {
+                label: 'Xem kho',
+                onClick: () => {
+                  if (typeof window !== 'undefined') {
+                    window.location.assign('/shop?tab=inventory');
+                  }
+                },
+              }
+            : options?.action;
+
+        setItems((prev) => {
+          const existingIdx = prev.findIndex((i) => i.dedupKey === 'smart:unlock_batch');
+          scheduleDismiss(batchToastId, Math.max(delay, 3200));
+          const nextItem: ToastItem = {
+            id: batchToastId,
+            dedupKey: 'smart:unlock_batch',
+            message: batchMsg,
+            variant: 'success',
+            action: batchAction,
+            batchCount: nextCount,
+          };
+          if (existingIdx >= 0) {
+            const copy = [...prev];
+            copy[existingIdx] = nextItem;
+            return copy;
+          }
+          // Enforce MAX 2 concurrent toasts (evict oldest)
+          const trimmed = prev.slice(-(MAX_CONCURRENT_TOASTS - 1));
+          for (const evicted of prev.slice(0, Math.max(0, prev.length - (MAX_CONCURRENT_TOASTS - 1)))) {
+            clearTimer(evicted.id);
+          }
+          return [...trimmed, nextItem];
+        });
+        return;
+      }
+
+      const dedupKey = resolveSmartDedupKey(variant, normalizedMsg, options?.id);
       const stableId = options?.id ? `toast_${options.id}` : createId('toast');
-      const delay = options?.durationMs ?? (options?.action ? 6500 : 4200);
 
       setItems((prev) => {
         const matchIdx = prev.findIndex((item) => item.dedupKey === dedupKey);
         if (matchIdx >= 0) {
           const existing = prev[matchIdx];
-          const oldTimer = timersRef.current.get(existing.id);
-          if (oldTimer !== undefined) clearTimeout(oldTimer);
-          timersRef.current.set(
-            existing.id,
-            setTimeout(() => remove(existing.id), delay)
-          );
+          scheduleDismiss(existing.id, delay);
           const updated: ToastItem = {
             ...existing,
             message: normalizedMsg,
@@ -85,21 +201,25 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           return next;
         }
 
-        timersRef.current.set(
-          stableId,
-          setTimeout(() => remove(stableId), delay)
-        );
+        // Enforce MAX 2 concurrent toasts (newest evicts oldest)
+        const overflowCount = Math.max(0, prev.length - (MAX_CONCURRENT_TOASTS - 1));
+        if (overflowCount > 0) {
+          for (const evicted of prev.slice(0, overflowCount)) {
+            clearTimer(evicted.id);
+          }
+        }
+        const kept = prev.slice(overflowCount);
+        scheduleDismiss(stableId, delay);
         return [
-          ...prev.slice(-4),
+          ...kept,
           { id: stableId, dedupKey, message: normalizedMsg, variant, action: options?.action },
         ];
       });
     },
-    [remove]
+    [clearTimer, scheduleDismiss]
   );
 
-  // CRITICAL: Referentially stable `toast` object & context value so consumers putting `toast`
-  // in `useEffect`/`useCallback` deps NEVER re-trigger API refetches when toasts appear/dismiss!
+  // Referentially stable `toast` object & context value
   const toast = useMemo(
     () => ({
       success: (m: string, o?: ToastOptions) => push('success', m, o),
@@ -115,9 +235,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={contextValue}>
       {children}
+      {/* Top-Center Slim Pill Toast Stack (z-50, max 2 items, never obscures chat input or shop buttons) */}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed bottom-20 right-4 z-[95] flex w-full max-w-sm flex-col-reverse gap-2 px-4 sm:bottom-5 sm:px-0"
+        className="pointer-events-none fixed left-1/2 top-[calc(var(--header-height,64px)+8px)] z-50 flex w-[calc(100vw-24px)] max-w-md -translate-x-1/2 flex-col items-center gap-1.5"
       >
         {items.map((item) => {
           const Icon =
@@ -128,14 +249,14 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               : item.variant === 'warning'
               ? AlertTriangle
               : Info;
-          const colorCls =
+          const pillTone =
             item.variant === 'success'
-              ? 'border-emerald-200 bg-white text-zinc-900 dark:border-emerald-900/70 dark:bg-zinc-900 dark:text-zinc-100'
+              ? 'border-emerald-500/40 bg-surface text-ink'
               : item.variant === 'error'
-              ? 'border-rose-200 bg-white text-zinc-900 dark:border-rose-900/70 dark:bg-zinc-900 dark:text-zinc-100'
+              ? 'border-rose-500/45 bg-surface text-ink'
               : item.variant === 'warning'
-              ? 'border-amber-200 bg-white text-zinc-900 dark:border-amber-900/70 dark:bg-zinc-900 dark:text-zinc-100'
-              : 'border-zinc-200 bg-white text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100';
+              ? 'border-amber-500/45 bg-surface text-ink'
+              : 'border-accent-500/40 bg-surface text-ink';
           const iconCls =
             item.variant === 'success'
               ? 'text-emerald-600 dark:text-emerald-400'
@@ -145,34 +266,81 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               ? 'text-amber-600 dark:text-amber-400'
               : 'text-accent-600 dark:text-accent-400';
 
+          const dx = dragOffsets[item.id] ?? 0;
+
           return (
             <div
               key={item.id}
-              className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border p-3.5 shadow-lg shadow-zinc-950/5 animate-fade-in ${colorCls}`}
+              role="status"
+              style={
+                dx !== 0
+                  ? { transform: `translate3d(${dx}px, 0, 0)`, opacity: Math.max(0.25, 1 - Math.abs(dx) / 140) }
+                  : undefined
+              }
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                swipeStartRef.current.set(item.id, { x: e.clientX, moved: false });
+              }}
+              onPointerMove={(e) => {
+                const start = swipeStartRef.current.get(item.id);
+                if (!start) return;
+                const deltaX = e.clientX - start.x;
+                if (Math.abs(deltaX) > 6) start.moved = true;
+                if (start.moved) {
+                  setDragOffsets((prev) => ({ ...prev, [item.id]: deltaX }));
+                }
+              }}
+              onPointerUp={(e) => {
+                const start = swipeStartRef.current.get(item.id);
+                swipeStartRef.current.delete(item.id);
+                if (!start) return;
+                const deltaX = e.clientX - start.x;
+                if (Math.abs(deltaX) >= SWIPE_DISMISS_PX || !start.moved) {
+                  remove(item.id);
+                } else {
+                  setDragOffsets((prev) => {
+                    const next = { ...prev };
+                    delete next[item.id];
+                    return next;
+                  });
+                }
+              }}
+              onPointerCancel={() => {
+                swipeStartRef.current.delete(item.id);
+                setDragOffsets((prev) => {
+                  const next = { ...prev };
+                  delete next[item.id];
+                  return next;
+                });
+              }}
+              className={`pointer-events-auto flex w-fit max-w-full cursor-pointer select-none items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-medium shadow-md animate-fade-in ${pillTone}`}
+              title="Chạm hoặc vuốt ngang để đóng"
             >
-              <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconCls}`} />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm leading-snug">{item.message}</p>
-                {item.action && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      item.action?.onClick();
-                      remove(item.id);
-                    }}
-                    className="mt-1.5 inline-flex items-center rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-0.5 text-xs font-semibold text-accent-700 hover:bg-accent-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-accent-300"
-                  >
-                    {item.action.label}
-                  </button>
-                )}
-              </div>
+              <Icon className={`h-3.5 w-3.5 shrink-0 ${iconCls}`} />
+              <span className="min-w-0 truncate">{item.message}</span>
+              {item.action && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    item.action?.onClick();
+                    remove(item.id);
+                  }}
+                  className="shrink-0 rounded-full bg-accent-600 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-accent-700"
+                >
+                  {item.action.label}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => remove(item.id)}
-                className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  remove(item.id);
+                }}
+                className="ml-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-surface-muted hover:text-ink"
                 aria-label="Đóng thông báo"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3 w-3" />
               </button>
             </div>
           );
