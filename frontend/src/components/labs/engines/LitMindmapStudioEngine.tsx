@@ -59,6 +59,8 @@ export const LitMindmapStudioEngine: React.FC<LabEngineProps> = ({
   setParam,
   isDark,
   onEngineEvent,
+  resetVersion,
+  showAnnotations,
 }) => {
   const initialMode: LitMode = useMemo(() => {
     const s = `${item.scene} ${item.title}`.toLowerCase();
@@ -77,8 +79,23 @@ export const LitMindmapStudioEngine: React.FC<LabEngineProps> = ({
   const [selectedArcId, setSelectedArcId] = useState('1');
   const [selectedCharId, setSelectedCharId] = useState('c1');
   const [selectedRhetId, setSelectedRhetId] = useState('r1');
-  const [showCaesura, setShowCaesura] = useState(true);
+  const [showCaesura, setShowCaesura] = useState(showAnnotations ?? true);
   const [exportNote, setExportNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (showAnnotations !== undefined) {
+      setShowCaesura(showAnnotations);
+    }
+  }, [showAnnotations]);
+
+  useEffect(() => {
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setSelectedArcId(profile.arcNodes[0]?.id ?? '1');
+      setSelectedCharId(profile.charNodes[0]?.id ?? 'c1');
+      setSelectedRhetId(profile.rhetorics[0]?.id ?? 'r1');
+      setExportNote(null);
+    }
+  }, [resetVersion, profile.arcNodes, profile.charNodes, profile.rhetorics]);
 
   useEffect(() => {
     setMode(initialMode);

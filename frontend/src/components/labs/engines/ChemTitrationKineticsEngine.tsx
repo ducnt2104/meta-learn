@@ -31,6 +31,10 @@ export const ChemTitrationKineticsEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  graphicsTier,
   onEngineEvent,
 }) => {
   const initialMode: ChemMode = useMemo(() => {
@@ -51,23 +55,23 @@ export const ChemTitrationKineticsEngine: React.FC<LabEngineProps> = ({
   useEffect(() => { setMode(initialMode); }, [initialMode]);
 
   const vbParamKey = useMemo(
-    () => ['v_base', 'vb', 'base_vol', 'v_naoh', 'vol_base', 'v_b', 'v_burette'].find((k) => k in params) ?? null,
+    () => ['v_base', 'V_b', 'V_add', 'vb', 'base_vol', 'v_naoh', 'vol_base', 'v_b', 'v_burette'].find((k) => k in params) ?? null,
     [params]
   );
 
-  const acidM = clamp(pickParam(params, ['acid_m', 'ca', 'c_acid', 'c_a', 'conc_a'], 0.1), 0.001, 10);
-  const acidVol = clamp(pickParam(params, ['acid_vol', 'acid_vol_ml', 'va', 'v_acid', 'v_a'], 25), 1, 500);
-  const baseM = clamp(pickParam(params, ['base_m', 'cb', 'c_base', 'c_b', 'conc_b'], 0.1), 0.001, 10);
+  const acidM = clamp(pickParam(params, ['acid_m', 'C_a', 'C_mol', 'C1', 'ca', 'c_acid', 'c_a', 'conc_a'], 0.1), 0.001, 10);
+  const acidVol = clamp(pickParam(params, ['acid_vol', 'V_a', 'V1', 'acid_vol_ml', 'va', 'v_acid', 'v_a'], 25), 1, 500);
+  const baseM = clamp(pickParam(params, ['base_m', 'C_b', 'cb', 'c_base', 'c_b', 'conc_b'], 0.1), 0.001, 10);
   const isStrongAcid = (item.scene || '').toLowerCase().includes('strong') || pickParam(params, ['is_strong', 'acid_strong'], 0) >= 0.5;
-  const pka = clamp(pickParam(params, ['pka', 'pKa'], isStrongAcid ? -3 : 4.76), -6, 14);
+  const pka = clamp(pickParam(params, ['pka', 'pKa', 'pKa_c'], isStrongAcid ? -3 : 4.76), -6, 14);
   const vEq = clamp(safeDiv(acidM * acidVol, baseM, 25), 0.1, 1000);
   const vMax = Math.max(50, Math.ceil(vEq * 2));
   const vBase = clamp(vbParamKey ? sanitizeFinite(params[vbParamKey], 10) : localVb, 0, vMax);
-  const tempK = pickParam(params, ['temp_k', 'T', 'temp'], pickParam(params, ['temp_c', 't_c'], 25) + 273.15);
+  const tempK = pickParam(params, ['temp_k', 'T_K', 'T2', 'T1', 'T', 'temp'], pickParam(params, ['temp_c', 'T_c', 't_c'], 25) + 273.15);
   const tempNorm = tempK > 180 ? tempK : tempK + 273.15;
-  const eaKj = pickParam(params, ['ea', 'ea_kj', 'activation_energy'], 48);
+  const eaKj = pickParam(params, ['ea', 'Ea_no', 'Ea_cat', 'ea_kj', 'activation_energy'], 48);
   const hasCatalyst = pickParam(params, ['catalyst', 'xuc_tac'], 0) >= 0.5;
-  const concFactor = clamp(pickParam(params, ['conc', 'a0', 'a0_m', 'c_a', 'pressure'], 1.0), 0.3, 2.5);
+  const concFactor = clamp(pickParam(params, ['conc', 'cA', 'cA0', 'c0', 'a0', 'a0_m', 'c_a', 'P_atm', 'pressure'], 1.0), 0.3, 2.5);
 
   const updateVb = useCallback(
     (next: number) => {
@@ -123,9 +127,12 @@ export const ChemTitrationKineticsEngine: React.FC<LabEngineProps> = ({
   );
 
   const viewport = useCanvasViewport({
-    playing: !reduceMotion && (mode === 'titration' ? playing : kineticsPlaying),
+    playing: !reduceMotion && shellPlaying !== false && (mode === 'titration' ? playing : kineticsPlaying),
     defaultWidth: 640,
     defaultHeight: 360,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: drawFrame,
   });
 
@@ -189,8 +196,8 @@ export const ChemTitrationKineticsEngine: React.FC<LabEngineProps> = ({
         )}
       </div>
 
-      <div ref={viewport.containerRef} className="relative h-[340px] w-full sm:h-[380px]">
-        <canvas ref={viewport.canvasRef} className="block h-full w-full" />
+      <div ref={viewport.containerRef} className="relative h-[340px] w-full sm:h-[380px] touch-none">
+        <canvas ref={viewport.canvasRef} className="block h-full w-full touch-none" />
       </div>
 
       <div className={`flex flex-wrap items-center justify-between gap-3 border-t px-3 py-2 text-xs ${isDark ? 'border-slate-800 bg-slate-900/60' : 'border-slate-200 bg-slate-50'}`}>

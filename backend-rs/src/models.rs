@@ -1249,6 +1249,8 @@ pub struct SharedLabItem {
     #[serde(default)]
     pub usage_count: u64,
     #[serde(default)]
+    pub real_usage_count: u64,
+    #[serde(default)]
     pub upvotes: u64,
     #[serde(default)]
     pub upvoted_by: Vec<String>,
@@ -1287,6 +1289,8 @@ pub struct SharedLabManifestItem {
     pub verified_by: Option<String>,
     pub is_hidden: bool,
     pub usage_count: u64,
+    #[serde(default)]
+    pub real_usage_count: u64,
     pub upvotes: u64,
     #[serde(default)]
     pub upvoted: bool,
@@ -1340,7 +1344,8 @@ impl From<&SharedLabItem> for SharedLabManifestItem {
             is_verified: item.is_verified,
             verified_by: item.verified_by.clone(),
             is_hidden: item.is_hidden,
-            usage_count: item.usage_count,
+            usage_count: item.real_usage_count,
+            real_usage_count: item.real_usage_count,
             upvotes: item.upvotes,
             upvoted: false,
             can_delete: false,

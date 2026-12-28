@@ -5,12 +5,14 @@ mod adaptive_mastery_engine;
 mod ai_cache;
 mod ai_grading;
 mod analytics;
+mod audit_batcher;
 mod auth;
 mod bounty;
 mod cache;
 mod catalog_phase2_data;
 mod catalog_registry;
 mod catalog_v6_data;
+mod catalog_v7_data;
 mod chat_engine;
 mod classroom_insights_engine;
 mod config;
@@ -60,8 +62,11 @@ mod tts;
 mod v4_verification_tests;
 #[cfg(test)]
 mod v5_verification_tests;
+#[cfg(test)]
+mod v7_verification_tests;
 mod worker;
 
+use crate::audit_batcher::AuditBatcherHandle;
 use crate::cache::AppCache;
 use crate::chat_engine::ChatHotBuffer;
 use crate::config::AppConfig;
@@ -168,6 +173,7 @@ async fn async_main() {
     let singleflight_text = Arc::new(Singleflight::<String>::new());
     let singleflight_lab = Arc::new(Singleflight::<(String, String)>::new());
     let (worker, worker_join) = BgWorkerHandle::spawn(db.clone(), cache.clone(), gemini.clone());
+    let (audit_batcher, audit_batcher_join) = AuditBatcherHandle::spawn(db.clone());
     let maintenance = Arc::new(MaintenanceHub::new());
     let telemetry = Arc::new(TelemetryTracker::new());
 
@@ -187,6 +193,8 @@ async fn async_main() {
         worker,
         maintenance,
         telemetry,
+        user_locks: Arc::new(dashmap::DashMap::new()),
+        audit_batcher,
         started_at: Instant::now(),
     };
 
@@ -736,6 +744,23 @@ async fn async_main() {
             "/api/library/{id}/flag",
             post(routes::library::flag_library_item),
         )
+        .route(
+            "/api/library/{id}/record-use",
+            post(routes::library::record_library_item_use),
+        )
+        // Wave 2 Interactive Curriculum Progress, Notes, Bookmarks & Anti-Farm Completion
+        .route(
+            "/api/learning/curriculum/progress",
+            get(routes::learning::get_curriculum_progress),
+        )
+        .route(
+            "/api/learning/curriculum/{lesson_id}/state",
+            put(routes::learning::save_curriculum_lesson_state),
+        )
+        .route(
+            "/api/learning/curriculum/{lesson_id}/complete",
+            post(routes::learning::complete_curriculum_lesson),
+        )
         // Learning paths
         .route(
             "/api/learning/extract-document",
@@ -782,11 +807,31 @@ async fn async_main() {
         .route("/api/duels/{code}/join", post(routes::duel::join_duel))
         .route("/api/duels/{code}/answer", post(routes::duel::submit_duel_answer))
         .route("/api/leaderboard/weekly", get(routes::duel::get_weekly_leaderboard))
-        // Social Friendships & Discovery
+        .route(
+            "/api/leaderboards/hub",
+            get(routes::v7_social_events::get_leaderboards_hub),
+        )
+        // Social Friendships, Discovery, Affinity, Relationships & Nicknames
         .route("/api/friends", get(routes::friends::list_friends))
+        .route(
+            "/api/friends/affinity",
+            get(routes::v7_social_events::get_friends_affinity),
+        )
         .route("/api/friends/requests", get(routes::friends::list_friend_requests))
         .route("/api/friends/search", get(routes::friends::search_friends))
         .route("/api/friends/request", post(routes::friends::send_friend_request))
+        .route(
+            "/api/friends/{user_id}/relationship",
+            post(routes::v7_social_events::set_friend_relationship),
+        )
+        .route(
+            "/api/friends/{user_id}/relationship/respond",
+            post(routes::v7_social_events::respond_friend_relationship),
+        )
+        .route(
+            "/api/friends/{user_id}/nickname",
+            put(routes::v7_social_events::set_friend_nickname),
+        )
         .route("/api/friends/{id}/respond", post(routes::friends::respond_friend_request))
         .route("/api/friends/block", post(routes::friends::block_user))
         .route("/api/friends/block/{user_id}", delete(routes::friends::unblock_user))
@@ -883,6 +928,75 @@ async fn async_main() {
         .route(
             "/api/classes/{id}/gradebook",
             get(routes::classroom::get_class_gradebook),
+        )
+        .route(
+            "/api/classes/{id}/leaderboard",
+            get(routes::classroom::get_class_leaderboard),
+        )
+        // Teacher Badge Studio v7
+        .route(
+            "/api/teacher/badges",
+            get(routes::v7_social_events::list_teacher_badges)
+                .post(routes::v7_social_events::create_teacher_badge),
+        )
+        .route(
+            "/api/teacher/badges/{id}",
+            delete(routes::v7_social_events::delete_teacher_badge),
+        )
+        // Class & Community Funds + Chat Room Skins + Group Buffs
+        .route(
+            "/api/funds/{scope}/{target_id}",
+            get(routes::v7_social_events::get_group_fund_endpoint),
+        )
+        .route(
+            "/api/funds/{scope}/{target_id}/contribute",
+            post(routes::v7_social_events::contribute_group_fund_endpoint),
+        )
+        .route(
+            "/api/funds/{scope}/{target_id}/unlock-skin",
+            post(routes::v7_social_events::unlock_group_fund_skin_endpoint),
+        )
+        .route(
+            "/api/funds/{scope}/{target_id}/activate-buff",
+            post(routes::v7_social_events::activate_group_fund_buff_endpoint),
+        )
+        // Events & Interactive Minigames Hub v7
+        .route(
+            "/api/events/hub",
+            get(routes::v7_social_events::get_events_hub),
+        )
+        .route(
+            "/api/events/minigames/speed-blitz/submit",
+            post(routes::v7_social_events::submit_speed_blitz),
+        )
+        .route(
+            "/api/events/boss-raid",
+            get(routes::v7_social_events::get_boss_raid_endpoint),
+        )
+        .route(
+            "/api/events/boss-raid/attack",
+            post(routes::v7_social_events::attack_boss_raid_endpoint),
+        )
+        .route(
+            "/api/events/streak-survival/checkin",
+            post(routes::v7_social_events::checkin_streak_survival),
+        )
+        // Real-Time Presence Heartbeat (Members + Guests) & Admin v3 Online Inspector + Room Governance
+        .route(
+            "/api/presence/heartbeat",
+            post(routes::v7_social_events::presence_heartbeat),
+        )
+        .route(
+            "/api/admin/v3/online-inspector",
+            get(routes::v7_social_events::get_admin_online_inspector),
+        )
+        .route(
+            "/api/admin/v3/moderation/rooms",
+            get(routes::v7_social_events::list_admin_moderation_rooms),
+        )
+        .route(
+            "/api/admin/v3/moderation/rooms/{scope}/{id}/action",
+            post(routes::v7_social_events::perform_admin_room_moderation_v7),
         )
         // Notifications Center
         .route(
@@ -994,11 +1108,55 @@ async fn async_main() {
             "/api/learning/paths/{path_id}/modules/{module_id}/complete",
             post(routes::learning::complete_module),
         )
-        // MetaLearn Coin Economy & Outbox Sync v3.0 Ultra + Unified Shop v4/v6 Single Source of Truth
+        // MetaLearn Coin Economy & Outbox Sync v3.0 Ultra + Unified Shop v4/v6/v7 Single Source of Truth
         .route("/api/shop/catalog", get(routes::economy::get_unified_shop_catalog))
         .route("/api/shop/combos", get(routes::economy::list_shop_combos))
         .route("/api/shop/purchase", post(routes::economy::unified_shop_purchase))
         .route("/api/shop/equip", put(routes::economy::unified_shop_equip))
+        .route("/api/shop/batch-buy", post(routes::shop_v7::shop_batch_buy))
+        .route("/api/shop/batch-upgrade", post(routes::shop_v7::shop_batch_upgrade))
+        .route("/api/shop/upgrade-direct", post(routes::shop_v7::shop_upgrade_direct))
+        .route("/api/shop/bundles", get(routes::shop_v7::list_shop_bundles_v7))
+        .route(
+            "/api/shop/bundles/{id}/buy",
+            post(routes::shop_v7::buy_shop_bundle_v7),
+        )
+        .route("/api/shop/compendium", get(routes::shop_v7::get_shop_compendium))
+        .route(
+            "/api/shop/compendium/claim",
+            post(routes::shop_v7::claim_compendium_milestone),
+        )
+        .route("/api/shop/gacha", get(routes::shop_v7::get_gacha_info))
+        .route("/api/shop/gacha/roll", post(routes::shop_v7::roll_gacha_v7))
+        .route("/api/shop/chests/buy", post(routes::shop_v7::buy_mystery_chest_v7))
+        .route("/api/shop/chests/open", post(routes::shop_v7::open_mystery_chest_v7))
+        // P2P Marketplace & 1-1 Atomic Escrow Trade v7
+        .route(
+            "/api/market/listings",
+            get(routes::shop_v7::list_market_listings)
+                .post(routes::shop_v7::create_market_listing),
+        )
+        .route(
+            "/api/market/listings/{id}/buy",
+            post(routes::shop_v7::buy_market_listing),
+        )
+        .route(
+            "/api/market/listings/{id}",
+            delete(routes::shop_v7::cancel_market_listing),
+        )
+        .route("/api/market/trades", get(routes::shop_v7::list_p2p_trades))
+        .route(
+            "/api/market/trades/offer",
+            post(routes::shop_v7::create_p2p_trade_offer),
+        )
+        .route(
+            "/api/market/trades/{id}/accept",
+            post(routes::shop_v7::accept_p2p_trade_offer),
+        )
+        .route(
+            "/api/market/trades/{id}/cancel",
+            post(routes::shop_v7::cancel_p2p_trade_offer),
+        )
         .route(
             "/api/economy/combos/{id}/purchase",
             post(routes::economy::purchase_shop_combo),
@@ -1063,6 +1221,10 @@ async fn async_main() {
         .route("/api/search/global", get(routes::search::global_search))
         .route("/api/quests", get(routes::quests::get_quests))
         .route("/api/quests/study-pass", get(routes::quests::get_study_pass))
+        .route(
+            "/api/quests/study-pass/activate-premium",
+            post(routes::quests::activate_study_pass_premium),
+        )
         .route(
             "/api/quests/study-pass/claim",
             post(routes::quests::claim_study_pass_tier),
@@ -1212,6 +1374,7 @@ async fn async_main() {
     drop(state);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), chat_persist_join).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), audit_batcher_join).await;
     tracing::info!("MetaLearn AI backend shutdown complete");
 }
 
@@ -1219,7 +1382,7 @@ async fn api_not_found() -> AppError {
     AppError::not_found("Không tìm thấy endpoint API yêu cầu.")
 }
 
-pub const SECURITY_CSP_HEADER: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
+pub const SECURITY_CSP_HEADER: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
 
 /// Production security response headers middleware applied to every API & SPA response.
 pub async fn security_headers_middleware(req: Request, next: Next) -> Response {

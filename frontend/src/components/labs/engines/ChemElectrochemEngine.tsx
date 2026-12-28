@@ -39,6 +39,10 @@ export const ChemElectrochemEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  graphicsTier,
 }) => {
   const initialMode: ElectroMode = useMemo(() => {
     const s = `${item.scene} ${item.title}`.toLowerCase();
@@ -65,10 +69,10 @@ export const ChemElectrochemEngine: React.FC<LabEngineProps> = ({
   const tempRaw = pickParam(params, ['temp_k', 'T', 'temp_c'], 298.15);
   const tempK = clamp(tempRaw > 180 ? tempRaw : tempRaw + 273.15, 100, 1200);
 
-  const currentA = clamp(pickParam(params, ['current', 'current_a', 'I', 'amperage'], 2.5), 0.1, 100);
-  const timeS = clamp(pickParam(params, ['time', 'time_s', 't', 'duration'], 1800), 1, 86400);
-  const molarMass = clamp(pickParam(params, ['molar_mass', 'A', 'M'], 63.55), 1, 300);
-  const nElec = Math.max(1, Math.round(clamp(pickParam(params, ['n_electrons', 'n', 'valence'], 2), 1, 8)));
+  const currentA = clamp(pickParam(params, ['current', 'current_a', 'I_amp', 'I_kA', 'I_prot', 'I', 'amperage'], 2.5), 0.1, 100);
+  const timeS = clamp(pickParam(params, ['time', 'time_s', 't_sec', 't_min', 't_hr', 't', 'duration'], 1800), 1, 86400);
+  const molarMass = clamp(pickParam(params, ['molar_mass', 'A_mol', 'A', 'M'], 63.55), 1, 300);
+  const nElec = Math.max(1, Math.round(clamp(pickParam(params, ['n_electrons', 'n_el', 'n_e', 'n_val', 'n', 'valence'], 2), 1, 8)));
 
   const galvanicData = useMemo(() => {
     const wasm = simComputeSync<{
@@ -221,10 +225,15 @@ export const ChemElectrochemEngine: React.FC<LabEngineProps> = ({
     [mode, isDark, anode, cathode, concAnode, concCathode, tempK, faradayData, currentA]
   );
 
+  const effectiveRunning = (shellPlaying !== undefined ? shellPlaying : running) && !reduceMotion;
+
   const viewport = useCanvasViewport({
-    playing: running && !reduceMotion,
+    playing: effectiveRunning,
     defaultWidth: 640,
     defaultHeight: 360,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: drawFrame,
   });
 
@@ -336,8 +345,8 @@ export const ChemElectrochemEngine: React.FC<LabEngineProps> = ({
         </div>
       </div>
 
-      <div ref={viewport.containerRef} className="relative h-[340px] sm:h-[380px] w-full">
-        <canvas ref={viewport.canvasRef} className="w-full h-full block" />
+      <div ref={viewport.containerRef} className="relative h-[340px] sm:h-[380px] w-full touch-none">
+        <canvas ref={viewport.canvasRef} className="w-full h-full block touch-none" />
       </div>
 
       <div

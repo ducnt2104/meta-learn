@@ -1033,6 +1033,7 @@ pub async fn create_library_item(
         verified_by,
         is_hidden: false,
         usage_count: 0,
+        real_usage_count: 0,
         upvotes: 0,
         upvoted_by: vec![],
         flag_count: 0,
@@ -1309,6 +1310,120 @@ pub async fn delete_library_item(
     col.delete_one(doc! { "id": &item.id }).await?;
     state.cache.invalidate_library().await;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// P0.5 Anti-spam Real Shared Library Usage recorder:
+/// Inserts a deterministic daily event `material_usage_events` keyed by `(user_id, material_id, day_bucket)` (UTC+7).
+/// Only when the insert is genuinely new for today does it atomically `$inc` `real_usage_count` (+1) on `shared_library`.
+/// Returns `true` if counted as a new unique daily use, `false` if already counted today.
+pub async fn record_real_material_usage(
+    db: &mongodb::Database,
+    actor_key: &str,
+    material_id: &str,
+) -> AppResult<bool> {
+    let mat = material_id.trim();
+    let actor = actor_key.trim();
+    if mat.is_empty() || actor.is_empty() {
+        return Ok(false);
+    }
+    let day_bucket = crate::routes::economy::today_utc7();
+    let event_id = format!("{actor}:{mat}:{day_bucket}");
+    let ev_doc = crate::models_v3::MaterialUsageEventDoc {
+        id: event_id,
+        user_id: actor.to_string(),
+        material_id: mat.to_string(),
+        day_bucket,
+        created_at: now_iso(),
+        created_at_ms: chrono::Utc::now().timestamp_millis(),
+    };
+
+    match db
+        .col::<crate::models_v3::MaterialUsageEventDoc>("material_usage_events")
+        .insert_one(&ev_doc)
+        .await
+    {
+        Ok(_) => {
+            let _ = db
+                .col::<SharedLabItem>("shared_library")
+                .update_one(
+                    doc! { "$or": [{ "id": mat }, { "slug": mat }] },
+                    doc! { "$inc": { "real_usage_count": 1_i64, "usage_count": 1_i64 } },
+                )
+                .await;
+            Ok(true)
+        }
+        Err(err) => {
+            let s = err.to_string();
+            if s.contains("E11000") || s.contains("duplicate key") {
+                Ok(false)
+            } else {
+                Err(AppError::from(err))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct RecordLibraryUseRequest {
+    #[serde(default)]
+    pub guest_sid: Option<String>,
+}
+
+/// `POST /api/library/{id}/record-use` — Anti-spam real usage counter (max 1 increment per user/guest per material per UTC+7 day).
+pub async fn record_library_item_use(
+    State(state): State<AppState>,
+    opt_auth: OptionalAuthUser,
+    Path(id_or_slug): Path<String>,
+    body: Option<Json<RecordLibraryUseRequest>>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let trimmed = id_or_slug.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::bad_request("Thiếu mã học liệu."));
+    }
+    let actor_key = if let Some(u) = opt_auth.0.as_ref() {
+        format!("u:{}", u.id)
+    } else if let Some(gsid) = body
+        .as_ref()
+        .and_then(|b| b.guest_sid.as_deref())
+        .map(str::trim)
+        .filter(|s| s.len() >= 6 && s.len() <= 64)
+    {
+        format!("g:{gsid}")
+    } else {
+        return Ok(Json(json!({
+            "ok": true,
+            "counted": false,
+            "reason": "missing_actor",
+        })));
+    };
+
+    // Resolve canonical material ID if present in shared_library, else allow curriculum/lab slug tracking directly
+    let resolved_id = db
+        .col::<SharedLabItem>("shared_library")
+        .find_one(doc! { "$or": [{ "id": trimmed }, { "slug": trimmed }] })
+        .await?
+        .map(|it| it.id)
+        .unwrap_or_else(|| trimmed.to_string());
+
+    let counted = record_real_material_usage(&db, &actor_key, &resolved_id).await?;
+    if counted {
+        state.cache.invalidate_admin_caches().await;
+    }
+
+    let real_usage_count = db
+        .col::<SharedLabItem>("shared_library")
+        .find_one(doc! { "id": &resolved_id })
+        .await?
+        .map(|it| it.real_usage_count)
+        .unwrap_or(0);
+
+    Ok(Json(json!({
+        "ok": true,
+        "material_id": resolved_id,
+        "counted": counted,
+        "real_usage_count": real_usage_count,
+    })))
 }
 
 fn normalize_item_mirrors(mut item: SharedLabItem) -> SharedLabItem {

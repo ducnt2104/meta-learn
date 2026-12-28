@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
-import { BrowserRouter, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import '@/effects/effects.css';
 import { getLesson } from '@/lib/api';
 import type { InteractiveLesson } from '@/types';
@@ -57,6 +57,11 @@ const ExamRoomPage = lazy(() =>
 );
 const LearnPage = lazy(() =>
   import('@/pages/LearnPage').then((m) => ({ default: m.LearnPage }))
+);
+const InteractiveLessonReader = lazy(() =>
+  import('@/components/learning/InteractiveLessonReader').then((m) => ({
+    default: m.InteractiveLessonReader,
+  }))
 );
 const LearningPathPage = lazy(() =>
   import('@/pages/LearningPathPage').then((m) => ({ default: m.LearningPathPage }))
@@ -245,6 +250,9 @@ export function App() {
                         <Route path="/guide" element={<GuidePage />} />
                         <Route path="/settings" element={<SettingsPage />} />
                         <Route path="/shop" element={<LazyShopPage />} />
+                        <Route path="/compendium" element={<Navigate to="/shop?tab=compendium" replace />} />
+                        <Route path="/market" element={<Navigate to="/shop?tab=market" replace />} />
+                        <Route path="/leaderboards" element={<Navigate to="/community?tab=leaderboard" replace />} />
                         <Route path="/events" element={<EventsPage />} />
 
                         {/* Auth (Real Email OTP) */}
@@ -262,6 +270,7 @@ export function App() {
                         <Route path="/library" element={<LibraryPage />} />
                         <Route path="/community" element={<CommunityHubPage />} />
                         <Route path="/learn" element={<LearnPage />} />
+                        <Route path="/learn/lesson/:lessonId" element={<InteractiveLessonReader />} />
                         <Route path="/learn/:pathId" element={<LearningPathPage />} />
                         <Route path="/join" element={<JoinExamPage />} />
                         <Route path="/exams" element={<JoinExamPage />} />

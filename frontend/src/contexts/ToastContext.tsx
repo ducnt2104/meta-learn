@@ -235,10 +235,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={contextValue}>
       {children}
-      {/* Top-Center Slim Pill Toast Stack (z-50, max 2 items, never obscures chat input or shop buttons) */}
+      {/* Non-blocking Toast Stack (z-toast 70): bottom-right on desktop, safe bottom pill on mobile — NEVER covers sticky filter/search bar */}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed left-1/2 top-[calc(var(--header-height,64px)+8px)] z-50 flex w-[calc(100vw-24px)] max-w-md -translate-x-1/2 flex-col items-center gap-1.5"
+        style={{ zIndex: 'var(--z-toast, 70)' }}
+        className="pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+14px)] left-1/2 flex w-[calc(100vw-24px)] max-w-sm -translate-x-1/2 flex-col items-center gap-2 md:bottom-5 md:left-auto md:right-5 md:w-auto md:max-w-md md:translate-x-0 md:items-end"
       >
         {items.map((item) => {
           const Icon =

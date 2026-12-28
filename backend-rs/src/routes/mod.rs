@@ -25,6 +25,8 @@ pub mod profile_radar;
 pub mod quests;
 pub mod reports_v4;
 pub mod search;
+pub mod shop_v7;
 pub mod speed_focus;
 pub mod teacher;
 pub mod v2;
+pub mod v7_social_events;

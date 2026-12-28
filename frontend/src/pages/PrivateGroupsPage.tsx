@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Award,
+  Ban,
   BarChart3,
   CheckCircle2,
   Clock,
@@ -13,6 +14,7 @@ import {
   KeyRound,
   Lock,
   MessageSquare,
+  Palette,
   Pin,
   Play,
   Plus,
@@ -22,6 +24,7 @@ import {
   Shield,
   Sparkles,
   Timer,
+  Trash2,
   Trophy,
   UserCheck,
   UserMinus,
@@ -32,6 +35,13 @@ import { Layout } from '@/components/Layout';
 import { MathText } from '@/components/MathText';
 import { MediaBlockInserterModal } from '@/components/exams/MediaBlockInserterModal';
 import { QuestionMediaBlocksRenderer } from '@/components/exams/QuestionMediaBlocksRenderer';
+import { GroupFundAndSkinsDrawer } from '@/components/social/GroupFundAndSkinsDrawer';
+import {
+  RoomQuickModerationDialog,
+  type QuickModAction,
+} from '@/components/social/RoomQuickModerationDialog';
+import { V7_CHAT_ROOM_SKINS } from '@/catalog/v7CatalogData';
+import { fetchFundV7, moderateRoomV7 } from '@/lib/apiV7ShopSocial';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
@@ -68,7 +78,7 @@ import type {
   Question,
   QuestionMediaBlock,
 } from '@/types';
-import { isTeacherOrAboveRole } from '@/types';
+import { isAdminRole, isTeacherOrAboveRole } from '@/types';
 
 const DRAFT_STATUS_META: Record<
   GroupExamDraft['status'],
@@ -85,6 +95,7 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
   const { refreshWallet } = useEconomy();
   const toast = useToast();
   const canUseTeacherStudio = isTeacherOrAboveRole(user?.role);
+  const isSystemAdmin = isAdminRole(user?.role);
 
   const [groups, setGroups] = useState<PrivateGroup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -92,6 +103,10 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
   const [activeGroup, setActiveGroup] = useState<PrivateGroup | null>(null);
   const [myRole, setMyRole] = useState<string>('member');
   const [innerTab, setInnerTab] = useState<'chat' | 'vault' | 'pomodoro' | 'quiz' | 'members'>('chat');
+  const [fundDrawerOpen, setFundDrawerOpen] = useState(false);
+  const [activeGroupSkinId, setActiveGroupSkinId] = useState('default');
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [pendingAdminAction, setPendingAdminAction] = useState<QuickModAction | null>(null);
 
   // Create & Join Modals
   const [showCreate, setShowCreate] = useState(false);
@@ -181,8 +196,46 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
   }, [toast]);
 
   useEffect(() => {
-    if (selectedId) void loadGroupWorkspace(selectedId);
+    if (selectedId) {
+      void loadGroupWorkspace(selectedId);
+      void fetchFundV7('community', selectedId)
+        .then((f) => setActiveGroupSkinId(f.active_skin_id || 'default'))
+        .catch(() => setActiveGroupSkinId('default'));
+    }
   }, [selectedId, loadGroupWorkspace]);
+
+  const handleAdminModerateGroup = (action: 'lock' | 'ban' | 'delete') => {
+    if (!activeGroup || !isSystemAdmin || adminBusy) return;
+    setPendingAdminAction(action);
+  };
+
+  const confirmAdminModerateGroup = async (action: QuickModAction, reason: string) => {
+    if (!activeGroup || !isSystemAdmin || adminBusy) return;
+    const labels: Record<QuickModAction, string> = {
+      lock: 'Khóa nhóm',
+      unlock: 'Mở khóa nhóm',
+      ban: 'Cấm hoạt động nhóm',
+      delete: 'Xóa vĩnh viễn nhóm',
+    };
+    setAdminBusy(true);
+    try {
+      await moderateRoomV7('group', activeGroup.id, action, reason);
+      toast.success(`Đã thực hiện: ${labels[action]}!`);
+      setPendingAdminAction(null);
+      if (action === 'delete' || action === 'ban') {
+        setSelectedId(null);
+        setActiveGroup(null);
+        await loadGroups();
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể thực hiện thao tác kiểm duyệt.');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const activeGroupSkinCss =
+    V7_CHAT_ROOM_SKINS.find((s) => s.id === activeGroupSkinId)?.cssClass || '';
 
   // Live Pomodoro countdown & realtime group WS events
   useEffect(() => {
@@ -549,6 +602,44 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
                     >
                       <Copy className="h-3.5 w-3.5" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setFundDrawerOpen(true)}
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 px-2.5 text-[11px] font-bold text-fuchsia-700 hover:bg-fuchsia-500/20 dark:text-fuchsia-300"
+                    >
+                      <Palette className="h-3.5 w-3.5" /> Quỹ & Skin nhóm
+                    </button>
+                    {isSystemAdmin && (
+                      <div className="inline-flex items-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 p-0.5">
+                        <button
+                          type="button"
+                          disabled={adminBusy}
+                          onClick={() => void handleAdminModerateGroup('lock')}
+                          title="Khóa nhóm (Quản trị)"
+                          className="rounded-lg px-2 py-1 text-[11px] font-bold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                        >
+                          <Lock className="inline h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={adminBusy}
+                          onClick={() => void handleAdminModerateGroup('ban')}
+                          title="Cấm nhóm (Quản trị)"
+                          className="rounded-lg px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+                        >
+                          <Ban className="inline h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={adminBusy}
+                          onClick={() => void handleAdminModerateGroup('delete')}
+                          title="Xóa nhóm (Quản trị)"
+                          className="rounded-lg px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+                        >
+                          <Trash2 className="inline h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <p className="mt-0.5 text-[11px] text-ink-muted">
                     {activeGroup.description || 'Không gian học tập & làm việc kín'} · Không gian Cấp{' '}
@@ -556,13 +647,13 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
                   </p>
                 </div>
 
-                {/* Inner Navigation Tabs */}
-                <div className="flex flex-wrap gap-1.5">
+                {/* Inner Navigation Tabs (Horizontally scrollable on mobile, zero wrapping clutter) */}
+                <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:w-auto">
                   {activeGroup.kind === 'teacher_exam_studio' && (
                     <button
                       type="button"
                       onClick={() => setInnerTab('vault')}
-                      className={`rounded-lg px-3 py-1.5 font-semibold ${
+                      className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 font-semibold ${
                         innerTab === 'vault' ? 'bg-accent-600 text-white' : 'bg-surface-muted text-ink-secondary'
                       }`}
                     >
@@ -573,7 +664,7 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
                   <button
                     type="button"
                     onClick={() => setInnerTab('chat')}
-                    className={`rounded-lg px-3 py-1.5 font-semibold ${
+                    className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 font-semibold ${
                       innerTab === 'chat' ? 'bg-accent-600 text-white' : 'bg-surface-muted text-ink-secondary'
                     }`}
                   >
@@ -583,7 +674,7 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
                   <button
                     type="button"
                     onClick={() => setInnerTab('pomodoro')}
-                    className={`rounded-lg px-3 py-1.5 font-semibold ${
+                    className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 font-semibold ${
                       innerTab === 'pomodoro' ? 'bg-accent-600 text-white' : 'bg-surface-muted text-ink-secondary'
                     }`}
                   >
@@ -594,7 +685,7 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
                     <button
                       type="button"
                       onClick={() => setInnerTab('quiz')}
-                      className={`rounded-lg px-3 py-1.5 font-semibold ${
+                      className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 font-semibold ${
                         innerTab === 'quiz' ? 'bg-accent-600 text-white' : 'bg-surface-muted text-ink-secondary'
                       }`}
                     >
@@ -605,7 +696,7 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
                   <button
                     type="button"
                     onClick={() => setInnerTab('members')}
-                    className={`rounded-lg px-3 py-1.5 font-semibold ${
+                    className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 font-semibold ${
                       innerTab === 'members' ? 'bg-accent-600 text-white' : 'bg-surface-muted text-ink-secondary'
                     }`}
                   >
@@ -869,7 +960,7 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
               {/* TAB: GROUP REALTIME CHAT */}
               {innerTab === 'chat' && (
                 <div className="space-y-3">
-                  <div className="h-[360px] space-y-2 overflow-y-auto rounded-xl border border-line bg-surface-muted/25 p-3">
+                  <div className={`h-[360px] space-y-2 overflow-y-auto rounded-xl border border-line bg-surface-muted/25 p-3 transition-colors ${activeGroupSkinCss}`}>
                     {messages.length === 0 ? (
                       <p className="py-12 text-center text-ink-muted">
                         Chưa có tin nhắn nào. Bắt đầu trao đổi công thức Toán ($x^2+y^2=r^2$) hoặc chia sẻ mô phỏng!
@@ -1452,6 +1543,25 @@ export function PrivateGroupsPage({ embedded = false }: { embedded?: boolean }) 
           </div>
         </div>
       )}
+      {activeGroup && (
+        <GroupFundAndSkinsDrawer
+          open={fundDrawerOpen}
+          scope="community"
+          targetId={activeGroup.id}
+          targetName={activeGroup.name}
+          onClose={() => setFundDrawerOpen(false)}
+          onSkinChanged={(skinId) => setActiveGroupSkinId(skinId)}
+        />
+      )}
+
+      <RoomQuickModerationDialog
+        open={Boolean(pendingAdminAction && activeGroup)}
+        action={pendingAdminAction}
+        roomName={activeGroup?.name || ''}
+        busy={adminBusy}
+        onCancel={() => setPendingAdminAction(null)}
+        onConfirm={(act, reason) => void confirmAdminModerateGroup(act, reason)}
+      />
     </div>
   );
 

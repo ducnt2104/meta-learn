@@ -9,9 +9,12 @@ import React, {
 } from 'react';
 import { BGM_PACKS_CATALOG, getBgmPackById } from '@/catalog';
 import {
+  createDefaultAmbientLayers,
   focusBgmEngine,
   getFocusBgmCatalog,
   type AmbientDspMode,
+  type AmbientLayerId,
+  type AmbientLayersMap,
 } from '@/effects/bgmEngine';
 import {
   beatSyncEngine,
@@ -25,6 +28,10 @@ import {
   setSoundMuted as setEngineSoundMuted,
   type SfxEventName,
 } from '@/effects/soundEngine';
+import {
+  youtubePlayerBridge,
+  type YouTubePlayerStateSnapshot,
+} from '@/components/audio/YouTubePlayerBridge';
 import { api, getAuthToken } from '@/lib/api';
 import {
   clampVoiceRate,
@@ -38,8 +45,23 @@ import { audioValidateUriWasm } from '@/lib/wasm';
 export const AUDIO_PREFS_STORAGE_KEY = 'metalearn_audio_prefs_v3';
 export const DEFAULT_MAX_PLAYLISTS = 3;
 
-export type AudioSourceMode = 'bgm' | 'custom_uri';
+export type AudioSourceMode = 'bgm' | 'custom_uri' | 'youtube';
 export type RepeatMode = 'none' | 'one' | 'all';
+
+export interface AudioMixerPreset {
+  id: string;
+  name: string;
+  masterVolume: number;
+  bgmVolume: number;
+  ambientVolume: number;
+  sfxVolume: number;
+  pomodoroBellVolume: number;
+  ambientLayers: AmbientLayersMap;
+  sourceMode: AudioSourceMode;
+  activeBgmPackId: string;
+  youtubeUrl?: string | null;
+  createdAt: string;
+}
 
 export interface SpeakVoiceOptions {
   voiceId?: string;
@@ -67,20 +89,28 @@ export interface AudioPlaylist {
 }
 
 export interface AudioPrefsSnapshot {
+  masterVolume: number;
+  masterMuted: boolean;
   bgmVolume: number;
   sfxVolume: number;
   ambientVolume: number;
   voiceVolume: number;
+  pomodoroBellVolume: number;
   bgmMuted: boolean;
   sfxMuted: boolean;
   ambientMuted: boolean;
   voiceMuted: boolean;
+  pomodoroBellMuted: boolean;
   ambientMode: AmbientDspMode;
+  ambientLayers: AmbientLayersMap;
   activeBgmPackId: string;
   voicePackId: string;
   voiceRate: number;
   beatSyncEnabled: boolean;
   sourceMode: AudioSourceMode;
+  youtubeUrl: string | null;
+  youtubeTitle: string | null;
+  mixerPresets: AudioMixerPreset[];
   repeatMode: RepeatMode;
   shuffle: boolean;
   maxPlaylists: number;
@@ -100,25 +130,48 @@ export interface ResolvedAudioUriResult {
 }
 
 export interface AudioContextValue {
-  // Independent 4-channel volume & mute controls (BGM, SFX, Ambient, Voice)
+  // Audio Mixer v2 — 5 independent channels + Voice channel
+  masterVolume: number;
+  masterMuted: boolean;
   bgmVolume: number;
   sfxVolume: number;
   ambientVolume: number;
   voiceVolume: number;
+  pomodoroBellVolume: number;
   bgmMuted: boolean;
   sfxMuted: boolean;
   ambientMuted: boolean;
   voiceMuted: boolean;
+  pomodoroBellMuted: boolean;
   ambientMode: AmbientDspMode;
+  ambientLayers: AmbientLayersMap;
+  setMasterVolume: (vol: number) => void;
+  setMasterMuted: (muted: boolean) => void;
   setBgmVolume: (vol: number) => void;
   setSfxVolume: (vol: number) => void;
   setAmbientVolume: (vol: number) => void;
   setVoiceVolume: (vol: number) => void;
+  setPomodoroBellVolume: (vol: number) => void;
   setBgmMuted: (muted: boolean) => void;
   setSfxMuted: (muted: boolean) => void;
   setAmbientMuted: (muted: boolean) => void;
   setVoiceMuted: (muted: boolean) => void;
+  setPomodoroBellMuted: (muted: boolean) => void;
   setAmbientMode: (mode: AmbientDspMode) => void;
+  setAmbientLayerEnabled: (layer: AmbientLayerId, enabled: boolean) => void;
+  setAmbientLayerVolume: (layer: AmbientLayerId, volume: number) => void;
+  playPomodoroBell: (kind?: 'start' | 'end') => void;
+
+  // Audio Mixer Presets (save / load / delete)
+  mixerPresets: AudioMixerPreset[];
+  saveAudioPreset: (name: string) => { ok: boolean; preset?: AudioMixerPreset; error?: string };
+  applyAudioPreset: (presetId: string) => boolean;
+  deleteAudioPreset: (presetId: string) => void;
+
+  // YouTube IFrame Player Controls
+  youtubeState: YouTubePlayerStateSnapshot;
+  playYouTubeUrl: (url: string, titleHint?: string) => Promise<{ ok: boolean; error?: string }>;
+  stopYouTube: () => void;
 
   // Global transport & active source
   sourceMode: AudioSourceMode;
@@ -222,20 +275,28 @@ function createDefaultPrefs(): AudioPrefsSnapshot {
     createdAt: new Date().toISOString(),
   };
   return {
+    masterVolume: 0.85,
+    masterMuted: false,
     bgmVolume: 0.35,
     sfxVolume: 0.45,
-    ambientVolume: 0.3,
+    ambientVolume: 0.35,
     voiceVolume: 0.88,
+    pomodoroBellVolume: 0.7,
     bgmMuted: false,
     sfxMuted: false,
     ambientMuted: false,
     voiceMuted: false,
+    pomodoroBellMuted: false,
     ambientMode: 'off',
+    ambientLayers: createDefaultAmbientLayers(),
     activeBgmPackId: BGM_PACKS_CATALOG[2]?.id ?? BGM_PACKS_CATALOG[0]?.id ?? 'bgm_lofi_hoc_tap',
     voicePackId: DEFAULT_NEURAL_VOICE_PACKS[0].id,
     voiceRate: 1.0,
     beatSyncEnabled: !prefersReducedMotionDefault(),
     sourceMode: 'bgm',
+    youtubeUrl: null,
+    youtubeTitle: null,
+    mixerPresets: [],
     repeatMode: 'all',
     shuffle: false,
     maxPlaylists: DEFAULT_MAX_PLAYLISTS,
@@ -262,6 +323,22 @@ function clamp01(val: unknown, fallback: number): number {
   return Math.max(0, Math.min(1, n));
 }
 
+function mergeAmbientLayers(raw: unknown): AmbientLayersMap {
+  const def = createDefaultAmbientLayers();
+  if (!raw || typeof raw !== 'object') return def;
+  const obj = raw as Record<string, { enabled?: unknown; volume?: unknown }>;
+  for (const key of Object.keys(def) as AmbientLayerId[]) {
+    const entry = obj[key];
+    if (entry && typeof entry === 'object') {
+      def[key] = {
+        enabled: Boolean(entry.enabled),
+        volume: clamp01(entry.volume, def[key].volume),
+      };
+    }
+  }
+  return def;
+}
+
 function loadSavedPrefs(): AudioPrefsSnapshot {
   const fallback = createDefaultPrefs();
   try {
@@ -276,16 +353,25 @@ function loadSavedPrefs(): AudioPrefsSnapshot {
     const activePlaylistId = playlists.some((p) => p.id === parsed.activePlaylistId)
       ? (parsed.activePlaylistId as string)
       : playlists[0].id;
+    const sourceMode: AudioSourceMode =
+      parsed.sourceMode === 'custom_uri' || parsed.sourceMode === 'youtube'
+        ? parsed.sourceMode
+        : 'bgm';
     return {
+      masterVolume: clamp01(parsed.masterVolume, fallback.masterVolume),
+      masterMuted: Boolean(parsed.masterMuted),
       bgmVolume: clamp01(parsed.bgmVolume, fallback.bgmVolume),
       sfxVolume: clamp01(parsed.sfxVolume, fallback.sfxVolume),
       ambientVolume: clamp01(parsed.ambientVolume, fallback.ambientVolume),
       voiceVolume: clamp01(parsed.voiceVolume, fallback.voiceVolume),
+      pomodoroBellVolume: clamp01(parsed.pomodoroBellVolume, fallback.pomodoroBellVolume),
       bgmMuted: Boolean(parsed.bgmMuted),
       sfxMuted: Boolean(parsed.sfxMuted),
       ambientMuted: Boolean(parsed.ambientMuted),
       voiceMuted: Boolean(parsed.voiceMuted),
+      pomodoroBellMuted: Boolean(parsed.pomodoroBellMuted),
       ambientMode: (parsed.ambientMode as AmbientDspMode) || 'off',
+      ambientLayers: mergeAmbientLayers(parsed.ambientLayers),
       activeBgmPackId:
         parsed.activeBgmPackId && isKnownBgmId(parsed.activeBgmPackId)
           ? parsed.activeBgmPackId
@@ -299,7 +385,10 @@ function loadSavedPrefs(): AudioPrefsSnapshot {
         typeof parsed.beatSyncEnabled === 'boolean'
           ? parsed.beatSyncEnabled
           : fallback.beatSyncEnabled,
-      sourceMode: parsed.sourceMode === 'custom_uri' ? 'custom_uri' : 'bgm',
+      sourceMode,
+      youtubeUrl: typeof parsed.youtubeUrl === 'string' ? parsed.youtubeUrl : null,
+      youtubeTitle: typeof parsed.youtubeTitle === 'string' ? parsed.youtubeTitle : null,
+      mixerPresets: Array.isArray(parsed.mixerPresets) ? parsed.mixerPresets.slice(0, 12) : [],
       repeatMode:
         parsed.repeatMode === 'none' || parsed.repeatMode === 'one' || parsed.repeatMode === 'all'
           ? parsed.repeatMode
@@ -344,6 +433,9 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [voiceSpeaking, setVoiceSpeaking] = useState(false);
   const [voiceLoading, setVoiceLoading] = useState(false);
+  const [youtubeState, setYoutubeState] = useState<YouTubePlayerStateSnapshot>(() =>
+    youtubePlayerBridge.getState(),
+  );
   const [availableVoices, setAvailableVoices] = useState<NeuralVoicePack[]>(() => [
     ...DEFAULT_NEURAL_VOICE_PACKS,
   ]);
@@ -376,31 +468,69 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => ac.abort();
   }, []);
 
-  // Sync SFX volume & mute to soundEngine
+  // Subscribe to YouTube IFrame Player Bridge live state
   useEffect(() => {
-    setSoundMasterVolume(prefs.sfxVolume);
-    setEngineSoundMuted(prefs.sfxMuted);
-  }, [prefs.sfxVolume, prefs.sfxMuted]);
+    return youtubePlayerBridge.subscribe((snap) => {
+      setYoutubeState(snap);
+      if (prefsRef.current.sourceMode === 'youtube') {
+        setIsPlaying(snap.isPlaying);
+        setIsLoadingStream(snap.isBuffering);
+        setCurrentTimeSec(snap.currentTimeSec);
+        setDurationSec(snap.durationSec);
+        if (snap.errorMessage) {
+          setErrorMessage(snap.errorMessage);
+        }
+        if (snap.title && snap.title !== prefsRef.current.youtubeTitle) {
+          setPrefs((p) => (p.youtubeTitle === snap.title ? p : { ...p, youtubeTitle: snap.title }));
+        }
+      }
+    });
+  }, []);
 
-  // Sync BGM & HTMLAudio volume + mute
+  // Sync SFX volume & mute to soundEngine (scaled by Master Volume)
   useEffect(() => {
-    focusBgmEngine.setVolume(prefs.bgmVolume);
-    focusBgmEngine.setMuted(prefs.bgmMuted);
+    const masterGain = prefs.masterMuted ? 0 : prefs.masterVolume;
+    setSoundMasterVolume(prefs.sfxVolume * masterGain);
+    setEngineSoundMuted(prefs.masterMuted || prefs.sfxMuted);
+  }, [prefs.masterVolume, prefs.masterMuted, prefs.sfxVolume, prefs.sfxMuted]);
+
+  // Sync BGM, HTMLAudio & YouTube volume + mute (scaled by Master Volume)
+  useEffect(() => {
+    const masterGain = prefs.masterMuted ? 0 : prefs.masterVolume;
+    const effBgmVol = prefs.bgmVolume * masterGain;
+    const effBgmMuted = prefs.masterMuted || prefs.bgmMuted;
+    focusBgmEngine.setVolume(effBgmVol);
+    focusBgmEngine.setMuted(effBgmMuted);
+    youtubePlayerBridge.setVolume01(effBgmVol, effBgmMuted);
     if (htmlAudioRef.current) {
-      htmlAudioRef.current.volume = prefs.bgmMuted ? 0 : prefs.bgmVolume;
-      htmlAudioRef.current.muted = prefs.bgmMuted;
+      htmlAudioRef.current.volume = effBgmMuted ? 0 : effBgmVol;
+      htmlAudioRef.current.muted = effBgmMuted;
     }
-  }, [prefs.bgmVolume, prefs.bgmMuted]);
+  }, [prefs.masterVolume, prefs.masterMuted, prefs.bgmVolume, prefs.bgmMuted]);
 
-  // Sync Ambient channel
+  // Sync Ambient single-mode & multi-layer mixer (scaled by Master Volume)
   useEffect(() => {
-    focusBgmEngine.setAmbientVolume(prefs.ambientVolume);
-    focusBgmEngine.setAmbientMuted(prefs.ambientMuted);
-  }, [prefs.ambientVolume, prefs.ambientMuted]);
+    const masterGain = prefs.masterMuted ? 0 : prefs.masterVolume;
+    focusBgmEngine.setAmbientVolume(prefs.ambientVolume * masterGain);
+    focusBgmEngine.setAmbientMuted(prefs.masterMuted || prefs.ambientMuted);
+    focusBgmEngine.syncAmbientLayers(prefs.ambientLayers);
+  }, [
+    prefs.masterVolume,
+    prefs.masterMuted,
+    prefs.ambientVolume,
+    prefs.ambientMuted,
+    prefs.ambientLayers,
+  ]);
+
+  // Sync repeat mode into YouTube bridge
+  useEffect(() => {
+    youtubePlayerBridge.setRepeatMode(prefs.repeatMode);
+  }, [prefs.repeatMode]);
 
   // Sync Voice channel gain live
   useEffect(() => {
-    const vol = prefs.voiceMuted ? 0 : clamp01(prefs.voiceVolume, 0.88);
+    const masterGain = prefs.masterMuted ? 0 : prefs.masterVolume;
+    const vol = prefs.masterMuted || prefs.voiceMuted ? 0 : clamp01(prefs.voiceVolume * masterGain, 0.88);
     if (voiceGainRef.current && voiceCtxRef.current && voiceCtxRef.current.state !== 'closed') {
       try {
         voiceGainRef.current.gain.setTargetAtTime(vol, voiceCtxRef.current.currentTime, 0.03);
@@ -436,12 +566,18 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       syncTimerRef.current = window.setTimeout(() => {
         api
           .put('/api/economy/audio-prefs', {
+            master_volume: prefs.masterVolume,
             bgm_volume: prefs.bgmVolume,
+            ambient_volume: prefs.ambientVolume,
             sfx_volume: prefs.sfxVolume,
             voice_volume: prefs.voiceVolume,
+            pomodoro_bell_volume: prefs.pomodoroBellVolume,
             bgm_muted: prefs.bgmMuted,
             sfx_muted: prefs.sfxMuted,
             voice_muted: prefs.voiceMuted,
+            ambient_layers: prefs.ambientLayers,
+            mixer_presets: prefs.mixerPresets,
+            youtube_url: prefs.youtubeUrl,
             active_bgm_pack: prefs.activeBgmPackId,
             max_playlists: prefs.maxPlaylists,
             playlists: prefs.playlists.map((pl) => ({
@@ -492,6 +628,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (packId?: string) => {
       const targetId = packId && isKnownBgmId(packId) ? packId : prefsRef.current.activeBgmPackId;
       stopHtmlAudio();
+      youtubePlayerBridge.pause();
       setErrorMessage(null);
       setIsLoadingStream(false);
       setPrefs((prev) => ({
@@ -508,14 +645,157 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [stopHtmlAudio],
   );
 
+  const playYouTubeUrl = useCallback(
+    async (rawUrl: string, titleHint?: string): Promise<{ ok: boolean; error?: string }> => {
+      focusBgmEngine.stop(0.2);
+      stopHtmlAudio();
+      setErrorMessage(null);
+      setIsLoadingStream(true);
+      setPrefs((prev) => ({
+        ...prev,
+        sourceMode: 'youtube',
+        youtubeUrl: rawUrl.trim(),
+        youtubeTitle: titleHint?.trim() || prev.youtubeTitle || 'YouTube Học Tập',
+      }));
+      const masterGain = prefsRef.current.masterMuted ? 0 : prefsRef.current.masterVolume;
+      youtubePlayerBridge.setVolume01(
+        prefsRef.current.bgmVolume * masterGain,
+        prefsRef.current.masterMuted || prefsRef.current.bgmMuted,
+      );
+      const res = await youtubePlayerBridge.playUrl(rawUrl, titleHint);
+      if (!res.ok) {
+        setIsLoadingStream(false);
+        setIsPlaying(false);
+        setErrorMessage(res.error || 'Không thể phát đường dẫn YouTube này.');
+      }
+      return res;
+    },
+    [stopHtmlAudio],
+  );
+
+  const stopYouTube = useCallback(() => {
+    youtubePlayerBridge.pause();
+    if (prefsRef.current.sourceMode === 'youtube') {
+      setIsPlaying(false);
+      setIsLoadingStream(false);
+    }
+  }, []);
+
   const setAmbientMode = useCallback((mode: AmbientDspMode) => {
     setPrefs((prev) => ({ ...prev, ambientMode: mode }));
     focusBgmEngine.setAmbientMode(mode);
   }, []);
 
+  const setAmbientLayerEnabled = useCallback((layer: AmbientLayerId, enabled: boolean) => {
+    setPrefs((prev) => ({
+      ...prev,
+      ambientMuted: enabled ? false : prev.ambientMuted,
+      ambientLayers: {
+        ...prev.ambientLayers,
+        [layer]: { ...prev.ambientLayers[layer], enabled: Boolean(enabled) },
+      },
+    }));
+  }, []);
+
+  const setAmbientLayerVolume = useCallback((layer: AmbientLayerId, volume: number) => {
+    const v = clamp01(volume, 0.4);
+    setPrefs((prev) => ({
+      ...prev,
+      ambientMuted: v > 0 ? false : prev.ambientMuted,
+      ambientLayers: {
+        ...prev.ambientLayers,
+        [layer]: {
+          enabled: v > 0 ? true : prev.ambientLayers[layer].enabled,
+          volume: v,
+        },
+      },
+    }));
+  }, []);
+
+  const playPomodoroBell = useCallback((kind: 'start' | 'end' = 'end') => {
+    if (prefsRef.current.masterMuted || prefsRef.current.pomodoroBellMuted) return;
+    const effVol = clamp01(
+      prefsRef.current.pomodoroBellVolume * prefsRef.current.masterVolume,
+      0.7,
+    );
+    if (effVol <= 0.005) return;
+    triggerSoundEngineSfx(kind === 'start' ? 'pomodoro_start' : 'pomodoro_end', {
+      volume: effVol,
+    });
+  }, []);
+
+  const saveAudioPreset = useCallback((name: string) => {
+    const clean = name.trim();
+    if (!clean) {
+      return { ok: false, error: 'Tên cấu hình âm thanh không được để trống.' };
+    }
+    const p = prefsRef.current;
+    const created: AudioMixerPreset = {
+      id: `preset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      name: clean.slice(0, 48),
+      masterVolume: p.masterVolume,
+      bgmVolume: p.bgmVolume,
+      ambientVolume: p.ambientVolume,
+      sfxVolume: p.sfxVolume,
+      pomodoroBellVolume: p.pomodoroBellVolume,
+      ambientLayers: {
+        rain: { ...p.ambientLayers.rain },
+        cafe: { ...p.ambientLayers.cafe },
+        waves: { ...p.ambientLayers.waves },
+        whitenoise: { ...p.ambientLayers.whitenoise },
+        campfire: { ...p.ambientLayers.campfire },
+      },
+      sourceMode: p.sourceMode,
+      activeBgmPackId: p.activeBgmPackId,
+      youtubeUrl: p.youtubeUrl,
+      createdAt: new Date().toISOString(),
+    };
+    setPrefs((prev) => ({
+      ...prev,
+      mixerPresets: [created, ...prev.mixerPresets].slice(0, 12),
+    }));
+    return { ok: true, preset: created };
+  }, []);
+
+  const applyAudioPreset = useCallback(
+    (presetId: string): boolean => {
+      const target = prefsRef.current.mixerPresets.find((x) => x.id === presetId);
+      if (!target) return false;
+      setPrefs((prev) => ({
+        ...prev,
+        masterVolume: clamp01(target.masterVolume, prev.masterVolume),
+        bgmVolume: clamp01(target.bgmVolume, prev.bgmVolume),
+        ambientVolume: clamp01(target.ambientVolume, prev.ambientVolume),
+        sfxVolume: clamp01(target.sfxVolume, prev.sfxVolume),
+        pomodoroBellVolume: clamp01(target.pomodoroBellVolume, prev.pomodoroBellVolume),
+        ambientLayers: mergeAmbientLayers(target.ambientLayers),
+        activeBgmPackId: isKnownBgmId(target.activeBgmPackId)
+          ? target.activeBgmPackId
+          : prev.activeBgmPackId,
+        sourceMode: target.sourceMode,
+        youtubeUrl: target.youtubeUrl ?? prev.youtubeUrl,
+      }));
+      if (target.sourceMode === 'youtube' && target.youtubeUrl) {
+        void playYouTubeUrl(target.youtubeUrl);
+      } else if (target.sourceMode === 'bgm') {
+        playBgm(target.activeBgmPackId);
+      }
+      return true;
+    },
+    [playBgm, playYouTubeUrl],
+  );
+
+  const deleteAudioPreset = useCallback((presetId: string) => {
+    setPrefs((prev) => ({
+      ...prev,
+      mixerPresets: prev.mixerPresets.filter((x) => x.id !== presetId),
+    }));
+  }, []);
+
   const pauseAudio = useCallback(() => {
     focusBgmEngine.stop(0.25);
     stopHtmlAudio();
+    youtubePlayerBridge.pause();
     setIsPlaying(false);
     setIsLoadingStream(false);
   }, [stopHtmlAudio]);
@@ -597,6 +877,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!pl || !track) return false;
 
       focusBgmEngine.stop(0.2);
+      youtubePlayerBridge.pause();
       setErrorMessage(null);
       setIsLoadingStream(true);
       setCurrentTimeSec(0);
@@ -689,6 +970,10 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const nextTrack = useCallback(() => {
+    if (prefsRef.current.sourceMode === 'youtube') {
+      youtubePlayerBridge.next();
+      return;
+    }
     const pl = prefsRef.current.playlists.find((p) => p.id === prefsRef.current.activePlaylistId);
     if (!pl || pl.tracks.length === 0) return;
     const curIdx = pl.tracks.findIndex((t) => t.id === prefsRef.current.activeTrackId);
@@ -704,6 +989,10 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [playTrack]);
 
   const prevTrack = useCallback(() => {
+    if (prefsRef.current.sourceMode === 'youtube') {
+      youtubePlayerBridge.prev();
+      return;
+    }
     const pl = prefsRef.current.playlists.find((p) => p.id === prefsRef.current.activePlaylistId);
     if (!pl || pl.tracks.length === 0) return;
     const curIdx = pl.tracks.findIndex((t) => t.id === prefsRef.current.activeTrackId);
@@ -1056,6 +1345,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       stopVoice();
       beatSyncEngine.dispose();
       focusBgmEngine.dispose();
+      youtubePlayerBridge.dispose();
       if (voiceCtxRef.current && voiceCtxRef.current.state !== 'closed') {
         void voiceCtxRef.current.close().catch(() => {});
       }
@@ -1069,6 +1359,14 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const togglePlay = useCallback(() => {
     if (isPlaying) {
       pauseAudio();
+      return;
+    }
+    if (prefsRef.current.sourceMode === 'youtube' && prefsRef.current.youtubeUrl) {
+      if (youtubePlayerBridge.getState().ready) {
+        youtubePlayerBridge.play();
+      } else {
+        void playYouTubeUrl(prefsRef.current.youtubeUrl, prefsRef.current.youtubeTitle || undefined);
+      }
       return;
     }
     if (
@@ -1092,11 +1390,17 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return;
     }
     playBgm(prefsRef.current.activeBgmPackId);
-  }, [isPlaying, pauseAudio, activePlaylist, playTrack, playBgm]);
+  }, [isPlaying, pauseAudio, activePlaylist, playTrack, playBgm, playYouTubeUrl]);
 
   const seekTo = useCallback((seconds: number) => {
+    if (!Number.isFinite(seconds)) return;
+    if (prefsRef.current.sourceMode === 'youtube') {
+      youtubePlayerBridge.seekTo(seconds);
+      setCurrentTimeSec(Math.max(0, seconds));
+      return;
+    }
     const audioEl = htmlAudioRef.current;
-    if (!audioEl || !Number.isFinite(seconds)) return;
+    if (!audioEl) return;
     const clamped = Math.max(0, Math.min(audioEl.duration || seconds, seconds));
     audioEl.currentTime = clamped;
     setCurrentTimeSec(clamped);
@@ -1198,8 +1502,11 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const playSfx = useCallback((event: SfxEventName, packId?: string) => {
-    if (prefsRef.current.sfxMuted) return;
-    triggerSoundEngineSfx(event, { packId, volume: prefsRef.current.sfxVolume });
+    if (prefsRef.current.masterMuted || prefsRef.current.sfxMuted) return;
+    triggerSoundEngineSfx(event, {
+      packId,
+      volume: prefsRef.current.sfxVolume * prefsRef.current.masterVolume,
+    });
   }, []);
 
   const setVoicePackId = useCallback((voiceId: string) => {
@@ -1227,20 +1534,30 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const value = useMemo<AudioContextValue>(
     () => ({
+      masterVolume: prefs.masterVolume,
+      masterMuted: prefs.masterMuted,
       bgmVolume: prefs.bgmVolume,
       sfxVolume: prefs.sfxVolume,
       ambientVolume: prefs.ambientVolume,
       voiceVolume: prefs.voiceVolume,
+      pomodoroBellVolume: prefs.pomodoroBellVolume,
       bgmMuted: prefs.bgmMuted,
       sfxMuted: prefs.sfxMuted,
       ambientMuted: prefs.ambientMuted,
       voiceMuted: prefs.voiceMuted,
+      pomodoroBellMuted: prefs.pomodoroBellMuted,
       ambientMode: prefs.ambientMode,
+      ambientLayers: prefs.ambientLayers,
+      setMasterVolume: (vol) =>
+        setPrefs((p) => ({ ...p, masterVolume: clamp01(vol, p.masterVolume) })),
+      setMasterMuted: (muted) => setPrefs((p) => ({ ...p, masterMuted: Boolean(muted) })),
       setBgmVolume: (vol) => setPrefs((p) => ({ ...p, bgmVolume: clamp01(vol, p.bgmVolume) })),
       setSfxVolume: (vol) => setPrefs((p) => ({ ...p, sfxVolume: clamp01(vol, p.sfxVolume) })),
       setAmbientVolume: (vol) =>
         setPrefs((p) => ({ ...p, ambientVolume: clamp01(vol, p.ambientVolume) })),
       setVoiceVolume: (vol) => setPrefs((p) => ({ ...p, voiceVolume: clamp01(vol, p.voiceVolume) })),
+      setPomodoroBellVolume: (vol) =>
+        setPrefs((p) => ({ ...p, pomodoroBellVolume: clamp01(vol, p.pomodoroBellVolume) })),
       setBgmMuted: (muted) => setPrefs((p) => ({ ...p, bgmMuted: Boolean(muted) })),
       setSfxMuted: (muted) => setPrefs((p) => ({ ...p, sfxMuted: Boolean(muted) })),
       setAmbientMuted: (muted) => setPrefs((p) => ({ ...p, ambientMuted: Boolean(muted) })),
@@ -1248,7 +1565,19 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (muted) stopVoice();
         setPrefs((p) => ({ ...p, voiceMuted: Boolean(muted) }));
       },
+      setPomodoroBellMuted: (muted) =>
+        setPrefs((p) => ({ ...p, pomodoroBellMuted: Boolean(muted) })),
       setAmbientMode,
+      setAmbientLayerEnabled,
+      setAmbientLayerVolume,
+      playPomodoroBell,
+      mixerPresets: prefs.mixerPresets,
+      saveAudioPreset,
+      applyAudioPreset,
+      deleteAudioPreset,
+      youtubeState,
+      playYouTubeUrl,
+      stopYouTube,
       sourceMode: prefs.sourceMode,
       isPlaying,
       isLoadingStream,
@@ -1308,6 +1637,15 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       durationSec,
       errorMessage,
       setAmbientMode,
+      setAmbientLayerEnabled,
+      setAmbientLayerVolume,
+      playPomodoroBell,
+      saveAudioPreset,
+      applyAudioPreset,
+      deleteAudioPreset,
+      youtubeState,
+      playYouTubeUrl,
+      stopYouTube,
       playBgm,
       pauseAudio,
       togglePlay,

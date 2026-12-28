@@ -5,7 +5,10 @@
 //! steps into exact Web Audio node graphs, generates deterministic pink/ocean/warm-brown
 //! `Float32Array` noise beds, and blocks SSRF/dangerous schemes on external audio tracks.
 
+pub mod fft_bands;
 pub mod v5_catalog;
+
+pub use fft_bands::audio_fft_bands_impl;
 
 use crate::audio_synth::v5_catalog::{
     v5_bgm_tracks, v5_sfx_packs, V5BgmTrackSpec, V5SfxPackSpec, V5_SFX_LIFECYCLE_EVENTS,

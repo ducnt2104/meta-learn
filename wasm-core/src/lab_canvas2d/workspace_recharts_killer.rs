@@ -435,8 +435,76 @@ pub fn lab_workspace_eval_panel_json_impl(
         }
     }
 
+    let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
+    let scene_str = item.get("scene").and_then(Value::as_str).unwrap_or("");
+
     let preset_scenarios = if preset_params.is_empty() {
         vec![]
+    } else if item_id.contains("nem-xien") && !item_id.contains("luc-can") {
+        let mut opt45 = default_map.clone();
+        opt45.insert("angle".to_string(), json!(45.0));
+        let mut steep60 = default_map.clone();
+        steep60.insert("angle".to_string(), json!(60.0));
+        let mut flat30 = default_map.clone();
+        flat30.insert("angle".to_string(), json!(30.0));
+        vec![
+            json!({ "id": "opt45", "label": "Góc 45° tầm xa cực đại", "values": opt45 }),
+            json!({ "id": "flat30", "label": "Góc thấp 30°", "values": flat30 }),
+            json!({ "id": "steep60", "label": "Góc cao 60° (phụ 30°)", "values": steep60 }),
+            json!({ "id": "extreme", "label": "Vận tốc cao", "values": high_map }),
+        ]
+    } else if item_id.contains("cong-huong") {
+        let mut res_map = default_map.clone();
+        res_map.insert("f0".to_string(), json!(2.5));
+        res_map.insert("f_drv".to_string(), json!(2.5));
+        res_map.insert("zeta".to_string(), json!(0.05));
+        let mut off_map = default_map.clone();
+        off_map.insert("f0".to_string(), json!(2.5));
+        off_map.insert("f_drv".to_string(), json!(1.0));
+        off_map.insert("zeta".to_string(), json!(0.15));
+        let mut damp_map = default_map.clone();
+        damp_map.insert("f0".to_string(), json!(2.5));
+        damp_map.insert("f_drv".to_string(), json!(2.5));
+        damp_map.insert("zeta".to_string(), json!(0.5));
+        vec![
+            json!({ "id": "resonance", "label": "Cộng hưởng đỉnh (f = f₀)", "values": res_map }),
+            json!({ "id": "off_res", "label": "Lệch tần số", "values": off_map }),
+            json!({ "id": "damped", "label": "Giảm xóc mạnh (ζ cao)", "values": damp_map }),
+            json!({ "id": "default", "label": "Chuẩn SGK", "values": default_map }),
+        ]
+    } else if item_id.contains("mat-phang-nghieng") {
+        let mut rest_map = default_map.clone();
+        rest_map.insert("slope".to_string(), json!(9.0));
+        rest_map.insert("mu_f".to_string(), json!(0.2));
+        let mut crit_map = default_map.clone();
+        crit_map.insert("slope".to_string(), json!(17.0));
+        crit_map.insert("mu_f".to_string(), json!(0.3));
+        let mut fast_map = default_map.clone();
+        fast_map.insert("slope".to_string(), json!(45.0));
+        fast_map.insert("mu_f".to_string(), json!(0.1));
+        vec![
+            json!({ "id": "rest", "label": "Trạng thái đứng yên", "values": rest_map }),
+            json!({ "id": "crit", "label": "Sắp trượt (tan α ≈ μ)", "values": crit_map }),
+            json!({ "id": "fast", "label": "Trượt nhanh 45°", "values": fast_map }),
+            json!({ "id": "default", "label": "Chuẩn SGK", "values": default_map }),
+        ]
+    } else if scene_str == "dc_ohm" && default_map.contains_key("R") {
+        let mut short_map = default_map.clone();
+        if let Some(p) = preset_params.iter().find(|p| p.get("key").and_then(Value::as_str) == Some("R")) {
+            short_map.insert("R".to_string(), json!(p.get("min").and_then(Value::as_f64).unwrap_or(0.5)));
+        }
+        vec![
+            json!({ "id": "default", "label": "Chuẩn SGK", "values": default_map }),
+            json!({ "id": "short", "label": "Mạch ngắn mạch (R nhỏ)", "values": short_map }),
+            json!({ "id": "gentle", "label": "Trạng thái thấp", "values": low_map }),
+            json!({ "id": "extreme", "label": "Cường độ cao", "values": high_map }),
+        ]
+    } else if scene_str == "equilibrium" || item_id.contains("can-bang") {
+        vec![
+            json!({ "id": "default", "label": "Trạng thái cân bằng", "values": default_map }),
+            json!({ "id": "gentle", "label": "Giảm nồng độ / áp suất", "values": low_map }),
+            json!({ "id": "extreme", "label": "Tăng nồng độ / nhiệt độ", "values": high_map }),
+        ]
     } else {
         vec![
             json!({ "id": "default", "label": "Chuẩn SGK", "values": default_map }),

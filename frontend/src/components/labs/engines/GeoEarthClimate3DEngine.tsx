@@ -46,6 +46,9 @@ function EarthGlobeScene({
   moonPhaseDeg,
   autoSpin,
   reduceMotion,
+  timeScale = 1,
+  showAnnotations = true,
+  lowQual = false,
 }: {
   mode: GeoViewMode;
   tiltDeg: number;
@@ -54,9 +57,13 @@ function EarthGlobeScene({
   moonPhaseDeg: number;
   autoSpin: boolean;
   reduceMotion: boolean;
+  timeScale?: number;
+  showAnnotations?: boolean;
+  lowQual?: boolean;
 }) {
   const spinRef = useRef<THREE.Group>(null);
   const texture = useMemo(() => createEarthTexture(), []);
+  const seg = lowQual ? 20 : 40;
 
   useEffect(() => {
     return () => {
@@ -66,7 +73,7 @@ function EarthGlobeScene({
 
   useFrame((_, dt) => {
     if (spinRef.current && autoSpin && !reduceMotion) {
-      spinRef.current.rotation.y += dt * 0.25;
+      spinRef.current.rotation.y += dt * 0.25 * timeScale;
     }
   });
 
@@ -118,16 +125,16 @@ function EarthGlobeScene({
       {/* Axial Tilt Group */}
       <group rotation={[0, 0, (-tiltDeg * Math.PI) / 180]}>
         {/* North-South Axis Rod */}
-        <Line points={[[0, -2.3, 0], [0, 2.3, 0]]} color="#facc15" lineWidth={2} />
+        {showAnnotations && <Line points={[[0, -2.3, 0], [0, 2.3, 0]]} color="#facc15" lineWidth={2} />}
 
         <group ref={spinRef}>
           <mesh>
-            <sphereGeometry args={[1.6, 40, 40]} />
+            <sphereGeometry args={[1.6, seg, seg]} />
             <meshStandardMaterial map={texture} roughness={0.65} metalness={0.05} />
           </mesh>
 
           {/* User Latitude Parallel Highlight */}
-          <Line points={latRingPoints} color="#f43f5e" lineWidth={2.5} />
+          {showAnnotations && <Line points={latRingPoints} color="#f43f5e" lineWidth={2.5} />}
 
           {/* Tectonic Plate Boundary Arcs */}
           {mode === 'globe_tectonics' &&
@@ -192,6 +199,11 @@ export const GeoEarthClimate3DEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
+  showAnnotations = true,
+  graphicsTier,
 }) => {
   const initialMode: GeoViewMode = useMemo(() => {
     const s = `${item.scene} ${item.title}`.toLowerCase();
@@ -234,9 +246,9 @@ export const GeoEarthClimate3DEngine: React.FC<LabEngineProps> = ({
     setMode(initialMode);
   }, [initialMode]);
 
-  const latDeg = clamp(pickParam(params, ['latitude_deg', 'lat', 'latitude', 'phi'], 21), -85, 85);
+  const latDeg = clamp(pickParam(params, ['latitude_deg', 'lat_deg', 'lat', 'latitude', 'phi'], 21), -85, 85);
   const dayOfYear = clamp(pickParam(params, ['day_of_year', 'day', 'doy', 'ngay'], 172), 1, 365);
-  const tiltDeg = clamp(pickParam(params, ['axial_tilt_deg', 'tilt', 'obliquity'], 23.44), 0, 45);
+  const tiltDeg = clamp(pickParam(params, ['axial_tilt_deg', 'axial_tilt', 'tilt', 'obliquity'], 23.44), 0, 45);
   const moonPhaseDeg = safeMod(pickParam(params, ['moon_phase_deg', 'moon_phase', 'phase_deg', 'angle'], 0), 360);
   const elevM = clamp(pickParam(params, ['elevation_m', 'elev', 'height', 'altitude', 'h'], 2200), 200, 4500);
   const monsoonStrength = clamp(pickParam(params, ['monsoon_strength', 'monsoon', 'wind', 'humidity'], 0.9), 0.1, 1.8);
@@ -302,14 +314,27 @@ export const GeoEarthClimate3DEngine: React.FC<LabEngineProps> = ({
     [mode, isDark, elevM, monsoonStrength]
   );
 
+  const effectiveAutoSpin = shellPlaying !== undefined ? shellPlaying : autoSpin;
+  const effectiveTerrainPlaying = shellPlaying !== undefined ? shellPlaying : terrainPlaying;
+
   const isTerrain = mode === 'terrain_monsoon';
   const viewport = useCanvasViewport({
-    playing: !reduceMotion && (isTerrain ? terrainPlaying : autoSpin && !contextLost),
+    playing: !reduceMotion && (isTerrain ? effectiveTerrainPlaying : effectiveAutoSpin && !contextLost),
     defaultWidth: 640,
     defaultHeight: 370,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: isTerrain ? drawTerrainFrame : undefined,
   });
   const effectiveReduce = reduceMotion || viewport.effectiveReducedMotion;
+
+  useEffect(() => {
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setContextLost(false);
+      setCanvasKey((k) => k + 1);
+    }
+  }, [resetVersion]);
 
   useEffect(() => {
     if (isTerrain) {
@@ -407,9 +432,9 @@ export const GeoEarthClimate3DEngine: React.FC<LabEngineProps> = ({
       </div>
 
       {/* Main 3D Globe or 2D Terrain Stage */}
-      <div ref={viewport.containerRef} className="relative h-[350px] sm:h-[385px] w-full">
+      <div ref={viewport.containerRef} className="relative h-[350px] sm:h-[385px] w-full touch-none">
         {isTerrain ? (
-          <canvas ref={viewport.canvasRef} className="w-full h-full block" />
+          <canvas ref={viewport.canvasRef} className="w-full h-full block touch-none" />
         ) : contextLost ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-xs">
             <p className="font-semibold text-amber-400">
@@ -449,8 +474,11 @@ export const GeoEarthClimate3DEngine: React.FC<LabEngineProps> = ({
               latDeg={latDeg}
               dayOfYear={dayOfYear}
               moonPhaseDeg={moonPhaseDeg}
-              autoSpin={autoSpin}
+              autoSpin={effectiveAutoSpin}
               reduceMotion={effectiveReduce}
+              timeScale={timeScale}
+              showAnnotations={showAnnotations}
+              lowQual={(graphicsTier ?? 4) <= 2}
             />
             <OrbitControls enableDamping={!effectiveReduce} minDistance={2.8} maxDistance={9} />
           </Canvas>

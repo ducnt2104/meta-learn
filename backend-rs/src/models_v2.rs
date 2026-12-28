@@ -48,15 +48,61 @@ pub fn default_reward_mode() -> String {
     "top_rank".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExamRewardTierRule {
+    #[serde(default)]
+    pub id: String,
+    /// `"exact_rank" | "rank_range" | "score_threshold"`
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub rank_from: Option<usize>,
+    #[serde(default)]
+    pub rank_to: Option<usize>,
+    /// Minimum score on 0..=10 scale (used when `mode == "score_threshold"`).
+    #[serde(default)]
+    pub min_score: Option<f64>,
+    #[serde(default)]
+    pub max_winners: Option<u32>,
+    #[serde(default)]
+    pub mlc: i64,
+    #[serde(default)]
+    pub mld: i64,
+    #[serde(default)]
+    pub item_ids: Vec<String>,
+    #[serde(default)]
+    pub custom_badge_id: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl ExamRewardTierRule {
+    pub fn max_slots(&self) -> usize {
+        match self.mode.trim().to_ascii_lowercase().as_str() {
+            "exact_rank" => 1,
+            "rank_range" => {
+                let from = self.rank_from.unwrap_or(1).max(1);
+                let to = self.rank_to.unwrap_or(from).max(from);
+                (to - from + 1).min(5000)
+            }
+            _ => self.max_winners.unwrap_or(1).clamp(1, 5000) as usize,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BountyPayoutRecord {
     pub user_id: String,
     pub display_name: String,
     pub rank: usize,
-    pub payout_type: String, // "TOP1_MILESTONE" | "FINAL_JACKPOT" | "CREATOR_REFUND" | "COMPLETION_REWARD" | "SCORE_THRESHOLD_REWARD"
+    pub payout_type: String, // "TOP1_MILESTONE" | "FINAL_JACKPOT" | "CREATOR_REFUND" | "COMPLETION_REWARD" | "SCORE_THRESHOLD_REWARD" | "MULTI_TIER_REWARD"
     pub amount_mlc: i64,
     #[serde(default)]
     pub amount_mld: i64,
+    #[serde(default)]
+    pub items_granted: Vec<String>,
+    #[serde(default)]
+    pub custom_badge_id: Option<String>,
     pub idempotency_key: String,
     pub paid_at: String,
 }
@@ -74,7 +120,7 @@ pub struct ExamBountyPool {
     pub total_funded_mld: i64,
     #[serde(default)]
     pub remaining_balance_mld: i64,
-    /// "top_rank" | "completion" | "score_threshold"
+    /// "top_rank" | "completion" | "score_threshold" | "multi_tier"
     #[serde(default = "default_reward_mode")]
     pub reward_mode: String,
     #[serde(default)]
@@ -100,6 +146,11 @@ pub struct ExamBountyPool {
     /// Final jackpot distribution percentages for Top 1 / Top 2 / Top 3 (must sum to 100 when enabled).
     #[serde(default = "default_jackpot_splits_pct")]
     pub jackpot_splits_pct: [i64; 3],
+    /// v7.0 Flexible multi-tier reward rules (`exact_rank`, `rank_range`, `score_threshold`, MLC + MLD + items + custom badges).
+    #[serde(default)]
+    pub reward_tiers: Vec<ExamRewardTierRule>,
+    #[serde(default)]
+    pub attached_badge_ids: Vec<String>,
     #[serde(default)]
     pub funded_by: Option<String>,
     #[serde(default)]
@@ -127,6 +178,8 @@ impl Default for ExamBountyPool {
             top1_milestone_reward_mld: 0,
             one_time_per_user: true,
             jackpot_splits_pct: default_jackpot_splits_pct(),
+            reward_tiers: Vec::new(),
+            attached_badge_ids: Vec::new(),
             funded_by: None,
             settled_at: None,
             settlement_summary: Vec::new(),

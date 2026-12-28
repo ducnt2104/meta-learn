@@ -97,6 +97,7 @@ pub const COLLECTION_MAPPINGS: &[CollectionMapping] = &[
     CollectionMapping { logical_name: "group_exam_drafts", physical_name: "classes", doc_kind: Some("group_draft"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "group_messages", physical_name: "classes", doc_kind: Some("group_message"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "group_mini_quizzes", physical_name: "classes", doc_kind: Some("group_quiz"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "group_funds", physical_name: "classes", doc_kind: Some("group_fund"), ttl_policy: TtlStampPolicy::None },
     // 5. chat_channels (1)
     CollectionMapping { logical_name: "chat_channels", physical_name: "chat_channels", doc_kind: None, ttl_policy: TtlStampPolicy::None },
     // 6. chat_messages (1)
@@ -109,6 +110,8 @@ pub const COLLECTION_MAPPINGS: &[CollectionMapping] = &[
     CollectionMapping { logical_name: "shared_mistake_decks", physical_name: "shared_library", doc_kind: Some("mistake_deck"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "sm2_reviews", physical_name: "shared_library", doc_kind: Some("sm2_review"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "lab_progress", physical_name: "shared_library", doc_kind: Some("lab_progress"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "material_usage_events", physical_name: "shared_library", doc_kind: Some("material_usage_event"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "curriculum_progress", physical_name: "shared_library", doc_kind: Some("curriculum_progress"), ttl_policy: TtlStampPolicy::None },
     // 8. economy_ledger (10)
     CollectionMapping { logical_name: "coin_ledger", physical_name: "economy_ledger", doc_kind: Some("coin_ledger"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "reward_ledger", physical_name: "economy_ledger", doc_kind: Some("reward_ledger"), ttl_policy: TtlStampPolicy::None },
@@ -121,14 +124,19 @@ pub const COLLECTION_MAPPINGS: &[CollectionMapping] = &[
     CollectionMapping { logical_name: "giftcodes", physical_name: "economy_ledger", doc_kind: Some("giftcode"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "giftcode_redemptions", physical_name: "economy_ledger", doc_kind: Some("giftcode_redemption"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "user_quests", physical_name: "economy_ledger", doc_kind: Some("user_quest"), ttl_policy: TtlStampPolicy::None },
-    // 9. social_inbox (6)
+    CollectionMapping { logical_name: "market_listings", physical_name: "economy_ledger", doc_kind: Some("market_listing"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "p2p_trades", physical_name: "economy_ledger", doc_kind: Some("p2p_trade"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "teacher_badges", physical_name: "economy_ledger", doc_kind: Some("teacher_badge"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "event_user_progress", physical_name: "economy_ledger", doc_kind: Some("event_user_progress"), ttl_policy: TtlStampPolicy::None },
+    // 9. social_inbox (7)
     CollectionMapping { logical_name: "notifications", physical_name: "social_inbox", doc_kind: Some("notification"), ttl_policy: TtlStampPolicy::ReadNotification60Days },
     CollectionMapping { logical_name: "mails", physical_name: "social_inbox", doc_kind: Some("mail"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "user_mail_claims", physical_name: "social_inbox", doc_kind: Some("mail_claim"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "membership_requests", physical_name: "social_inbox", doc_kind: Some("membership_request"), ttl_policy: TtlStampPolicy::MembershipRequest60Days },
     CollectionMapping { logical_name: "friendships", physical_name: "social_inbox", doc_kind: Some("friendship"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "friend_affinities", physical_name: "social_inbox", doc_kind: Some("friend_affinity"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "quiz_duels", physical_name: "social_inbox", doc_kind: Some("quiz_duel"), ttl_policy: TtlStampPolicy::None },
-    // 10. system_logs (7) — 60-day TTL
+    // 10. system_logs (8) — 60-day TTL
     CollectionMapping { logical_name: "admin_audit_logs", physical_name: "system_logs", doc_kind: Some("admin_audit"), ttl_policy: TtlStampPolicy::SystemLog60Days },
     CollectionMapping { logical_name: "room_audit_logs", physical_name: "system_logs", doc_kind: Some("room_audit"), ttl_policy: TtlStampPolicy::SystemLog60Days },
     CollectionMapping { logical_name: "cheat_logs", physical_name: "system_logs", doc_kind: Some("cheat_log"), ttl_policy: TtlStampPolicy::SystemLog60Days },
@@ -136,13 +144,15 @@ pub const COLLECTION_MAPPINGS: &[CollectionMapping] = &[
     CollectionMapping { logical_name: "chat_reports", physical_name: "system_logs", doc_kind: Some("chat_report"), ttl_policy: TtlStampPolicy::SystemLog60Days },
     CollectionMapping { logical_name: "feedbacks", physical_name: "system_logs", doc_kind: Some("feedback"), ttl_policy: TtlStampPolicy::SystemLog60Days },
     CollectionMapping { logical_name: "profile_snapshots", physical_name: "system_logs", doc_kind: Some("profile_snapshot"), ttl_policy: TtlStampPolicy::SystemLog60Days },
-    // 11. ephemeral_store (5) — 0s TTL on `expires_at`
+    CollectionMapping { logical_name: "telemetry_samples", physical_name: "system_logs", doc_kind: Some("telemetry_sample"), ttl_policy: TtlStampPolicy::SystemLog60Days },
+    // 11. ephemeral_store (7) — 0s TTL on `expires_at`
     CollectionMapping { logical_name: "ai_content_cache", physical_name: "ephemeral_store", doc_kind: Some("ai_cache"), ttl_policy: TtlStampPolicy::AiCache14Days },
     CollectionMapping { logical_name: "email_otps", physical_name: "ephemeral_store", doc_kind: Some("email_otp"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "chat_mutes", physical_name: "ephemeral_store", doc_kind: Some("chat_mute"), ttl_policy: TtlStampPolicy::ChatMuteExpiry },
     CollectionMapping { logical_name: "system_runtime_config", physical_name: "ephemeral_store", doc_kind: Some("runtime_config"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "system_broadcasts", physical_name: "ephemeral_store", doc_kind: Some("system_broadcast"), ttl_policy: TtlStampPolicy::None },
     CollectionMapping { logical_name: "costudy_rooms", physical_name: "ephemeral_store", doc_kind: Some("costudy_room"), ttl_policy: TtlStampPolicy::None },
+    CollectionMapping { logical_name: "boss_raids", physical_name: "ephemeral_store", doc_kind: Some("boss_raid"), ttl_policy: TtlStampPolicy::None },
 ];
 
 pub fn resolve_mapping(logical_name: &str) -> CollectionMapping {
@@ -528,7 +538,7 @@ mod tests {
 
     #[test]
     fn all_56_legacy_collections_consolidate_cleanly_into_12_core_collections() {
-        assert_eq!(COLLECTION_MAPPINGS.len(), 60);
+        assert_eq!(COLLECTION_MAPPINGS.len(), 70);
         assert_eq!(CONSOLIDATED_COLLECTIONS.len(), 12);
         let allowed: HashSet<&str> = CONSOLIDATED_COLLECTIONS.iter().copied().collect();
         let mut seen_logical = HashSet::new();

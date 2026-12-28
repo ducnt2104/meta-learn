@@ -574,7 +574,7 @@ pub fn validate_loadout_ownership(
     Ok(())
 }
 
-/// Conflict-safe Last-Write-Wins check for `PUT /api/economy/equip` and outbox `equip` mutations.
+/// Conflict-safe Last-Write-Wins check for offline outbox `equip` mutations.
 /// Returns `true` if the incoming update should overwrite `equipped`/`presets`, `false` if stale.
 pub fn should_apply_equip_update(
     server_updated_at_ms: i64,
@@ -583,6 +583,21 @@ pub fn should_apply_equip_update(
     match client_updated_at_ms {
         None => true,
         Some(client_ms) => client_ms >= server_updated_at_ms,
+    }
+}
+
+/// P0.1 Root-Cause Fix: Explicit online equip (`PUT /api/shop/equip`, `PUT /api/economy/equip`)
+/// MUST NEVER be silently dropped by client-vs-server clock skew right after an upgrade or purchase!
+/// Offline outbox replays still respect `should_apply_equip_update` LWW ordering.
+pub fn should_apply_equip_update_with_mode(
+    server_updated_at_ms: i64,
+    client_updated_at_ms: Option<i64>,
+    is_explicit_online: bool,
+) -> bool {
+    if is_explicit_online {
+        true
+    } else {
+        should_apply_equip_update(server_updated_at_ms, client_updated_at_ms)
     }
 }
 
@@ -989,7 +1004,7 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
     let mut wallet = if let Some(existing) = col.find_one(doc! { "user_id": user_id }).await? {
         existing
     } else {
-        let fresh = UserWalletDoc {
+        let mut fresh = UserWalletDoc {
             id: Uuid::new_v4().to_string(),
             user_id: user_id.to_string(),
             balance: 0,
@@ -1000,6 +1015,10 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
             daily_streak: 0,
             last_checkin_date: None,
             owned_items: starter_owned_items(),
+            inventory: HashMap::new(),
+            gacha_pity: HashMap::new(),
+            claimed_compendium_milestones: Vec::new(),
+            study_pass_premium_months: Vec::new(),
             equipped: EquippedLoadout::default(),
             exam_equipped: Default::default(),
             presets: Vec::new(),
@@ -1033,12 +1052,13 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
             duel_reward_wins_today: 0,
             focus_reward_date: String::new(),
             focus_reward_count_today: 0,
-            schema_version: 5,
+            schema_version: 7,
             version: 1,
             updated_at_ms: now_ms,
             created_at: now.clone(),
             updated_at: now.clone(),
         };
+        crate::models_v3::normalize_v7_wallet_inventory(&mut fresh);
 
         match col.insert_one(&fresh).await {
             Ok(_) => fresh,
@@ -1049,6 +1069,31 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
             Err(e) => return Err(AppError::from(e)),
         }
     };
+
+    // Lazy-safe v6 -> v7 wallet inventory migration on load
+    if wallet.schema_version < 7 || (wallet.inventory.is_empty() && !wallet.owned_items.is_empty()) {
+        crate::models_v3::normalize_v7_wallet_inventory(&mut wallet);
+        wallet.schema_version = 7;
+        if let (Ok(inv_b), Ok(own_b), Ok(tier_b)) = (
+            to_bson(&wallet.inventory),
+            to_bson(&wallet.owned_items),
+            to_bson(&wallet.cosmetic_tiers),
+        ) {
+            let _ = col
+                .update_one(
+                    doc! { "user_id": user_id },
+                    doc! {
+                        "$set": {
+                            "inventory": inv_b,
+                            "owned_items": own_b,
+                            "cosmetic_tiers": tier_b,
+                            "schema_version": 7_i32,
+                        }
+                    },
+                )
+                .await;
+        }
+    }
 
     if reset_daily_caps_if_new_day(&mut wallet, &today) {
         // Guarded update so concurrent post-midnight requests never overwrite a peer's increment
@@ -1874,6 +1919,8 @@ async fn process_equip(
     db: &Database,
     user_id: &str,
     req: EquipRequest,
+    is_explicit_online: bool,
+    active_overrides: &[ShopItemOverrideDoc],
 ) -> AppResult<EquipResponse> {
     let wallet = get_or_init_wallet(db, user_id).await?;
     let wallets_col = db.col::<UserWalletDoc>("user_wallets");
@@ -1913,11 +1960,17 @@ async fn process_equip(
     };
 
     let sanitized_exam_loadout = match req.equipped_exam_loadout {
-        Some(ref patch) if patch.has_any() => Some(validate_exam_loadout_ownership(&wallet, patch)?),
+        Some(ref patch) if patch.has_any() => {
+            Some(validate_exam_loadout_ownership_with_overrides(&wallet, patch, active_overrides)?)
+        }
         _ => None,
     };
 
-    let apply_lww = should_apply_equip_update(wallet.updated_at_ms, req.updated_at_ms);
+    let apply_lww = should_apply_equip_update_with_mode(
+        wallet.updated_at_ms,
+        req.updated_at_ms,
+        is_explicit_online,
+    );
 
     // Monotonic progress fields always merge safely (never regress onboarding or lose read chapters)
     let next_onboarding =
@@ -2407,14 +2460,14 @@ struct WalletWithExamLoadoutResponse {
     equipped_exam_loadout: CanonicalExamLoadout,
 }
 
-/// `GET /api/economy/wallet` (with Weak ETag + `private, no-cache`)
+/// `GET /api/economy/wallet` (L1 Moka `wallet_hot_cache` write-through + Weak ETag + `private, no-cache`)
 pub async fn get_wallet(
     State(state): State<AppState>,
     auth: AuthUser,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
-    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
     let equipped_exam_loadout = wallet.exam_equipped.to_canonical();
     let payload = WalletWithExamLoadoutResponse {
         wallet,
@@ -2465,7 +2518,7 @@ pub async fn daily_checkin(
     Ok(Json(resp))
 }
 
-/// `POST /api/economy/purchase` — Unified v6 atomic purchase handling MLC, MLD, and Limited stock decrement with rollback.
+/// `POST /api/economy/purchase` — Unified v7 atomic purchase handling MLC, MLD, direct MLD, and Limited stock decrement with rollback.
 pub async fn purchase_item(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -2477,19 +2530,23 @@ pub async fn purchase_item(
         price: Some(req.price),
         idempotency_key: (!req.idempotency_key.trim().is_empty()).then_some(req.idempotency_key),
         use_weekly_rotation: req.use_weekly_rotation,
+        currency: None,
     };
     unified_shop_purchase(State(state), auth, Json(unified)).await
 }
 
-/// `PUT /api/economy/equip`
+/// `PUT /api/economy/equip` — Explicit online equip (immune to client-vs-server clock skew!).
 pub async fn equip_loadout(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(req): Json<EquipRequest>,
 ) -> AppResult<Json<EquipResponse>> {
+    let _guard = state.lock_user(&auth.user.id).await;
     let db = state.db.get().await?;
-    let resp = process_equip(&db, &auth.user.id, req).await?;
+    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
+    let resp = process_equip(&db, &auth.user.id, req, true, &overrides).await?;
     state.cache.invalidate_user(&auth.user.id).await;
+    state.cache.put_wallet_hot(&resp.wallet).await;
     Ok(Json(resp))
 }
 
@@ -2667,7 +2724,7 @@ pub async fn sync_outbox(
                     if equip_req.updated_at_ms.is_none() && mutation.created_at_ms > 0 {
                         equip_req.updated_at_ms = Some(mutation.created_at_ms);
                     }
-                    match process_equip(&db, user_id, equip_req).await {
+                    match process_equip(&db, user_id, equip_req, false, &[]).await {
                         Ok(res) => {
                             if res.applied {
                                 applied_ids.push(mut_id);
@@ -3342,6 +3399,9 @@ pub struct UnifiedShopPurchaseRequest {
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub use_weekly_rotation: bool,
+    /// Optional v7 direct-currency override: `"mld"` pays directly in Kim Cương Tri Thức (MLD) instead of MLC!
+    #[serde(default)]
+    pub currency: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3435,7 +3495,7 @@ pub fn validate_unified_shop_purchase_with_overrides(
                 ));
             }
         }
-        if bounty::is_exam_shop_item_owned(&wallet.owned_items, exam_item) {
+        if bounty::is_exam_shop_item_owned_wallet(wallet, exam_item, overrides) {
             return Ok(UnifiedPurchaseValidation::AlreadyOwned {
                 item_id: exam_item.id.clone(),
                 item_kind: "exam_room",
@@ -3600,16 +3660,22 @@ pub fn validate_unified_shop_purchase_with_overrides(
     ))
 }
 
-/// `POST /api/shop/purchase` — Unified dual-currency (MLC + MLD) atomic purchase for Shop, MLD Vault, Exam Room & Live Admin items.
+/// `POST /api/shop/purchase` — Unified dual-currency (MLC + MLD + direct MLD) atomic purchase with Per-User Mutex & L1 write-through.
 pub async fn unified_shop_purchase(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(req): Json<UnifiedShopPurchaseRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    let _guard = state.lock_user(&auth.user.id).await;
     let db = state.db.get().await?;
-    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
+    let pay_direct_mld = req
+        .currency
+        .as_deref()
+        .map(|c| c.trim().eq_ignore_ascii_case("mld"))
+        .unwrap_or(false);
 
     let (
         item_id,
@@ -3617,8 +3683,8 @@ pub async fn unified_shop_purchase(
         item_kind,
         category,
         item_keys,
-        authoritative_price,
-        authoritative_price_mld,
+        mut authoritative_price,
+        mut authoritative_price_mld,
         is_consumable,
     ) = match validate_unified_shop_purchase_with_overrides(
         &wallet,
@@ -3642,6 +3708,7 @@ pub async fn unified_shop_purchase(
                 "balance": wallet.balance,
                 "mld_balance": wallet.mld_balance,
                 "owned_items": wallet.owned_items,
+                "inventory": wallet.inventory,
                 "inventoryDelta": Vec::<String>::new(),
                 "equipped": wallet.equipped,
                 "exam_equipped": wallet.exam_equipped,
@@ -3651,12 +3718,40 @@ pub async fn unified_shop_purchase(
             })));
         }
         UnifiedPurchaseValidation::InsufficientCoins { balance, price } => {
-            return Err(AppError::validation(
-                "INSUFFICIENT_COINS",
-                format!(
-                    "Số dư MetaLearn Coin không đủ (cần {price} MLC, hiện có {balance} MLC)."
-                ),
-            ));
+            if pay_direct_mld {
+                // Re-resolve direct MLD price when caller explicitly pays in MLD
+                let direct_mld = catalog_registry::direct_mld_price_for_item(&req.item_id, price, 0);
+                if wallet.mld_balance < direct_mld {
+                    return Err(AppError::payment_required(
+                        "INSUFFICIENT_MLD",
+                        format!(
+                            "Số dư Kim Cương Tri Thức không đủ để mua trực tiếp (cần {direct_mld} MLD, hiện có {} MLD).",
+                            wallet.mld_balance
+                        ),
+                    ));
+                }
+                let clean = req.item_id.trim();
+                let (nm, kind, cat, keys) = if let Some(ex) = bounty::lookup_exam_shop_item(clean) {
+                    (ex.name.clone(), "exam_room", ex.category.clone(), vec![ex.id.clone()])
+                } else if let Some(it) = catalog_registry::lookup_item(clean) {
+                    (
+                        it.name.to_string(),
+                        "shop",
+                        it.category.to_string(),
+                        catalog_registry::canonical_ownership_keys(it),
+                    )
+                } else {
+                    return Err(AppError::validation("UNKNOWN_ITEM", "Vật phẩm không tồn tại."));
+                };
+                (clean.to_string(), nm, kind, cat, keys, 0_i64, direct_mld, false)
+            } else {
+                return Err(AppError::validation(
+                    "INSUFFICIENT_COINS",
+                    format!(
+                        "Số dư MetaLearn Coin không đủ (cần {price} MLC, hiện có {balance} MLC)."
+                    ),
+                ));
+            }
         }
         UnifiedPurchaseValidation::InsufficientMld {
             mld_balance,
@@ -3695,6 +3790,25 @@ pub async fn unified_shop_purchase(
             is_consumable,
         ),
     };
+
+    if pay_direct_mld && authoritative_price > 0 {
+        let direct_mld = catalog_registry::direct_mld_price_for_item(
+            &item_id,
+            authoritative_price,
+            authoritative_price_mld,
+        );
+        if wallet.mld_balance < direct_mld {
+            return Err(AppError::payment_required(
+                "INSUFFICIENT_MLD",
+                format!(
+                    "Số dư Kim Cương Tri Thức không đủ để mua trực tiếp (cần {direct_mld} MLD, hiện có {} MLD).",
+                    wallet.mld_balance
+                ),
+            ));
+        }
+        authoritative_price = 0;
+        authoritative_price_mld = direct_mld;
+    }
 
     let idemp = match req
         .idempotency_key
@@ -3866,6 +3980,7 @@ pub async fn unified_shop_purchase(
 
     if !outcome.duplicate {
         state.cache.invalidate_user(&auth.user.id).await;
+        state.cache.put_wallet_hot(&outcome.wallet).await;
         if is_limited {
             state.cache.shop_catalog.invalidate_all();
         }
@@ -3906,11 +4021,19 @@ pub async fn unified_shop_purchase(
     })))
 }
 
-/// Validates and merges an incoming `ExamLoadoutPatch` against `wallet.owned_items`.
+/// Validates and merges an incoming `ExamLoadoutPatch` against unified ownership (`inventory`, `owned_items`, free/overrides, equipped).
 /// Strictly rejects any unowned paid or unknown Exam Room item with HTTP `403 ITEM_NOT_OWNED`.
 pub fn validate_exam_loadout_ownership(
     wallet: &UserWalletDoc,
     patch: &ExamLoadoutPatch,
+) -> AppResult<ExamEquippedLoadout> {
+    validate_exam_loadout_ownership_with_overrides(wallet, patch, &[])
+}
+
+pub fn validate_exam_loadout_ownership_with_overrides(
+    wallet: &UserWalletDoc,
+    patch: &ExamLoadoutPatch,
+    overrides: &[ShopItemOverrideDoc],
 ) -> AppResult<ExamEquippedLoadout> {
     let mut next = wallet.exam_equipped.clone();
 
@@ -3923,7 +4046,7 @@ pub fn validate_exam_loadout_ownership(
             return Ok(String::new());
         }
         if let Some(it) = bounty::lookup_exam_shop_item_for_slot(category, trimmed) {
-            if !bounty::is_exam_shop_item_owned(&wallet.owned_items, it) {
+            if !bounty::is_exam_shop_item_owned_wallet(wallet, it, overrides) {
                 return Err(AppError::item_not_owned(
                     it.id.clone(),
                     format!(
@@ -3974,6 +4097,14 @@ pub fn validate_single_item_equip(
     wallet: &UserWalletDoc,
     raw_item_id: &str,
 ) -> AppResult<(Option<EquippedLoadout>, Option<ExamEquippedLoadout>)> {
+    validate_single_item_equip_with_overrides(wallet, raw_item_id, &[])
+}
+
+pub fn validate_single_item_equip_with_overrides(
+    wallet: &UserWalletDoc,
+    raw_item_id: &str,
+    overrides: &[ShopItemOverrideDoc],
+) -> AppResult<(Option<EquippedLoadout>, Option<ExamEquippedLoadout>)> {
     let trimmed = raw_item_id.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_ITEM_ID_LEN || trimmed.chars().any(char::is_control) {
         return Err(AppError::validation(
@@ -3982,9 +4113,12 @@ pub fn validate_single_item_equip(
         ));
     }
 
-    // 1. Exam Room item?
-    if let Some(exam_item) = bounty::lookup_exam_shop_item(trimmed) {
-        if !bounty::is_exam_shop_item_owned(&wallet.owned_items, exam_item) {
+    // 1. Exam Room item? (Checks canonical ID AND `skin_key` aliases via unified ownership!)
+    let canon_exam = crate::models_v3::canonicalize_inventory_id(trimmed);
+    if let Some(exam_item) = bounty::lookup_exam_shop_item(trimmed)
+        .or_else(|| bounty::lookup_exam_shop_item(&canon_exam))
+    {
+        if !bounty::is_exam_shop_item_owned_wallet(wallet, exam_item, overrides) {
             return Err(AppError::item_not_owned(
                 exam_item.id.clone(),
                 format!(
@@ -4010,9 +4144,21 @@ pub fn validate_single_item_equip(
         return Ok((None, Some(next_exam)));
     }
 
-    // 2. Main Shop Catalog item?
+    // 2. Main Shop Catalog item (or Teacher Custom Badge `teacher_badge:*`)?
+    if trimmed.starts_with("teacher_badge:") {
+        if !catalog_registry::has_ownership(wallet, trimmed, overrides) {
+            return Err(AppError::item_not_owned(
+                trimmed.to_string(),
+                "Bạn chưa nhận được phù hiệu này từ giáo viên.",
+            ));
+        }
+        let mut next_eq = wallet.equipped.clone();
+        next_eq.badge = trimmed.to_string();
+        return Ok((Some(next_eq), None));
+    }
+
     if let Some(cat_item) = catalog_registry::lookup_item(trimmed) {
-        if !catalog_registry::has_ownership(wallet, cat_item.id, &[]) {
+        if !catalog_registry::has_ownership(wallet, cat_item.id, overrides) {
             return Err(AppError::item_not_owned(
                 cat_item.id.to_string(),
                 format!(
@@ -4091,21 +4237,24 @@ pub struct UnifiedShopEquipRequest {
 }
 
 /// `PUT /api/shop/equip` — Unified equip for both profile/space/audio (`equipped`) and Exam Room (`equipped_exam_loadout`).
-/// Strictly enforces ownership lock with HTTP `403 ITEM_NOT_OWNED`.
+/// Strictly enforces unified ownership lock (`403 ITEM_NOT_OWNED`) and NEVER drops explicit equip due to clock skew!
 pub async fn unified_shop_equip(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(req): Json<UnifiedShopEquipRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    let _guard = state.lock_user(&auth.user.id).await;
     let db = state.db.get().await?;
-    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
+    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
 
     let mut effective_equipped = req.equipped;
     let mut effective_exam_patch = req.equipped_exam_loadout;
 
     if let Some(ref single_id) = req.item_id {
         if !single_id.trim().is_empty() {
-            let (eq_opt, ex_opt) = validate_single_item_equip(&wallet, single_id)?;
+            let (eq_opt, ex_opt) =
+                validate_single_item_equip_with_overrides(&wallet, single_id, &overrides)?;
             if let Some(eq) = eq_opt {
                 if effective_equipped.is_none() {
                     effective_equipped = Some(eq);
@@ -4149,16 +4298,20 @@ pub async fn unified_shop_equip(
         explicit_clear: req.explicit_clear,
     };
 
-    let resp = process_equip(&db, &auth.user.id, equip_req).await?;
+    let resp = process_equip(&db, &auth.user.id, equip_req, true, &overrides).await?;
     state.cache.invalidate_user(&auth.user.id).await;
+    state.cache.put_wallet_hot(&resp.wallet).await;
     Ok(Json(json!({
         "ok": resp.ok,
         "applied": resp.applied,
         "conflict_resolved": resp.conflict_resolved,
         "balance": resp.wallet.balance,
+        "mld_balance": resp.wallet.mld_balance,
         "equipped": resp.wallet.equipped,
         "exam_equipped": resp.wallet.exam_equipped,
         "equipped_exam_loadout": resp.equipped_exam_loadout,
+        "inventory": resp.wallet.inventory,
+        "cosmetic_tiers": resp.wallet.cosmetic_tiers,
         "wallet": resp.wallet,
     })))
 }
@@ -4166,36 +4319,98 @@ pub async fn unified_shop_equip(
 #[derive(Deserialize)]
 pub struct UpgradeCosmeticRequest {
     pub item_id: String,
+    /// Optional v7 target tier (`2..=7`); defaults to `current_tier + 1`.
+    #[serde(default)]
+    pub target_tier: Option<u8>,
     #[serde(default)]
     #[allow(dead_code)]
     pub idempotency_key: Option<String>,
 }
 
-/// Pure v5.0 Evolution Tier 1 -> 4 Tối Thượng cost schedule & validation helper.
-/// - `1 -> 2`: `350 MLC + 2 MLD`
-/// - `2 -> 3`: `800 MLC + 5 MLD`
-/// - `3 -> 4`: `1800 MLC + 12 MLD`
-/// - `>= 4`: rejected with `400 MAX_TIER_REACHED`.
+pub const V7_MAX_COSMETIC_TIER: u8 = 7;
+
+/// Pure v7.0 Evolution Tier 1 -> 7 Siêu Việt (SSS) cost schedule (Frozen Contract v7.0):
+/// - `1 -> 2`: `600 MLC + 8 MLD` ("Bậc 2 · Tinh Anh")
+/// - `2 -> 3`: `1600 MLC + 20 MLD` ("Bậc 3 · Sử Thi")
+/// - `3 -> 4`: `3800 MLC + 45 MLD` ("Bậc 4 · Tối Thượng")
+/// - `4 -> 5`: `8500 MLC + 95 MLD` ("Bậc 5 · Huyền Thoại (S)")
+/// - `5 -> 6`: `18000 MLC + 180 MLD` ("Bậc 6 · Thần Thoại (SS)")
+/// - `6 -> 7`: `36000 MLC + 340 MLD` ("Bậc 7 · Siêu Việt (SSS)")
+/// - `>= 7`: rejected with `400 MAX_TIER_REACHED`.
 pub fn cosmetic_upgrade_cost(current_tier: u8) -> AppResult<(u8, i64, i64, &'static str)> {
     let cur = current_tier.max(1);
     match cur {
-        1 => Ok((2, 350, 2, "Bậc 2 — Tinh Anh")),
-        2 => Ok((3, 800, 5, "Bậc 3 — Huyền Thoại")),
-        3 => Ok((4, 1800, 12, "Bậc 4 — Tối Thượng")),
+        1 => Ok((2, 600, 8, "Bậc 2 · Tinh Anh")),
+        2 => Ok((3, 1600, 20, "Bậc 3 · Sử Thi")),
+        3 => Ok((4, 3800, 45, "Bậc 4 · Tối Thượng")),
+        4 => Ok((5, 8500, 95, "Bậc 5 · Huyền Thoại (S)")),
+        5 => Ok((6, 18000, 180, "Bậc 6 · Thần Thoại (SS)")),
+        6 => Ok((7, 36000, 340, "Bậc 7 · Siêu Việt (SSS)")),
         _ => Err(AppError::validation(
             "MAX_TIER_REACHED",
-            "Vật phẩm này đã đạt bậc tiến hóa Tối Thượng (Bậc 4).",
+            "Vật phẩm này đã đạt bậc tiến hóa Siêu Việt tối đa (Bậc 7 · SSS).",
         )),
     }
 }
 
-/// Validates ownership (`has_ownership`), current tier (< 4), and dual-currency balance (`balance >= cost_mlc && mld_balance >= cost_mld`).
+/// Computes exact cumulative MLC & MLD cost for a direct single-tx jump `current_tier -> target_tier` (`2..=7`).
+pub fn cosmetic_upgrade_direct_cost(
+    current_tier: u8,
+    target_tier: u8,
+) -> AppResult<(u8, i64, i64, &'static str)> {
+    let cur = current_tier.max(1);
+    if cur >= V7_MAX_COSMETIC_TIER {
+        return Err(AppError::validation(
+            "MAX_TIER_REACHED",
+            "Vật phẩm này đã đạt bậc tiến hóa Siêu Việt tối đa (Bậc 7 · SSS).",
+        ));
+    }
+    if target_tier <= cur || target_tier > V7_MAX_COSMETIC_TIER {
+        return Err(AppError::validation(
+            "INVALID_TARGET_TIER",
+            format!(
+                "Bậc mục tiêu phải lớn hơn bậc hiện tại ({cur}) và tối đa là Bậc {V7_MAX_COSMETIC_TIER}."
+            ),
+        ));
+    }
+    let mut total_mlc = 0_i64;
+    let mut total_mld = 0_i64;
+    let mut final_label = "Bậc 2 · Tinh Anh";
+    for step in cur..target_tier {
+        let (_, step_mlc, step_mld, lbl) = cosmetic_upgrade_cost(step)?;
+        total_mlc = total_mlc.saturating_add(step_mlc);
+        total_mld = total_mld.saturating_add(step_mld);
+        final_label = lbl;
+    }
+    Ok((target_tier, total_mlc, total_mld, final_label))
+}
+
+/// Resolves current cosmetic tier (1..=7) across `wallet.inventory` and `wallet.cosmetic_tiers`.
+pub fn current_cosmetic_tier(wallet: &UserWalletDoc, raw_id: &str) -> u8 {
+    let trimmed = raw_id.trim();
+    let canon = crate::models_v3::canonicalize_inventory_id(trimmed);
+    let from_inv = wallet.inventory.get(&canon).map(|e| e.tier).unwrap_or(1);
+    let from_map = wallet
+        .cosmetic_tiers
+        .get(trimmed)
+        .or_else(|| wallet.cosmetic_tiers.get(&canon))
+        .or_else(|| {
+            trimmed
+                .strip_prefix("theme:")
+                .and_then(|b| wallet.cosmetic_tiers.get(b))
+        })
+        .copied()
+        .unwrap_or(1);
+    from_inv.max(from_map).clamp(1, V7_MAX_COSMETIC_TIER)
+}
+
+/// Validates ownership (`has_ownership`), current tier (< 7), and dual-currency balance (`balance >= cost_mlc && mld_balance >= cost_mld`).
 #[allow(dead_code)]
 pub fn validate_cosmetic_upgrade(
     wallet: &UserWalletDoc,
     item_id: &str,
 ) -> AppResult<(u8, u8, i64, i64, &'static str)> {
-    validate_cosmetic_upgrade_with_overrides(wallet, item_id, &[])
+    validate_cosmetic_upgrade_target(wallet, item_id, None, &[])
 }
 
 /// Server-authoritative deterministic idempotency key for a cosmetic tier transition.
@@ -4205,14 +4420,24 @@ pub fn canonical_upgrade_idempotency_key(user_id: &str, item_id: &str, next_tier
     format!(
         "upgrade:{}:{}:t{}",
         user_id.trim(),
-        item_id.trim().to_ascii_lowercase(),
+        crate::models_v3::canonicalize_inventory_id(item_id),
         next_tier
     )
 }
 
+#[allow(dead_code)]
 pub fn validate_cosmetic_upgrade_with_overrides(
     wallet: &UserWalletDoc,
     item_id: &str,
+    overrides: &[ShopItemOverrideDoc],
+) -> AppResult<(u8, u8, i64, i64, &'static str)> {
+    validate_cosmetic_upgrade_target(wallet, item_id, None, overrides)
+}
+
+pub fn validate_cosmetic_upgrade_target(
+    wallet: &UserWalletDoc,
+    item_id: &str,
+    target_tier: Option<u8>,
     overrides: &[ShopItemOverrideDoc],
 ) -> AppResult<(u8, u8, i64, i64, &'static str)> {
     let trimmed = item_id.trim();
@@ -4225,18 +4450,13 @@ pub fn validate_cosmetic_upgrade_with_overrides(
             "Bạn cần sở hữu vật phẩm này trước khi tiến hóa bậc hiệu ứng.",
         ));
     }
-    let current_tier = wallet
-        .cosmetic_tiers
-        .get(trimmed)
-        .or_else(|| {
-            trimmed
-                .strip_prefix("theme:")
-                .and_then(|b| wallet.cosmetic_tiers.get(b))
-        })
-        .copied()
-        .unwrap_or(1)
-        .max(1);
-    let (next_tier, cost_mlc, cost_mld, label) = cosmetic_upgrade_cost(current_tier)?;
+    let current_tier = current_cosmetic_tier(wallet, trimmed);
+    let desired_tier = target_tier.unwrap_or_else(|| current_tier.saturating_add(1));
+    let (next_tier, cost_mlc, cost_mld, label) = if target_tier.is_some() {
+        cosmetic_upgrade_direct_cost(current_tier, desired_tier)?
+    } else {
+        cosmetic_upgrade_cost(current_tier)?
+    };
     if wallet.balance < cost_mlc {
         return Err(AppError::payment_required(
             "INSUFFICIENT_COINS",
@@ -4258,21 +4478,23 @@ pub fn validate_cosmetic_upgrade_with_overrides(
     Ok((current_tier, next_tier, cost_mlc, cost_mld, label))
 }
 
-/// `POST /api/economy/upgrade-cosmetic` — Hard Sink: evolves an owned/free/equipped cosmetic Tier 1 -> 2 -> 3 -> 4 Tối Thượng.
-/// Atomically backfills missing `owned_items` entry for free/equipped items via `$addToSet`, NEVER clears `equipped`.
+/// `POST /api/economy/upgrade-cosmetic` & `POST /api/shop/upgrade-direct` —
+/// Hard Sink: evolves an owned/free/equipped cosmetic Tier 1 -> 2..=7 in a single atomic transaction.
+/// Uses Per-User Async Mutex, preserves `equipped`/`exam_equipped` intact, and writes through to L1 cache!
 pub async fn upgrade_cosmetic_tier(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(req): Json<UpgradeCosmeticRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    let _guard = state.lock_user(&auth.user.id).await;
     let item_id = req.item_id.trim();
     let db = state.db.get().await?;
-    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
     let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
     let (current_tier, next_tier, cost_mlc, cost_mld, tier_label) =
-        validate_cosmetic_upgrade_with_overrides(&wallet, item_id, &overrides)?;
+        validate_cosmetic_upgrade_target(&wallet, item_id, req.target_tier, &overrides)?;
 
-    // P0.2: If item is free or already equipped and missing from `owned_items`, atomically `$addToSet` it!
+    // P0.1: If item is free or already equipped and missing from `owned_items`, atomically `$addToSet` it!
     let backfill_keys = if !catalog_registry::wallet_explicitly_lists_item(&wallet.owned_items, item_id) {
         catalog_registry::canonical_keys_for_raw_id(item_id)
     } else {
@@ -4282,7 +4504,8 @@ pub async fn upgrade_cosmetic_tier(
     // ALWAYS use server-derived deterministic idempotency key (prevents concurrent race with distinct client keys!)
     let idemp = canonical_upgrade_idempotency_key(&auth.user.id, item_id, next_tier);
 
-    let outcome = run_mlc_transaction(
+    let outcome = crate::economy_tx::run_mlc_transaction_cached(
+        &state,
         &db,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
@@ -4307,13 +4530,8 @@ pub async fn upgrade_cosmetic_tier(
     .await?;
 
     let updated = outcome.wallet;
-    let effective_tier = updated
-        .cosmetic_tiers
-        .get(item_id)
-        .copied()
-        .unwrap_or(next_tier);
+    let effective_tier = current_cosmetic_tier(&updated, item_id);
     if !outcome.duplicate {
-        state.cache.invalidate_user(&auth.user.id).await;
         state.cache.invalidate_admin_caches().await;
         state.realtime.push_user(
             &auth.user.id,
@@ -4336,6 +4554,8 @@ pub async fn upgrade_cosmetic_tier(
         "upgraded": !outcome.duplicate,
         "duplicate": outcome.duplicate,
         "item_id": item_id,
+        "from_tier": current_tier,
+        "to_tier": effective_tier,
         "tier": effective_tier,
         "tier_label": tier_label,
         "cost_mlc": if outcome.duplicate { 0 } else { cost_mlc },
@@ -4343,6 +4563,7 @@ pub async fn upgrade_cosmetic_tier(
         "balance": updated.balance,
         "mld_balance": updated.mld_balance,
         "owned_items": updated.owned_items,
+        "inventory": updated.inventory,
         "inventoryDelta": delta,
         "equipped": updated.equipped,
         "exam_equipped": updated.exam_equipped,
@@ -4767,6 +4988,10 @@ mod tests {
             daily_streak: 2,
             last_checkin_date: Some("2026-12-23".to_string()),
             owned_items: owned.into_iter().map(str::to_string).collect(),
+            inventory: HashMap::new(),
+            gacha_pity: HashMap::new(),
+            claimed_compendium_milestones: Vec::new(),
+            study_pass_premium_months: Vec::new(),
             equipped: EquippedLoadout::default(),
             exam_equipped: Default::default(),
             presets: Vec::new(),
@@ -5416,7 +5641,7 @@ mod tests {
         let (cur, next, c_mlc, c_mld, _) =
             validate_cosmetic_upgrade(&wallet, "v6_frame_ngan_ha_vo_cuc")
                 .expect("equipped item must pass P0.2 upgrade check");
-        assert_eq!((cur, next, c_mlc, c_mld), (1, 2, 350, 2));
+        assert_eq!((cur, next, c_mlc, c_mld), (1, 2, 600, 8));
 
         // Free item absent from owned_items also passes upgrade check
         assert!(validate_cosmetic_upgrade(&wallet, "title_hoc_gia_tre").is_ok());

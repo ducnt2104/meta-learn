@@ -7,6 +7,7 @@ pub mod catalog_v3;
 pub mod index_engine;
 pub mod schema;
 pub mod upgrade;
+pub mod v7_calc;
 
 pub use index_engine::{
     resolve_shop_section, shop_compute_pet_buffs_json_impl, shop_export_full_bundles_json_impl,
@@ -16,3 +17,4 @@ pub use index_engine::{
 pub use upgrade::{
     compute_upgrade_cost, default_mld_vault_items, shop_compute_upgrade_cost_json_impl,
 };
+pub use v7_calc::{shop_batch_cost_impl, shop_filter_sort_impl};

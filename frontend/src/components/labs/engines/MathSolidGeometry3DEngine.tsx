@@ -158,6 +158,8 @@ function SolidScene3D({
   wireframe,
   showLabels,
   autoSpin,
+  timeScale = 1,
+  lowQual = false,
 }: {
   data: SolidSectionData;
   radius: number;
@@ -167,11 +169,15 @@ function SolidScene3D({
   wireframe: boolean;
   showLabels: boolean;
   autoSpin: boolean;
+  timeScale?: number;
+  lowQual?: boolean;
 }) {
   const groupRef = useRef<THREE.Group | null>(null);
+  const seg = lowQual ? 18 : 36;
+  const segV = lowQual ? 14 : 28;
   useFrame((_, delta) => {
     if (autoSpin && groupRef.current) {
-      groupRef.current.rotation.y += delta * 0.25;
+      groupRef.current.rotation.y += delta * 0.25 * timeScale;
     }
   });
 
@@ -215,24 +221,24 @@ function SolidScene3D({
       {data.solid === 'sphere' && (
         <>
           <mesh>
-            <sphereGeometry args={[radius, 36, 28]} />
+            <sphereGeometry args={[radius, seg, segV]} />
             <meshStandardMaterial color="#6366f1" transparent opacity={wireframe ? 0.1 : 0.22} roughness={0.2} />
           </mesh>
           <mesh>
-            <sphereGeometry args={[radius + 0.008, 18, 14]} />
+            <sphereGeometry args={[radius + 0.008, Math.max(12, Math.floor(seg / 2)), Math.max(10, Math.floor(segV / 2))]} />
             <meshBasicMaterial color="#818cf8" wireframe transparent opacity={wireframe ? 0.55 : 0.22} />
           </mesh>
         </>
       )}
       {data.solid === 'cylinder' && (
         <mesh>
-          <cylinderGeometry args={[radius, radius, height, 36]} />
+          <cylinderGeometry args={[radius, radius, height, seg]} />
           <meshStandardMaterial color="#0ea5e9" transparent opacity={wireframe ? 0.14 : 0.24} wireframe={wireframe} roughness={0.25} />
         </mesh>
       )}
       {data.solid === 'cone' && (
         <mesh>
-          <coneGeometry args={[radius, height, 36]} />
+          <coneGeometry args={[radius, height, seg]} />
           <meshStandardMaterial color="#8b5cf6" transparent opacity={wireframe ? 0.14 : 0.24} wireframe={wireframe} roughness={0.25} />
         </mesh>
       )}
@@ -297,11 +303,16 @@ export const MathSolidGeometry3DEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
+  showAnnotations,
+  graphicsTier,
 }) => {
   const initialSolid = useMemo(() => detectSolid(item.scene), [item.scene]);
   const [solid, setSolid] = useState<SolidKind>(initialSolid);
   const [wireframe, setWireframe] = useState(false);
-  const [showLabels, setShowLabels] = useState(true);
+  const [showLabels, setShowLabels] = useState(showAnnotations ?? true);
   const [autoSpin, setAutoSpin] = useState(!reduceMotion);
   const [camKey, setCamKey] = useState(0);
 
@@ -311,11 +322,26 @@ export const MathSolidGeometry3DEngine: React.FC<LabEngineProps> = ({
   const [contextLost, setContextLost] = useState(false);
   const cleanupGlRef = useRef<(() => void) | null>(null);
 
+  const effectiveAutoSpin = shellPlaying !== undefined ? shellPlaying : autoSpin;
+  const effectiveLabels = showAnnotations !== undefined ? showAnnotations && showLabels : showLabels;
+
   const viewport = useCanvasViewport({
-    playing: autoSpin && !reduceMotion,
+    playing: effectiveAutoSpin && !reduceMotion,
     defaultWidth: 680,
     defaultHeight: 400,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
   });
+
+  useEffect(() => {
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setLocalCut(0.15);
+      setLocalTilt(22);
+      setContextLost(false);
+      setCamKey((k) => k + 1);
+    }
+  }, [resetVersion]);
 
   useEffect(() => {
     return () => {
@@ -335,7 +361,7 @@ export const MathSolidGeometry3DEngine: React.FC<LabEngineProps> = ({
   const cutParamSpec = useMemo(
     () =>
       item.preset_params.find((p) =>
-        ['plane_d', 'cut_height', 'cutheight', 'd', 'y_cut', 'z_cut', 'h_cut', 'slice'].includes(p.key.toLowerCase())
+        ['plane_d', 'cut_height', 'cutheight', 'cut_h', 'cut_pos', 'dist_d', 'd', 'y_cut', 'z_cut', 'h_cut', 'slice'].includes(p.key.toLowerCase())
       ),
     [item.preset_params]
   );
@@ -347,9 +373,9 @@ export const MathSolidGeometry3DEngine: React.FC<LabEngineProps> = ({
     [item.preset_params]
   );
 
-  const size = Math.max(0.5, pickParam(params, ['size', 'a', 'edge', 'side', 'canh'], 2.6));
-  const radius = Math.max(0.4, pickParam(params, ['radius', 'r', 'R', 'ban_kinh'], 1.55));
-  const height = Math.max(0.6, pickParam(params, ['height', 'h', 'H', 'chieu_cao'], 3.0));
+  const size = Math.max(0.5, pickParam(params, ['size', 'a', 'edge', 'base_a', 'side', 'canh'], 2.6));
+  const radius = Math.max(0.4, pickParam(params, ['radius', 'r', 'R', 'rad_r', 'rad_R', 'ban_kinh'], 1.55));
+  const height = Math.max(0.6, pickParam(params, ['height', 'h', 'H', 'height_h', 'chieu_cao'], 3.0));
   const sides = Math.round(
     Math.max(
       3,
@@ -465,7 +491,7 @@ export const MathSolidGeometry3DEngine: React.FC<LabEngineProps> = ({
       {/* Interactive 3D Viewport */}
       <div
         ref={viewport.containerRef}
-        className="relative h-[360px] sm:h-[420px] w-full overflow-hidden rounded-xl border border-indigo-500/20"
+        className="relative h-[360px] sm:h-[420px] w-full overflow-hidden rounded-xl border border-indigo-500/20 touch-none"
       >
         {contextLost ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-950/90 p-4 text-center text-xs text-slate-300">
@@ -501,7 +527,13 @@ export const MathSolidGeometry3DEngine: React.FC<LabEngineProps> = ({
                   if (mesh.geometry) mesh.geometry.dispose();
                   if (mesh.material) {
                     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-                    mats.forEach((m) => m.dispose());
+                    mats.forEach((m) => {
+                      const std = m as THREE.MeshStandardMaterial;
+                      std.map?.dispose?.();
+                      std.normalMap?.dispose?.();
+                      std.roughnessMap?.dispose?.();
+                      m.dispose();
+                    });
                   }
                 });
               };
@@ -522,8 +554,10 @@ export const MathSolidGeometry3DEngine: React.FC<LabEngineProps> = ({
               size={size}
               sides={sides}
               wireframe={wireframe}
-              showLabels={showLabels}
+              showLabels={effectiveLabels}
               autoSpin={viewport.isAnimating}
+              timeScale={timeScale}
+              lowQual={(graphicsTier ?? 4) <= 2}
             />
             <OrbitControls makeDefault enableDamping dampingFactor={0.08} minDistance={2.4} maxDistance={12} />
           </Canvas>

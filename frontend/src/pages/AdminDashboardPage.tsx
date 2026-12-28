@@ -528,43 +528,56 @@ export function AdminDashboardPage() {
           </div>
         )}
 
-        {/* Library Reuse Summary */}
-        {stats && (
-          <div className="card flex flex-wrap items-center justify-between gap-4 border-status-success/30 bg-status-success/5 p-5">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-status-success">
-                Hiệu quả tái sử dụng học liệu dùng chung
-              </p>
-              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-ink">
-                {new Intl.NumberFormat('vi-VN').format(stats.total_library_usage ?? 0)}{' '}
-                <span className="text-sm font-medium text-ink-muted">lượt sử dụng</span>
-              </p>
-              <p className="mt-1 text-xs text-ink-muted">
-                Tổng {stats.total_library_labs ?? 0} học liệu ({stats.verified_library_assets ?? 0} đã duyệt).
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-5 font-mono text-xs tabular-nums">
+        {/* Library Reuse Summary (100% Real Anti-Spam Usage Count — Zero Fake/Seeded Numbers) */}
+        {stats && (() => {
+          const statsExt = stats as AdminStats & {
+            real_library_usage?: number;
+            real_usage_count?: number;
+          };
+          const realUsageCount = Number(
+            statsExt.real_library_usage ??
+              statsExt.real_usage_count ??
+              stats.total_library_usage ??
+              0
+          );
+          const safeRealUsage = Number.isFinite(realUsageCount) && realUsageCount >= 0 ? realUsageCount : 0;
+          return (
+            <div className="card flex flex-wrap items-center justify-between gap-4 border-status-success/30 bg-status-success/5 p-4 sm:p-5">
               <div>
-                <span className="block text-[10px] uppercase text-ink-muted">Góp ý chưa xử lý</span>
-                <strong className="text-lg text-accent-600">{openFeedbackCount}</strong>
+                <p className="text-xs font-semibold uppercase tracking-wide text-status-success">
+                  Hiệu quả tái sử dụng học liệu dùng chung
+                </p>
+                <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-ink">
+                  {new Intl.NumberFormat('vi-VN').format(safeRealUsage)}{' '}
+                  <span className="text-sm font-medium text-ink-muted">lượt sử dụng thực tế</span>
+                </p>
+                <p className="mt-1 text-xs text-ink-muted">
+                  Tổng {stats.total_library_labs ?? 0} học liệu ({stats.verified_library_assets ?? 0} đã duyệt) · Ghi nhận chống spam theo từng người dùng/ngày.
+                </p>
               </div>
-              <div>
-                <span className="block text-[10px] uppercase text-ink-muted">Đang ẩn</span>
-                <strong className="text-lg text-status-warning">{stats.hidden_library_assets ?? 0}</strong>
+              <div className="flex flex-wrap gap-5 font-mono text-xs tabular-nums">
+                <div>
+                  <span className="block text-[10px] uppercase text-ink-muted">Góp ý chưa xử lý</span>
+                  <strong className="text-lg text-accent-600">{openFeedbackCount}</strong>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase text-ink-muted">Đang ẩn</span>
+                  <strong className="text-lg text-status-warning">{stats.hidden_library_assets ?? 0}</strong>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Live Rust Telemetry Card Panel right on Admin Dashboard */}
         <AdminLiveTelemetryPanel />
 
-        {/* Tabs */}
-        <div className="flex flex-wrap gap-1 border-b border-line">
+        {/* Responsive Scrollable Admin Tabs */}
+        <div className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto border-b border-line pb-0.5 md:flex-wrap">
           <button
             type="button"
             onClick={() => setTab('events')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'events' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -574,7 +587,7 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('economy')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'economy' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -584,7 +597,7 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('shop_crud')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'shop_crud' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -594,17 +607,17 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('moderation')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'moderation' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
             <ShieldAlert className="h-4 w-4" />
-            Kiểm duyệt & Báo cáo
+            Kiểm duyệt & Phòng
           </button>
           <button
             type="button"
             onClick={() => setTab('users')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'users' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -614,7 +627,7 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('giftcodes')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'giftcodes' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -624,7 +637,7 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('ops')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'ops' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -634,7 +647,7 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('mail')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'mail' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -644,7 +657,7 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('audit')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'audit' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -654,7 +667,7 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('keys')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'keys' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
             }`}
           >
@@ -664,7 +677,7 @@ export function AdminDashboardPage() {
           <button
             type="button"
             onClick={() => setTab('feedback')}
-            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
               tab === 'feedback'
                 ? 'border-accent-600 text-accent-600'
                 : 'border-transparent text-ink-muted hover:text-ink'
@@ -708,7 +721,80 @@ export function AdminDashboardPage() {
             </form>
 
             <div className="card overflow-hidden">
-              <div className="overflow-x-auto">
+              {/* Mobile Accordion Cards for AI Keys (< 768px) */}
+              <div className="space-y-2.5 p-3 md:hidden">
+                {keys.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-ink-muted">
+                    Chưa có khóa AI nào được cấu hình.
+                  </p>
+                ) : (
+                  keys.map((k) => {
+                    const cdSec =
+                      k.cooldown_until && k.cooldown_until > Date.now() / 1000
+                        ? Math.ceil(k.cooldown_until - Date.now() / 1000)
+                        : k.cooldown_remaining_seconds || 0;
+                    return (
+                      <div
+                        key={k.id}
+                        className="space-y-2 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-mono font-bold text-ink">{k.masked_key}</span>
+                          {k.status === 'HEALTHY' ? (
+                            <span className="badge-success">Hoạt động</span>
+                          ) : k.status === 'COOLDOWN' ? (
+                            <span className="badge-warning font-mono">
+                              Tạm nghỉ {cdSec > 0 ? `(${cdSec}s)` : ''}
+                            </span>
+                          ) : (
+                            <span className="badge-danger">Ngừng hoạt động</span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                          <span className="font-mono">
+                            OK {k.success_count}/{k.total_calls ?? k.success_count + k.error_count}
+                            {k.error_count > 0 ? ` (${k.error_count} lỗi)` : ''}
+                          </span>
+                          <span className="font-mono">
+                            {k.avg_latency_ms > 0 ? `${Math.round(k.avg_latency_ms)} ms` : '—'}
+                          </span>
+                        </div>
+                        {k.last_error && (
+                          <p className="line-clamp-2 rounded bg-rose-500/10 px-2 py-1 text-[10px] text-rose-600">
+                            {k.last_error}
+                          </p>
+                        )}
+                        <div className="grid grid-cols-3 gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleTestKey(k)}
+                            disabled={testingKeyId === k.id}
+                            className="btn-secondary min-h-[44px] text-xs"
+                          >
+                            <Zap className="h-3.5 w-3.5" /> Thử
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleResetKey(k)}
+                            className="btn-secondary min-h-[44px] text-xs"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" /> Đặt lại
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteKeyTarget(k)}
+                            className="btn-secondary min-h-[44px] text-xs text-status-danger"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Xóa
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
                     <tr>
@@ -864,9 +950,83 @@ export function AdminDashboardPage() {
             </div>
 
             <div className="card overflow-hidden">
+              {/* Mobile Accordion Cards for Users (< 768px) */}
+              <div className="space-y-2.5 p-3 md:hidden">
+                {filteredUsers.slice(0, 80).map((u) => (
+                  <div
+                    key={u.id}
+                    className="space-y-2 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate font-bold text-ink">{u.full_name}</p>
+                        <p className="truncate font-mono text-[11px] text-ink-muted">
+                          @{u.username} · {u.email}
+                        </p>
+                      </div>
+                      <span className={u.is_active ? 'badge-success' : 'badge-warning'}>
+                        {u.is_active ? 'Hoạt động' : 'Đã khóa'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={
+                          u.role === 'ADMIN'
+                            ? 'badge-danger'
+                            : u.role === 'TEACHER'
+                            ? 'badge-accent'
+                            : 'badge-neutral'
+                        }
+                      >
+                        {roleLabel(u.role)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setResourceUserTarget(u)}
+                        className="btn-secondary min-h-[44px] text-xs"
+                      >
+                        <UserCog className="h-3.5 w-3.5 text-accent-600" /> Ví & Quyền
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSecurityUserTarget(u)}
+                        className="btn-secondary min-h-[44px] text-xs"
+                      >
+                        <History className="h-3.5 w-3.5 text-emerald-600" /> Giao dịch
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditUserTarget(u);
+                          setEditForm({
+                            full_name: u.full_name || '',
+                            email: u.email || '',
+                            role: u.role,
+                            is_active: u.is_active,
+                          });
+                        }}
+                        className="btn-secondary min-h-[44px] text-xs"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" /> Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleLock(u)}
+                        className="btn-secondary min-h-[44px] text-xs"
+                      >
+                        {u.is_active ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                        {u.is_active ? 'Khóa' : 'Mở khóa'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
               <div
                 ref={usersScrollRef}
-                className={`overflow-x-auto ${useVirtualUsers ? 'max-h-[66vh] overflow-y-auto' : ''}`}
+                className={`hidden overflow-x-auto md:block ${useVirtualUsers ? 'max-h-[66vh] overflow-y-auto' : ''}`}
               >
                 <table className="w-full text-left text-xs">
                   <thead className="sticky top-0 z-10 border-b border-line bg-surface-muted/95 text-ink-muted backdrop-blur-sm">

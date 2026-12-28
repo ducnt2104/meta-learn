@@ -103,6 +103,9 @@ function EmScene3D({
   bVec,
   playing,
   autoSpin,
+  timeScale = 1,
+  showLabels = true,
+  lowQual = false,
 }: {
   mode: EmMode;
   arrows: FieldArrow[];
@@ -113,18 +116,22 @@ function EmScene3D({
   bVec: [number, number, number];
   playing: boolean;
   autoSpin: boolean;
+  timeScale?: number;
+  showLabels?: boolean;
+  lowQual?: boolean;
 }) {
   const rootRef = useRef<THREE.Group | null>(null);
   const particleRef = useRef<THREE.Mesh | null>(null);
   const idxRef = useRef(0);
 
   useFrame((_, delta) => {
+    const dt = delta * timeScale;
     if (autoSpin && rootRef.current) {
-      rootRef.current.rotation.y += delta * 0.2;
+      rootRef.current.rotation.y += dt * 0.2;
     }
     if (mode === 'lorentz_3d' && particleRef.current && trajectory.length > 2) {
       if (playing) {
-        idxRef.current = (idxRef.current + delta * 52) % (trajectory.length - 1);
+        idxRef.current = (idxRef.current + dt * 52) % (trajectory.length - 1);
       }
       const i0 = Math.floor(idxRef.current);
       const i1 = (i0 + 1) % trajectory.length;
@@ -157,19 +164,20 @@ function EmScene3D({
   return (
     <group ref={rootRef}>
       {/* Vector Field Lattice */}
-      {arrows.map((a, idx) => {
-        const norm = Math.pow(a.mag / maxMag, 0.55);
-        return (
-          <Arrow3D
-            key={idx}
-            origin={a.pos}
-            dir={a.dir}
-            length={0.34 + norm * 0.42}
-            color={fieldHeatColor(norm)}
-            radius={0.022}
-          />
-        );
-      })}
+      {showLabels &&
+        (lowQual ? arrows.filter((_, idx) => idx % 2 === 0) : arrows).map((a, idx) => {
+          const norm = Math.pow(a.mag / maxMag, 0.55);
+          return (
+            <Arrow3D
+              key={idx}
+              origin={a.pos}
+              dir={a.dir}
+              length={0.34 + norm * 0.42}
+              color={fieldHeatColor(norm)}
+              radius={0.022}
+            />
+          );
+        })}
 
       {/* Lorentz Helical Trajectory & Glowing Charged Particle */}
       {mode === 'lorentz_3d' && trajectory.length > 1 && (
@@ -240,6 +248,11 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
   params,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
+  showAnnotations,
+  graphicsTier,
 }) => {
   const initialMode = useMemo(() => detectEmMode(item.scene), [item.scene]);
   const [mode, setMode] = useState<EmMode>(initialMode);
@@ -249,11 +262,24 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
   const [contextLost, setContextLost] = useState(false);
   const cleanupGlRef = useRef<(() => void) | null>(null);
 
+  const effectivePlaying = shellPlaying !== undefined ? shellPlaying : playing;
+  const effectiveAutoSpin = shellPlaying !== undefined ? shellPlaying && autoSpin : autoSpin;
+
   const viewport = useCanvasViewport({
-    playing: (playing || autoSpin) && !reduceMotion,
+    playing: (effectivePlaying || effectiveAutoSpin) && !reduceMotion,
     defaultWidth: 680,
     defaultHeight: 420,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
   });
+
+  useEffect(() => {
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setContextLost(false);
+      setCamKey((k) => k + 1);
+    }
+  }, [resetVersion]);
 
   useEffect(() => {
     return () => {
@@ -281,16 +307,16 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
   }, [item.scene]);
 
   const em = useMemo(() => {
-    const q = pickParam(params, ['q', 'charge'], 1.5);
+    const q = pickParam(params, ['q', 'q1_uC', 'q2_uC', 'charge'], 1.5);
     const safeQ = Math.abs(q) < 0.1 ? 1 : q;
     const mass = Math.max(0.2, pickParam(params, ['mass', 'm'], 1.0));
-    const vx0 = pickParam(params, ['vx0', 'v0', 'v', 'v_perp'], 2.2);
+    const vx0 = pickParam(params, ['vx0', 'v0', 'v', 'v_perp', 'v_km'], 2.2);
     const vz0 = pickParam(params, ['vz0', 'v_par', 'vz'], 0.65);
-    const bz = pickParam(params, ['bz', 'B', 'b_field', 'magnetic'], 1.6);
+    const bz = pickParam(params, ['bz', 'B', 'B_T', 'b_field', 'magnetic'], 1.6);
     const safeBz = Math.abs(bz) < 0.15 ? 1.2 : bz;
     const ey = pickParam(params, ['ey', 'E', 'e_field'], 0);
-    const currentA = pickParam(params, ['current_a', 'I', 'i', 'current'], 6.0);
-    const loopR = Math.max(0.6, Math.min(2.4, pickParam(params, ['radius', 'r', 'R'], 1.45)));
+    const currentA = pickParam(params, ['current_a', 'I', 'I_amp', 'i', 'current'], 6.0);
+    const loopR = Math.max(0.6, Math.min(2.4, pickParam(params, ['radius', 'r', 'R', 'L_m'], 1.45)));
 
     const raw = JSON.parse(
       getWasmSync().em_field_3d_lattice_json(
@@ -399,7 +425,7 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
 
       <div
         ref={viewport.containerRef}
-        className="relative h-[360px] sm:h-[420px] w-full overflow-hidden rounded-xl border border-sky-500/20"
+        className="relative h-[360px] sm:h-[420px] w-full overflow-hidden rounded-xl border border-sky-500/20 touch-none"
       >
         {contextLost ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-950/90 p-4 text-center text-xs text-slate-300">
@@ -435,7 +461,13 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
                   if (mesh.geometry) mesh.geometry.dispose();
                   if (mesh.material) {
                     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-                    mats.forEach((m) => m.dispose());
+                    mats.forEach((m) => {
+                      const std = m as THREE.MeshStandardMaterial;
+                      std.map?.dispose?.();
+                      std.normalMap?.dispose?.();
+                      std.roughnessMap?.dispose?.();
+                      m.dispose();
+                    });
                   }
                 });
               };
@@ -457,8 +489,11 @@ export const PhysicsEMField3DEngine: React.FC<LabEngineProps> = ({
               loopR={em.loopR}
               chargeQ={em.safeQ}
               bVec={[0, Math.sign(em.safeBz) || 1, 0]}
-              playing={playing && viewport.isAnimating}
-              autoSpin={autoSpin && viewport.isAnimating}
+              playing={effectivePlaying && viewport.isAnimating}
+              autoSpin={effectiveAutoSpin && viewport.isAnimating}
+              timeScale={timeScale}
+              showLabels={showAnnotations ?? true}
+              lowQual={(graphicsTier ?? 4) <= 2}
             />
             <OrbitControls makeDefault enableDamping dampingFactor={0.08} minDistance={2.8} maxDistance={14} />
           </Canvas>

@@ -304,6 +304,14 @@ export type SfxEventName =
   | 'upgrade_t2'
   | 'upgrade_t3'
   | 'upgrade_t4'
+  | 'upgrade_t5'
+  | 'upgrade_t6'
+  | 'upgrade_t7'
+  | 'chest_shake'
+  | 'chest_unlock'
+  | 'chest_reveal'
+  | 'gacha_summon'
+  | 'boss_hit'
   | 'answer_select'
   | 'exam_5min_warning'
   | 'exam_submit'
@@ -528,6 +536,117 @@ function compileFallbackSfx(
         ],
         noises: [{ offset_sec: 0.42, duration_sec: 0.2, gain: g * 0.28, center_freq: 5200, q: 1.4 }],
       };
+    case 'upgrade_t5':
+      // Tier 5 Huyền Thoại (S): Deep sub drop + golden brass-synth sweep + radiant 5-note harmonic burst
+      return {
+        tones: [
+          { freq: 110, end_freq: 55, wave: 'sine', offset_sec: 0, attack_sec: 0.015, decay_sec: 0.52, gain: g * 0.72, filter_freq: 520, filter_q: 1.1 },
+          { freq: 293.66, end_freq: 587.33, wave: 'sawtooth', offset_sec: 0.05, attack_sec: 0.02, decay_sec: 0.28, gain: g * 0.48, filter_freq: 3200, filter_q: 2.2 },
+          { freq: 440, end_freq: 880, wave: 'triangle', offset_sec: 0.18, attack_sec: 0.015, decay_sec: 0.28, gain: g * 0.64, filter_freq: 4600, filter_q: 1.8 },
+          { freq: 587.33, end_freq: 1174.66, wave: 'triangle', offset_sec: 0.32, attack_sec: 0.012, decay_sec: 0.26, gain: g * 0.74, filter_freq: 5800, filter_q: 1.6 },
+          { freq: 1174.66, wave: 'sine', offset_sec: 0.48, attack_sec: 0.008, decay_sec: 0.76, gain: g * 0.88, filter_freq: 7600, filter_q: 1.2 },
+          { freq: 1479.98, wave: 'triangle', offset_sec: 0.5, attack_sec: 0.008, decay_sec: 0.76, gain: g * 0.76, filter_freq: 8000, filter_q: 1.1 },
+          { freq: 1760.0, wave: 'sine', offset_sec: 0.52, attack_sec: 0.008, decay_sec: 0.82, gain: g * 0.72, filter_freq: 8600, filter_q: 1.1 },
+          { freq: 2349.32, wave: 'sine', offset_sec: 0.58, attack_sec: 0.01, decay_sec: 0.88, gain: g * 0.58, filter_freq: 9800, filter_q: 1.0 },
+        ],
+        noises: [
+          { offset_sec: 0.04, duration_sec: 0.36, gain: g * 0.2, center_freq: 3600, q: 1.8 },
+          { offset_sec: 0.46, duration_sec: 0.28, gain: g * 0.32, center_freq: 6200, q: 1.3 },
+        ],
+      };
+    case 'upgrade_t6':
+      // Tier 6 Thần Thoại (SS): Dual-octave mythic choir shimmer + crystalline thunder impact
+      return {
+        tones: [
+          { freq: 130.81, end_freq: 48.99, wave: 'sine', offset_sec: 0, attack_sec: 0.012, decay_sec: 0.64, gain: g * 0.78, filter_freq: 480, filter_q: 1.0 },
+          { freq: 329.63, end_freq: 659.25, wave: 'sawtooth', offset_sec: 0.06, attack_sec: 0.02, decay_sec: 0.3, gain: g * 0.46, filter_freq: 3600, filter_q: 2.3 },
+          { freq: 493.88, end_freq: 987.77, wave: 'triangle', offset_sec: 0.18, attack_sec: 0.016, decay_sec: 0.3, gain: g * 0.64, filter_freq: 5000, filter_q: 1.8 },
+          { freq: 659.25, end_freq: 1318.51, wave: 'triangle', offset_sec: 0.32, attack_sec: 0.014, decay_sec: 0.28, gain: g * 0.76, filter_freq: 6200, filter_q: 1.5 },
+          { freq: 1318.51, wave: 'sine', offset_sec: 0.48, attack_sec: 0.008, decay_sec: 0.88, gain: g * 0.9, filter_freq: 8200, filter_q: 1.1 },
+          { freq: 1661.22, wave: 'triangle', offset_sec: 0.5, attack_sec: 0.008, decay_sec: 0.88, gain: g * 0.76, filter_freq: 8600, filter_q: 1.1 },
+          { freq: 1975.53, wave: 'sine', offset_sec: 0.52, attack_sec: 0.008, decay_sec: 0.92, gain: g * 0.74, filter_freq: 9200, filter_q: 1.0 },
+          { freq: 2637.02, wave: 'sine', offset_sec: 0.58, attack_sec: 0.012, decay_sec: 0.96, gain: g * 0.6, filter_freq: 10800, filter_q: 1.0 },
+          { freq: 3135.96, wave: 'sine', offset_sec: 0.66, attack_sec: 0.012, decay_sec: 0.9, gain: g * 0.45, filter_freq: 12000, filter_q: 1.0 },
+        ],
+        noises: [
+          { offset_sec: 0.05, duration_sec: 0.42, gain: g * 0.24, center_freq: 4200, q: 1.6 },
+          { offset_sec: 0.47, duration_sec: 0.36, gain: g * 0.36, center_freq: 7000, q: 1.2 },
+        ],
+      };
+    case 'upgrade_t7':
+      // Tier 7 Siêu Việt (SSS): Grand cinematic celestial symphony with sub shockwave + diamond cascade
+      return {
+        tones: [
+          { freq: 146.83, end_freq: 43.65, wave: 'sine', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.85, gain: g * 0.84, filter_freq: 460, filter_q: 1.0 },
+          { freq: 261.63, end_freq: 523.25, wave: 'sawtooth', offset_sec: 0.04, attack_sec: 0.025, decay_sec: 0.36, gain: g * 0.48, filter_freq: 3600, filter_q: 2.4 },
+          { freq: 392.0, end_freq: 783.99, wave: 'triangle', offset_sec: 0.16, attack_sec: 0.02, decay_sec: 0.34, gain: g * 0.62, filter_freq: 4800, filter_q: 1.9 },
+          { freq: 523.25, end_freq: 1046.5, wave: 'triangle', offset_sec: 0.28, attack_sec: 0.018, decay_sec: 0.34, gain: g * 0.74, filter_freq: 6200, filter_q: 1.6 },
+          { freq: 783.99, end_freq: 1567.98, wave: 'sine', offset_sec: 0.4, attack_sec: 0.012, decay_sec: 0.32, gain: g * 0.78, filter_freq: 7400, filter_q: 1.4 },
+          // Grand SSS chord detonation (C6 + E6 + G6 + B6 + D7 + C7)
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.54, attack_sec: 0.008, decay_sec: 1.15, gain: g * 0.92, filter_freq: 8600, filter_q: 1.0 },
+          { freq: 1318.51, wave: 'triangle', offset_sec: 0.56, attack_sec: 0.008, decay_sec: 1.1, gain: g * 0.78, filter_freq: 9200, filter_q: 1.0 },
+          { freq: 1567.98, wave: 'sine', offset_sec: 0.58, attack_sec: 0.008, decay_sec: 1.15, gain: g * 0.76, filter_freq: 9800, filter_q: 1.0 },
+          { freq: 1975.53, wave: 'sine', offset_sec: 0.62, attack_sec: 0.01, decay_sec: 1.1, gain: g * 0.68, filter_freq: 10800, filter_q: 1.0 },
+          { freq: 2349.32, wave: 'sine', offset_sec: 0.68, attack_sec: 0.012, decay_sec: 1.05, gain: g * 0.58, filter_freq: 11800, filter_q: 1.0 },
+          { freq: 3135.96, wave: 'sine', offset_sec: 0.76, attack_sec: 0.015, decay_sec: 0.95, gain: g * 0.46, filter_freq: 13000, filter_q: 1.0 },
+        ],
+        noises: [
+          { offset_sec: 0.04, duration_sec: 0.48, gain: g * 0.24, center_freq: 4600, q: 1.5 },
+          { offset_sec: 0.52, duration_sec: 0.45, gain: g * 0.4, center_freq: 7600, q: 1.1 },
+        ],
+      };
+    case 'chest_shake':
+      return {
+        tones: [
+          { freq: 190, end_freq: 135, wave: 'triangle', offset_sec: 0, attack_sec: 0.005, decay_sec: 0.09, gain: g * 0.55, filter_freq: 1200, filter_q: 1.6 },
+          { freq: 220, end_freq: 155, wave: 'triangle', offset_sec: 0.14, attack_sec: 0.005, decay_sec: 0.09, gain: g * 0.62, filter_freq: 1400, filter_q: 1.6 },
+          { freq: 260, end_freq: 190, wave: 'triangle', offset_sec: 0.27, attack_sec: 0.005, decay_sec: 0.1, gain: g * 0.68, filter_freq: 1650, filter_q: 1.7 },
+        ],
+        noises: [
+          { offset_sec: 0, duration_sec: 0.06, gain: g * 0.22, center_freq: 1800, q: 2.2 },
+          { offset_sec: 0.14, duration_sec: 0.06, gain: g * 0.25, center_freq: 2100, q: 2.2 },
+          { offset_sec: 0.27, duration_sec: 0.07, gain: g * 0.28, center_freq: 2500, q: 2.0 },
+        ],
+      };
+    case 'chest_unlock':
+      return {
+        tones: [
+          { freq: 520, end_freq: 980, wave: 'square', offset_sec: 0, attack_sec: 0.003, decay_sec: 0.08, gain: g * 0.36, filter_freq: 3600, filter_q: 2.2 },
+          { freq: 1244.5, wave: 'sine', offset_sec: 0.06, attack_sec: 0.004, decay_sec: 0.24, gain: g * 0.72, filter_freq: 6400, filter_q: 1.4 },
+          { freq: 1864.66, wave: 'triangle', offset_sec: 0.11, attack_sec: 0.004, decay_sec: 0.3, gain: g * 0.64, filter_freq: 7400, filter_q: 1.2 },
+        ],
+        noises: [{ offset_sec: 0.02, duration_sec: 0.16, gain: g * 0.32, center_freq: 5200, q: 1.4 }],
+      };
+    case 'chest_reveal':
+      return {
+        tones: [
+          { freq: 130.81, end_freq: 65.41, wave: 'sine', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.55, gain: g * 0.72, filter_freq: 520, filter_q: 1.0 },
+          { freq: 523.25, wave: 'triangle', offset_sec: 0.03, attack_sec: 0.006, decay_sec: 0.32, gain: g * 0.65, filter_freq: 5200, filter_q: 1.2 },
+          { freq: 783.99, wave: 'sine', offset_sec: 0.09, attack_sec: 0.006, decay_sec: 0.42, gain: g * 0.76, filter_freq: 6200, filter_q: 1.2 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.16, attack_sec: 0.008, decay_sec: 0.68, gain: g * 0.86, filter_freq: 7600, filter_q: 1.1 },
+          { freq: 1567.98, wave: 'sine', offset_sec: 0.22, attack_sec: 0.008, decay_sec: 0.74, gain: g * 0.72, filter_freq: 8800, filter_q: 1.0 },
+          { freq: 2093.0, wave: 'sine', offset_sec: 0.3, attack_sec: 0.01, decay_sec: 0.78, gain: g * 0.58, filter_freq: 10200, filter_q: 1.0 },
+        ],
+        noises: [{ offset_sec: 0.04, duration_sec: 0.34, gain: g * 0.3, center_freq: 6400, q: 1.2 }],
+      };
+    case 'gacha_summon':
+      return {
+        tones: [
+          { freq: 220, end_freq: 880, wave: 'sine', offset_sec: 0, attack_sec: 0.03, decay_sec: 0.45, gain: g * 0.56, filter_freq: 3800, filter_q: 2.0 },
+          { freq: 440, end_freq: 1760, wave: 'triangle', offset_sec: 0.14, attack_sec: 0.02, decay_sec: 0.42, gain: g * 0.62, filter_freq: 5400, filter_q: 1.8 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.46, attack_sec: 0.008, decay_sec: 0.72, gain: g * 0.84, filter_freq: 7800, filter_q: 1.1 },
+          { freq: 1567.98, wave: 'sine', offset_sec: 0.52, attack_sec: 0.008, decay_sec: 0.78, gain: g * 0.72, filter_freq: 9200, filter_q: 1.1 },
+        ],
+        noises: [{ offset_sec: 0.42, duration_sec: 0.3, gain: g * 0.28, center_freq: 6600, q: 1.3 }],
+      };
+    case 'boss_hit':
+      return {
+        tones: [
+          { freq: 155, end_freq: 48, wave: 'sawtooth', offset_sec: 0, attack_sec: 0.003, decay_sec: 0.22, gain: g * 0.76, filter_freq: 920, filter_q: 2.2 },
+          { freq: 340, end_freq: 110, wave: 'square', offset_sec: 0.015, attack_sec: 0.003, decay_sec: 0.14, gain: g * 0.42, filter_freq: 2200, filter_q: 1.8 },
+        ],
+        noises: [{ offset_sec: 0, duration_sec: 0.14, gain: g * 0.36, center_freq: 1400, q: 1.2 }],
+      };
     case 'exam_5min_warning':
       return {
         tones: [
@@ -685,6 +804,14 @@ const NATIVE_PRO_SFX_EVENTS: ReadonlySet<string> = new Set([
   'upgrade_t2',
   'upgrade_t3',
   'upgrade_t4',
+  'upgrade_t5',
+  'upgrade_t6',
+  'upgrade_t7',
+  'chest_shake',
+  'chest_unlock',
+  'chest_reveal',
+  'gacha_summon',
+  'boss_hit',
   'answer_select',
   'exam_5min_warning',
   'exam_submit',

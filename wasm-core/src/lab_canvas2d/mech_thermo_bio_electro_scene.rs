@@ -6,7 +6,10 @@ use serde_json::json;
 use std::f64::consts::PI;
 
 // =========================================================================
-// 1. PHYSICS MECHANICS ENGINE (Projectile, Pendulum, Double Pendulum, Spring, Collision)
+// 1. PHYSICS MECHANICS ENGINE
+//    Modes: projectile (incl. horizontal y0>0 & air drag), inclined_plane,
+//    pendulum, double_pendulum (RK4 coupled), spring (incl. forced resonance),
+//    collision_2d
 // =========================================================================
 
 #[derive(Debug, Deserialize)]
@@ -21,6 +24,8 @@ struct MechanicsReq {
     time: f64,
     #[serde(default)]
     is_dark: bool,
+    #[serde(default = "def_true")]
+    show_annotations: bool,
     #[serde(default = "def_981")]
     g: f64,
     #[serde(default = "def_15")]
@@ -31,16 +36,32 @@ struct MechanicsReq {
     angle_deg: f64,
     #[serde(default)]
     y0: f64,
+    #[serde(default)]
+    drag: f64,
+    #[serde(default = "def_30")]
+    slope_deg: f64,
+    #[serde(default = "def_02")]
+    mu_f: f64,
     #[serde(default = "def_16")]
     length: f64,
+    #[serde(default = "def_12")]
+    length2: f64,
     #[serde(default = "def_40")]
     theta0_deg: f64,
+    #[serde(default = "def_110")]
+    theta2_deg: f64,
     #[serde(default = "def_004")]
     damping: f64,
     #[serde(default = "def_24")]
     spring_k: f64,
     #[serde(default = "def_16")]
     x0: f64,
+    #[serde(default)]
+    f0: f64,
+    #[serde(default)]
+    f_drv: f64,
+    #[serde(default)]
+    zeta: f64,
     #[serde(default = "def_25")]
     m2: f64,
     #[serde(default = "def_5")]
@@ -54,18 +75,42 @@ struct MechanicsReq {
 fn def_proj() -> String { "projectile".to_string() }
 fn def_640() -> f64 { 640.0 }
 fn def_360() -> f64 { 360.0 }
+fn def_true() -> bool { true }
 fn def_981() -> f64 { 9.81 }
 fn def_15() -> f64 { 1.5 }
 fn def_22() -> f64 { 22.0 }
 fn def_45() -> f64 { 45.0 }
+fn def_30() -> f64 { 30.0 }
+fn def_02() -> f64 { 0.2 }
 fn def_16() -> f64 { 1.6 }
+fn def_12() -> f64 { 1.2 }
 fn def_40() -> f64 { 40.0 }
+fn def_110() -> f64 { 110.0 }
 fn def_004() -> f64 { 0.04 }
 fn def_24() -> f64 { 24.0 }
 fn def_25() -> f64 { 2.5 }
 fn def_5() -> f64 { 5.0 }
 fn def_m2() -> f64 { -2.0 }
 fn def_095() -> f64 { 0.95 }
+
+fn draw_subtle_grid(s: &mut Scene2D, w: f64, h: f64, is_dark: bool) {
+    let grid = if is_dark {
+        "rgba(148,163,184,0.10)"
+    } else {
+        "rgba(100,116,139,0.12)"
+    };
+    let step = 40.0;
+    let mut x = step;
+    while x < w {
+        s.line(x, 0.0, x, h, grid, 1.0);
+        x += step;
+    }
+    let mut y = step;
+    while y < h {
+        s.line(0.0, y, w, y, grid, 1.0);
+        y += step;
+    }
+}
 
 pub fn lab_mechanics_frame_json_impl(req_json: &str) -> String {
     let Ok(req) = serde_json::from_str::<MechanicsReq>(req_json) else {
@@ -81,12 +126,232 @@ pub fn lab_mechanics_frame_json_impl(req_json: &str) -> String {
     let muted = if req.is_dark { "#64748b" } else { "#94a3b8" };
     let g = fin(req.g, 9.81).max(1.0);
     let m = fin(req.mass, 1.5).max(0.1);
+    let ann = req.show_annotations;
+
+    if ann {
+        draw_subtle_grid(&mut s, w, h, req.is_dark);
+    }
 
     let (ke, pe): (f64, f64);
 
     match req.mode.as_str() {
-        "pendulum" | "double_pendulum" => {
-            let l = fin(req.length, 1.6).max(0.3);
+        "inclined_plane" => {
+            // Real Newtonian inclined plane with force decomposition (P, Px, Py, N, Fms)
+            let alpha_deg = clamp_f(req.slope_deg, 5.0, 65.0);
+            let alpha = alpha_deg * PI / 180.0;
+            let mu = clamp_f(req.mu_f, 0.0, 1.2);
+
+            let p_mag = m * g;
+            let px_mag = p_mag * alpha.sin();
+            let py_mag = p_mag * alpha.cos();
+            let n_mag = py_mag;
+            let f_ms_max = mu * n_mag;
+            let sliding = px_mag > f_ms_max + 1e-6;
+            let f_ms = if sliding { f_ms_max } else { px_mag };
+            let accel = if sliding {
+                (g * (alpha.sin() - mu * alpha.cos())).max(0.0)
+            } else {
+                0.0
+            };
+
+            let ramp_len_m = 10.0;
+            let t_slide = if accel > 1e-4 {
+                (2.0 * ramp_len_m / accel).sqrt()
+            } else {
+                1.0
+            };
+            let cur_t = if accel > 1e-4 {
+                safe_mod(t, t_slide + 0.7, 0.0).min(t_slide)
+            } else {
+                0.0
+            };
+            let dist_m = if accel > 1e-4 {
+                (0.5 * accel * cur_t * cur_t).min(ramp_len_m)
+            } else {
+                0.0
+            };
+            let vel = accel * cur_t;
+            let height_m = (ramp_len_m - dist_m).max(0.0) * alpha.sin();
+            ke = 0.5 * m * vel * vel;
+            pe = m * g * height_m;
+
+            // Ramp geometry
+            let base_y = h - 42.0;
+            let right_x = w - 64.0;
+            let max_span_x = (w - 140.0).max(180.0);
+            let max_rise_y = (h - 110.0).max(120.0);
+            let ramp_px = (max_span_x / alpha.cos().max(0.25))
+                .min(max_rise_y / alpha.sin().max(0.15))
+                .clamp(160.0, 460.0);
+            let top_x = right_x - ramp_px * alpha.cos();
+            let top_y = base_y - ramp_px * alpha.sin();
+
+            // Ramp triangle fill + outline
+            s.polyline(
+                vec![[top_x, top_y], [right_x, base_y], [top_x, base_y], [top_x, top_y]],
+                Some(muted),
+                2.2,
+                true,
+                Some(if req.is_dark { "rgba(51,65,85,0.45)" } else { "rgba(203,213,225,0.55)" }),
+            );
+            s.line(20.0, base_y, w - 20.0, base_y, muted, 2.0);
+
+            // Block position along ramp (0.14..0.88 of ramp_px)
+            let frac = 0.14 + 0.72 * (dist_m / ramp_len_m);
+            let dir_x = alpha.cos();
+            let dir_y = alpha.sin();
+            let norm_x = alpha.sin();
+            let norm_y = -alpha.cos();
+
+            let blk_half = 18.0;
+            let cx = top_x + dir_x * (ramp_px * frac) + norm_x * blk_half;
+            let cy = top_y + dir_y * (ramp_px * frac) + norm_y * blk_half;
+
+            // Oriented block corners
+            let c1 = [cx - dir_x * blk_half - norm_x * blk_half, cy - dir_y * blk_half - norm_y * blk_half];
+            let c2 = [cx + dir_x * blk_half - norm_x * blk_half, cy + dir_y * blk_half - norm_y * blk_half];
+            let c3 = [cx + dir_x * blk_half + norm_x * blk_half, cy + dir_y * blk_half + norm_y * blk_half];
+            let c4 = [cx - dir_x * blk_half + norm_x * blk_half, cy - dir_y * blk_half + norm_y * blk_half];
+            s.polyline(
+                vec![c1, c2, c3, c4, c1],
+                Some("#ffffff"),
+                2.0,
+                true,
+                Some("#2563eb"),
+            );
+
+            // Force vector decomposition arrows
+            if ann {
+                let f_scale = safe_div(72.0, p_mag.max(1.0), 1.0);
+                let p_len = p_mag * f_scale;
+                let n_len = n_mag * f_scale;
+                let px_len = px_mag * f_scale;
+                let fms_len = f_ms * f_scale;
+
+                // Gravity P (straight down)
+                s.arrow(cx, cy, cx, cy + p_len, "#ef4444", 2.4, false, Some(format!("P={:.1}N", p_mag)));
+                // Normal N (perpendicular outward)
+                s.arrow(cx, cy, cx + norm_x * n_len, cy + norm_y * n_len, "#10b981", 2.2, false, Some(format!("N={:.1}N", n_mag)));
+                // Parallel component Px (down slope)
+                s.arrow(cx, cy, cx + dir_x * px_len, cy + dir_y * px_len, "#f59e0b", 2.2, false, Some(format!("Px={:.1}N", px_mag)));
+                // Perpendicular component Py (dashed into plane)
+                s.arrow(cx, cy, cx - norm_x * n_len, cy - norm_y * n_len, "#fb923c", 1.5, true, Some("Py".to_string()));
+                // Friction Fms (up slope)
+                if fms_len > 2.0 {
+                    s.arrow(cx, cy, cx - dir_x * fms_len, cy - dir_y * fms_len, "#a855f7", 2.2, false, Some(format!("Fms={:.1}N", f_ms)));
+                }
+                s.text(
+                    right_x - 74.0,
+                    base_y - 10.0,
+                    format!("α = {:.0}° · μ = {:.2}", alpha_deg, mu),
+                    ink,
+                    Some("bold 11px ui-monospace, monospace"),
+                    None,
+                );
+            }
+
+            let status = if sliding {
+                format!("Trượt nhanh dần · a = {:.2} m/s² · v = {:.2} m/s", accel, vel)
+            } else {
+                format!("Đứng yên (tan α ≤ μ) · a = 0 m/s² · Fms nghỉ = {:.1} N", f_ms)
+            };
+            s.text(16.0, 42.0, status, if sliding { "#38bdf8" } else { "#f59e0b" }, Some("bold 11px ui-monospace, monospace"), None);
+        }
+        "double_pendulum" => {
+            // Coupled RK4 double pendulum reading L1, L2, th1, th2 accurately
+            let l1 = clamp_f(req.length, 0.3, 3.0);
+            let l2 = clamp_f(req.length2, 0.3, 3.0);
+            let th1_0 = clamp_f(req.theta0_deg, -170.0, 170.0) * PI / 180.0;
+            let th2_0 = clamp_f(req.theta2_deg, -170.0, 170.0) * PI / 180.0;
+            let m1 = m;
+            let m2 = m;
+
+            let deriv = |st: [f64; 4]| -> [f64; 4] {
+                let (t1, w1, t2, w2) = (st[0], st[1], st[2], st[3]);
+                let d = t1 - t2;
+                let sd = d.sin();
+                let cd = d.cos();
+                let den = (2.0 * m1 + m2 - m2 * (2.0 * d).cos()).max(1e-6);
+                let a1 = (-g * (2.0 * m1 + m2) * t1.sin()
+                    - m2 * g * (t1 - 2.0 * t2).sin()
+                    - 2.0 * sd * m2 * (w2 * w2 * l2 + w1 * w1 * l1 * cd))
+                    / (l1 * den);
+                let a2 = (2.0 * sd
+                    * (w1 * w1 * l1 * (m1 + m2)
+                        + g * (m1 + m2) * t1.cos()
+                        + w2 * w2 * l2 * m2 * cd))
+                    / (l2 * den);
+                [w1, a1, w2, a2]
+            };
+
+            let sim_t = safe_mod(t, 16.0, 0.0);
+            let dt_step = 0.015;
+            let n_steps = ((sim_t / dt_step).floor() as usize).min(1100);
+            let mut st = [th1_0, 0.0, th2_0, 0.0];
+
+            let piv_x = w * 0.5;
+            let piv_y = 56.0;
+            let scale_px = safe_div((h - 90.0).min(w * 0.44), l1 + l2, 70.0).clamp(40.0, 115.0);
+            let mut trail: Vec<[f64; 2]> = Vec::with_capacity(96);
+
+            for step_i in 0..n_steps {
+                let k1 = deriv(st);
+                let s2 = [st[0] + 0.5 * dt_step * k1[0], st[1] + 0.5 * dt_step * k1[1], st[2] + 0.5 * dt_step * k1[2], st[3] + 0.5 * dt_step * k1[3]];
+                let k2 = deriv(s2);
+                let s3 = [st[0] + 0.5 * dt_step * k2[0], st[1] + 0.5 * dt_step * k2[1], st[2] + 0.5 * dt_step * k2[2], st[3] + 0.5 * dt_step * k2[3]];
+                let k3 = deriv(s3);
+                let s4 = [st[0] + dt_step * k3[0], st[1] + dt_step * k3[1], st[2] + dt_step * k3[2], st[3] + dt_step * k3[3]];
+                let k4 = deriv(s4);
+                for j in 0..4 {
+                    let next = st[j] + (dt_step / 6.0) * (k1[j] + 2.0 * k2[j] + 2.0 * k3[j] + k4[j]);
+                    if next.is_finite() {
+                        st[j] = next.clamp(-1e4, 1e4);
+                    }
+                }
+                if n_steps <= 90 || step_i >= n_steps - 90 {
+                    let tx1 = piv_x + l1 * scale_px * st[0].sin();
+                    let ty1 = piv_y + l1 * scale_px * st[0].cos();
+                    let tx2 = tx1 + l2 * scale_px * st[2].sin();
+                    let ty2 = ty1 + l2 * scale_px * st[2].cos();
+                    trail.push([tx2, ty2]);
+                }
+            }
+
+            let (t1, w1, t2, w2) = (st[0], st[1], st[2], st[3]);
+            let v1_sq = (l1 * w1).powi(2);
+            let v2_sq = v1_sq + (l2 * w2).powi(2) + 2.0 * l1 * l2 * w1 * w2 * (t1 - t2).cos();
+            ke = 0.5 * m1 * v1_sq + 0.5 * m2 * v2_sq;
+            pe = m1 * g * l1 * (1.0 - t1.cos()) + m2 * g * (l1 * (1.0 - t1.cos()) + l2 * (1.0 - t2.cos()));
+
+            let bx1 = piv_x + l1 * scale_px * t1.sin();
+            let by1 = piv_y + l1 * scale_px * t1.cos();
+            let bx2 = bx1 + l2 * scale_px * t2.sin();
+            let by2 = by1 + l2 * scale_px * t2.cos();
+
+            s.line(piv_x - 54.0, piv_y, piv_x + 54.0, piv_y, muted, 4.0);
+            if ann {
+                s.dashed_line(piv_x, piv_y, piv_x, piv_y + (l1 + l2) * scale_px, muted, 1.0, vec![4.0, 4.0]);
+            }
+            if trail.len() >= 2 {
+                s.polyline(trail, Some("rgba(244,63,94,0.55)"), 1.8, false, None);
+            }
+            s.line(piv_x, piv_y, bx1, by1, "#38bdf8", 3.0);
+            s.line(bx1, by1, bx2, by2, "#f59e0b", 2.6);
+            s.circle(bx1, by1, 12.0, Some("#2563eb"), Some("#ffffff"), 2.0);
+            s.circle(bx2, by2, 11.0, Some("#f43f5e"), Some("#ffffff"), 1.8);
+            if ann {
+                s.text(
+                    16.0,
+                    42.0,
+                    format!("l₁={:.1}m · l₂={:.1}m · θ₁={:.0}° · θ₂={:.0}°", l1, l2, req.theta0_deg, req.theta2_deg),
+                    "#38bdf8",
+                    Some("bold 11px ui-monospace, monospace"),
+                    None,
+                );
+            }
+        }
+        "pendulum" => {
+            let l = clamp_f(req.length, 0.2, 4.0);
             let th0 = clamp_f(req.theta0_deg, -165.0, 165.0) * PI / 180.0;
             let damp = clamp_f(req.damping, 0.0, 2.0);
             let omega0 = (g / l).sqrt();
@@ -98,46 +363,107 @@ pub fn lab_mechanics_frame_json_impl(req_json: &str) -> String {
 
             let piv_x = w * 0.5;
             let piv_y = 46.0;
-            let px_len = (h * 0.58).min(200.0);
+            let px_len = (h * 0.42 + l * 32.0).clamp(90.0, h - 86.0);
             let bx = piv_x + px_len * theta.sin();
             let by = piv_y + px_len * theta.cos();
 
             s.line(piv_x - 50.0, piv_y, piv_x + 50.0, piv_y, muted, 4.0);
-            s.dashed_line(piv_x, piv_y, piv_x, piv_y + px_len + 20.0, muted, 1.0, vec![4.0, 4.0]);
+            s.dashed_line(piv_x, piv_y, piv_x, piv_y + px_len + 18.0, muted, 1.0, vec![4.0, 4.0]);
             s.line(piv_x, piv_y, bx, by, "#38bdf8", 2.8);
             s.circle(bx, by, 14.0, Some("#2563eb"), Some("#ffffff"), 2.0);
-            if req.mode == "double_pendulum" {
-                let th2 = th0 * 0.7 * ((omega0 * 1.45) * t + 0.5).cos();
-                let b2x = bx + (px_len * 0.55) * th2.sin();
-                let b2y = by + (px_len * 0.55) * th2.cos();
-                s.line(bx, by, b2x, b2y, "#f59e0b", 2.4);
-                s.circle(b2x, b2y, 11.0, Some("#f43f5e"), Some("#ffffff"), 1.8);
+
+            if ann {
+                // Tangential velocity & tension vector
+                let vt_px = clamp_f(l * omega * 22.0, -70.0, 70.0);
+                s.arrow(bx, by, bx + vt_px * theta.cos(), by - vt_px * theta.sin(), "#f59e0b", 2.0, false, Some("v".to_string()));
+                s.arrow(bx, by, bx, by + 34.0, "#ef4444", 1.8, false, Some("P".to_string()));
+                s.text(
+                    16.0,
+                    42.0,
+                    format!("l = {:.2} m · T = {:.2} s · α₀ = {:.0}°", l, 2.0 * PI / omega0, req.theta0_deg),
+                    "#38bdf8",
+                    Some("bold 11px ui-monospace, monospace"),
+                    None,
+                );
             }
         }
         "spring" => {
-            let k = fin(req.spring_k, 24.0).max(1.0);
-            let x0 = fin(req.x0, 1.6);
-            let damp = clamp_f(req.damping, 0.0, 4.0);
-            let omega = (k / m).sqrt();
-            let decay = (-damp * t / (2.0 * m)).exp();
-            let x = x0 * decay * (omega * t).cos();
-            let v = -x0 * decay * omega * (omega * t).sin();
-            ke = 0.5 * m * v * v;
-            pe = 0.5 * k * x * x;
+            // Supports both standard harmonic oscillator AND forced damped resonance (f0, f_drv, zeta)
+            let is_forced = req.f0 > 0.05 && req.f_drv > 0.05;
+            let (x, v, k_eff, amp_ratio): (f64, f64, f64, f64) = if is_forced {
+                let f0 = clamp_f(req.f0, 0.4, 8.0);
+                let f_drv = clamp_f(req.f_drv, 0.2, 8.0);
+                let zeta = clamp_f(req.zeta, 0.03, 1.0);
+                let r = f_drv / f0;
+                let denom = ((1.0 - r * r).powi(2) + (2.0 * zeta * r).powi(2)).sqrt().max(0.05);
+                let gain = (1.0 / denom).min(12.0);
+                let phase = (2.0 * zeta * r).atan2(1.0 - r * r);
+                let w_drv = 2.0 * PI * f_drv;
+                let a_base = 0.35;
+                let amp_ss = a_base * gain;
+                let cur_x = amp_ss * (w_drv * t - phase).cos();
+                let cur_v = -amp_ss * w_drv * (w_drv * t - phase).sin();
+                let k_val = m * (2.0 * PI * f0).powi(2);
+                (cur_x, cur_v, k_val, gain)
+            } else {
+                let k = fin(req.spring_k, 24.0).max(1.0);
+                let x0 = fin(req.x0, 1.6);
+                let damp = clamp_f(req.damping, 0.0, 4.0);
+                let omega = (k / m).sqrt();
+                let decay = (-damp * t / (2.0 * m)).exp();
+                let cur_x = x0 * decay * (omega * t).cos();
+                let cur_v = -x0 * decay * omega * (omega * t).sin();
+                (cur_x, cur_v, k, 1.0)
+            };
 
-            let cy = h * 0.52;
+            ke = 0.5 * m * v * v;
+            pe = 0.5 * k_eff * x * x;
+
+            let cy = h * 0.54;
             let eq_x = w * 0.5;
-            let bx = clamp_f(eq_x + x * 46.0, 80.0, w - 60.0);
+            let px_scale = if is_forced { 36.0 } else { 46.0 };
+            let bx = clamp_f(eq_x + x * px_scale, 84.0, w - 58.0);
             s.line(30.0, cy - 42.0, 30.0, cy + 42.0, muted, 4.0);
+            if ann {
+                s.dashed_line(eq_x, cy - 52.0, eq_x, cy + 52.0, muted, 1.0, vec![4.0, 4.0]);
+            }
             let mut pts = vec![[30.0, cy]];
             for i in 1..=14 {
                 let sx = 30.0 + ((bx - 22.0 - 30.0) * (i as f64)) / 14.0;
                 pts.push([sx, cy + if i % 2 == 0 { -14.0 } else { 14.0 }]);
             }
             pts.push([bx - 22.0, cy]);
-            s.polyline(pts, Some("#38bdf8"), 2.4, false, None);
-            s.round_rect(bx - 22.0, cy - 22.0, 44.0, 44.0, 8.0, Some("#2563eb"), Some("#ffffff"), 2.0);
-            s.arrow(bx, cy - 30.0, bx + v * 12.0, cy - 30.0, "#f59e0b", 2.2, false, Some("v".to_string()));
+            let spring_col = if is_forced && amp_ratio >= 3.0 { "#ef4444" } else { "#38bdf8" };
+            s.polyline(pts, Some(spring_col), 2.5, false, None);
+            s.round_rect(
+                bx - 22.0,
+                cy - 22.0,
+                44.0,
+                44.0,
+                8.0,
+                Some(if is_forced && amp_ratio >= 3.0 { "#dc2626" } else { "#2563eb" }),
+                Some("#ffffff"),
+                2.0,
+            );
+            if ann {
+                let vx_arrow = clamp_f(v * 10.0, -75.0, 75.0);
+                s.arrow(bx, cy - 30.0, bx + vx_arrow, cy - 30.0, "#f59e0b", 2.2, false, Some("v".to_string()));
+                if is_forced {
+                    let drv_force = (2.0 * PI * req.f_drv * t).cos() * 42.0;
+                    s.arrow(bx, cy + 32.0, bx + drv_force, cy + 32.0, "#10b981", 2.0, false, Some("F_ng".to_string()));
+                    s.text(
+                        16.0,
+                        42.0,
+                        format!(
+                            "Cộng hưởng cơ · f = {:.2} Hz / f₀ = {:.2} Hz · ζ = {:.2} · Khuếch đại A/A₀ = {:.2}×",
+                            req.f_drv, req.f0, req.zeta, amp_ratio
+                        ),
+                        if amp_ratio >= 3.0 { "#f43f5e" } else { "#38bdf8" },
+                        Some("bold 11px ui-monospace, monospace"),
+                        None,
+                    );
+                }
+            }
         }
         "collision_2d" => {
             let m2 = fin(req.m2, 2.5).max(0.2);
@@ -159,41 +485,125 @@ pub fn lab_mechanics_frame_json_impl(req_json: &str) -> String {
             pe = 0.0;
             let track_y = h * 0.56;
             s.line(20.0, track_y + 24.0, w - 20.0, track_y + 24.0, muted, 2.5);
-            s.circle(clamp_f(x1, 30.0, w - 30.0), track_y, 20.0, Some("#38bdf8"), Some("#ffffff"), 2.0);
-            s.circle(clamp_f(x2, 30.0, w - 30.0), track_y, 24.0, Some("#f43f5e"), Some("#ffffff"), 2.0);
+            let cx1 = clamp_f(x1, 30.0, w - 30.0);
+            let cx2 = clamp_f(x2, 30.0, w - 30.0);
+            s.circle(cx1, track_y, 20.0, Some("#38bdf8"), Some("#ffffff"), 2.0);
+            s.circle(cx2, track_y, 24.0, Some("#f43f5e"), Some("#ffffff"), 2.0);
+            if ann {
+                s.arrow(cx1, track_y - 30.0, cx1 + clamp_f(cv1 * 8.0, -70.0, 70.0), track_y - 30.0, "#38bdf8", 2.0, false, Some(format!("v₁={:.1}", cv1)));
+                s.arrow(cx2, track_y - 36.0, cx2 + clamp_f(cv2 * 8.0, -70.0, 70.0), track_y - 36.0, "#f43f5e", 2.0, false, Some(format!("v₂={:.1}", cv2)));
+            }
         }
         _ => {
+            // Projectile: supports horizontal launch (angle_deg == 0 when y0 > 0) AND linear air drag (drag > 0)!
             let v0 = fin(req.v0, 22.0).max(1.0);
-            let ang = clamp_f(req.angle_deg, 5.0, 85.0) * PI / 180.0;
             let y0 = fin(req.y0, 0.0).max(0.0);
-            let vx = v0 * ang.cos();
+            let min_ang = if y0 > 0.01 { 0.0 } else { 5.0 };
+            let ang_deg = clamp_f(req.angle_deg, min_ang, 85.0);
+            let ang = ang_deg * PI / 180.0;
+            let drag_k = clamp_f(req.drag, 0.0, 1.5);
+            let vx0 = v0 * ang.cos();
             let vy0 = v0 * ang.sin();
-            let t_flight = safe_div(vy0 + (vy0 * vy0 + 2.0 * g * y0).max(0.0).sqrt(), g, 1.0);
-            let range = (vx * t_flight).max(5.0);
-            let h_max = (y0 + safe_div(vy0 * vy0, 2.0 * g, 0.0)).max(5.0);
 
-            let cur_t = safe_mod(t, t_flight + 0.5, 0.0).min(t_flight);
-            let x = vx * cur_t;
-            let y = (y0 + vy0 * cur_t - 0.5 * g * cur_t * cur_t).max(0.0);
-            let vy = vy0 - g * cur_t;
-            ke = 0.5 * m * (vx * vx + vy * vy);
-            pe = m * g * y;
+            // Vacuum reference trajectory (always computed for comparison when drag > 0, and exact when drag == 0)
+            let t_vac = safe_div(vy0 + (vy0 * vy0 + 2.0 * g * y0).max(0.0).sqrt(), g, 1.0).max(0.2);
+            let range_vac = (vx0 * t_vac).max(5.0);
+            let h_max_vac = (y0 + safe_div(vy0 * vy0, 2.0 * g, 0.0)).max(5.0);
 
-            let gy = h - 36.0;
-            let sx0 = 42.0;
-            let sc = safe_div(w - 84.0, range, 6.0).min(safe_div(h - 90.0, h_max, 6.0));
-            s.line(20.0, gy, w - 20.0, gy, muted, 2.0);
-            let mut pts = Vec::with_capacity(61);
-            for i in 0..=60 {
-                let tt = t_flight * (i as f64) / 60.0;
-                let tx = sx0 + vx * tt * sc;
-                let ty = gy - (y0 + vy0 * tt - 0.5 * g * tt * tt).max(0.0) * sc;
-                pts.push([tx, ty]);
+            // Actual trajectory via exact linear-drag closed form (F_c = -m k v) or RK4
+            let mut traj: Vec<(f64, f64, f64, f64, f64)> = Vec::with_capacity(96);
+            if drag_k > 1e-4 {
+                let dt_sim = 0.02;
+                let mut sx = 0.0;
+                let mut sy = y0;
+                let mut vx = vx0;
+                let mut vy = vy0;
+                let mut cur = 0.0;
+                traj.push((0.0, sx, sy, vx, vy));
+                for _ in 0..900 {
+                    // RK4 step for linear air drag: ax = -k*vx, ay = -g - k*vy
+                    let step = |x_v: f64, y_v: f64| -> (f64, f64) { (-drag_k * x_v, -g - drag_k * y_v) };
+                    let (ax1, ay1) = step(vx, vy);
+                    let (ax2, ay2) = step(vx + 0.5 * dt_sim * ax1, vy + 0.5 * dt_sim * ay1);
+                    let (ax3, ay3) = step(vx + 0.5 * dt_sim * ax2, vy + 0.5 * dt_sim * ay2);
+                    let (ax4, ay4) = step(vx + dt_sim * ax3, vy + dt_sim * ay3);
+                    let vx_mid = vx + (dt_sim / 6.0) * (ax1 + 2.0 * ax2 + 2.0 * ax3 + ax4);
+                    let vy_mid = vy + (dt_sim / 6.0) * (ay1 + 2.0 * ay2 + 2.0 * ay3 + ay4);
+                    let nx = sx + 0.5 * (vx + vx_mid) * dt_sim;
+                    let ny = sy + 0.5 * (vy + vy_mid) * dt_sim;
+                    cur += dt_sim;
+                    vx = vx_mid;
+                    vy = vy_mid;
+                    if ny <= 0.0 && cur > 0.02 {
+                        let frac = safe_div(sy, sy - ny, 1.0).clamp(0.0, 1.0);
+                        traj.push((cur - dt_sim * (1.0 - frac), sx + (nx - sx) * frac, 0.0, vx, vy));
+                        break;
+                    }
+                    sx = nx;
+                    sy = ny;
+                    traj.push((cur, sx, sy, vx, vy));
+                }
+            } else {
+                for i in 0..=64 {
+                    let tt = t_vac * (i as f64) / 64.0;
+                    let sx = vx0 * tt;
+                    let sy = (y0 + vy0 * tt - 0.5 * g * tt * tt).max(0.0);
+                    traj.push((tt, sx, sy, vx0, vy0 - g * tt));
+                }
             }
-            s.polyline(pts, Some("#38bdf8"), 2.2, false, None);
-            let bx = sx0 + x * sc;
-            let by = gy - y * sc;
-            s.arrow(bx, by, bx + vx * 1.4, by - vy * 1.4, "#f59e0b", 2.0, false, Some("v".to_string()));
+
+            let t_flight = traj.last().map(|p| p.0).unwrap_or(t_vac).max(0.2);
+            let range_actual = traj.last().map(|p| p.1).unwrap_or(range_vac).max(2.0);
+            let h_max_actual = traj.iter().map(|p| p.2).fold(y0, f64::max).max(2.0);
+
+            let cur_t = safe_mod(t, t_flight + 0.55, 0.0).min(t_flight);
+            let idx = traj
+                .iter()
+                .position(|p| p.0 >= cur_t)
+                .unwrap_or(traj.len().saturating_sub(1));
+            let (_, bx_m, by_m, cur_vx, cur_vy) = traj[idx];
+            ke = 0.5 * m * (cur_vx * cur_vx + cur_vy * cur_vy);
+            pe = m * g * by_m.max(0.0);
+
+            let gy = h - 38.0;
+            let sx0 = 44.0;
+            let max_r = range_vac.max(range_actual);
+            let max_h = h_max_vac.max(h_max_actual);
+            let sc = safe_div(w - 88.0, max_r, 6.0).min(safe_div(h - 94.0, max_h, 6.0));
+            s.line(20.0, gy, w - 20.0, gy, muted, 2.0);
+
+            // Launch platform tower if y0 > 0
+            if y0 > 0.1 {
+                let top_y = gy - y0 * sc;
+                s.round_rect(sx0 - 16.0, top_y, 20.0, gy - top_y, 3.0, Some(if req.is_dark { "#334155" } else { "#cbd5e1" }), Some(muted), 1.4);
+            }
+
+            // Dashed vacuum reference curve when drag > 0 so asymmetry is unmistakable
+            if drag_k > 1e-4 {
+                let mut vac_pts = Vec::with_capacity(49);
+                for i in 0..=48 {
+                    let tt = t_vac * (i as f64) / 48.0;
+                    vac_pts.push([sx0 + vx0 * tt * sc, gy - (y0 + vy0 * tt - 0.5 * g * tt * tt).max(0.0) * sc]);
+                }
+                s.polyline(vac_pts, Some("rgba(148,163,184,0.45)"), 1.6, false, None);
+            }
+
+            let pts: Vec<[f64; 2]> = traj.iter().map(|p| [sx0 + p.1 * sc, gy - p.2 * sc]).collect();
+            s.polyline(pts, Some(if drag_k > 1e-4 { "#ef4444" } else { "#38bdf8" }), 2.4, false, None);
+
+            let bx = sx0 + bx_m * sc;
+            let by = gy - by_m * sc;
+            if ann {
+                s.arrow(bx, by, bx + cur_vx * 1.35, by - cur_vy * 1.35, "#f59e0b", 2.0, false, Some("v".to_string()));
+                s.arrow(bx, by, bx + cur_vx * 1.35, by, "#10b981", 1.3, true, Some("vx".to_string()));
+                s.arrow(bx, by, bx, by - cur_vy * 1.35, "#a855f7", 1.3, true, Some("vy".to_string()));
+                let info = if drag_k > 1e-4 {
+                    format!("α = {:.0}° · k = {:.2} s⁻¹ · L = {:.1} m (Chân không: {:.1} m)", ang_deg, drag_k, range_actual, range_vac)
+                } else {
+                    format!("α = {:.0}° · h₀ = {:.1} m · L = {:.1} m · T = {:.2} s", ang_deg, y0, range_actual, t_flight)
+                };
+                s.text(16.0, 42.0, info, "#38bdf8", Some("bold 11px ui-monospace, monospace"), None);
+            }
             s.circle(bx, by, 7.0, Some("#f43f5e"), Some("#ffffff"), 1.8);
         }
     }

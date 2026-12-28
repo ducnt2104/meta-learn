@@ -948,6 +948,30 @@ pub async fn complete_pomodoro_session(
     let pet_state = award_pet_xp(&db, &auth.user.id, pet_xp_gain).await.ok();
     let _ = record_quest_action(&db, &state.realtime, &auth.user.id, "focus_session", 1).await;
     state.realtime.set_activity(&auth.user.id, "online");
+    if let Some(ref rc) = req.room_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let db_aff = db.clone();
+        let uid_aff = auth.user.id.clone();
+        let code_upper = rc.to_ascii_uppercase();
+        tokio::spawn(async move {
+            if let Ok(Some(room)) = db_aff
+                .col::<CoStudyRoomDoc>("costudy_rooms")
+                .find_one(doc! { "room_code": &code_upper })
+                .await
+            {
+                for p in &room.participants {
+                    if p.user_id != uid_aff {
+                        let _ = crate::routes::v7_social_events::increment_friend_affinity(
+                            &db_aff,
+                            &uid_aff,
+                            &p.user_id,
+                            8,
+                        )
+                        .await;
+                    }
+                }
+            }
+        });
+    }
 
     Ok(Json(json!({
         "ok": true,
@@ -1096,7 +1120,8 @@ async fn settle_previous_week_top3_if_needed(state: &AppState, db: &Database, no
         .await;
 }
 
-/// `GET /api/leaderboard/weekly` — Real Weekly Leaderboard with automatic Top 3 MLD/Badge rewards.
+/// `GET /api/leaderboard/weekly` — Real Weekly Leaderboard with automatic Top 3 MLD/Badge rewards,
+/// Moka L1 cache (TTL 20s), and genuine active-wallet fallback early in the week (zero mock data!).
 pub async fn get_weekly_leaderboard(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
@@ -1115,70 +1140,135 @@ pub async fn get_weekly_leaderboard(
         });
     }
 
-    let ranked = compute_weekly_scores(&db, week_start_ms, now_ms + 60_000).await?;
-    let caller_id = opt_auth.0.as_ref().map(|u| u.id.as_str());
-    let my_rank = caller_id.and_then(|cid| {
-        ranked.iter().position(|(uid, _, _, _)| uid == cid).map(|i| i + 1)
-    });
-
-    // If week just started and no submissions yet, include top active wallets by EXP/streak so board isn't empty
-    let top_ids: Vec<String> = ranked.iter().take(20).map(|(u, _, _, _)| u.clone()).collect();
-    let unique_ids: Vec<String> = top_ids.iter().cloned().collect::<HashSet<_>>().into_iter().collect();
-
-    let (users, wallets) = if unique_ids.is_empty() {
-        (Vec::new(), Vec::new())
+    let cache_key = format!("weekly:{week_key}");
+    let cached_base = if let Some(val) = state.cache.weekly_leaderboard_cache.get(&cache_key).await {
+        state.cache.record_hit();
+        val
     } else {
-        tokio::try_join!(
-            async {
-                db.col::<User>("users")
-                    .find(doc! { "id": { "$in": &unique_ids } })
-                    .await?
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(AppError::from)
-            },
-            async {
-                db.col::<UserWalletDoc>("user_wallets")
-                    .find(doc! { "user_id": { "$in": &unique_ids } })
-                    .await?
-                    .try_collect::<Vec<_>>()
-                    .await
-                    .map_err(AppError::from)
-            }
-        )?
-    };
-    let u_map: HashMap<String, User> = users.into_iter().map(|u| (u.id.clone(), u)).collect();
-    let w_map: HashMap<String, UserWalletDoc> = wallets.into_iter().map(|w| (w.user_id.clone(), w)).collect();
+        state.cache.record_miss();
+        let mut ranked = compute_weekly_scores(&db, week_start_ms, now_ms + 60_000).await?;
+        let mut is_fallback_active = false;
 
-    let mut entries = Vec::new();
-    for (idx, (uid, score, exams, focus_mins)) in ranked.iter().take(20).enumerate() {
-        let Some(u) = u_map.get(uid) else { continue };
-        let w = w_map.get(uid);
-        entries.push(json!({
-            "rank": idx + 1,
-            "user_id": u.id,
-            "username": u.username,
-            "full_name": u.full_name,
-            "weekly_score": score,
-            "exams_completed": exams,
-            "focus_minutes": focus_mins,
-            "elo_rating": w.map(|x| x.elo_rating).unwrap_or(1000),
-            "daily_streak": w.map(|x| x.daily_streak).unwrap_or(0),
-            "equipped": w.map(|x| &x.equipped),
-            "reward_preview": match idx {
-                0 => "+5 MLD · Huy hiệu Top 1 Tuần",
-                1 => "+3 MLD · Huy hiệu Top 2 Tuần",
-                2 => "+2 MLD · Huy hiệu Top 3 Tuần",
-                _ => "",
-            },
-        }));
+        // P0.3 Real Fallback: early in the week when 0 submissions/focus_sessions exist yet,
+        // pull top real active users from MongoDB `user_wallets` sorted by real EXP/streak/ELO (zero mock!).
+        if ranked.is_empty() {
+            is_fallback_active = true;
+            let active_wallets = db
+                .col::<UserWalletDoc>("user_wallets")
+                .find(doc! {})
+                .sort(doc! { "exp": -1, "daily_streak": -1, "elo_rating": -1 })
+                .limit(50)
+                .await?
+                .try_collect::<Vec<_>>()
+                .await?;
+            for w in active_wallets {
+                let activity_score = (w.exp as i64 / 10)
+                    .saturating_add((w.daily_streak as i64) * 15)
+                    .saturating_add((w.elo_rating as i64 - 1000).max(0));
+                ranked.push((w.user_id, activity_score.max(1), 0, 0));
+            }
+        }
+
+        let top_ids: Vec<String> = ranked.iter().take(50).map(|(u, _, _, _)| u.clone()).collect();
+        let unique_ids: Vec<String> = top_ids
+            .iter()
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+
+        let (users, wallets) = if unique_ids.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            tokio::try_join!(
+                async {
+                    db.col::<User>("users")
+                        .find(doc! { "id": { "$in": &unique_ids }, "is_active": true })
+                        .await?
+                        .try_collect::<Vec<_>>()
+                        .await
+                        .map_err(AppError::from)
+                },
+                async {
+                    db.col::<UserWalletDoc>("user_wallets")
+                        .find(doc! { "user_id": { "$in": &unique_ids } })
+                        .await?
+                        .try_collect::<Vec<_>>()
+                        .await
+                        .map_err(AppError::from)
+                }
+            )?
+        };
+        let u_map: HashMap<String, User> = users.into_iter().map(|u| (u.id.clone(), u)).collect();
+        let w_map: HashMap<String, UserWalletDoc> =
+            wallets.into_iter().map(|w| (w.user_id.clone(), w)).collect();
+
+        let mut entries = Vec::new();
+        let mut display_rank = 0usize;
+        for (uid, score, exams, focus_mins) in &ranked {
+            let Some(u) = u_map.get(uid) else { continue };
+            display_rank += 1;
+            let w = w_map.get(uid);
+            let tier = crate::routes::classroom::rank_effect_tier_for_rank(display_rank);
+            entries.push(json!({
+                "rank": display_rank,
+                "user_id": u.id,
+                "username": u.username,
+                "full_name": u.full_name,
+                "weekly_score": score,
+                "exams_completed": exams,
+                "focus_minutes": focus_mins,
+                "exp": w.map(|x| x.exp).unwrap_or(0),
+                "elo_rating": w.map(|x| x.elo_rating).unwrap_or(1000),
+                "daily_streak": w.map(|x| x.daily_streak).unwrap_or(0),
+                "equipped": w.map(|x| &x.equipped),
+                "rank_effect_tier": tier,
+                "reward_preview": match display_rank {
+                    1 => "+5 MLD · Huy hiệu Top 1 Tuần",
+                    2 => "+3 MLD · Huy hiệu Top 2 Tuần",
+                    3 => "+2 MLD · Huy hiệu Top 3 Tuần",
+                    _ => "",
+                },
+            }));
+            if display_rank >= 30 {
+                break;
+            }
+        }
+
+        let val = json!({
+            "week_key": week_key,
+            "resets_at_ms": week_reset_ms,
+            "is_early_week_fallback": is_fallback_active,
+            "entries": entries,
+            "total_participants": display_rank.max(ranked.len()),
+        });
+        state
+            .cache
+            .weekly_leaderboard_cache
+            .insert(cache_key, val.clone())
+            .await;
+        val
+    };
+
+    let caller_id = opt_auth.0.as_ref().map(|u| u.id.as_str());
+    let mut resp = cached_base;
+    let mut my_rank: Option<usize> = None;
+    let mut my_entry: Option<serde_json::Value> = None;
+    if let Some(cid) = caller_id {
+        if let Some(arr) = resp.get("entries").and_then(|v| v.as_array()) {
+            for item in arr {
+                if item.get("user_id").and_then(|v| v.as_str()) == Some(cid) {
+                    my_rank = item.get("rank").and_then(|v| v.as_u64()).map(|r| r as usize);
+                    my_entry = Some(item.clone());
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(obj) = resp.as_object_mut() {
+        obj.insert("my_rank".to_string(), json!(my_rank));
+        obj.insert("my_entry".to_string(), json!(my_entry));
     }
 
-    Ok(Json(json!({
-        "week_key": week_key,
-        "resets_at_ms": week_reset_ms,
-        "entries": entries,
-        "my_rank": my_rank,
-        "total_participants": ranked.len(),
-    })))
+    Ok(Json(resp))
 }

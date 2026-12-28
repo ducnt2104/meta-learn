@@ -82,6 +82,9 @@ export const CsLogicCpuEngine: React.FC<LabEngineProps> = ({
   reduceMotion,
   isDark,
   onEngineEvent,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
 }) => {
   const { effectiveReducedMotion } = useTheme();
   const effectiveReduce = reduceMotion || effectiveReducedMotion;
@@ -109,13 +112,31 @@ export const CsLogicCpuEngine: React.FC<LabEngineProps> = ({
     setPresetId(initial.preset);
   }, [initial]);
 
+  useEffect(() => {
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setCpuPlaying(false);
+      setCycle(1);
+    }
+  }, [resetVersion]);
+
   // Reflect numeric 0/1 params from catalog sliders if present
   const effectiveInputs = useMemo(() => {
     const next = { ...inputBits };
+    const aliases: Record<string, string[]> = {
+      A: ['A', 'a', 'inA', 'ina'],
+      B: ['B', 'b', 'inB', 'inb'],
+      Cin: ['Cin', 'cin', 'c_in'],
+      D0: ['D0', 'd0', 'd0_val'],
+      D1: ['D1', 'd1', 'd1_val'],
+      S: ['S', 's', 'sel0', 'sel'],
+    };
     (['A', 'B', 'Cin', 'D0', 'D1', 'S'] as const).forEach((k) => {
-      const lower = k.toLowerCase();
-      if (k in params) next[k] = params[k] >= 0.5;
-      else if (lower in params) next[k] = params[lower] >= 0.5;
+      for (const alias of aliases[k]) {
+        if (alias in params) {
+          next[k] = params[alias] >= 0.5;
+          break;
+        }
+      }
     });
     return next;
   }, [inputBits, params]);
@@ -143,13 +164,16 @@ export const CsLogicCpuEngine: React.FC<LabEngineProps> = ({
     }
   }, [effectiveReduce, cpuPlaying]);
 
+  const effectiveCpuPlaying = shellPlaying !== undefined ? shellPlaying && cpuPlaying : cpuPlaying;
+
   useEffect(() => {
-    if (mode !== 'cpu_pipeline' || !cpuPlaying || effectiveReduce) return;
+    if (mode !== 'cpu_pipeline' || !effectiveCpuPlaying || effectiveReduce) return;
+    const delayMs = Math.round(950 / Math.max(0.25, timeScale));
     const id = window.setInterval(() => {
       setCycle((c) => (c >= 9 ? 1 : c + 1));
-    }, 950);
+    }, delayMs);
     return () => window.clearInterval(id);
-  }, [mode, cpuPlaying, effectiveReduce]);
+  }, [mode, effectiveCpuPlaying, effectiveReduce, timeScale]);
 
   const handleLocalReset = () => {
     setMode(initial.mode);

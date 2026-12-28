@@ -72,9 +72,9 @@ export const GROUP_LABELS: Record<PaletteGroupId, string> = {
 const EXTRA_QUICK_NAV: PaletteNavDestination[] = [
   {
     id: 'nav_events',
-    label: 'Sự kiện & Ưu đãi',
+    label: 'Sự kiện & Minigame',
     to: '/events',
-    keywords: 'su kien event 2x mlc mld qua tang dua top uu dai',
+    keywords: 'su kien event minigame boss raid speed blitz 2x mlc mld qua tang dua top uu dai',
     iconKey: 'quests',
   },
   {
@@ -83,6 +83,27 @@ const EXTRA_QUICK_NAV: PaletteNavDestination[] = [
     to: '/duel',
     keywords: 'duel thach dau 1v1 elo quiz dau truong',
     iconKey: 'quests',
+  },
+  {
+    id: 'nav_compendium',
+    label: 'Thư viện Vật phẩm',
+    to: '/compendium',
+    keywords: 'thu vien vat pham compendium bo suu tap trang phuc danh hieu',
+    iconKey: 'shop',
+  },
+  {
+    id: 'nav_market',
+    label: 'Chợ Trao đổi P2P',
+    to: '/market',
+    keywords: 'cho trao doi p2p market mua ban vat pham giao dich',
+    iconKey: 'shop',
+  },
+  {
+    id: 'nav_leaderboards',
+    label: 'Bảng Xếp Hạng',
+    to: '/leaderboards',
+    keywords: 'bang xep hang bxh leaderboard top dau bang vinh danh',
+    iconKey: 'community',
   },
 ];
 

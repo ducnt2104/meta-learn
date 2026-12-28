@@ -1,3 +1,4 @@
+use crate::audit_batcher::AuditBatcherHandle;
 use crate::cache::AppCache;
 use crate::chat_engine::ChatHotBuffer;
 use crate::config::AppConfig;
@@ -14,7 +15,7 @@ use crate::worker::BgWorkerHandle;
 use dashmap::DashMap;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex, OwnedMutexGuard};
 
 const PROCTOR_CHANNEL_CAPACITY: usize = 256;
 
@@ -181,6 +182,11 @@ pub struct AppState {
     pub worker: BgWorkerHandle,
     pub maintenance: Arc<MaintenanceHub>,
     pub telemetry: Arc<TelemetryTracker>,
+    /// Per-user async mutex map (`user_id -> Arc<Mutex<()>>`) guaranteeing 100% dupe-proof
+    /// serialized economy/trade/upgrade/fund mutations (dual-user lexicographic locking prevents deadlock).
+    pub user_locks: Arc<DashMap<String, Arc<Mutex<()>>>>,
+    /// Non-blocking write-behind async audit & telemetry batcher (bounded 2048, flushed every 2s).
+    pub audit_batcher: AuditBatcherHandle,
     pub started_at: Instant,
 }
 
@@ -220,5 +226,40 @@ mod tests {
 impl AppState {
     pub fn uptime_seconds(&self) -> u64 {
         self.started_at.elapsed().as_secs()
+    }
+
+    fn get_or_create_user_mutex(&self, user_id: &str) -> Arc<Mutex<()>> {
+        if self.user_locks.len() > 8_192 {
+            // Prune uncontended idle mutexes to keep RAM bounded
+            self.user_locks.retain(|_, m| Arc::strong_count(m) > 1);
+        }
+        self.user_locks
+            .entry(user_id.trim().to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    /// Acquires the exclusive per-user async mutex guard for atomic economy/inventory mutations.
+    pub async fn lock_user(&self, user_id: &str) -> OwnedMutexGuard<()> {
+        let mutex = self.get_or_create_user_mutex(user_id);
+        mutex.lock_owned().await
+    }
+
+    /// Acquires exclusive locks for two distinct users in strict lexicographic order `(min, max)`
+    /// to eliminate deadlocks during P2P trades & transfers.
+    pub async fn lock_two_users(
+        &self,
+        user_a: &str,
+        user_b: &str,
+    ) -> (OwnedMutexGuard<()>, Option<OwnedMutexGuard<()>>) {
+        let a = user_a.trim();
+        let b = user_b.trim();
+        if a == b {
+            return (self.lock_user(a).await, None);
+        }
+        let (first, second) = if a < b { (a, b) } else { (b, a) };
+        let g1 = self.lock_user(first).await;
+        let g2 = self.lock_user(second).await;
+        (g1, Some(g2))
     }
 }

@@ -73,8 +73,14 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
   const effectiveTaskEffectId =
     previewOverride?.taskEffectId !== undefined ? previewOverride.taskEffectId : taskEffectId;
 
-  const isDisabled = paused || lowSpecMode || intensity === 'off' || graphicsTier <= 1;
-  const allowBgCanvas = !isDisabled && graphicsTier >= 3 && mergedToggles.backgrounds;
+  const hasExplicitCursorTrail =
+    Boolean(effectiveCursorTrailId && effectiveCursorTrailId !== 'none') &&
+    mergedToggles.cursorTrails;
+  const isDisabled =
+    paused || lowSpecMode || intensity === 'off' || (graphicsTier <= 1 && !hasExplicitCursorTrail);
+  const effectiveGraphicsTier =
+    graphicsTier <= 1 && hasExplicitCursorTrail ? 2 : graphicsTier;
+  const allowBgCanvas = !isDisabled && effectiveGraphicsTier >= 3 && mergedToggles.backgrounds;
 
   // Bind audio engine unlock + active sound pack / mute state
   useEffect(() => {
@@ -147,13 +153,13 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
       clickEffectId: effectiveClickEffectId,
       taskEffectId: effectiveTaskEffectId,
       cosmeticTiers,
-      graphicsTier,
+      graphicsTier: effectiveGraphicsTier,
       enableBackground: allowBgCanvas,
       enableCursorTrail: mergedToggles.cursorTrails && !isDisabled,
       enableClickEffect: mergedToggles.clickEffects && !isDisabled,
       enableTaskEffect: mergedToggles.taskEffects && !isDisabled,
       intensity: isDisabled ? 'off' : intensity,
-      lowSpecMode: lowSpecMode || graphicsTier <= 1,
+      lowSpecMode: lowSpecMode || (graphicsTier <= 1 && !hasExplicitCursorTrail),
       paused: isDisabled,
     });
   }, [
@@ -164,6 +170,8 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
     effectiveTaskEffectId,
     cosmeticTiers,
     graphicsTier,
+    effectiveGraphicsTier,
+    hasExplicitCursorTrail,
     allowBgCanvas,
     mergedToggles.cursorTrails,
     mergedToggles.clickEffects,
@@ -200,7 +208,8 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
         ref={fxCanvasRef}
         aria-hidden="true"
         data-no-print="true"
-        className="ml-effects-canvas pointer-events-none fixed inset-0 z-[45] h-full w-full select-none"
+        className="ml-effects-canvas pointer-events-none fixed inset-0 h-full w-full select-none"
+        style={{ zIndex: 9999 }}
       />
     </>
   );

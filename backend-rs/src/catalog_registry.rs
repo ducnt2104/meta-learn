@@ -3,15 +3,16 @@
 
 use crate::catalog_phase2_data::PHASE2_EXPANSION_ITEMS;
 use crate::catalog_v6_data;
+use crate::catalog_v7_data;
 use crate::matching::normalize_vn;
-use crate::models_v3::{ShopItemOverrideDoc, ShopLimitedStockDoc, UserWalletDoc};
+use crate::models_v3::{canonicalize_inventory_id, ShopItemOverrideDoc, ShopLimitedStockDoc, UserWalletDoc};
 use crate::pagination::compute_total_pages;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-pub const CATALOG_VERSION: &str = "6.0.0";
+pub const CATALOG_VERSION: &str = "7.0.0";
 
 #[allow(dead_code)]
 pub const VALID_SHOP_SECTIONS: &[&str] = &[
@@ -280,9 +281,50 @@ pub fn price_mld_for_item(item_id: &str) -> i64 {
     if let Some(s) = lookup_mld_vault_spec(item_id) {
         return s.price_mld;
     }
-    catalog_v6_data::lookup_v6_meta(item_id)
-        .map(|m| m.price_mld)
-        .unwrap_or(0)
+    if let Some(v6) = catalog_v6_data::lookup_v6_meta(item_id) {
+        return v6.price_mld;
+    }
+    if let Some(v7) = catalog_v7_data::lookup_v7_meta(item_id) {
+        return v7.price_mld;
+    }
+    0
+}
+
+/// v7.0 Rebalanced direct-MLD alternative purchase price for items normally priced in MLC.
+/// Allows players with MLD to purchase eligible shop items directly with MLD (`1 MLD ≈ 90 MLC` for premium cosmetics).
+pub fn direct_mld_price_for_item(item_id: &str, price_mlc: i64, base_price_mld: i64) -> i64 {
+    if base_price_mld > 0 && price_mlc <= 0 {
+        return base_price_mld;
+    }
+    if base_price_mld > 0 {
+        return base_price_mld + ((price_mlc + 99) / 100).max(1);
+    }
+    if price_mlc <= 0 {
+        return 0;
+    }
+    let _ = item_id;
+    ((price_mlc + 89) / 90).max(2)
+}
+
+/// Returns the acquisition source channel for any catalog item:
+/// `"shop" | "bundle" | "event" | "quest" | "achievement" | "pass" | "chest" | "gacha" | "limited" | "teacher"`.
+pub fn acquisition_source_for_item(item_id: &str) -> &'static str {
+    if let Some(v7) = catalog_v7_data::lookup_v7_meta(item_id) {
+        return v7.acquisition_source;
+    }
+    if is_limited_item(item_id) {
+        return "limited";
+    }
+    "shop"
+}
+
+/// Returns `true` if the item is directly purchasable in the main Shop (keeps Shop lean;
+/// Gacha/Chest/Event/Quest/Achievement/Pass/Teacher exclusives live in their own hubs + Compendium!).
+pub fn is_shop_direct_purchasable(item_id: &str) -> bool {
+    matches!(
+        acquisition_source_for_item(item_id),
+        "shop" | "limited" | "bundle"
+    )
 }
 
 pub fn equip_slot_for_item(it: &CatalogItem) -> &'static str {
@@ -1209,6 +1251,12 @@ fn index() -> &'static CatalogIndex {
             }
             all_items.push(v6.item);
         }
+        for v7 in catalog_v7_data::all_v7_metas() {
+            if !seen_ids.insert(v7.item.id) {
+                continue;
+            }
+            all_items.push(v7.item);
+        }
 
         let mut by_key = HashMap::with_capacity(all_items.len() + 256);
         let mut free_keys = HashSet::new();
@@ -1387,11 +1435,12 @@ pub fn wallet_equipped_ids_all(wallet: &UserWalletDoc) -> Vec<&str> {
     out
 }
 
-/// P0.2 Unified Canonical Ownership Check (`has_ownership`):
+/// P0.1 Unified Canonical Ownership Check (`has_ownership`):
 /// Returns `true` if:
-/// (a) `wallet.owned_items` matches `item_id`, canonical alias, `theme:`-prefixed/unprefixed (case-insensitive), OR
-/// (b) item is free (`free == true`, or active Admin override has `price_mlc == 0 && price_mld == 0`, or free Exam Room item), OR
-/// (c) item is already equipped in `wallet.equipped` or `wallet.exam_equipped` (backward compatibility!).
+/// (a) `wallet.inventory[canonical].quantity >= 1` (Single Source of Truth!), OR
+/// (b) `wallet.owned_items` matches `item_id`, canonical alias, `skin_key`, `theme:`-prefixed/unprefixed (case-insensitive), OR
+/// (c) item is free (`free == true`, or active Admin override has `price_mlc == 0 && price_mld == 0`, or free Exam Room item), OR
+/// (d) item is already equipped in `wallet.equipped` or `wallet.exam_equipped` (backward compatibility!).
 pub fn has_ownership(
     wallet: &UserWalletDoc,
     raw_id: &str,
@@ -1402,53 +1451,71 @@ pub fn has_ownership(
         return true;
     }
 
-    // Check active live override first for dynamic free pricing
-    if let Some(ov) = active_overrides
-        .iter()
-        .find(|ov| ov.is_active && !ov.is_deleted && id_matches_normalized(&ov.id, trimmed))
+    let canon = canonicalize_inventory_id(trimmed);
+
+    // (a) Single Source of Truth `wallet.inventory` check (canonical + raw lowercase)
+    if !canon.is_empty()
+        && wallet
+            .inventory
+            .get(&canon)
+            .map(|e| e.quantity >= 1)
+            .unwrap_or(false)
     {
+        return true;
+    }
+    if wallet
+        .inventory
+        .iter()
+        .any(|(k, e)| e.quantity >= 1 && (id_matches_normalized(k, trimmed) || id_matches_normalized(&e.item_id, trimmed)))
+    {
+        return true;
+    }
+
+    // Check active live override first for dynamic free pricing
+    if let Some(ov) = active_overrides.iter().find(|ov| {
+        ov.is_active
+            && !ov.is_deleted
+            && (id_matches_normalized(&ov.id, trimmed)
+                || (!canon.is_empty() && id_matches_normalized(&ov.id, &canon)))
+    }) {
         if ov.price_mlc <= 0 && ov.price_mld <= 0 {
             return true;
         }
     }
 
-    // (b) Static catalog free or Exam Room free
+    // (c) Static catalog free or Exam Room free / owned (unified with bounty::is_exam_shop_item_owned_wallet!)
     if is_free_item(trimmed) {
         return true;
     }
-    if let Some(ex) = crate::bounty::lookup_exam_shop_item(trimmed) {
-        if ex.price_mlc <= 0 {
-            return true;
-        }
-        if wallet
-            .owned_items
-            .iter()
-            .any(|o| id_matches_normalized(o, &ex.id) || id_matches_normalized(o, &ex.skin_key))
-        {
+    if let Some(ex) = crate::bounty::lookup_exam_shop_item(trimmed)
+        .or_else(|| crate::bounty::lookup_exam_shop_item(&canon))
+    {
+        if crate::bounty::is_exam_shop_item_owned_wallet(wallet, ex, active_overrides) {
             return true;
         }
     }
 
-    // (a) Owned items check (case-insensitive, theme:-prefixed/unprefixed, canonical lookup)
+    // (b) Owned items check (case-insensitive, theme:-prefixed/unprefixed, canonical lookup)
     if wallet
         .owned_items
         .iter()
-        .any(|o| id_matches_normalized(o, trimmed))
+        .any(|o| id_matches_normalized(o, trimmed) || (!canon.is_empty() && canonicalize_inventory_id(o) == canon))
     {
         return true;
     }
-    if let Some(it) = lookup_item(trimmed) {
+    if let Some(it) = lookup_item(trimmed).or_else(|| lookup_item(&canon)) {
         if it.free && price_mld_for_item(it.id) == 0 {
             return true;
         }
         let keys = canonical_ownership_keys(it);
-        if keys
-            .iter()
-            .any(|k| wallet.owned_items.iter().any(|o| id_matches_normalized(o, k)))
-        {
+        if keys.iter().any(|k| {
+            let ck = canonicalize_inventory_id(k);
+            wallet.inventory.get(&ck).map(|e| e.quantity >= 1).unwrap_or(false)
+                || wallet.owned_items.iter().any(|o| id_matches_normalized(o, k))
+        }) {
             return true;
         }
-        // (c) Already equipped backward compatibility (against canonical IDs)
+        // (d) Already equipped backward compatibility (against canonical IDs)
         let equipped_all = wallet_equipped_ids_all(wallet);
         if keys
             .iter()
@@ -1458,11 +1525,11 @@ pub fn has_ownership(
         }
     }
 
-    // (c) Already equipped direct check (covers custom / exam items)
+    // (d) Already equipped direct check (covers custom / exam items / teacher badges)
     let equipped_all = wallet_equipped_ids_all(wallet);
     equipped_all
         .iter()
-        .any(|eq| id_matches_normalized(eq, trimmed))
+        .any(|eq| id_matches_normalized(eq, trimmed) || (!canon.is_empty() && canonicalize_inventory_id(eq) == canon))
 }
 
 /// Returns whether `wallet.owned_items` explicitly contains any canonical key for `raw_id`.
@@ -1552,6 +1619,8 @@ pub struct MergedCatalogItem {
     pub price: i64,
     pub price_mlc: i64,
     pub price_mld: i64,
+    pub direct_price_mld: i64,
+    pub acquisition_source: String,
     pub free: bool,
     pub mega_group: String,
     pub shop_section: String,
@@ -1606,6 +1675,7 @@ pub fn build_merged_catalog_items_with_stock(
         let v6_meta = catalog_v6_data::lookup_v6_meta(it.id);
         let equip_slot = v6_meta.and_then(|m| m.equip_slot).map(str::to_string);
         let live_stock = limited_stocks.and_then(|map| map.get(it.id));
+        let acq_src = acquisition_source_for_item(it.id).to_string();
         let stock_total = live_stock
             .map(|s| s.stock_total)
             .or_else(|| v6_meta.and_then(|m| m.stock_total));
@@ -1652,6 +1722,8 @@ pub fn build_merged_catalog_items_with_stock(
                 price: p_mlc,
                 price_mlc: p_mlc,
                 price_mld: p_mld,
+                direct_price_mld: direct_mld_price_for_item(it.id, p_mlc, p_mld),
+                acquisition_source: acq_src.clone(),
                 free: p_mlc == 0 && p_mld == 0,
                 mega_group: it.mega_group.to_string(),
                 shop_section: sec,
@@ -1686,6 +1758,8 @@ pub fn build_merged_catalog_items_with_stock(
                 price: it.price,
                 price_mlc: it.price,
                 price_mld: base_mld,
+                direct_price_mld: direct_mld_price_for_item(it.id, it.price, base_mld),
+                acquisition_source: acq_src.clone(),
                 free: it.free && base_mld == 0,
                 mega_group: it.mega_group.to_string(),
                 shop_section: base_section.to_string(),
@@ -1735,6 +1809,8 @@ pub fn build_merged_catalog_items_with_stock(
             price: p_mlc,
             price_mlc: p_mlc,
             price_mld: p_mld,
+            direct_price_mld: direct_mld_price_for_item(&ov.id, p_mlc, p_mld),
+            acquisition_source: "shop".to_string(),
             free: p_mlc == 0 && p_mld == 0,
             mega_group: mega_group_for_category(&cat).to_string(),
             shop_section: sec,
@@ -2376,6 +2452,10 @@ mod tests {
             daily_streak: 0,
             last_checkin_date: None,
             owned_items: vec!["theme:CYBERPUNK".into(), "title_hiep_si_neon".into()],
+            inventory: HashMap::new(),
+            gacha_pity: HashMap::new(),
+            claimed_compendium_milestones: Vec::new(),
+            study_pass_premium_months: Vec::new(),
             equipped: crate::models_v3::EquippedLoadout {
                 avatar_frame: "v6_frame_ngan_ha_vo_cuc".into(), // already equipped, missing from owned_items!
                 ..Default::default()

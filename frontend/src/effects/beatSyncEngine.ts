@@ -1,8 +1,10 @@
+import { audioFftBandsWasm } from '@/lib/wasm';
+
 /**
  * Audio-Reactive Beat-Sync Engine (GPU CSS Variables + Live Spectrum Visualizer).
  *
- * - Reads real FFT frequency bins from a Web Audio `AnalyserNode` (`fftSize = 256`, `smoothingTimeConstant = 0.78`).
- * - Splits spectrum cleanly into Bass (20–150Hz), Mid (150–2000Hz), and Treble (2000–12000Hz) + beat peak detection.
+ * - Reads real FFT frequency bins from a Web Audio `AnalyserNode` (`fftSize = 256`, `smoothingTimeConstant = 0.78`)
+ *   and feeds them into `audio_fft_bands_wasm` for fast Bass/Mid/Treble/Energy/Pulse analysis.
  * - Updates root GPU-friendly CSS variables (`--ml-beat-bass`, `--ml-beat-mid`, `--ml-beat-treble`,
  *   `--ml-beat-pulse`, `--ml-beat-hue`) and `data-beat-sync="on"` on `document.documentElement`.
  * - Runs `requestAnimationFrame` ONLY while `isPlaying && beatSyncEnabled && !document.hidden`,
@@ -359,6 +361,7 @@ export class BeatSyncEngine {
 
     const sampleRate = this.analyser?.context?.sampleRate ?? 48000;
     const fftSize = this.analyser?.fftSize ?? 256;
+    const wasmBands = audioFftBandsWasm(this.freqBins);
     const frame = analyzeFrequencyBins(
       this.freqBins,
       sampleRate,
@@ -367,6 +370,11 @@ export class BeatSyncEngine {
       nowMs,
       intensityScaleForTier(tier),
     );
+    // Blend WASM FFT pulse energy for crisper reactive beat hits
+    const tierScale = intensityScaleForTier(tier);
+    if (wasmBands.pulse > frame.pulse) {
+      frame.pulse = Math.min(1, wasmBands.pulse * tierScale);
+    }
     this.latestFrame = frame;
 
     if (this.beatSyncEnabled) {

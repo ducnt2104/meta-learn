@@ -475,6 +475,14 @@ pub async fn gift_mlc(
             build_wallet_ws_patch(&credit.wallet, "gift_mlc_received", &[]),
         ),
     );
+    state.cache.put_wallet_hot(&debit.wallet).await;
+    state.cache.put_wallet_hot(&credit.wallet).await;
+    let db_aff = db.clone();
+    let from_aff = auth.user.id.clone();
+    let to_aff = recipient.id.clone();
+    tokio::spawn(async move {
+        let _ = crate::routes::v7_social_events::increment_friend_affinity(&db_aff, &from_aff, &to_aff, 10).await;
+    });
 
     if let Some(cid) = req
         .channel_id

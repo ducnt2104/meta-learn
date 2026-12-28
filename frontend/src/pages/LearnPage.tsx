@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   BookmarkPlus,
   BookOpen,
-  BookOpenCheck,
-  Box,
   Camera,
   CheckCircle2,
   Clock,
@@ -18,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Layout } from '@/components/Layout';
 import { LearnSectionTabs } from '@/components/LearnSectionTabs';
+import { LearningHubView } from '@/components/learning/LearningHubView';
 import { MathText } from '@/components/MathText';
 import { MarkdownRichBlock } from '@/components/MarkdownRichBlock';
 import { EmptyState } from '@/components/EmptyState';
@@ -67,6 +66,8 @@ export function LearnPage() {
   const { isAuthenticated, user } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const isAdaptiveMode = searchParams.get('mode') === 'adaptive';
 
   const [stage, setStage] = useState<Stage>('input');
   const [topic, setTopic] = useState('');
@@ -931,7 +932,20 @@ export function LearnPage() {
     );
   }
 
-  // ==================== STAGE: INPUT, PHOTO-TO-STUDY & SAVED PATHS ====================
+  // ==================== STAGE: LEARNING HUB v2 OR ADAPTIVE STUDIO ====================
+  if (!isAdaptiveMode) {
+    return (
+      <Layout>
+        <div className="space-y-6 pb-8">
+          <LearnSectionTabs />
+          <LearningHubView
+            onOpenAdaptive={() => setSearchParams({ mode: 'adaptive' })}
+          />
+        </div>
+      </Layout>
+    );
+  }
+
   return (
     <Layout>
       <div className="space-y-8">
@@ -939,9 +953,9 @@ export function LearnPage() {
         <LearnSectionTabs />
 
         <div>
-          <h1 className="text-2xl font-bold text-ink">Học tập Thích ứng AI</h1>
+          <h1 className="text-2xl font-bold text-ink">Trợ lý Lộ trình Cá nhân</h1>
           <p className="mt-1 text-sm text-ink-muted">
-            Chẩn đoán năng lực 4 lớp, xây lộ trình cá nhân hóa kèm sơ đồ tư duy tương tác hoặc chụp ảnh bài tập khó để AI hướng dẫn từng bước.
+            Chẩn đoán năng lực 4 lớp, xây lộ trình cá nhân hóa kèm sơ đồ tư duy tương tác hoặc chụp ảnh bài tập khó để được hướng dẫn từng bước.
           </p>
         </div>
 

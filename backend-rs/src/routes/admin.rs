@@ -27,6 +27,8 @@ pub struct AdminStatsResponse {
     pub total_learning_paths: u64,
     pub total_library_labs: u64,
     pub total_library_usage: u64,
+    /// P0.5 Real anti-spam aggregated usage count (zero fake/legacy seeded counts).
+    pub real_library_usage: u64,
     pub lesson_library_usage: u64,
     pub lab_library_usage: u64,
     pub verified_library_assets: u64,
@@ -179,6 +181,7 @@ pub async fn get_stats(
                 total_learning_paths: c.total_learning_paths,
                 total_library_labs: c.total_library_labs,
                 total_library_usage: c.total_library_usage,
+                real_library_usage: c.total_library_usage,
                 lesson_library_usage: c.lesson_library_usage,
                 lab_library_usage: c.lab_library_usage,
                 verified_library_assets: c.verified_library_assets,
@@ -202,6 +205,7 @@ pub async fn get_stats(
     let lib_col = db.col::<Document>("shared_library");
     let feedback_col = db.col::<Document>("feedbacks");
 
+    // P0.5 Zero Mock Data: Aggregate ONLY verified `real_usage_count` (never legacy unbacked/seeded `usage_count`)
     let lib_agg_pipeline = vec![doc! {
         "$group": {
             "_id": null,
@@ -209,7 +213,7 @@ pub async fn get_stats(
                 "$sum": {
                     "$cond": [
                         { "$eq": [{ "$toUpper": { "$ifNull": ["$asset_type", ""] } }, "LESSON"] },
-                        { "$convert": { "input": { "$ifNull": ["$usage_count", 0_i64] }, "to": "long", "onError": 0_i64, "onNull": 0_i64 } },
+                        { "$convert": { "input": { "$ifNull": ["$real_usage_count", 0_i64] }, "to": "long", "onError": 0_i64, "onNull": 0_i64 } },
                         0_i64
                     ]
                 }
@@ -218,7 +222,7 @@ pub async fn get_stats(
                 "$sum": {
                     "$cond": [
                         { "$ne": [{ "$toUpper": { "$ifNull": ["$asset_type", ""] } }, "LESSON"] },
-                        { "$convert": { "input": { "$ifNull": ["$usage_count", 0_i64] }, "to": "long", "onError": 0_i64, "onNull": 0_i64 } },
+                        { "$convert": { "input": { "$ifNull": ["$real_usage_count", 0_i64] }, "to": "long", "onError": 0_i64, "onNull": 0_i64 } },
                         0_i64
                     ]
                 }
@@ -339,6 +343,7 @@ pub async fn get_stats(
         total_learning_paths: counts.total_learning_paths,
         total_library_labs: counts.total_library_labs,
         total_library_usage: counts.total_library_usage,
+        real_library_usage: counts.total_library_usage,
         lesson_library_usage: counts.lesson_library_usage,
         lab_library_usage: counts.lab_library_usage,
         verified_library_assets: counts.verified_library_assets,

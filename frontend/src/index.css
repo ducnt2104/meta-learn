@@ -10,13 +10,34 @@
 :root,
 html[data-font-scale='md'] {
   --header-height: 64px;
+  --shop-filter-height: 112px;
+  --z-bg-canvas: 0;
   --z-canvas-bg: 0;
   --z-content: 10;
   --z-sticky-filter: 20;
   --z-header: 30;
-  --z-modal: 40;
-  --z-cursor: 45;
-  --z-toast: 50;
+  --z-modal: 50;
+  --z-toast: 70;
+  --z-cursor-fx: 9999;
+  --z-cursor: 9999;
+
+  /* 7-Tier Evolution & Rarity Design Tokens (v7.0) */
+  --tier-1-color: #64748b;
+  --tier-2-color: #0ea5e9;
+  --tier-3-color: #a855f7;
+  --tier-4-color: #f59e0b;
+  --tier-5-color: #f97316;
+  --tier-6-color: #e11d48;
+  --tier-7-color: #eab308;
+
+  --rarity-common: #64748b;
+  --rarity-rare: #0ea5e9;
+  --rarity-epic: #a855f7;
+  --rarity-legendary: #f59e0b;
+  --rarity-mythic: #e11d48;
+  --rarity-supreme: #facc15;
+  --rarity-limited: #ec4899;
+
   --app-font-family: 'Inter', 'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-size-body: 16px;
   --font-size-reading: 17.5px;
@@ -24,6 +45,17 @@ html[data-font-scale='md'] {
   --line-height-body: 1.6;
   --line-height-reading: 1.65;
   --app-line-height: var(--line-height-body);
+}
+
+@media (max-width: 767px) {
+  :root,
+  html[data-font-scale='md'],
+  html[data-font-scale='sm'],
+  html[data-font-scale='lg'],
+  html[data-font-scale='xl'] {
+    --header-height: 56px;
+    --shop-filter-height: 104px;
+  }
 }
 
 html[data-font-scale='sm'] {
@@ -1751,13 +1783,22 @@ html[data-ultra-smooth='true'] .ml-exam-ambient {
 }
 
 /* =========================================================================
-   v5.0 Scrollbar Hygiene & Utility Classes
+   v7.0 Scrollbar Hygiene, Sticky Offset, Touch Targets, Rank FX & Chat Skins
    ========================================================================= */
-.scrollbar-none {
+html,
+body {
+  overflow-x: hidden;
+  overflow-x: clip;
+  max-width: 100vw;
+}
+
+.scrollbar-none,
+.no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
-.scrollbar-none::-webkit-scrollbar {
+.scrollbar-none::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
   display: none;
 }
 
@@ -1769,6 +1810,113 @@ html {
 
 .ml-shop-sticky-bar {
   background-color: rgb(var(--color-surface));
-  border-bottom: 1px solid rgb(var(--color-border));
-  box-shadow: 0 4px 12px -8px rgba(15, 23, 42, 0.16);
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 1rem;
+  box-shadow: 0 8px 20px -12px rgba(15, 23, 42, 0.22);
+  z-index: var(--z-sticky-filter, 20);
+}
+
+.ml-shop-card-anchor {
+  scroll-margin-top: calc(var(--header-height, 64px) + var(--shop-filter-height, 112px) + 12px);
+}
+
+/* Enforce accessible mobile touch target minimums (>= 44x44px) */
+@media (max-width: 767px) {
+  .ml-touch-target {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* Top 1 / Top 2 / Top 3 / Top 10 Automatic Rank Effects */
+@keyframes ml-rank-gold-pulse {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(250, 204, 21, 0.55), 0 0 18px -4px rgba(245, 158, 11, 0.45); }
+  50% { box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.85), 0 0 24px -2px rgba(245, 158, 11, 0.7); }
+}
+
+@keyframes ml-rank-shimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+.ml-rank-frame-top1 {
+  border-color: rgba(250, 204, 21, 0.75) !important;
+  animation: ml-rank-gold-pulse 2.6s ease-in-out infinite;
+}
+
+.ml-rank-frame-top2 {
+  border-color: rgba(148, 163, 184, 0.75) !important;
+  box-shadow: 0 0 0 1px rgba(203, 213, 225, 0.45), 0 0 14px -4px rgba(148, 163, 184, 0.4);
+}
+
+.ml-rank-frame-top3 {
+  border-color: rgba(249, 115, 22, 0.7) !important;
+  box-shadow: 0 0 0 1px rgba(251, 146, 60, 0.4), 0 0 14px -4px rgba(249, 115, 22, 0.35);
+}
+
+.ml-rank-frame-top10 {
+  border-color: rgba(99, 102, 241, 0.5) !important;
+  box-shadow: 0 0 0 1px rgba(129, 140, 248, 0.25);
+}
+
+.ml-rank-name-top1 {
+  background: linear-gradient(90deg, #f59e0b, #fde047, #f97316, #f59e0b);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: ml-rank-shimmer 3.2s linear infinite;
+}
+
+.ml-rank-name-top2 {
+  background: linear-gradient(90deg, #64748b, #cbd5e1, #38bdf8, #64748b);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: ml-rank-shimmer 4s linear infinite;
+}
+
+.ml-rank-name-top3 {
+  background: linear-gradient(90deg, #ea580c, #fb923c, #fbbf24, #ea580c);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: ml-rank-shimmer 4.4s linear infinite;
+}
+
+.ml-rank-name-top10 {
+  color: rgb(var(--accent-600)) !important;
+}
+
+/* Unlockable Animated Class & Community Chat Room Skins */
+.ml-chat-skin-cyber_neon {
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(6, 182, 212, 0.14), transparent 45%),
+    radial-gradient(circle at 88% 85%, rgba(236, 72, 153, 0.14), transparent 48%);
+}
+
+.ml-chat-skin-starlight_nebula {
+  background-image:
+    radial-gradient(circle at 20% 15%, rgba(99, 102, 241, 0.16), transparent 45%),
+    radial-gradient(circle at 80% 25%, rgba(168, 85, 247, 0.14), transparent 45%),
+    radial-gradient(circle at 50% 90%, rgba(14, 165, 233, 0.12), transparent 50%);
+}
+
+.ml-chat-skin-sakura_breeze {
+  background-image:
+    radial-gradient(circle at 15% 15%, rgba(244, 114, 182, 0.16), transparent 46%),
+    radial-gradient(circle at 85% 80%, rgba(251, 207, 232, 0.18), transparent 48%);
+}
+
+.ml-chat-skin-royal_gold {
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(245, 158, 11, 0.16), transparent 55%),
+    radial-gradient(circle at 90% 90%, rgba(250, 204, 21, 0.12), transparent 45%);
+}
+
+.ml-chat-skin-aurora_zen {
+  background-image:
+    linear-gradient(135deg, rgba(16, 185, 129, 0.11), rgba(56, 189, 248, 0.11) 50%, rgba(139, 92, 246, 0.1));
 }

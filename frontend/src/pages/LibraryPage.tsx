@@ -1009,6 +1009,29 @@ export function LibraryPage() {
     });
   };
 
+  useEffect(() => {
+    // Broadcast live presence context when a learner opens a 2D/3D interactive lab
+    if (typeof window !== 'undefined') {
+      if (activeLabItem) {
+        window.dispatchEvent(
+          new CustomEvent('metalearn:presence-context', {
+            detail: {
+              activityLabel: `Đang thực hành Mô phỏng 2D/3D · ${activeLabItem.title}`,
+              detail: `${getLabSubjectMeta(activeLabItem.subject)?.label || activeLabItem.subject}`,
+            },
+          })
+        );
+      } else {
+        window.dispatchEvent(new CustomEvent('metalearn:presence-context', { detail: null }));
+      }
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('metalearn:presence-context', { detail: null }));
+      }
+    };
+  }, [activeLabItem]);
+
   const gradeOptions = useMemo(() => {
     if (educationLevel && GRADE_OPTIONS_BY_LEVEL[educationLevel as EducationLevel]) {
       return GRADE_OPTIONS_BY_LEVEL[educationLevel as EducationLevel];
@@ -1075,7 +1098,7 @@ export function LibraryPage() {
             <button
               type="button"
               onClick={() => setViewMode('interactive_labs')}
-              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 transition-colors ${
+              className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 transition-colors md:min-h-[34px] ${
                 viewMode === 'interactive_labs'
                   ? 'bg-accent-600 text-white shadow-sm'
                   : 'text-ink-secondary hover:text-ink'
@@ -1086,7 +1109,7 @@ export function LibraryPage() {
             <button
               type="button"
               onClick={() => setViewMode('sandbox_studios')}
-              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 transition-colors ${
+              className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 transition-colors md:min-h-[34px] ${
                 viewMode === 'sandbox_studios'
                   ? 'bg-accent-600 text-white shadow-sm'
                   : 'text-ink-secondary hover:text-ink'
@@ -1097,7 +1120,7 @@ export function LibraryPage() {
             <button
               type="button"
               onClick={() => setViewMode('community')}
-              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 transition-colors ${
+              className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 transition-colors md:min-h-[34px] ${
                 viewMode === 'community'
                   ? 'bg-accent-600 text-white shadow-sm'
                   : 'text-ink-secondary hover:text-ink'
@@ -1152,14 +1175,14 @@ export function LibraryPage() {
             <div
               role="tablist"
               aria-label="Chọn môn học mô phỏng"
-              className="flex items-center gap-2 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible"
+              className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={labSubject === 'all'}
                 onClick={() => setLabSubject('all')}
-                className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-all ${
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-all md:min-h-[40px] ${
                   labSubject === 'all'
                     ? 'border-accent-600 bg-accent-600 text-white shadow-sm'
                     : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
@@ -1185,7 +1208,7 @@ export function LibraryPage() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setLabSubject(subj.id)}
-                    className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all md:min-h-[40px] ${
                       active
                         ? 'border-transparent text-white shadow-sm'
                         : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'

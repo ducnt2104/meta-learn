@@ -13,6 +13,7 @@ import {
   MailOpen,
   MessageCircle,
   RefreshCw,
+  Trophy,
   Users,
 } from 'lucide-react';
 import { Layout } from '@/components/Layout';
@@ -25,6 +26,7 @@ import {
 import { CommunityDiscoverPanel } from '@/components/community/CommunityDiscoverPanel';
 import { CommunityRequestsPanel } from '@/components/community/CommunityRequestsPanel';
 import { FriendsAndWeeklyPanel } from '@/components/social/FriendsAndWeeklyPanel';
+import { LeaderboardHubPanel } from '@/components/social/LeaderboardHubPanel';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
@@ -250,7 +252,9 @@ export function CommunityHubPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [unreadMailCount, setUnreadMailCount] = useState(0);
 
-  const activeTab = parseCommunityTab(searchParams.get('tab'), isAuthenticated);
+  const rawTabParam = searchParams.get('tab');
+  const isLeaderboardView = rawTabParam === 'leaderboard' || rawTabParam === 'leaderboards';
+  const activeTab = parseCommunityTab(rawTabParam, isAuthenticated);
   const topGroup = resolveCommunityTopGroup(activeTab);
 
   // Sub-view inside `Lớp học & Nhóm` and `Hòm thư & Tin nhắn`
@@ -323,15 +327,35 @@ export function CommunityHubPage() {
             </p>
           </div>
 
-          <CommunityNavTabs
-            activeTab={activeTab}
-            onSelectTab={handleSelectTab}
-            unreadMailCount={unreadMailCount}
-          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CommunityNavTabs
+              activeTab={activeTab}
+              onSelectTab={handleSelectTab}
+              unreadMailCount={unreadMailCount}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const nextParams = new URLSearchParams();
+                nextParams.set('tab', 'leaderboard');
+                setSearchParams(nextParams, { replace: false });
+              }}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-2xl border px-4 text-xs font-bold transition-all ${
+                isLeaderboardView
+                  ? 'border-amber-500 bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-sm'
+                  : 'border-line bg-surface text-ink hover:border-amber-400/60 hover:bg-surface-muted'
+              }`}
+            >
+              <Trophy className="h-4 w-4 shrink-0" />
+              <span>Bảng Xếp Hạng Đa Hạng Mục</span>
+            </button>
+          </div>
         </header>
 
-        {/* GROUP 1: LỚP HỌC & NHÓM */}
-        {topGroup === 'spaces' && (
+        {/* MULTI-CATEGORY LEADERBOARD HUB (?tab=leaderboard / /leaderboards) */}
+        {isLeaderboardView ? (
+          <LeaderboardHubPanel />
+        ) : topGroup === 'spaces' && (
           <div className="space-y-4">
             <div className="sticky top-[var(--header-height)] z-20 -mx-4 border-b border-line bg-surface px-4 py-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
               <div className="inline-flex rounded-xl border border-line bg-surface-muted p-1 text-xs font-semibold">
@@ -387,12 +411,12 @@ export function CommunityHubPage() {
         )}
 
         {/* GROUP 2: KHÁM PHÁ */}
-        {topGroup === 'discover' && (
+        {!isLeaderboardView && topGroup === 'discover' && (
           <CommunityDiscoverPanel onJumpToRequests={() => handleSelectTab('requests')} />
         )}
 
         {/* GROUP 3: HÒM THƯ & TIN NHẮN */}
-        {topGroup === 'messages' && (
+        {!isLeaderboardView && topGroup === 'messages' && (
           <div className="space-y-4">
             <div className="sticky top-[var(--header-height)] z-20 -mx-4 border-b border-line bg-surface px-4 py-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
               <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-surface-muted p-1 text-xs font-semibold sm:w-fit">

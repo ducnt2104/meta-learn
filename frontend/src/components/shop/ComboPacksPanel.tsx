@@ -15,7 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import { V6_THEME_COMBO_PACKS, type ThemeComboPack } from '@/catalog/v6CatalogData';
+import { V7_SHOP_BUNDLES } from '@/catalog/v7CatalogData';
 import { getRarityMeta } from '@/catalog/types';
+import {
+  buyShopBundleV7,
+  fetchShopBundlesV7,
+  type ShopBundleV7,
+} from '@/lib/apiV7ShopSocial';
+import { equipExamShopItem } from '@/lib/api';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
@@ -321,6 +328,7 @@ export const ComboPacksPanel: React.FC = () => {
   const toast = useToast();
 
   const [combos, setCombos] = useState<ThemeComboPack[]>(V6_THEME_COMBO_PACKS);
+  const [v7Bundles, setV7Bundles] = useState<ShopBundleV7[]>(V7_SHOP_BUNDLES);
   const [loading, setLoading] = useState(false);
   const [previewCombo, setPreviewCombo] = useState<ThemeComboPack | null>(null);
   const [buyingId, setBuyingId] = useState<string | null>(null);
@@ -329,11 +337,16 @@ export const ComboPacksPanel: React.FC = () => {
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    void fetchShopCombosV6()
-      .then((list) => {
-        if (alive && list.length > 0) setCombos(list);
+    void Promise.allSettled([fetchShopCombosV6(), fetchShopBundlesV7()])
+      .then(([combosRes, bundlesRes]) => {
+        if (!alive) return;
+        if (combosRes.status === 'fulfilled' && combosRes.value.length > 0) {
+          setCombos(combosRes.value);
+        }
+        if (bundlesRes.status === 'fulfilled' && bundlesRes.value.length > 0) {
+          setV7Bundles(bundlesRes.value);
+        }
       })
-      .catch(() => {})
       .finally(() => {
         if (alive) setLoading(false);
       });
@@ -341,6 +354,104 @@ export const ComboPacksPanel: React.FC = () => {
       alive = false;
     };
   }, []);
+
+  const computeBundleDynamicPrice = (bundle: ShopBundleV7) => {
+    const ownedPieces = bundle.pieces.filter((p) => p.owned || isOwned(p.item_id));
+    const ownedCount = ownedPieces.length;
+    const allOwned = ownedCount >= bundle.pieces.length && bundle.pieces.length > 0;
+    const deductionRatio = bundle.pieces.length > 0 ? ownedCount / bundle.pieces.length : 0;
+    const deductedMlc =
+      typeof bundle.owned_deduction_mlc === 'number'
+        ? bundle.owned_deduction_mlc
+        : Math.round(bundle.price_mlc * deductionRatio);
+    const finalMlc = allOwned
+      ? 0
+      : typeof bundle.final_price_mlc === 'number'
+      ? bundle.final_price_mlc
+      : Math.max(0, bundle.price_mlc - deductedMlc);
+    const finalMld = allOwned
+      ? 0
+      : typeof bundle.final_price_mld === 'number'
+      ? bundle.final_price_mld
+      : Math.max(0, Math.round(bundle.price_mld * (1 - deductionRatio)));
+    return { ownedCount, allOwned, deductedMlc, finalMlc, finalMld };
+  };
+
+  const handleBuyV7Bundle = async (bundle: ShopBundleV7) => {
+    if (!isAuthenticated) {
+      toast.info('Vui lòng đăng nhập để mua Bộ Chủ Đề.');
+      return;
+    }
+    const pricing = computeBundleDynamicPrice(bundle);
+    const userMld = wallet.mld_balance ?? wallet.mlg_balance ?? 0;
+    if (wallet.balance < pricing.finalMlc) {
+      toast.warning(
+        `Cần thêm ${(pricing.finalMlc - wallet.balance).toLocaleString('vi-VN')} MLC để sở hữu "${bundle.name}".`
+      );
+      return;
+    }
+    if (pricing.finalMld > userMld) {
+      toast.warning(`Cần ${pricing.finalMld} MLD (hiện có ${userMld} MLD) để sở hữu "${bundle.name}".`);
+      return;
+    }
+    setBuyingId(bundle.id);
+    try {
+      const res = await buyShopBundleV7(bundle.id);
+      applyWalletReconciliation({
+        ...res,
+        inventoryDelta: [
+          ...(res.inventoryDelta || []),
+          ...(res.granted_items || []),
+          ...bundle.pieces.map((p) => p.item_id),
+        ],
+      });
+      playSfx(pricing.finalMld > 0 ? 'purchase_mld' : 'purchase_mlc');
+      dispatchTaskEffect();
+      toast.success(`Đã sở hữu trọn bộ "${bundle.name}"!`, {
+        action: { label: 'Áp dụng ngay', onClick: () => void handleApplyV7Bundle(bundle) },
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể mua bộ chủ đề lúc này.');
+    } finally {
+      setBuyingId(null);
+    }
+  };
+
+  const handleApplyV7Bundle = async (bundle: ShopBundleV7) => {
+    if (!isAuthenticated) {
+      toast.info('Vui lòng đăng nhập để áp dụng Bộ Chủ Đề.');
+      return;
+    }
+    setApplyingId(bundle.id);
+    try {
+      for (const piece of bundle.pieces) {
+        if (!isOwned(piece.item_id)) continue;
+        if (
+          piece.category === 'exam_theme' ||
+          piece.category === 'answer_effect' ||
+          piece.category === 'transition_effect' ||
+          piece.category === 'timer_skin' ||
+          piece.category === 'celebration_effect'
+        ) {
+          await equipExamShopItem(piece.item_id, piece.category).catch(() => {});
+        } else if (piece.slot === 'avatar_frame') {
+          equipItem('avatar_frames', piece.item_id);
+        } else if (piece.slot === 'cursor_trail') {
+          equipItem('cursor_trails', piece.item_id);
+        } else if (piece.slot === 'background') {
+          equipItem('backgrounds', piece.item_id);
+        } else if (piece.slot === 'title') {
+          equipItem('titles', piece.item_id);
+        }
+      }
+      await refreshWallet();
+      playSfx('upgrade_t4');
+      dispatchTaskEffect();
+      toast.success(`Đã trang bị đồng bộ "${bundle.name}"!`);
+    } finally {
+      setApplyingId(null);
+    }
+  };
 
   const countOwnedInCombo = (combo: ThemeComboPack): number =>
     combo.item_ids.filter((id) => isOwned(id)).length;
@@ -427,7 +538,184 @@ export const ComboPacksPanel: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
+      {/* v7 Bundle-First Section: Exam Room & Full Theme Bundles with Auto Owned-Item Deduction */}
+      <section className="space-y-3.5">
+        <div className="card flex flex-wrap items-center justify-between gap-3 border-fuchsia-500/35 bg-gradient-to-r from-indigo-500/10 via-fuchsia-500/10 to-sky-500/10 p-4">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-fuchsia-500/15 text-fuchsia-600 dark:text-fuchsia-300">
+              <Sparkles className="h-6 w-6" />
+            </span>
+            <div>
+              <h2 className="text-base font-extrabold text-ink">
+                Bộ Chủ Đề Phòng Thi & Toàn Diện · Tự động trừ giá món đã có
+              </h2>
+              <p className="text-xs text-ink-muted">
+                Mua gộp trọn bộ tiết kiệm 30% và phối lẻ từng món bất kỳ lúc nào trong Tủ đồ Hồ sơ.
+              </p>
+            </div>
+          </div>
+          {loading && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Đang đồng bộ...
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {v7Bundles.map((bundle) => {
+            const rarityMeta = getRarityMeta(bundle.rarity);
+            const pricing = computeBundleDynamicPrice(bundle);
+            const busyPurchase = buyingId === bundle.id;
+            const busyApply = applyingId === bundle.id;
+
+            return (
+              <article
+                key={bundle.id}
+                className="card flex flex-col justify-between overflow-hidden p-0 transition-all hover:border-line-strong"
+                style={{ borderColor: rarityMeta.borderColor }}
+              >
+                <div
+                  className="relative p-4 text-white"
+                  style={{
+                    background: `linear-gradient(135deg, ${bundle.colors[0]}, ${bundle.colors[1]}, ${bundle.colors[2]})`,
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded-full bg-black/35 px-2.5 py-0.5 text-[10px] font-extrabold">
+                      {rarityMeta.label}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {bundle.featured_badge && (
+                        <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-slate-950">
+                          {bundle.featured_badge}
+                        </span>
+                      )}
+                      <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                        -{bundle.discount_percent}%
+                      </span>
+                    </div>
+                  </div>
+                  <h3 className="mt-2.5 text-base font-extrabold drop-shadow">{bundle.name}</h3>
+                  <p className="mt-0.5 text-xs text-white/85">{bundle.tagline}</p>
+                </div>
+
+                <div className="flex flex-1 flex-col justify-between space-y-3 p-4">
+                  <div className="space-y-2.5">
+                    <p className="text-xs leading-relaxed text-ink-muted">{bundle.description}</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {bundle.pieces.map((p) => {
+                        const ownedPiece = p.owned || isOwned(p.item_id);
+                        return (
+                          <span
+                            key={p.item_id}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-semibold ${
+                              ownedPiece
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : 'border-line bg-surface-muted/60 text-ink-secondary'
+                            }`}
+                          >
+                            {ownedPiece ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <Layers className="h-3 w-3 text-accent-500" />
+                            )}
+                            {p.slot_label}: {p.name}
+                          </span>
+                        );
+                      })}
+                    </div>
+                    {pricing.ownedCount > 0 && !pricing.allOwned && (
+                      <p className="rounded-lg bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        Đã sở hữu {pricing.ownedCount}/{bundle.pieces.length} món · Giảm trừ thêm{' '}
+                        {pricing.deductedMlc.toLocaleString('vi-VN')} MLC!
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2 border-t border-line pt-3">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-sm font-extrabold">
+                        {pricing.allOwned ? (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            Đã sở hữu đủ bộ
+                          </span>
+                        ) : (
+                          <>
+                            {pricing.finalMlc > 0 && (
+                              <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                                <Coins className="h-4 w-4" />
+                                {pricing.finalMlc.toLocaleString('vi-VN')} MLC
+                              </span>
+                            )}
+                            {pricing.finalMld > 0 && (
+                              <span className="inline-flex items-center gap-1 text-sky-600 dark:text-cyan-400">
+                                <Gem className="h-4 w-4" />
+                                {pricing.finalMld} MLD
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      {!pricing.allOwned && bundle.original_price_mlc > pricing.finalMlc && (
+                        <span className="font-mono text-xs text-ink-muted line-through">
+                          {bundle.original_price_mlc.toLocaleString('vi-VN')} MLC
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {pricing.allOwned ? (
+                        <button
+                          type="button"
+                          disabled={busyApply}
+                          onClick={() => void handleApplyV7Bundle(bundle)}
+                          className="btn-accent min-h-[42px] w-full text-xs font-bold"
+                        >
+                          {busyApply ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Wand2 className="h-4 w-4" />
+                          )}
+                          Áp dụng trọn bộ ngay
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyPurchase}
+                            onClick={() => void handleBuyV7Bundle(bundle)}
+                            className="btn-accent min-h-[42px] flex-1 text-xs font-bold"
+                          >
+                            {busyPurchase ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Package className="h-4 w-4" />
+                            )}
+                            Mua trọn bộ
+                          </button>
+                          {pricing.ownedCount > 0 && (
+                            <button
+                              type="button"
+                              disabled={busyApply}
+                              onClick={() => void handleApplyV7Bundle(bundle)}
+                              className="btn-secondary min-h-[42px] px-3 text-xs font-semibold"
+                            >
+                              Dùng món đã có
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
       <div className="card flex flex-wrap items-center justify-between gap-3 border-accent-500/35 bg-gradient-to-r from-indigo-500/10 via-fuchsia-500/10 to-cyan-500/10 p-4">
         <div className="flex items-center gap-3">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-accent-600/15 text-accent-600">
@@ -442,12 +730,6 @@ export const ComboPacksPanel: React.FC = () => {
             </p>
           </div>
         </div>
-        {loading && (
-          <span className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Đang đồng bộ...
-          </span>
-        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

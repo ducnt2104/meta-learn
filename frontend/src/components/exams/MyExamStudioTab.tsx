@@ -249,7 +249,7 @@ export function MyExamStudioTab() {
     const text = `Mã đề: ${exam.code} | Link làm bài: ${shareUrl}`;
     try {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-        throw new Error('Clipboard API unavailable');
+        throw new Error('Trình duyệt không hỗ trợ sao chép tự động');
       }
       await navigator.clipboard.writeText(text);
       setCopiedId(exam.id);

@@ -38,6 +38,7 @@ export type RealtimeEventType =
   | 'community:request_updated'
   | 'community:disbanded'
   | 'presence:update'
+  | 'presence:activity'
   | 'class:updated';
 
 export type RealtimeConnectionStatus = 'disconnected' | 'connecting' | 'connected';
@@ -113,6 +114,7 @@ export class RealtimeWsClient {
   private lastDisconnectedAtMs = 0;
   private lastPongAtMs = 0;
   private lifecycleBound = false;
+  private lastPresencePayload: Record<string, unknown> | null = null;
 
   getStatus(): RealtimeConnectionStatus {
     return this.status;
@@ -261,6 +263,9 @@ export class RealtimeWsClient {
         for (const ch of this.joinedChannels) {
           this.send(this.buildJoinPacket(ch));
         }
+        if (this.lastPresencePayload) {
+          this.send({ type: 'presence:activity', ...this.lastPresencePayload });
+        }
       };
 
       socket.onmessage = (ev: MessageEvent) => {
@@ -343,6 +348,22 @@ export class RealtimeWsClient {
     } catch {
       return false;
     }
+  }
+
+  /** Reports live route & user activity over the persistent WS channel for Admin Real-Time Inspector. */
+  sendPresenceActivity(activity: {
+    page: string;
+    page_label: string;
+    activity_label: string;
+    detail?: string;
+    started_at_ms: number;
+  }): boolean {
+    this.lastPresencePayload = activity;
+    return this.send({
+      type: 'presence:activity',
+      ...activity,
+      ts: Date.now(),
+    });
   }
 
   recordChannelLastMessage(channelId: string, msgId: string, createdAtMs?: number): void {

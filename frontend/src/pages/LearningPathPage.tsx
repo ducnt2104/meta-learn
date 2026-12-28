@@ -969,9 +969,11 @@ export function LearningPathPage() {
                 )}
 
                 {activeMod.key_formulas && activeMod.key_formulas.length > 0 && (
-                  <div className="print-avoid-break rounded-xl border border-line bg-surface-muted/70 p-4">
-                    <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-muted">Công thức trọng tâm</p>
-                    <div className="space-y-1.5">
+                  <div className="print-avoid-break rounded-2xl border-l-4 border-l-accent-600 border-y border-r border-accent-500/30 bg-accent-500/5 p-4 sm:p-5">
+                    <p className="mb-2 text-xs font-bold uppercase tracking-wide text-accent-700 dark:text-accent-300">
+                      Định nghĩa & Công thức trọng tâm
+                    </p>
+                    <div className="space-y-2 overflow-x-auto text-[15px] leading-[1.72]">
                       {activeMod.key_formulas.map((f, fi) => (
                         <MathText key={fi} text={f.includes('$') ? f : `$$${f}$$`} block className="reading-prose" />
                       ))}
@@ -979,7 +981,11 @@ export function LearningPathPage() {
                   </div>
                 )}
 
-                {activeMod.content_markdown && <MarkdownRichBlock markdown={activeMod.content_markdown} />}
+                {activeMod.content_markdown && (
+                  <div className="overflow-x-auto text-[15.5px] leading-[1.72]">
+                    <MarkdownRichBlock markdown={activeMod.content_markdown} />
+                  </div>
+                )}
 
                 {/* Interactive JSON-Tree Mindmap Section */}
                 <div className="space-y-3 border-t border-line pt-5">
@@ -1185,14 +1191,14 @@ export function LearningPathPage() {
                     type="button"
                     onClick={() => handleCompleteModule(activeMod)}
                     disabled={completingModId === activeMod.id}
-                    className="btn-primary"
+                    className="btn-primary min-h-[44px] md:min-h-[38px]"
                   >
                     <CheckCircle2 className="h-4 w-4" />
                     {completingModId === activeMod.id
                       ? 'Đang lưu...'
                       : isModuleDone(activeMod)
                       ? 'Cập nhật hoàn thành'
-                      : 'Hoàn thành & Mở khóa module tiếp'}
+                      : 'Hoàn thành & Mở khóa bài tiếp theo'}
                   </button>
                 </div>
               </div>

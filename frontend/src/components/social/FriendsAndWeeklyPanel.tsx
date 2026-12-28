@@ -4,7 +4,9 @@ import {
   Check,
   Clock,
   Crown,
+  Edit3,
   Flame,
+  Heart,
   Loader2,
   MessageCircle,
   Search,
@@ -21,6 +23,17 @@ import { QuickProfileDrawer } from '@/components/social/QuickProfileDrawer';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { api } from '@/lib/api';
+import {
+  fetchFriendsAffinityV7,
+  fetchLeaderboardHubV7,
+  RELATIONSHIP_META_V7,
+  resolveRankEffectTier,
+  respondFriendRelationshipV7,
+  setFriendNicknameV7,
+  setFriendRelationshipV7,
+  type FriendAffinityEntryV7,
+  type RelationshipTagV7,
+} from '@/lib/apiV7ShopSocial';
 import { realtimeWs } from '@/lib/ws';
 
 export interface FriendCardItem {
@@ -123,19 +136,33 @@ export function FriendsAndWeeklyPanel({
   const [loadingWeekly, setLoadingWeekly] = useState(false);
   const [quickProfileKey, setQuickProfileKey] = useState<string | null>(null);
 
+  // v7 Affinity / Relationship / Custom Nickname state
+  const [affinityMap, setAffinityMap] = useState<Record<string, FriendAffinityEntryV7>>({});
+  const [editingNicknameId, setEditingNicknameId] = useState<string | null>(null);
+  const [nicknameDraft, setNicknameDraft] = useState('');
+  const [relPickerFriendId, setRelPickerFriendId] = useState<string | null>(null);
+
   const loadFriendsData = useCallback(async () => {
     if (!isAuthenticated) return;
     setLoadingFriends(true);
     try {
-      const [frRes, reqRes] = await Promise.all([
+      const [frRes, reqRes, affRes] = await Promise.allSettled([
         api.get<{ friends: FriendCardItem[] }>('/api/friends'),
         api.get<{ incoming: FriendCardItem[]; outgoing: FriendCardItem[] }>('/api/friends/requests'),
+        fetchFriendsAffinityV7(),
       ]);
-      setFriends(frRes.friends || []);
-      setIncoming(reqRes.incoming || []);
-      setOutgoing(reqRes.outgoing || []);
-    } catch {
-      // keep existing
+      if (frRes.status === 'fulfilled') setFriends(frRes.value.friends || []);
+      if (reqRes.status === 'fulfilled') {
+        setIncoming(reqRes.value.incoming || []);
+        setOutgoing(reqRes.value.outgoing || []);
+      }
+      if (affRes.status === 'fulfilled') {
+        const map: Record<string, FriendAffinityEntryV7> = {};
+        for (const item of affRes.value) {
+          if (item?.friend_user_id) map[item.friend_user_id] = item;
+        }
+        setAffinityMap(map);
+      }
     } finally {
       setLoadingFriends(false);
     }
@@ -149,15 +176,88 @@ export function FriendsAndWeeklyPanel({
         entries: WeeklyLeaderboardEntry[];
         my_rank: number | null;
       }>('/api/leaderboard/weekly');
-      setWeeklyKey(res.week_key || '');
-      setWeeklyEntries(res.entries || []);
-      setMyWeeklyRank(res.my_rank ?? null);
+      const rawList = Array.isArray(res?.entries) ? res.entries : [];
+      if (rawList.length > 0) {
+        setWeeklyKey(res.week_key || '');
+        setWeeklyEntries(rawList);
+        setMyWeeklyRank(res.my_rank ?? null);
+      } else {
+        // P0.3 Guaranteed Real Fallback via /api/leaderboards/hub so students NEVER see empty leaderboard
+        const hub = await fetchLeaderboardHubV7({ category: 'study', scope: 'public' }).catch(() => null);
+        if (hub && hub.entries.length > 0) {
+          setWeeklyKey(hub.period_label || res?.week_key || 'Tuần này');
+          setWeeklyEntries(
+            hub.entries.map((e) => ({
+              rank: e.rank,
+              user_id: e.user_id,
+              username: e.username || e.user_id,
+              full_name: e.display_name || e.full_name || 'Thành viên',
+              weekly_score: e.score,
+              exams_completed: 0,
+              focus_minutes: 0,
+              elo_rating: 1000,
+              daily_streak: e.daily_streak || 0,
+              equipped: e.equipped,
+            }))
+          );
+          setMyWeeklyRank(hub.my_rank ?? null);
+        } else {
+          setWeeklyKey(res?.week_key || '');
+          setWeeklyEntries([]);
+          setMyWeeklyRank(res?.my_rank ?? null);
+        }
+      }
     } catch {
       // keep existing
     } finally {
       setLoadingWeekly(false);
     }
   }, []);
+
+  const handleSetRelationship = async (friendId: string, tag: RelationshipTagV7 | null) => {
+    setBusyId(`rel:${friendId}`);
+    try {
+      const res = await setFriendRelationshipV7(friendId, tag);
+      setRelPickerFriendId(null);
+      if (res?.pending) {
+        toast.info('Đã gửi lời mời gắn nhãn mối quan hệ — chờ bạn bè xác nhận hai chiều!');
+      } else {
+        toast.success(tag ? `Đã cập nhật mối quan hệ "${RELATIONSHIP_META_V7[tag].label}"!` : 'Đã gỡ nhãn mối quan hệ.');
+      }
+      await loadFriendsData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể cập nhật mối quan hệ.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRespondRelationship = async (friendId: string, accept: boolean) => {
+    setBusyId(`rel_resp:${friendId}`);
+    try {
+      await respondFriendRelationshipV7(friendId, accept);
+      toast.success(accept ? 'Đã xác nhận mối quan hệ hai chiều!' : 'Đã từ chối lời mời gắn nhãn.');
+      await loadFriendsData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể phản hồi lúc này.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSaveNickname = async (friendId: string) => {
+    setBusyId(`nick:${friendId}`);
+    try {
+      await setFriendNicknameV7(friendId, nicknameDraft);
+      setEditingNicknameId(null);
+      toast.success(nicknameDraft.trim() ? 'Đã lưu biệt danh mới!' : 'Đã xóa biệt danh.');
+      await loadFriendsData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể cập nhật biệt danh.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   useEffect(() => {
     void loadFriendsData();
@@ -507,47 +607,165 @@ export function FriendsAndWeeklyPanel({
               <div className="grid gap-3 sm:grid-cols-2">
                 {friends.map((fr) => {
                   const pres = presenceLabelVi(fr.presence_status, fr.online);
+                  const aff = affinityMap[fr.id];
+                  const affPoints = aff?.affinity_points ?? 0;
+                  const affNext = Math.max(100, aff?.next_level_points ?? 100);
+                  const affPct = Math.min(100, Math.round((affPoints / affNext) * 100));
+                  const relMeta = aff?.relationship_tag ? RELATIONSHIP_META_V7[aff.relationship_tag] : null;
+                  const pendingIncomingRel =
+                    aff?.pending_relationship_tag && aff.pending_from_user_id === fr.id
+                      ? RELATIONSHIP_META_V7[aff.pending_relationship_tag]
+                      : null;
+                  const displayName = aff?.nickname?.trim() || fr.full_name;
+
                   return (
                     <div
                       key={fr.id}
                       className="flex flex-col justify-between gap-3 rounded-2xl border border-line bg-surface-muted/35 p-3.5"
                     >
-                      <button
-                        type="button"
-                        onClick={() => setQuickProfileKey(fr.username || fr.id)}
-                        className="flex items-center gap-3 text-left hover:opacity-90"
-                      >
-                        <AvatarRenderer
-                          size={44}
-                          avatarId={fr.equipped?.avatar}
-                          frameId={fr.equipped?.avatar_frame}
-                          customAvatarUrl={fr.equipped?.custom_avatar_url}
-                          alt={fr.full_name}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="truncate text-sm font-bold text-ink">{fr.full_name}</p>
-                            <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${pres.pillCls}`}>
-                              <span className={`h-1.5 w-1.5 rounded-full ${pres.dotCls}`} />
-                              {pres.label}
+                      <div className="space-y-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setQuickProfileKey(fr.username || fr.id)}
+                          className="flex w-full items-center gap-3 text-left hover:opacity-90"
+                        >
+                          <AvatarRenderer
+                            size={44}
+                            avatarId={fr.equipped?.avatar}
+                            frameId={fr.equipped?.avatar_frame}
+                            customAvatarUrl={fr.equipped?.custom_avatar_url}
+                            alt={fr.full_name}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="truncate text-sm font-bold text-ink">{displayName}</p>
+                              {aff?.nickname && (
+                                <span className="truncate text-[10px] text-ink-muted">({fr.full_name})</span>
+                              )}
+                              {relMeta && (
+                                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${relMeta.badgeCls}`}>
+                                  {relMeta.emoji} {relMeta.label}
+                                </span>
+                              )}
+                              <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${pres.pillCls}`}>
+                                <span className={`h-1.5 w-1.5 rounded-full ${pres.dotCls}`} />
+                                {pres.label}
+                              </span>
+                            </div>
+                            <p className="truncate text-xs text-ink-muted">
+                              @{fr.username} · Lv.{fr.level} · <Flame className="inline h-3 w-3 text-orange-500" /> {fr.daily_streak}d · Elo {fr.elo_rating}
+                            </p>
+                            {fr.equipped?.title && (
+                              <div className="mt-0.5">
+                                <TitleRenderer titleId={fr.equipped.title} size="xs" />
+                              </div>
+                            )}
+                          </div>
+                        </button>
+
+                        {/* Affinity Progress Bar + Intimacy Level */}
+                        <div className="rounded-xl border border-line/70 bg-surface px-2.5 py-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="inline-flex items-center gap-1 font-bold text-rose-600 dark:text-rose-400">
+                              <Heart className="h-3 w-3" /> Thiện cảm Cấp {aff?.intimacy_level ?? 1} · {aff?.intimacy_label || 'Bạn mới'}
+                            </span>
+                            <span className="font-mono text-[10px] font-bold text-ink-muted">
+                              {affPoints}/{affNext}
                             </span>
                           </div>
-                          <p className="truncate text-xs text-ink-muted">
-                            @{fr.username} · Lv.{fr.level} · <Flame className="inline h-3 w-3 text-orange-500" /> {fr.daily_streak}d · Elo {fr.elo_rating}
-                          </p>
-                          {fr.equipped?.title && (
-                            <div className="mt-0.5">
-                              <TitleRenderer titleId={fr.equipped.title} size="xs" />
-                            </div>
-                          )}
+                          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-rose-400 via-pink-500 to-amber-400 transition-all"
+                              style={{ width: `${affPct}%` }}
+                            />
+                          </div>
                         </div>
-                      </button>
+
+                        {/* Pending 2-way Relationship Confirmation */}
+                        {pendingIncomingRel && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-400/50 bg-rose-500/10 px-2.5 py-2 text-[11px]">
+                            <span className="font-bold text-rose-700 dark:text-rose-200">
+                              Muốn gắn nhãn {pendingIncomingRel.emoji} {pendingIncomingRel.label} cùng bạn
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleRespondRelationship(fr.id, true)}
+                                className="rounded-lg bg-rose-600 px-2.5 py-1 text-[10px] font-bold text-white"
+                              >
+                                Đồng ý
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRespondRelationship(fr.id, false)}
+                                className="rounded-lg border border-line bg-surface px-2 py-1 text-[10px] font-semibold text-ink-muted"
+                              >
+                                Từ chối
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Inline Nickname Editor */}
+                        {editingNicknameId === fr.id && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              maxLength={40}
+                              value={nicknameDraft}
+                              onChange={(e) => setNicknameDraft(e.target.value)}
+                              placeholder="Đặt biệt danh hiển thị trong Chat & Hồ sơ..."
+                              className="input min-h-[36px] flex-1 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyId === `nick:${fr.id}`}
+                              onClick={() => void handleSaveNickname(fr.id)}
+                              className="btn-accent min-h-[36px] px-2.5 text-xs"
+                            >
+                              Lưu
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingNicknameId(null)}
+                              className="btn-secondary min-h-[36px] px-2 text-xs"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+
+                        {/* 2-Way Relationship Tag Selector */}
+                        {relPickerFriendId === fr.id && (
+                          <div className="flex flex-wrap gap-1 rounded-xl border border-line bg-surface p-2">
+                            {(Object.keys(RELATIONSHIP_META_V7) as RelationshipTagV7[]).map((tag) => {
+                              const m = RELATIONSHIP_META_V7[tag];
+                              const active = aff?.relationship_tag === tag;
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  disabled={busyId === `rel:${fr.id}`}
+                                  onClick={() => void handleSetRelationship(fr.id, active ? null : tag)}
+                                  className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                                    active
+                                      ? 'border-rose-500 bg-rose-600 text-white'
+                                      : 'border-line bg-surface-muted/60 text-ink hover:bg-surface-muted'
+                                  }`}
+                                >
+                                  {m.emoji} {m.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => navigate(`/community?tab=chat&dm=${encodeURIComponent(fr.id)}`)}
-                          className="btn-secondary min-h-[36px] flex-1 px-2.5 text-xs"
+                          className="btn-secondary min-h-[38px] flex-1 px-2.5 text-xs"
                         >
                           <MessageCircle className="h-3.5 w-3.5 text-accent-600" /> Nhắn tin
                         </button>
@@ -555,9 +773,34 @@ export function FriendsAndWeeklyPanel({
                           type="button"
                           disabled={busyId === fr.id}
                           onClick={() => void handleChallengeDuel(fr)}
-                          className="btn-accent min-h-[36px] flex-1 px-2.5 text-xs"
+                          className="btn-accent min-h-[38px] flex-1 px-2.5 text-xs"
                         >
                           <Swords className="h-3.5 w-3.5" /> Thách đấu 1v1
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRelPickerFriendId((cur) => (cur === fr.id ? null : fr.id));
+                            setEditingNicknameId(null);
+                          }}
+                          title="Chọn nhãn Mối quan hệ"
+                          aria-label="Chọn nhãn Mối quan hệ"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line text-rose-500 hover:bg-rose-500/10"
+                        >
+                          <Heart className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingNicknameId((cur) => (cur === fr.id ? null : fr.id));
+                            setNicknameDraft(aff?.nickname || '');
+                            setRelPickerFriendId(null);
+                          }}
+                          title="Đặt biệt danh"
+                          aria-label="Đặt biệt danh"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line text-ink-secondary hover:bg-surface-muted"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
@@ -609,6 +852,7 @@ export function FriendsAndWeeklyPanel({
             <div className="divide-y divide-line rounded-2xl border border-line">
               {weeklyEntries.map((row) => {
                 const isMe = user?.id === row.user_id;
+                const eff = resolveRankEffectTier(row.rank);
                 const rankCls =
                   row.rank === 1
                     ? 'ml-rank-top1'
@@ -617,6 +861,16 @@ export function FriendsAndWeeklyPanel({
                     : row.rank === 3
                     ? 'ml-rank-top3'
                     : '';
+                const nameCls =
+                  eff === 'top1'
+                    ? 'ml-rank-name-top1'
+                    : eff === 'top2'
+                    ? 'ml-rank-name-top2'
+                    : eff === 'top3'
+                    ? 'ml-rank-name-top3'
+                    : eff === 'top10'
+                    ? 'ml-rank-name-top10'
+                    : 'text-ink';
                 return (
                   <button
                     key={row.user_id}
@@ -648,7 +902,8 @@ export function FriendsAndWeeklyPanel({
                         alt={row.full_name}
                       />
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-ink">
+                        <p className={`truncate text-sm font-extrabold ${nameCls}`}>
+                          {row.rank === 1 && <Crown className="mr-1 inline h-3.5 w-3.5 text-amber-500" />}
                           {row.full_name}{' '}
                           {isMe && <span className="text-xs font-semibold text-accent-600">(Bạn)</span>}
                         </p>

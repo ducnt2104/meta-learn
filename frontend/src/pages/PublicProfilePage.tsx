@@ -7,11 +7,14 @@ import {
   Calendar,
   Check,
   Clock,
+  Crown,
   Edit3,
   Flame,
   FlaskConical,
   Gift,
   GraduationCap,
+  Heart,
+  Layers,
   Lock,
   MessageCircle,
   Save,
@@ -29,10 +32,18 @@ import {
 import { Layout } from '@/components/Layout';
 import { LoadingSpinner } from '@/components/EmptyState';
 import { ChatGiftMlcModal } from '@/components/chat/ChatModals';
+import { ProfileWardrobePanel } from '@/components/shop/ProfileWardrobePanel';
 import { StudyPetWidget } from '@/components/shop/StudyPetWidget';
 import { presenceLabelVi } from '@/components/social/FriendsAndWeeklyPanel';
 import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
-import { CATALOG_BY_CATEGORY, getBannerById } from '@/catalog';
+import { ALL_SHOP_ITEMS, CATALOG_BY_CATEGORY, getBannerById } from '@/catalog';
+import { V7_EXPANDED_CATALOG } from '@/catalog/v7CatalogData';
+import {
+  fetchFriendsAffinityV7,
+  RELATIONSHIP_META_V7,
+  resolveRankEffectTier,
+  type FriendAffinityEntryV7,
+} from '@/lib/apiV7ShopSocial';
 import {
   isPhase2ItemId,
   resolvePhase2VisualMeta,
@@ -52,7 +63,23 @@ import {
 } from '@/lib/format';
 import type { PublicProfileActivityDay } from '@/types';
 
-type ProfileExtended = PublicProfileV6;
+type ProfileExtended = PublicProfileV6 & {
+  total_study_hours?: number;
+  focus_minutes?: number;
+  avg_accuracy?: number;
+  top3_rate?: number;
+  longest_streak?: number;
+  collection_percent?: number;
+  teacher_badges?: Array<{
+    id: string;
+    name: string;
+    description?: string;
+    teacher_name?: string;
+    colors?: [string, string];
+    awarded_at?: string;
+  }>;
+  relationships?: FriendAffinityEntryV7[];
+};
 
 function build180DayGrid(raw: PublicProfileActivityDay[]): PublicProfileActivityDay[] {
   const map = new Map<string, PublicProfileActivityDay>();
@@ -110,6 +137,8 @@ export function PublicProfilePage() {
   const [privacyDraft, setPrivacyDraft] = useState<'public' | 'friends' | 'private'>('public');
   const [badgesDraft, setBadgesDraft] = useState<string[]>([]);
   const [savingBio, setSavingBio] = useState(false);
+  const [profileTab, setProfileTab] = useState<'overview' | 'wardrobe' | 'social'>('overview');
+  const [myAffinities, setMyAffinities] = useState<FriendAffinityEntryV7[]>([]);
   const [, setExpansionRev] = useState(0);
 
   useEffect(() => subscribePhase2Expansion(() => setExpansionRev((r) => r + 1)), []);
@@ -183,6 +212,11 @@ export function PublicProfilePage() {
     void loadProfile();
   }, [loadProfile]);
 
+  useEffect(() => {
+    if (!isSelf || !isAuthenticated) return;
+    void fetchFriendsAffinityV7().then(setMyAffinities);
+  }, [isSelf, isAuthenticated]);
+
   const heatmapDays = useMemo(
     () => build180DayGrid(profile?.activity_heatmap || []),
     [profile?.activity_heatmap]
@@ -192,6 +226,46 @@ export function PublicProfilePage() {
     () => heatmapDays.filter((d) => d.count > 0).length,
     [heatmapDays]
   );
+
+  const rankEffectTier = useMemo(
+    () => resolveRankEffectTier(profile?.weekly_rank ?? null),
+    [profile?.weekly_rank]
+  );
+
+  const realCollectionPct = useMemo(() => {
+    if (typeof profile?.collection_percent === 'number' && profile.collection_percent >= 0) {
+      return Math.min(100, Math.round(profile.collection_percent * 10) / 10);
+    }
+    if (!isSelf) return 0;
+    const totalPool = ALL_SHOP_ITEMS.length + V7_EXPANDED_CATALOG.length;
+    if (totalPool <= 0) return 0;
+    const ownedLen = (wallet.owned_items || []).length;
+    return Math.min(100, Math.round((ownedLen / totalPool) * 1000) / 10);
+  }, [profile?.collection_percent, isSelf, wallet.owned_items]);
+
+  const realStudyHours = useMemo(() => {
+    if (typeof profile?.total_study_hours === 'number') return profile.total_study_hours;
+    if (typeof profile?.focus_minutes === 'number') return Math.round((profile.focus_minutes / 60) * 10) / 10;
+    return Math.round((totalActiveDays * 0.75) * 10) / 10;
+  }, [profile?.total_study_hours, profile?.focus_minutes, totalActiveDays]);
+
+  const realAccuracyPct = useMemo(() => {
+    if (typeof profile?.avg_accuracy === 'number') return Math.round(profile.avg_accuracy);
+    if (typeof profile?.avg_score === 'number' && profile.avg_score > 0) {
+      return Math.min(100, Math.round(profile.avg_score * 10));
+    }
+    return 0;
+  }, [profile?.avg_accuracy, profile?.avg_score]);
+
+  const showcasedRelationships = useMemo(() => {
+    const src =
+      Array.isArray(profile?.relationships) && profile.relationships.length > 0
+        ? profile.relationships
+        : isSelf
+        ? myAffinities
+        : [];
+    return src.filter((r) => r.relationship_tag || r.affinity_points > 0).slice(0, 6);
+  }, [profile?.relationships, isSelf, myAffinities]);
 
   const levelInfo = useMemo(() => computeRpgLevel(profile?.xp ?? 0), [profile?.xp]);
 
@@ -377,6 +451,19 @@ export function PublicProfilePage() {
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:gap-5">
                 <div className="-mt-14 shrink-0 self-start rounded-full border-4 border-surface bg-surface p-0.5 shadow-lg sm:-mt-16">
+                <div
+                  className={`rounded-full p-0.5 ${
+                    rankEffectTier === 'top1'
+                      ? 'ml-rank-frame-top1 border-2'
+                      : rankEffectTier === 'top2'
+                      ? 'ml-rank-frame-top2 border-2'
+                      : rankEffectTier === 'top3'
+                      ? 'ml-rank-frame-top3 border-2'
+                      : rankEffectTier === 'top10'
+                      ? 'ml-rank-frame-top10 border-2'
+                      : ''
+                  }`}
+                >
                   <AvatarRenderer
                     size={88}
                     avatarId={profile.equipped?.avatar}
@@ -386,10 +473,38 @@ export function PublicProfilePage() {
                     alt={profile.full_name || profile.username}
                   />
                 </div>
+                </div>
 
                 <div className="min-w-0 space-y-1.5 pt-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="break-words text-xl font-bold leading-tight text-ink sm:text-2xl">
+                    {rankEffectTier && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                          rankEffectTier === 'top1'
+                            ? 'bg-amber-400 text-slate-950 shadow'
+                            : rankEffectTier === 'top2'
+                            ? 'bg-slate-300 text-slate-900'
+                            : rankEffectTier === 'top3'
+                            ? 'bg-orange-400 text-slate-950'
+                            : 'bg-indigo-500/20 text-indigo-600 dark:text-indigo-300'
+                        }`}
+                      >
+                        <Crown className="h-3.5 w-3.5" /> Top #{profile.weekly_rank}
+                      </span>
+                    )}
+                    <h1
+                      className={`break-words text-xl font-bold leading-tight sm:text-2xl ${
+                        rankEffectTier === 'top1'
+                          ? 'ml-rank-name-top1'
+                          : rankEffectTier === 'top2'
+                          ? 'ml-rank-name-top2'
+                          : rankEffectTier === 'top3'
+                          ? 'ml-rank-name-top3'
+                          : rankEffectTier === 'top10'
+                          ? 'ml-rank-name-top10'
+                          : 'text-ink'
+                      }`}
+                    >
                       {profile.full_name || profile.username}
                     </h1>
                     {profile.equipped?.badge && (
@@ -647,7 +762,128 @@ export function PublicProfilePage() {
           </div>
         </section>
 
-        {!canViewDetails ? (
+        {/* Profile Sub-Navigation Tabs: Overview | Mix-n-Match Wardrobe (Self) | Badges & Relationships */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          <button
+            type="button"
+            onClick={() => setProfileTab('overview')}
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-4 text-xs font-bold transition-colors ${
+              profileTab === 'overview'
+                ? 'border-accent-600 bg-accent-600 text-white shadow-sm'
+                : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted'
+            }`}
+          >
+            <Trophy className="h-4 w-4" /> Tổng quan Hồ sơ
+          </button>
+          {isSelf && (
+            <button
+              type="button"
+              onClick={() => setProfileTab('wardrobe')}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-4 text-xs font-bold transition-colors ${
+                profileTab === 'wardrobe'
+                  ? 'border-fuchsia-600 bg-fuchsia-600 text-white shadow-sm'
+                  : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted'
+              }`}
+            >
+              <Layers className="h-4 w-4" /> Tủ đồ & Phối đồ (5 Preset)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setProfileTab('social')}
+            className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-4 text-xs font-bold transition-colors ${
+              profileTab === 'social'
+                ? 'border-rose-500 bg-rose-600 text-white shadow-sm'
+                : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted'
+            }`}
+          >
+            <Heart className="h-4 w-4" /> Phù hiệu & Mối quan hệ
+          </button>
+        </div>
+
+        {profileTab === 'wardrobe' && isSelf ? (
+          <ProfileWardrobePanel />
+        ) : profileTab === 'social' ? (
+          <div className="grid gap-5 lg:grid-cols-2">
+            {/* Teacher-Awarded Custom Badges Cabinet */}
+            <section className="card space-y-3 p-5">
+              <h2 className="flex items-center gap-2 text-base font-bold text-ink">
+                <Award className="h-5 w-5 text-amber-500" />
+                Tủ Trưng Bày Phù Hiệu Giáo Viên Tặng
+              </h2>
+              {Array.isArray(profile.teacher_badges) && profile.teacher_badges.length > 0 ? (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {profile.teacher_badges.map((tb) => (
+                    <div
+                      key={tb.id}
+                      className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3"
+                    >
+                      <p className="text-sm font-extrabold text-ink">{tb.name}</p>
+                      {tb.description && (
+                        <p className="mt-0.5 text-xs text-ink-secondary">{tb.description}</p>
+                      )}
+                      {tb.teacher_name && (
+                        <p className="mt-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                          Trao tặng bởi: {tb.teacher_name}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-xl border border-dashed border-line p-6 text-center text-xs text-ink-muted">
+                  Chưa có phù hiệu đặc biệt từ giáo viên. Đạt thứ hạng cao trong các đề thi có thưởng để mở khóa!
+                </p>
+              )}
+            </section>
+
+            {/* Notable Relationships & Affinity */}
+            <section className="card space-y-3 p-5">
+              <h2 className="flex items-center gap-2 text-base font-bold text-ink">
+                <Heart className="h-5 w-5 text-rose-500" />
+                Mối Quan Hệ Nổi Bật & Thiện Cảm
+              </h2>
+              {showcasedRelationships.length > 0 ? (
+                <div className="space-y-2.5">
+                  {showcasedRelationships.map((rel) => {
+                    const tagMeta = rel.relationship_tag
+                      ? RELATIONSHIP_META_V7[rel.relationship_tag]
+                      : null;
+                    return (
+                      <div
+                        key={rel.friend_user_id}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/40 p-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-sm font-bold text-ink">
+                              {rel.nickname || rel.full_name || rel.username || 'Bạn học'}
+                            </p>
+                            {tagMeta && (
+                              <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${tagMeta.badgeCls}`}>
+                                {tagMeta.emoji} {tagMeta.label}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-ink-muted">
+                            Thân thiết Cấp {rel.intimacy_level} · {rel.intimacy_label}
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded-lg bg-rose-500/15 px-2.5 py-1 font-mono text-xs font-extrabold text-rose-600 dark:text-rose-300">
+                          {rel.affinity_points} điểm
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="rounded-xl border border-dashed border-line p-6 text-center text-xs text-ink-muted">
+                  Chưa có mối quan hệ đặc biệt nào được gắn nhãn. Kết bạn, trò chuyện và học nhóm để tăng điểm Thiện cảm!
+                </p>
+              )}
+            </section>
+          </div>
+        ) : !canViewDetails ? (
           <div className="card space-y-2 p-8 text-center">
             <Lock className="mx-auto h-8 w-8 text-ink-muted" />
             <p className="text-sm font-bold text-ink">Hồ sơ chi tiết đang ở chế độ riêng tư</p>
@@ -659,6 +895,42 @@ export function PublicProfilePage() {
           </div>
         ) : (
           <>
+            {/* Extended Real-Data Stats Grid (v7) */}
+            <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="card p-3.5">
+                <p className="text-[11px] text-ink-muted">Tổng giờ học</p>
+                <p className="mt-1 font-mono text-lg font-extrabold text-ink">{realStudyHours} giờ</p>
+              </div>
+              <div className="card p-3.5">
+                <p className="text-[11px] text-ink-muted">Độ chính xác TB</p>
+                <p className="mt-1 font-mono text-lg font-extrabold text-emerald-600">{realAccuracyPct}%</p>
+              </div>
+              <div className="card p-3.5">
+                <p className="text-[11px] text-ink-muted">Đề hoàn thành</p>
+                <p className="mt-1 font-mono text-lg font-extrabold text-ink">
+                  {formatCompactNumber(profile.total_exams_completed ?? 0)}
+                </p>
+              </div>
+              <div className="card p-3.5">
+                <p className="text-[11px] text-ink-muted">Tỷ lệ vào Top 3</p>
+                <p className="mt-1 font-mono text-lg font-extrabold text-amber-600">
+                  {typeof profile.top3_rate === 'number' ? `${Math.round(profile.top3_rate)}%` : '—'}
+                </p>
+              </div>
+              <div className="card p-3.5">
+                <p className="text-[11px] text-ink-muted">Chuỗi dài nhất</p>
+                <p className="mt-1 font-mono text-lg font-extrabold text-orange-500">
+                  {profile.longest_streak ?? profile.daily_streak ?? 0} ngày
+                </p>
+              </div>
+              <div className="card p-3.5">
+                <p className="text-[11px] text-ink-muted">Bộ sưu tập</p>
+                <p className="mt-1 font-mono text-lg font-extrabold text-fuchsia-600">
+                  {realCollectionPct}%
+                </p>
+              </div>
+            </section>
+
             {/* Stats + Study Pet */}
             <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
               <section className="grid grid-cols-2 gap-3">

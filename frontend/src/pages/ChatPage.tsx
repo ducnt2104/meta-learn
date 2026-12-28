@@ -3,20 +3,24 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertCircle,
+  Ban,
   BookOpen,
   ClipboardCheck,
   Clock,
   Coins,
   Compass,
+  Crown,
   ExternalLink,
   Flag,
   FlaskConical,
   Gift,
   Hash,
+  Heart,
   Loader2,
   Lock,
   Menu,
   MessageCircle,
+  Palette,
   Plus,
   RotateCcw,
   Search,
@@ -49,8 +53,25 @@ import { RoomModerationModal } from '@/components/chat/RoomModerationModal';
 import { StickerPicker } from '@/components/chat/StickerPicker';
 import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
 import { getChatBubbleById } from '@/catalog';
+import { V7_CHAT_ROOM_SKINS } from '@/catalog/v7CatalogData';
 import { isPhase2ItemId, resolvePhase2VisualMeta } from '@/catalog/phase2ExpansionLoader';
+import { GroupFundAndSkinsDrawer } from '@/components/social/GroupFundAndSkinsDrawer';
+import {
+  RoomQuickModerationDialog,
+  type QuickModAction,
+} from '@/components/social/RoomQuickModerationDialog';
 import { QuickProfileDrawer } from '@/components/social/QuickProfileDrawer';
+import {
+  fetchFriendsAffinityV7,
+  fetchFundV7,
+  fetchLeaderboardHubV7,
+  moderateRoomV7,
+  RELATIONSHIP_META_V7,
+  resolveRankEffectTier,
+  type FriendAffinityEntryV7,
+  type RankEffectTier,
+} from '@/lib/apiV7ShopSocial';
+import { isAdminRole } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
@@ -276,6 +297,8 @@ interface ChatMessageRowProps {
   isGlobalMod: boolean;
   canManageActiveRoom: boolean;
   isReactPickerOpen: boolean;
+  affinityEntry?: FriendAffinityEntryV7;
+  rankEffectTier?: RankEffectTier;
   onToggleReactPicker: (msgId: string) => void;
   onReact: (msgId: string, emoji: string) => void;
   onDelete: (msgId: string) => void;
@@ -293,6 +316,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
   isGlobalMod,
   canManageActiveRoom,
   isReactPickerOpen,
+  affinityEntry,
+  rankEffectTier,
   onToggleReactPicker,
   onReact,
   onDelete,
@@ -303,8 +328,30 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onOpenProfile,
 }: ChatMessageRowProps) {
   const isOwn = msg.sender_id === currentUserId;
-  const senderName =
+  const rawSenderName =
     msg.sender?.full_name || msg.sender?.username || msg.sender_name || 'Thành viên';
+  const senderName = !isOwn && affinityEntry?.nickname?.trim() ? affinityEntry.nickname.trim() : rawSenderName;
+  const relMeta = !isOwn && affinityEntry?.relationship_tag ? RELATIONSHIP_META_V7[affinityEntry.relationship_tag] : null;
+  const rankFrameCls =
+    rankEffectTier === 'top1'
+      ? 'ml-rank-frame-top1 border-2'
+      : rankEffectTier === 'top2'
+      ? 'ml-rank-frame-top2 border-2'
+      : rankEffectTier === 'top3'
+      ? 'ml-rank-frame-top3 border-2'
+      : rankEffectTier === 'top10'
+      ? 'ml-rank-frame-top10 border'
+      : '';
+  const rankNameCls =
+    rankEffectTier === 'top1'
+      ? 'ml-rank-name-top1 font-extrabold'
+      : rankEffectTier === 'top2'
+      ? 'ml-rank-name-top2 font-bold'
+      : rankEffectTier === 'top3'
+      ? 'ml-rank-name-top3 font-bold'
+      : rankEffectTier === 'top10'
+      ? 'ml-rank-name-top10 font-bold'
+      : 'font-semibold text-ink';
   const avatarId = msg.sender?.avatar ?? msg.sender_avatar ?? undefined;
   const frameId = msg.sender?.avatar_frame ?? msg.sender_avatar_frame ?? undefined;
   const titleId = msg.sender?.title ?? msg.sender_title ?? undefined;
@@ -348,7 +395,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
       <button
         type="button"
         onClick={() => onOpenProfile(msg.sender_id)}
-        className="shrink-0 rounded-full transition-transform hover:scale-105"
+        className={`shrink-0 rounded-full transition-transform hover:scale-105 ${rankFrameCls}`}
         title={`Xem hồ sơ nhanh ${senderName}`}
       >
         <AvatarRenderer
@@ -371,13 +418,19 @@ const ChatMessageRow = memo(function ChatMessageRow({
             isOwn ? 'flex-row-reverse' : ''
           }`}
         >
+          {rankEffectTier === 'top1' && <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
           <button
             type="button"
             onClick={() => onOpenProfile(msg.sender_id)}
-            className="font-semibold text-ink hover:text-accent-600 hover:underline"
+            className={`${rankNameCls} hover:underline`}
           >
             {senderName}
           </button>
+          {relMeta && (
+            <span className={`rounded-full border px-1.5 py-0 text-[9.5px] font-bold ${relMeta.badgeCls}`}>
+              {relMeta.emoji} {relMeta.label}
+            </span>
+          )}
           {msg.sender?.badge && <BadgeRenderer badgeId={msg.sender.badge} size={15} />}
           {titleId && <TitleRenderer titleId={titleId} size="xs" />}
           <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
@@ -629,6 +682,37 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
   const [restrictTarget, setRestrictTarget] = useState<{ id: string; name: string } | null>(null);
   const [reactPickerMsgId, setReactPickerMsgId] = useState<string | null>(null);
   const [quickProfileUserId, setQuickProfileUserId] = useState<string | null>(null);
+
+  // v7 Affinity/Nickname, Top 1/2/3/10 Rank FX, Room Fund & Skins, and Admin Quick Moderation
+  const [affinityByUserId, setAffinityByUserId] = useState<Record<string, FriendAffinityEntryV7>>({});
+  const [rankEffectByUserId, setRankEffectByUserId] = useState<Record<string, RankEffectTier>>({});
+  const [activeRoomSkinId, setActiveRoomSkinId] = useState<string>('default');
+  const [fundDrawerOpen, setFundDrawerOpen] = useState(false);
+  const [adminModBusy, setAdminModBusy] = useState(false);
+  const [pendingAdminAction, setPendingAdminAction] = useState<QuickModAction | null>(null);
+
+  const isSystemAdmin = isAdminRole(user?.role);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void fetchFriendsAffinityV7().then((list) => {
+      const map: Record<string, FriendAffinityEntryV7> = {};
+      for (const it of list) {
+        if (it?.friend_user_id) map[it.friend_user_id] = it;
+      }
+      setAffinityByUserId(map);
+    });
+    void fetchLeaderboardHubV7({ category: 'study', scope: 'public' })
+      .then((res) => {
+        const map: Record<string, RankEffectTier> = {};
+        for (const row of res.entries || []) {
+          const eff = resolveRankEffectTier(row.rank, row.rank_effect_tier);
+          if (eff && row.user_id) map[row.user_id] = eff;
+        }
+        setRankEffectByUserId(map);
+      })
+      .catch(() => {});
+  }, [user?.id]);
 
   // Slow-mode & Admin Mute live countdown
   const [slowModeUntilMs, setSlowModeUntilMs] = useState<number | null>(null);
@@ -1584,6 +1668,63 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
     setRestrictTarget(target);
   }, []);
 
+  useEffect(() => {
+    if (!activeChannel || activeChannel.kind === 'dm') {
+      setActiveRoomSkinId('default');
+      return;
+    }
+    const scope: 'class' | 'community' = activeChannel.kind === 'classroom' ? 'class' : 'community';
+    const targetId = activeChannel.classroom_id || activeChannel.id;
+    void fetchFundV7(scope, targetId)
+      .then((res) => setActiveRoomSkinId(res.active_skin_id || 'default'))
+      .catch(() => setActiveRoomSkinId('default'));
+  }, [activeChannel?.id, activeChannel?.kind, activeChannel?.classroom_id]);
+
+  const handleAdminModerateRoom = (action: QuickModAction) => {
+    if (!activeChannel || !isSystemAdmin || adminModBusy) return;
+    setPendingAdminAction(action);
+  };
+
+  const confirmAdminModerateRoom = async (action: QuickModAction, reason: string) => {
+    if (!activeChannel || !isSystemAdmin || adminModBusy) return;
+    const labels: Record<QuickModAction, string> = {
+      lock: 'Khóa phòng',
+      unlock: 'Mở khóa phòng',
+      ban: 'Cấm hoạt động phòng',
+      delete: 'Xóa vĩnh viễn phòng',
+    };
+    setAdminModBusy(true);
+    try {
+      await moderateRoomV7('chat', activeChannel.id, action, reason);
+      toast.success(`Đã thực hiện: ${labels[action]}!`);
+      setPendingAdminAction(null);
+      if (action === 'delete' || action === 'ban') {
+        setChannels((prev) => prev.filter((c) => c.id !== activeChannel.id));
+        setActiveChannelId('');
+      } else {
+        setChannels((prev) =>
+          prev.map((c) =>
+            c.id === activeChannel.id ? { ...c, is_locked: action === 'lock' } : c
+          )
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể thực hiện lệnh kiểm duyệt.');
+    } finally {
+      setAdminModBusy(false);
+    }
+  };
+
+  const activeSkinCss =
+    V7_CHAT_ROOM_SKINS.find((s) => s.id === activeRoomSkinId)?.cssClass || '';
+  const activeDmAffinity =
+    activeChannel?.kind === 'dm' && activeChannel.peer_user_id
+      ? affinityByUserId[activeChannel.peer_user_id]
+      : undefined;
+  const activeDmRelMeta = activeDmAffinity?.relationship_tag
+    ? RELATIONSHIP_META_V7[activeDmAffinity.relationship_tag]
+    : null;
+
   const typingList = Object.values(typingUsers);
 
   const railContent = (
@@ -1887,8 +2028,20 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="truncate text-sm font-bold text-ink sm:text-base">
-                    {activeChannel?.peer_name || activeChannel?.name || 'Chọn kênh trò chuyện'}
+                    {activeChannel?.kind === 'dm' && activeDmAffinity?.nickname?.trim()
+                      ? activeDmAffinity.nickname.trim()
+                      : activeChannel?.peer_name || activeChannel?.name || 'Chọn kênh trò chuyện'}
                   </h1>
+                  {activeDmRelMeta && (
+                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${activeDmRelMeta.badgeCls}`}>
+                      {activeDmRelMeta.emoji} {activeDmRelMeta.label}
+                    </span>
+                  )}
+                  {activeDmAffinity && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-600 dark:text-rose-300">
+                      <Heart className="h-2.5 w-2.5" /> Cấp {activeDmAffinity.intimacy_level} ({activeDmAffinity.affinity_points}đ)
+                    </span>
+                  )}
                   {activeChannel?.is_locked && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
                       <Lock className="h-2.5 w-2.5" /> Chỉ đọc
@@ -1916,7 +2069,50 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {activeChannel && activeChannel.kind !== 'dm' && (
+                <button
+                  type="button"
+                  onClick={() => setFundDrawerOpen(true)}
+                  className="btn-secondary min-h-[38px] px-3 py-1.5 text-xs font-semibold"
+                >
+                  <Palette className="h-3.5 w-3.5 text-fuchsia-600" />
+                  <span className="hidden sm:inline">Quỹ & Skin phòng</span>
+                </button>
+              )}
+
+              {isSystemAdmin && activeChannel && activeChannel.kind !== 'dm' && (
+                <div className="inline-flex items-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 p-0.5">
+                  <button
+                    type="button"
+                    disabled={adminModBusy}
+                    onClick={() => void handleAdminModerateRoom(activeChannel.is_locked ? 'unlock' : 'lock')}
+                    title={activeChannel.is_locked ? 'Mở khóa phòng (Quản trị)' : 'Khóa phòng (Quản trị)'}
+                    className="rounded-lg px-2 py-1 text-[11px] font-bold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                  >
+                    <Lock className="inline h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={adminModBusy}
+                    onClick={() => void handleAdminModerateRoom('ban')}
+                    title="Cấm phòng (Quản trị)"
+                    className="rounded-lg px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+                  >
+                    <Ban className="inline h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={adminModBusy}
+                    onClick={() => void handleAdminModerateRoom('delete')}
+                    title="Xóa phòng (Quản trị)"
+                    className="rounded-lg px-2 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+                  >
+                    <Trash2 className="inline h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
               {canManageActiveRoom && (
                 <button
                   type="button"
@@ -1959,10 +2155,10 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
             </div>
           )}
 
-          {/* Message Stream (Virtualized via @tanstack/react-virtual) */}
+          {/* Message Stream (Virtualized via @tanstack/react-virtual) + Active Chat Room Skin */}
           <div
             ref={scrollContainerRef}
-            className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+            className={`min-h-0 flex-1 overflow-y-auto px-4 py-4 transition-colors ${activeSkinCss}`}
           >
             {hasMoreOlder && nextCursor && (
               <div className="mb-4 text-center">
@@ -2022,6 +2218,8 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
                         isGlobalMod={isGlobalMod}
                         canManageActiveRoom={canManageActiveRoom}
                         isReactPickerOpen={reactPickerMsgId === msg.id}
+                        affinityEntry={affinityByUserId[msg.sender_id]}
+                        rankEffectTier={rankEffectByUserId[msg.sender_id]}
                         onToggleReactPicker={handleToggleReactPicker}
                         onReact={handleReact}
                         onDelete={handleDeleteMsg}
@@ -2202,6 +2400,26 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
           onClose={() => setGiftTarget(null)}
         />
       )}
+
+      {activeChannel && activeChannel.kind !== 'dm' && (
+        <GroupFundAndSkinsDrawer
+          open={fundDrawerOpen}
+          scope={activeChannel.kind === 'classroom' ? 'class' : 'community'}
+          targetId={activeChannel.classroom_id || activeChannel.id}
+          targetName={activeChannel.name}
+          onClose={() => setFundDrawerOpen(false)}
+          onSkinChanged={(skinId) => setActiveRoomSkinId(skinId)}
+        />
+      )}
+
+      <RoomQuickModerationDialog
+        open={Boolean(pendingAdminAction && activeChannel)}
+        action={pendingAdminAction}
+        roomName={activeChannel?.name || ''}
+        busy={adminModBusy}
+        onCancel={() => setPendingAdminAction(null)}
+        onConfirm={(act, reason) => void confirmAdminModerateRoom(act, reason)}
+      />
 
       <QuickProfileDrawer
         open={Boolean(quickProfileUserId)}

@@ -40,22 +40,27 @@ export const PhysicsThermoNuclearEngine: React.FC<LabEngineProps> = ({
   params,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  graphicsTier,
 }) => {
   const initialMode = useMemo(() => detectThermoMode(item.scene), [item.scene]);
   const [mode, setMode] = useState<ThermoMode>(initialMode);
-  const [playing, setPlaying] = useState(!reduceMotion);
+  const [localPlaying, setLocalPlaying] = useState(!reduceMotion);
+  const playing = (shellPlaying !== undefined ? shellPlaying : localPlaying) && !reduceMotion;
   const [hud, setHud] = useState<ThermoHud>({});
   const hudRef = useRef<ThermoHud>({});
 
   useEffect(() => { setMode(initialMode); }, [item.id, initialMode]);
-  useEffect(() => { if (reduceMotion) setPlaying(false); }, [reduceMotion]);
+  useEffect(() => { if (reduceMotion) setLocalPlaying(false); }, [reduceMotion]);
 
-  const halfLife = Math.max(0.5, pickParam(params, ['half_life', 'T', 't_half', 'chu_ky'], 5.0));
-  const moles = Math.max(0.2, pickParam(params, ['moles', 'n'], 1.0));
+  const halfLife = Math.max(0.5, pickParam(params, ['half_life', 'T_c14', 'T', 't_half', 'chu_ky'], 5.0));
+  const moles = Math.max(0.2, pickParam(params, ['moles', 'n_mol', 'n'], 1.0));
   const gamma = Math.max(1.15, Math.min(1.67, pickParam(params, ['gamma'], 1.4)));
-  const tHot = Math.max(320, pickParam(params, ['t_hot_k', 't_hot', 'T1', 'T_hot', 'T'], 620));
-  const tCold = Math.max(120, Math.min(tHot - 40, pickParam(params, ['t_cold_k', 't_cold', 'T2', 'T_cold'], 300)));
-  const v1L = Math.max(0.5, pickParam(params, ['v1_l', 'v1', 'V1', 'V'], 2.0));
+  const tHot = Math.max(250, pickParam(params, ['t_hot_k', 't_hot', 'T_hot', 'T_K', 'T1', 'T'], 620));
+  const tCold = Math.max(120, Math.min(tHot - 40, pickParam(params, ['t_cold_k', 't_cold', 'T_cold', 'T2'], 300)));
+  const v1L = Math.max(0.5, pickParam(params, ['v1_l', 'V_L', 'v1', 'V1', 'V'], 2.0));
 
   const onFrame = useCallback(
     (ctx: CanvasRenderingContext2D, frame: CanvasFrameInfo) => {
@@ -84,9 +89,12 @@ export const PhysicsThermoNuclearEngine: React.FC<LabEngineProps> = ({
   );
 
   const { containerRef, canvasRef, redraw, resetClock } = useCanvasViewport({
-    playing: playing && !reduceMotion,
+    playing,
     defaultWidth: 680,
     defaultHeight: 390,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame,
   });
 
@@ -114,7 +122,7 @@ export const PhysicsThermoNuclearEngine: React.FC<LabEngineProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button type="button" onClick={() => setPlaying((p) => !p)} className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-500">
+          <button type="button" onClick={() => setLocalPlaying((p) => !p)} className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-500">
             {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {playing ? 'Tạm dừng' : 'Chạy'}
           </button>
@@ -124,8 +132,8 @@ export const PhysicsThermoNuclearEngine: React.FC<LabEngineProps> = ({
         </div>
       </div>
 
-      <div ref={containerRef} className="relative h-[350px] w-full overflow-hidden rounded-xl border border-amber-500/20 sm:h-[400px]">
-        <canvas ref={canvasRef} className="h-full w-full" />
+      <div ref={containerRef} className="relative h-[350px] w-full touch-none overflow-hidden rounded-xl border border-amber-500/20 sm:h-[400px]">
+        <canvas ref={canvasRef} className="h-full w-full touch-none" />
       </div>
 
       <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">

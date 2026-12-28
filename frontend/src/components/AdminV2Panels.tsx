@@ -403,15 +403,82 @@ export function AdminGiftcodesPanel() {
         </div>
       </form>
 
-      {/* Giftcode Table */}
+      {/* Giftcode Table (Mobile Cards + Desktop Table) */}
       <div className="card overflow-hidden">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <p className="text-sm font-semibold text-ink">Danh sách Giftcode ({codes.length})</p>
-          <button type="button" onClick={() => void loadCodes()} className="btn-ghost px-2 py-1 text-xs">
+          <button type="button" onClick={() => void loadCodes()} className="btn-ghost min-h-[44px] px-2 py-1 text-xs md:min-h-[32px]">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile Cards (< 768px) */}
+        <div className="space-y-2.5 p-3 md:hidden">
+          {loading ? (
+            <p className="py-8 text-center text-xs text-ink-muted">Đang tải danh sách Giftcode...</p>
+          ) : codes.length === 0 ? (
+            <p className="py-8 text-center text-xs text-ink-muted">Chưa có Giftcode nào.</p>
+          ) : (
+            codes.map((c) => (
+              <div key={c.id} className="space-y-2 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <code className="rounded bg-surface px-2 py-0.5 font-mono font-bold text-ink">
+                      {c.code}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(c.code);
+                        toast.success(`Đã sao chép ${c.code}`);
+                      }}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg text-ink-muted hover:bg-surface hover:text-ink"
+                      title="Sao chép mã"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleActive(c)}
+                    className={c.is_active ? 'badge-success' : 'badge-neutral'}
+                  >
+                    {c.is_active ? 'Đang bật' : 'Đã tắt'}
+                  </button>
+                </div>
+                <p className="text-ink-secondary">{formatRewardSummary(c.rewards)}</p>
+                <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                  <span className="font-mono">
+                    Đã đổi: <strong>{c.used_count}</strong> / {c.max_uses}
+                  </span>
+                  <span>
+                    {c.expires_at_ms
+                      ? formatDateTime(new Date(c.expires_at_ms).toISOString())
+                      : 'Không giới hạn'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void openHistory(c)}
+                    className="btn-secondary min-h-[44px] text-xs"
+                  >
+                    <History className="h-3.5 w-3.5" /> Lịch sử
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDelete(c)}
+                    className="btn-secondary min-h-[44px] text-xs text-status-danger"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Xóa
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
               <tr>
@@ -1120,11 +1187,41 @@ export function AdminMailComposerPanel({ users }: { users: User[] }) {
       <div className="card overflow-hidden">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <p className="text-sm font-semibold text-ink">Thư & Broadcast đã gửi ({sentList.length})</p>
-          <button type="button" onClick={() => void loadSent()} className="btn-ghost px-2 py-1 text-xs">
+          <button type="button" onClick={() => void loadSent()} className="btn-ghost min-h-[44px] px-2 py-1 text-xs md:min-h-[32px]">
             <RefreshCw className={`h-3.5 w-3.5 ${loadingSent ? 'animate-spin' : ''}`} />
           </button>
         </div>
-        <div className="overflow-x-auto">
+        {/* Mobile Mail Cards (< 768px) */}
+        <div className="space-y-2.5 p-3 md:hidden">
+          {loadingSent ? (
+            <p className="py-8 text-center text-xs text-ink-muted">Đang tải lịch sử gửi thư...</p>
+          ) : sentList.length === 0 ? (
+            <p className="py-8 text-center text-xs text-ink-muted">Chưa có thư nào được gửi.</p>
+          ) : (
+            sentList.map((m) => (
+              <div key={m.id} className="space-y-1.5 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-bold text-ink">{m.title}</p>
+                  <span className="badge-neutral shrink-0">
+                    {m.scope === 'global'
+                      ? 'Toàn hệ thống'
+                      : m.scope === 'classroom'
+                      ? 'Lớp học'
+                      : m.target_summary || `${m.target_count ?? 1} người dùng`}
+                  </span>
+                </div>
+                <p className="line-clamp-2 text-[11px] text-ink-muted">{m.body}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                  <span className="text-ink-secondary">{formatRewardSummary(m.rewards)}</span>
+                  <span className="font-mono font-semibold text-accent-600">
+                    Đã nhận: {m.claimed_count ?? 0} · {formatDateTime(m.created_at)}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
               <tr>
@@ -1286,7 +1383,39 @@ export function AdminAuditLogsPanel() {
       </div>
 
       <div className="card overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Audit Cards (< 768px) */}
+        <div className="space-y-2 p-3 md:hidden">
+          {loading ? (
+            <p className="py-8 text-center text-xs text-ink-muted">Đang tải nhật ký...</p>
+          ) : logs.length === 0 ? (
+            <p className="py-8 text-center text-xs text-ink-muted">Chưa có bản ghi nhật ký nào.</p>
+          ) : (
+            logs.map((entry) => (
+              <div key={entry.id} className="space-y-1.5 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="badge-accent font-mono text-[10px]">{entry.action}</span>
+                  <span className="font-mono text-[10px] text-ink-muted">
+                    {formatDateTime(entry.created_at)}
+                  </span>
+                </div>
+                <p className="font-semibold text-ink">
+                  {entry.actor_name || entry.actor_id || 'Admin'}
+                  {entry.target_label || entry.target_id ? (
+                    <span className="ml-1 font-mono text-[11px] font-normal text-ink-muted">
+                      → {entry.target_label || entry.target_id}
+                    </span>
+                  ) : null}
+                </p>
+                <p className="text-[11px] text-ink-secondary">
+                  {entry.reason ||
+                    (entry.metadata ? JSON.stringify(entry.metadata).slice(0, 120) : '—')}
+                </p>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
               <tr>
