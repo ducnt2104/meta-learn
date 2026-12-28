@@ -89,6 +89,9 @@ export const HistoryTimelineCampaignEngine: React.FC<LabEngineProps> = ({
   reduceMotion,
   isDark,
   onEngineEvent,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
 }) => {
   const { effectiveReducedMotion } = useTheme();
   const effectiveReduce = reduceMotion || effectiveReducedMotion;
@@ -141,18 +144,27 @@ export const HistoryTimelineCampaignEngine: React.FC<LabEngineProps> = ({
   }, [effectiveReduce, playing]);
 
   useEffect(() => {
-    if (!playing || effectiveReduce) return;
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setPlaying(false);
+      setLocalProgress(0);
+    }
+  }, [resetVersion]);
+
+  const effectivePlaying = shellPlaying !== undefined ? shellPlaying && playing : playing;
+
+  useEffect(() => {
+    if (!effectivePlaying || effectiveReduce) return;
     const id = window.setInterval(() => {
       const cur = progressRef.current;
       if (cur >= 100) {
         setPlaying(false);
         onEngineEvent?.('sim_completed', { campaign: scenario.heading });
       } else {
-        setProgressPct(cur + 2.5);
+        setProgressPct(cur + 2.5 * timeScale);
       }
     }, 120);
     return () => window.clearInterval(id);
-  }, [playing, effectiveReduce, scenario.heading, onEngineEvent]);
+  }, [effectivePlaying, effectiveReduce, timeScale, scenario.heading, onEngineEvent]);
 
   const handleLocalReset = () => {
     setPlaying(false);

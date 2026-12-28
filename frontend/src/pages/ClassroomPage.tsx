@@ -7,14 +7,18 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardList,
+  Coins,
   Copy,
+  Crown,
   Download,
   Edit3,
   FileSpreadsheet,
   FileText,
+  Gem,
   Globe,
   GraduationCap,
   KeyRound,
+  Loader2,
   MessageCircle,
   MessageSquare,
   Palette,
@@ -27,6 +31,7 @@ import {
   Settings,
   ShieldBan,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Trophy,
   Upload,
@@ -34,6 +39,7 @@ import {
   UserPlus,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { Layout } from '@/components/Layout';
 import { EmptyState } from '@/components/EmptyState';
@@ -43,8 +49,20 @@ import { CommunityNavTabs } from '@/components/community/CommunityNavTabs';
 
 const LazyInteractiveLessonStudio = React.lazy(() => import('@/components/InteractiveLessonStudio'));
 import { useAuth } from '@/contexts/AuthContext';
+import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useToast } from '@/contexts/ToastContext';
+import { AvatarRenderer, BadgeRenderer } from '@/effects/AvatarRenderer';
+import {
+  activateGroupFundBuff,
+  contributeGroupFund,
+  getClassLeaderboardV7,
+  getGroupFund,
+  unlockGroupRoomSkin,
+  type ClassLeaderboardEntry,
+  type ClassLeaderboardResponse,
+  type GroupFundResponse,
+} from '@/lib/apiV7TeacherAdmin';
 import {
   addStudentToClass,
   api,
@@ -185,12 +203,13 @@ function generateRandomClassCode(len = 10): string {
   return out;
 }
 
-type Tab = 'feed' | 'lessons' | 'assignments' | 'members' | 'leaderboard';
+type Tab = 'feed' | 'lessons' | 'assignments' | 'members' | 'leaderboard' | 'fund';
 
 export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
   const { classId } = useParams<{ classId: string }>();
   const [searchParams] = useSearchParams();
   const { user } = useAuth();
+  const { wallet, syncNow } = useEconomy();
   const { refreshCommunityBadges } = useNotifications();
   const toast = useToast();
   const navigate = useNavigate();
@@ -198,6 +217,18 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
   const [classes, setClasses] = useState<ClassroomItem[]>([]);
   const [activeClass, setActiveClass] = useState<ClassroomItem | null>(null);
   const [tab, setTab] = useState<Tab>('feed');
+
+  // Student-accessible Class Leaderboard (P0.3 fix)
+  const [classLb, setClassLb] = useState<ClassLeaderboardResponse | null>(null);
+  const [loadingLb, setLoadingLb] = useState(false);
+
+  // Class Fund & Chat Room Skins state
+  const [classFund, setClassFund] = useState<GroupFundResponse | null>(null);
+  const [loadingFund, setLoadingFund] = useState(false);
+  const [contributeMlc, setContributeMlc] = useState('100');
+  const [contributeMld, setContributeMld] = useState('0');
+  const [contributeNote, setContributeNote] = useState('');
+  const [fundActionBusy, setFundActionBusy] = useState(false);
 
   // Create / Join class
   const [showCreate, setShowCreate] = useState(false);
@@ -472,22 +503,39 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
       setLessons(classLessons);
     }
 
-    api
-      .get<{ assignments: ClassAssignment[]; rows: GradebookRow[] }>(`/api/classes/${cid}/gradebook`)
-      .then((gb) => {
-        setGbAssignments(Array.isArray(gb?.assignments) ? gb.assignments : []);
-        setGradeRows(Array.isArray(gb?.rows) ? gb.rows : []);
-      })
-      .catch(() => {
-        setGbAssignments([]);
-        setGradeRows([]);
-      });
-
     if (mgr) {
+      api
+        .get<{ assignments: ClassAssignment[]; rows: GradebookRow[] }>(`/api/classes/${cid}/gradebook`)
+        .then((gb) => {
+          setGbAssignments(Array.isArray(gb?.assignments) ? gb.assignments : []);
+          setGradeRows(Array.isArray(gb?.rows) ? gb.rows : []);
+        })
+        .catch(() => {
+          setGbAssignments([]);
+          setGradeRows([]);
+        });
+
       getExamsSummary({ limit: 50, include_questions: false })
         .then((res) => setMyExams(res.items))
         .catch(() => {});
+    } else {
+      setGbAssignments([]);
+      setGradeRows([]);
     }
+
+    // Student-accessible Class Leaderboard (never gated on teacher-only gradebook 403)
+    setLoadingLb(true);
+    getClassLeaderboardV7(cid)
+      .then((lb) => setClassLb(lb))
+      .catch(() => setClassLb(null))
+      .finally(() => setLoadingLb(false));
+
+    // Class Fund & Chat Room Skins
+    setLoadingFund(true);
+    getGroupFund('class', cid)
+      .then((f) => setClassFund(f))
+      .catch(() => setClassFund(null))
+      .finally(() => setLoadingFund(false));
   }, []);
 
   useEffect(() => {
@@ -839,8 +887,14 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
     }
   };
 
-  // Compute class leaderboard from gradebook rows
-  const leaderboardEntries = useMemo(() => {
+  // Prefer student-accessible GET /api/classes/{id}/leaderboard; fallback to gradebook rows for managers if needed
+  const leaderboardEntries: ClassLeaderboardEntry[] = useMemo(() => {
+    if (classLb && classLb.entries.length > 0) {
+      return classLb.entries.map((entry) => ({
+        ...entry,
+        is_me: Boolean(entry.is_me || (user?.id && entry.user_id === user.id)),
+      }));
+    }
     return gradeRows
       .map((row) => {
         const scored = row.cells.filter((c) => typeof c.score === 'number');
@@ -850,29 +904,135 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
           (c) => c.status === 'ON_TIME' || c.status === 'GRADED' || c.status === 'LATE'
         ).length;
         return {
-          student: row.student,
-          avgScore,
-          totalScore,
+          rank: 0,
+          user_id: row.student.id,
+          username: row.student.username,
+          full_name: row.student.full_name,
+          avg_score: avgScore,
+          total_score: totalScore,
           completed,
-          totalAssignments: gbAssignments.length,
+          total_assignments: gbAssignments.length,
+          is_me: Boolean(user?.id && row.student.id === user.id),
         };
       })
-      .sort((a, b) => b.avgScore - a.avgScore || b.completed - a.completed);
-  }, [gradeRows, gbAssignments.length]);
+      .sort((a, b) => b.avg_score - a.avg_score || b.completed - a.completed)
+      .map((item, idx) => ({
+        ...item,
+        rank: idx + 1,
+        rank_effect_tier:
+          idx === 0 ? 'top1' : idx === 1 ? 'top2' : idx === 2 ? 'top3' : idx < 10 ? 'top10' : null,
+      }));
+  }, [classLb, gradeRows, gbAssignments.length, user?.id]);
+
+  const myLeaderboardEntry = useMemo(() => {
+    if (classLb?.my_entry) return classLb.my_entry;
+    if (!user?.id) return null;
+    return leaderboardEntries.find((e) => e.user_id === user.id || e.is_me) || null;
+  }, [classLb?.my_entry, leaderboardEntries, user?.id]);
+
+  const handleRefreshLeaderboard = async () => {
+    if (!activeClass) return;
+    setLoadingLb(true);
+    try {
+      const lb = await getClassLeaderboardV7(activeClass.id);
+      setClassLb(lb);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể tải lại bảng xếp hạng lớp.');
+    } finally {
+      setLoadingLb(false);
+    }
+  };
+
+  const handleContributeFund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeClass) return;
+    const mlc = Math.max(0, Math.floor(Number(contributeMlc) || 0));
+    const mld = Math.max(0, Math.floor(Number(contributeMld) || 0));
+    if (mlc <= 0 && mld <= 0) {
+      toast.warning('Vui lòng nhập số MLC hoặc MLD muốn đóng góp vào Quỹ lớp.');
+      return;
+    }
+    setFundActionBusy(true);
+    try {
+      const res = await contributeGroupFund('class', activeClass.id, {
+        amount_mlc: mlc,
+        amount_mld: mld,
+        note: contributeNote.trim() || 'Đóng góp xây dựng Quỹ lớp',
+      });
+      if (res.fund) {
+        setClassFund(res.fund);
+      } else {
+        const refreshed = await getGroupFund('class', activeClass.id);
+        setClassFund(refreshed);
+      }
+      await syncNow();
+      setContributeNote('');
+      toast.success(
+        `Đã đóng góp ${mlc > 0 ? `${mlc.toLocaleString('vi-VN')} MLC` : ''}${mlc > 0 && mld > 0 ? ' + ' : ''}${mld > 0 ? `${mld.toLocaleString('vi-VN')} MLD` : ''} vào Quỹ lớp!`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể đóng góp Quỹ lớp lúc này.');
+    } finally {
+      setFundActionBusy(false);
+    }
+  };
+
+  const handleUnlockRoomSkin = async (skinId: string, skinName: string) => {
+    if (!activeClass) return;
+    setFundActionBusy(true);
+    try {
+      const res = await unlockGroupRoomSkin('class', activeClass.id, skinId);
+      if (res.fund) {
+        setClassFund(res.fund);
+      } else {
+        const refreshed = await getGroupFund('class', activeClass.id);
+        setClassFund(refreshed);
+      }
+      toast.success(`Đã áp dụng giao diện phòng chat "${skinName}" cho cả lớp!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể mở khóa giao diện phòng chat.');
+    } finally {
+      setFundActionBusy(false);
+    }
+  };
+
+  const handleActivateClassBuff = async () => {
+    if (!activeClass) return;
+    setFundActionBusy(true);
+    try {
+      const res = await activateGroupFundBuff('class', activeClass.id, {
+        buff_id: 'class_boost_20',
+        duration_hours: 24,
+      });
+      if (res.fund) {
+        setClassFund(res.fund);
+      } else {
+        const refreshed = await getGroupFund('class', activeClass.id);
+        setClassFund(refreshed);
+      }
+      toast.success('Đã kích hoạt Tăng tốc +20% phần thưởng học tập cho toàn lớp trong 24 giờ!');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Quỹ lớp chưa đủ để kích hoạt tăng tốc.');
+    } finally {
+      setFundActionBusy(false);
+    }
+  };
 
   const activeCoverPreset =
     COVER_PRESETS.find((p) => p.color.toLowerCase() === (activeClass?.theme_color || '').toLowerCase()) ||
     COVER_PRESETS[0];
 
-  const showLeaderboardTab = activeClass?.show_leaderboard !== false;
+  const showLeaderboardTab =
+    activeClass?.show_leaderboard !== false && classLb?.show_leaderboard !== false;
   const inviteUrl = activeClass ? `${window.location.origin}/classes?join=${encodeURIComponent(activeClass.join_code)}` : '';
 
   const visibleTabs: Array<[Tab, string]> = [
-    ['feed', 'Bảng tin & Thông báo'],
-    ['lessons', 'Bài học tương tác'],
+    ['feed', 'Bảng tin'],
+    ['lessons', 'Bài giảng'],
     ['assignments', 'Bài tập & Đề thi'],
-    ['members', 'Thành viên & Tiến độ'],
+    ['members', 'Thành viên'],
     ...(showLeaderboardTab ? ([['leaderboard', 'Bảng xếp hạng lớp']] as Array<[Tab, string]>) : []),
+    ['fund', 'Quỹ lớp & Giao diện'],
   ];
 
   const pageBody = (
@@ -1130,14 +1290,14 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                   <div className="flex flex-wrap gap-2">
                     <Link
                       to={`/chat?channel=${encodeURIComponent(`class:${activeClass.id}`)}`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-black/30 px-3 py-1.5 text-xs font-semibold text-white hover:bg-black/45"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-black/30 px-3 py-1.5 text-xs font-semibold text-white hover:bg-black/45 md:min-h-[34px]"
                     >
                       <MessageCircle className="h-3.5 w-3.5" /> Chat lớp
                     </Link>
                     <button
                       type="button"
                       onClick={() => setShowQrModal(true)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-black/30 px-3 py-1.5 text-xs font-medium text-white hover:bg-black/45"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-black/30 px-3 py-1.5 text-xs font-medium text-white hover:bg-black/45 md:min-h-[34px]"
                     >
                       <QrCode className="h-3.5 w-3.5" /> Mã QR & Link mời
                     </button>
@@ -1145,7 +1305,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                       <button
                         type="button"
                         onClick={openCustomizeModal}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-100"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-100 md:min-h-[34px]"
                       >
                         <Palette className="h-3.5 w-3.5" /> Tùy chỉnh lớp
                       </button>
@@ -1154,23 +1314,37 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                 </div>
               </div>
 
-              {/* 5 Tabs Bar */}
-              <div className="flex flex-wrap gap-1 rounded-xl bg-surface-muted p-1 text-xs font-medium">
-                {visibleTabs.map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => {
-                      setTab(k);
-                      setStudioOpen(false);
-                    }}
-                    className={`rounded-lg px-3.5 py-2 transition-colors ${
-                      tab === k ? 'bg-surface text-ink shadow-sm' : 'text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
+              {/* Responsive Scrollable Tabs Bar with right fade indicator on mobile */}
+              <div className="relative">
+                <div
+                  role="tablist"
+                  aria-label="Mục trong lớp học"
+                  className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto rounded-xl bg-surface-muted p-1 text-xs font-medium md:flex-wrap"
+                >
+                  {visibleTabs.map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === k}
+                      onClick={() => {
+                        setTab(k);
+                        setStudioOpen(false);
+                      }}
+                      className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-lg px-3.5 py-2 transition-colors md:min-h-[36px] ${
+                        tab === k
+                          ? 'bg-surface font-semibold text-ink shadow-sm ring-1 ring-line'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-1 right-1 w-6 rounded-r-lg bg-gradient-to-l from-surface-muted to-transparent md:hidden"
+                />
               </div>
 
               {/* TAB 1: FEED & ANNOUNCEMENTS */}
@@ -1895,11 +2069,68 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                     {members.students.length === 0 ? (
                       <EmptyState icon={Users} title="Lớp chưa có học sinh nào" description="Dùng 1 trong 3 cách phía trên để thêm học sinh vào lớp." />
                     ) : (
-                      <div
-                        ref={gradebookScrollRef}
-                        className={shouldVirtualizeGradebook ? 'max-h-[62vh] overflow-auto' : 'overflow-x-auto'}
-                      >
-                        <table className="w-full text-left text-xs">
+                      <>
+                        {/* Mobile Responsive Cards (< 768px) */}
+                        <div className="space-y-2.5 md:hidden">
+                          {members.students.map((st) => {
+                            const row = gradeRowByStudentId.get(st.id);
+                            return (
+                              <div
+                                key={st.id}
+                                className="space-y-2 rounded-xl border border-line bg-surface-muted/35 p-3 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="truncate font-semibold text-ink">{st.full_name}</p>
+                                    <p className="truncate text-[11px] text-ink-muted">@{st.username}</p>
+                                  </div>
+                                  {isManager && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await api.post(`/api/classes/${activeClass.id}/students/${st.id}/ban`);
+                                        toast.info(`Đã tạm khóa học sinh ${st.full_name}`);
+                                        loadActiveDetails(activeClass.id, isManager);
+                                        loadClasses();
+                                      }}
+                                      className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-rose-300/60 bg-rose-500/10 px-3 text-xs font-semibold text-status-danger"
+                                    >
+                                      <ShieldBan className="h-3.5 w-3.5" /> Khóa
+                                    </button>
+                                  )}
+                                </div>
+                                {gbAssignments.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5 border-t border-line/70 pt-2">
+                                    {gbAssignments.map((a) => {
+                                      const cell = row?.cells.find((c) => c.assignment_id === a.id);
+                                      const stBadge = CELL_BADGE[cell?.status || 'NOT_SUBMITTED'] || CELL_BADGE.NOT_SUBMITTED;
+                                      return (
+                                        <span
+                                          key={a.id}
+                                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${stBadge.cls}`}
+                                        >
+                                          <span className="max-w-[110px] truncate">{a.title}:</span>
+                                          <span>
+                                            {cell?.score !== null && cell?.score !== undefined
+                                              ? `${cell.score.toFixed(2)}đ`
+                                              : stBadge.label}
+                                          </span>
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Desktop Table (>= 768px) */}
+                        <div
+                          ref={gradebookScrollRef}
+                          className={`hidden md:block ${shouldVirtualizeGradebook ? 'max-h-[62vh] overflow-auto' : 'overflow-x-auto'}`}
+                        >
+                          <table className="w-full text-left text-xs">
                           <thead className={shouldVirtualizeGradebook ? 'sticky top-0 z-10 bg-surface' : ''}>
                             <tr className="border-b border-line text-ink-muted">
                               <th className="py-2 pr-3 font-medium">Học sinh</th>
@@ -2019,6 +2250,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                           </tbody>
                         </table>
                       </div>
+                      </>
                     )}
 
                     {/* Banned Students with Unban Action */}
@@ -2055,9 +2287,9 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                 </div>
               )}
 
-              {/* TAB 5: CLASS LEADERBOARD */}
+              {/* TAB 5: CLASS LEADERBOARD (STUDENT-ACCESSIBLE + PINNED MY RANK + RANK EFFECTS) */}
               {tab === 'leaderboard' && showLeaderboardTab && (
-                <div className="card space-y-4 p-5">
+                <div className="card space-y-4 p-4 sm:p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="flex items-center gap-2 text-base font-bold text-ink">
@@ -2065,50 +2297,501 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                         Bảng xếp hạng lớp {activeClass.name}
                       </h3>
                       <p className="text-xs text-ink-muted">
-                        Xếp hạng theo điểm trung bình và mức độ hoàn thành các bài tập & đề thi của lớp.
+                        Cập nhật trực tiếp theo điểm trung bình và mức độ hoàn thành các bài tập & đề thi của lớp.
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshLeaderboard()}
+                      disabled={loadingLb}
+                      className="btn-secondary min-h-[44px] px-3 text-xs md:min-h-[36px]"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${loadingLb ? 'animate-spin' : ''}`} />
+                      Làm mới
+                    </button>
                   </div>
 
-                  {leaderboardEntries.length === 0 ? (
+                  {loadingLb && leaderboardEntries.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 py-10 text-xs text-ink-muted">
+                      <Loader2 className="h-4 w-4 animate-spin text-accent-600" />
+                      Đang tải bảng xếp hạng lớp...
+                    </div>
+                  ) : leaderboardEntries.length === 0 ? (
                     <EmptyState
                       icon={Trophy}
                       title="Chưa có dữ liệu xếp hạng"
-                      description="Khi học sinh hoàn thành đề thi hoặc bài tập được chấm điểm, bảng xếp hạng lớp sẽ tự động cập nhật tại đây."
+                      description="Khi học sinh trong lớp hoàn thành bài tập hoặc đề thi, bảng xếp hạng sẽ hiển thị đầy đủ tại đây."
                     />
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-sm">
-                        <thead>
-                          <tr className="border-b border-line text-xs text-ink-muted">
-                            <th className="py-2 pr-3 font-medium">Hạng</th>
-                            <th className="py-2 pr-3 font-medium">Học sinh</th>
-                            <th className="px-3 py-2 text-center font-medium">Bài hoàn thành</th>
-                            <th className="py-2 pl-3 text-right font-medium">Điểm trung bình</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-line">
-                          {leaderboardEntries.map((entry, idx) => (
-                            <tr key={entry.student.id}>
-                              <td className="py-3 pr-3 font-mono font-bold text-ink">
-                                {idx === 0 ? '🥇 #1' : idx === 1 ? '🥈 #2' : idx === 2 ? '🥉 #3' : `#${idx + 1}`}
-                              </td>
-                              <td className="py-3 pr-3">
-                                <p className="font-semibold text-ink">{entry.student.full_name}</p>
-                                <p className="text-xs text-ink-muted">@{entry.student.username}</p>
-                              </td>
-                              <td className="px-3 py-3 text-center font-mono text-xs text-ink-secondary">
-                                {entry.completed}/{entry.totalAssignments}
-                              </td>
-                              <td className="py-3 pl-3 text-right font-mono text-base font-bold text-accent-600 tabular-nums">
-                                {entry.avgScore.toFixed(2)}
-                              </td>
+                    <>
+                      {/* Top 3 Podium Highlight Strip */}
+                      {leaderboardEntries.length >= 1 && (
+                        <div className="grid gap-2.5 sm:grid-cols-3">
+                          {leaderboardEntries.slice(0, 3).map((entry) => {
+                            const isTop1 = entry.rank === 1;
+                            const isTop2 = entry.rank === 2;
+                            const cardTone = isTop1
+                              ? 'border-amber-400/70 bg-gradient-to-br from-amber-500/15 via-yellow-500/10 to-transparent shadow-sm'
+                              : isTop2
+                              ? 'border-slate-400/60 bg-gradient-to-br from-slate-400/15 to-transparent'
+                              : 'border-orange-400/60 bg-gradient-to-br from-orange-500/15 to-transparent';
+                            return (
+                              <div
+                                key={entry.user_id}
+                                className={`flex items-center gap-3 rounded-2xl border p-3.5 ${cardTone} ${
+                                  entry.is_me ? 'ring-2 ring-accent-500/70' : ''
+                                }`}
+                              >
+                                <div className="relative shrink-0">
+                                  <AvatarRenderer
+                                    size={42}
+                                    avatarId={entry.avatar || undefined}
+                                    frameId={entry.avatar_frame || undefined}
+                                    alt={entry.full_name}
+                                  />
+                                  <span
+                                    className={`absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-extrabold shadow ${
+                                      isTop1
+                                        ? 'bg-amber-400 text-amber-950'
+                                        : isTop2
+                                        ? 'bg-slate-300 text-slate-900'
+                                        : 'bg-orange-400 text-orange-950'
+                                    }`}
+                                  >
+                                    {entry.rank}
+                                  </span>
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1">
+                                    {isTop1 && <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
+                                    <p className="truncate text-sm font-bold text-ink">{entry.full_name}</p>
+                                    {entry.badge && <BadgeRenderer badgeId={entry.badge} size={16} />}
+                                  </div>
+                                  <p className="truncate text-[11px] text-ink-muted">
+                                    {entry.completed}/{entry.total_assignments || classLb?.total_assignments || 0} bài ·{' '}
+                                    <strong className="font-mono text-accent-600">{entry.avg_score.toFixed(2)}đ</strong>
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Mobile Card List (< 768px) */}
+                      <div className="space-y-2 md:hidden">
+                        {leaderboardEntries.map((entry) => {
+                          const tierBadge =
+                            entry.rank_effect_tier === 'top1'
+                              ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-400/50'
+                              : entry.rank_effect_tier === 'top2'
+                              ? 'bg-slate-400/20 text-slate-700 dark:text-slate-200 border-slate-400/50'
+                              : entry.rank_effect_tier === 'top3'
+                              ? 'bg-orange-500/20 text-orange-700 dark:text-orange-300 border-orange-400/50'
+                              : entry.rank_effect_tier === 'top10'
+                              ? 'bg-accent-500/15 text-accent-700 dark:text-accent-300 border-accent-400/40'
+                              : 'bg-surface-muted text-ink-secondary border-line';
+                          return (
+                            <div
+                              key={entry.user_id}
+                              className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
+                                entry.is_me
+                                  ? 'border-accent-500 bg-accent-500/10'
+                                  : 'border-line bg-surface-muted/30'
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <span
+                                  className={`inline-flex h-8 min-w-[34px] shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-extrabold ${tierBadge}`}
+                                >
+                                  {entry.rank === 1
+                                    ? '🥇'
+                                    : entry.rank === 2
+                                    ? '🥈'
+                                    : entry.rank === 3
+                                    ? '🥉'
+                                    : `#${entry.rank}`}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1">
+                                    <p className="truncate text-sm font-semibold text-ink">
+                                      {entry.full_name}
+                                      {entry.is_me && (
+                                        <span className="ml-1 rounded bg-accent-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                                          Bạn
+                                        </span>
+                                      )}
+                                    </p>
+                                    {entry.badge && <BadgeRenderer badgeId={entry.badge} size={15} />}
+                                  </div>
+                                  <p className="text-[11px] text-ink-muted">
+                                    @{entry.username} · {entry.completed}/{entry.total_assignments} bài
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                <p className="font-mono text-base font-extrabold tabular-nums text-accent-600">
+                                  {entry.avg_score.toFixed(2)}
+                                </p>
+                                <p className="text-[10px] text-ink-muted">điểm TB</p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Desktop Leaderboard Table (>= 768px) */}
+                      <div className="hidden overflow-x-auto md:block">
+                        <table className="w-full text-left text-sm">
+                          <thead>
+                            <tr className="border-b border-line text-xs text-ink-muted">
+                              <th className="py-2 pr-3 font-medium">Hạng</th>
+                              <th className="py-2 pr-3 font-medium">Học sinh</th>
+                              <th className="px-3 py-2 text-center font-medium">Bài hoàn thành</th>
+                              <th className="py-2 pl-3 text-right font-medium">Điểm trung bình</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody className="divide-y divide-line">
+                            {leaderboardEntries.map((entry) => (
+                              <tr
+                                key={entry.user_id}
+                                className={
+                                  entry.is_me
+                                    ? 'bg-accent-500/10'
+                                    : entry.rank_effect_tier === 'top1'
+                                    ? 'bg-amber-500/5'
+                                    : ''
+                                }
+                              >
+                                <td className="py-3 pr-3 font-mono font-bold text-ink">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    {entry.rank === 1
+                                      ? '🥇 #1'
+                                      : entry.rank === 2
+                                      ? '🥈 #2'
+                                      : entry.rank === 3
+                                      ? '🥉 #3'
+                                      : `#${entry.rank}`}
+                                    {entry.rank_effect_tier === 'top10' && entry.rank > 3 && (
+                                      <span className="rounded-full bg-accent-500/15 px-1.5 py-0.5 text-[9px] font-bold text-accent-700 dark:text-accent-300">
+                                        TOP 10
+                                      </span>
+                                    )}
+                                  </span>
+                                </td>
+                                <td className="py-3 pr-3">
+                                  <div className="flex items-center gap-2.5">
+                                    <AvatarRenderer
+                                      size={32}
+                                      avatarId={entry.avatar || undefined}
+                                      frameId={entry.avatar_frame || undefined}
+                                      alt={entry.full_name}
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5">
+                                        <p className="truncate font-semibold text-ink">
+                                          {entry.full_name}
+                                        </p>
+                                        {entry.badge && <BadgeRenderer badgeId={entry.badge} size={16} />}
+                                        {entry.is_me && (
+                                          <span className="rounded-full bg-accent-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                            Bạn
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-ink-muted">@{entry.username}</p>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-3 text-center font-mono text-xs text-ink-secondary">
+                                  {entry.completed}/{entry.total_assignments}
+                                </td>
+                                <td className="py-3 pl-3 text-right font-mono text-base font-bold tabular-nums text-accent-600">
+                                  {entry.avg_score.toFixed(2)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Pinned "Hạng của bạn" Footer */}
+                      {myLeaderboardEntry && (
+                        <div className="sticky bottom-16 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-accent-500/60 bg-surface px-4 py-3 shadow-lg md:bottom-3">
+                          <div className="flex items-center gap-2.5">
+                            <span className="inline-flex h-9 min-w-[40px] items-center justify-center rounded-xl bg-accent-600 px-2 font-mono text-sm font-extrabold text-white">
+                              #{classLb?.my_rank ?? myLeaderboardEntry.rank}
+                            </span>
+                            <div>
+                              <p className="text-xs font-bold text-ink">
+                                Hạng của bạn · {myLeaderboardEntry.full_name}
+                              </p>
+                              <p className="text-[11px] text-ink-muted">
+                                Hoàn thành {myLeaderboardEntry.completed}/{myLeaderboardEntry.total_assignments} bài trong tổng số{' '}
+                                {classLb?.total_students ?? leaderboardEntries.length} học sinh
+                              </p>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <p className="font-mono text-lg font-extrabold tabular-nums text-accent-600">
+                              {myLeaderboardEntry.avg_score.toFixed(2)} điểm
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
+                </div>
+              )}
+
+              {/* TAB 6: CLASS FUND & CHAT ROOM SKINS */}
+              {tab === 'fund' && (
+                <div className="space-y-4">
+                  <div className="grid gap-4 lg:grid-cols-12">
+                    {/* Balance & Buff Card */}
+                    <div className="card space-y-4 p-4 sm:p-5 lg:col-span-5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="flex items-center gap-2 text-base font-bold text-ink">
+                          <Coins className="h-5 w-5 text-amber-500" />
+                          Quỹ lớp {activeClass.name}
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setLoadingFund(true);
+                            try {
+                              setClassFund(await getGroupFund('class', activeClass.id));
+                            } finally {
+                              setLoadingFund(false);
+                            }
+                          }}
+                          className="btn-ghost min-h-[44px] min-w-[44px] justify-center md:min-h-[34px] md:min-w-[34px]"
+                          aria-label="Làm mới quỹ lớp"
+                        >
+                          <RefreshCw className={`h-4 w-4 ${loadingFund ? 'animate-spin' : ''}`} />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3">
+                          <p className="text-[11px] font-medium text-ink-muted">Số dư Xu (MLC)</p>
+                          <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-amber-600 dark:text-amber-400">
+                            {(classFund?.balance_mlc ?? 0).toLocaleString('vi-VN')}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-sky-400/40 bg-sky-500/10 p-3">
+                          <p className="text-[11px] font-medium text-ink-muted">Kim cương (MLD)</p>
+                          <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-sky-600 dark:text-sky-400">
+                            {(classFund?.balance_mld ?? 0).toLocaleString('vi-VN')}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Class +20% Buff Box */}
+                      <div className="space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-300">
+                            <Zap className="h-4 w-4" /> Tăng tốc +20% thưởng toàn lớp
+                          </p>
+                          {classFund?.active_buff?.active && (
+                            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                              Đang bật
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-ink-secondary">
+                          {classFund?.active_buff?.active
+                            ? `Cả lớp đang nhận +${classFund.active_buff.bonus_pct}% MLC/XP khi làm bài tập & đề thi${
+                                classFund.active_buff.expires_at
+                                  ? ` đến ${formatDateTime(classFund.active_buff.expires_at)}`
+                                  : ''
+                              }.`
+                            : `Kích hoạt tăng tốc +20% phần thưởng học tập trong 24 giờ cho toàn thể thành viên lớp (chi phí quỹ: ${(
+                                classFund?.buff_cost_mlc ?? 800
+                              ).toLocaleString('vi-VN')} MLC · ${classFund?.buff_cost_mld ?? 4} MLD).`}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={fundActionBusy || Boolean(classFund?.active_buff?.active)}
+                          onClick={() => void handleActivateClassBuff()}
+                          className="btn-accent min-h-[44px] w-full text-xs md:min-h-[38px]"
+                        >
+                          <Sparkles className="h-4 w-4" />
+                          {classFund?.active_buff?.active
+                            ? 'Tăng tốc lớp đang hoạt động'
+                            : 'Kích hoạt +20% Thưởng Lớp (24h)'}
+                        </button>
+                      </div>
+
+                      {/* Contribute Form */}
+                      <form onSubmit={handleContributeFund} className="space-y-2.5 border-t border-line pt-3 text-xs">
+                        <div className="flex items-center justify-between">
+                          <p className="font-semibold text-ink">Đóng góp vào Quỹ lớp</p>
+                          <span className="font-mono text-[11px] text-ink-muted">
+                            Ví bạn: {Number(wallet.balance || 0).toLocaleString('vi-VN')} MLC ·{' '}
+                            {Number(wallet.mld_balance || 0).toLocaleString('vi-VN')} MLD
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="label text-[11px]">Số MLC</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={50}
+                              className="input min-h-[44px] font-mono text-xs md:min-h-[36px]"
+                              value={contributeMlc}
+                              onChange={(e) => setContributeMlc(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <label className="label text-[11px]">Số MLD</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              className="input min-h-[44px] font-mono text-xs md:min-h-[36px]"
+                              value={contributeMld}
+                              onChange={(e) => setContributeMld(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <input
+                          className="input min-h-[44px] text-xs md:min-h-[36px]"
+                          placeholder="Lời nhắn đóng góp (tùy chọn)..."
+                          value={contributeNote}
+                          onChange={(e) => setContributeNote(e.target.value)}
+                        />
+                        <button
+                          type="submit"
+                          disabled={fundActionBusy}
+                          className="btn-secondary min-h-[44px] w-full text-xs font-semibold md:min-h-[38px]"
+                        >
+                          <Gem className="h-3.5 w-3.5 text-amber-500" />
+                          {fundActionBusy ? 'Đang xử lý...' : 'Góp quỹ lớp ngay'}
+                        </button>
+                      </form>
+                    </div>
+
+                    {/* Chat Room Skins + Ledger */}
+                    <div className="space-y-4 lg:col-span-7">
+                      <div className="card space-y-3 p-4 sm:p-5">
+                        <div>
+                          <h3 className="flex items-center gap-2 text-sm font-bold text-ink">
+                            <Palette className="h-4 w-4 text-accent-600" />
+                            Giao diện Phòng Chat Lớp
+                          </h3>
+                          <p className="text-[11px] text-ink-muted">
+                            Dùng Quỹ lớp để mở khóa và trang trí không gian trò chuyện chung cho cả lớp.
+                          </p>
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {(classFund?.available_skins || []).map((skin) => {
+                            const unlocked = (classFund?.unlocked_skin_ids || []).includes(skin.id);
+                            const activeSkin = classFund?.active_skin_id === skin.id;
+                            return (
+                              <div
+                                key={skin.id}
+                                className={`overflow-hidden rounded-xl border ${
+                                  activeSkin ? 'border-accent-500 ring-1 ring-accent-500' : 'border-line'
+                                }`}
+                              >
+                                <div
+                                  className="flex h-16 items-end justify-between p-2.5 text-white"
+                                  style={{ background: skin.preview_gradient }}
+                                >
+                                  <span className="rounded-md bg-black/35 px-2 py-0.5 text-[11px] font-bold">
+                                    {skin.name}
+                                  </span>
+                                  {activeSkin && (
+                                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-slate-900">
+                                      Đang dùng
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="space-y-2 bg-surface p-3 text-xs">
+                                  <p className="text-[11px] text-ink-muted">{skin.description}</p>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-mono text-[11px] font-semibold text-ink-secondary">
+                                      {unlocked
+                                        ? 'Đã mở khóa'
+                                        : `${skin.cost_mlc.toLocaleString('vi-VN')} MLC${
+                                            skin.cost_mld > 0 ? ` + ${skin.cost_mld} MLD` : ''
+                                          }`}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={fundActionBusy || activeSkin}
+                                      onClick={() => void handleUnlockRoomSkin(skin.id, skin.name)}
+                                      className={`min-h-[44px] rounded-lg px-3 text-xs font-semibold md:min-h-[34px] ${
+                                        activeSkin
+                                          ? 'bg-surface-muted text-ink-muted'
+                                          : unlocked
+                                          ? 'btn-secondary'
+                                          : 'btn-accent'
+                                      }`}
+                                    >
+                                      {activeSkin ? 'Đang áp dụng' : unlocked ? 'Áp dụng' : 'Mở khóa'}
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="card space-y-3 p-4 sm:p-5 text-xs">
+                        <h3 className="text-sm font-bold text-ink">
+                          Sổ thu chi Quỹ lớp ({classFund?.ledger?.length ?? 0})
+                        </h3>
+                        {!classFund?.ledger || classFund.ledger.length === 0 ? (
+                          <p className="py-4 text-center text-ink-muted">
+                            Chưa có giao dịch quỹ lớp nào. Hãy trở thành người đầu tiên đóng góp!
+                          </p>
+                        ) : (
+                          <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                            {classFund.ledger.slice(0, 20).map((entry) => {
+                              const isIncome = entry.kind === 'contribute';
+                              return (
+                                <div
+                                  key={entry.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-muted/35 px-3 py-2"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <p className="font-semibold text-ink">{entry.actor_name}</p>
+                                    <p className="truncate text-[11px] text-ink-muted">
+                                      {entry.note ||
+                                        (isIncome ? 'Đóng góp Quỹ lớp' : 'Chi tiêu tiện ích lớp')}
+                                    </p>
+                                  </div>
+                                  <div className="text-right font-mono">
+                                    <p
+                                      className={`font-bold ${
+                                        isIncome ? 'text-emerald-600' : 'text-amber-600'
+                                      }`}
+                                    >
+                                      {isIncome ? '+' : '-'}
+                                      {entry.amount_mlc > 0
+                                        ? `${entry.amount_mlc.toLocaleString('vi-VN')} MLC`
+                                        : ''}
+                                      {entry.amount_mlc > 0 && entry.amount_mld > 0 ? ' · ' : ''}
+                                      {entry.amount_mld > 0
+                                        ? `${entry.amount_mld.toLocaleString('vi-VN')} MLD`
+                                        : ''}
+                                    </p>
+                                    <p className="text-[10px] text-ink-muted">
+                                      {formatDateTime(entry.created_at)}
+                                    </p>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

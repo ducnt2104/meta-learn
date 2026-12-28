@@ -261,6 +261,10 @@ export const BioCellAnatomy3DEngine: React.FC<LabEngineProps> = ({
   reduceMotion,
   isDark,
   onEngineEvent,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
+  graphicsTier,
 }) => {
   const initialMode = useMemo<{ mode: BioAnatomyMode; prokaryote: boolean }>(() => {
     const s = `${item.scene} ${item.title}`.toLowerCase();
@@ -451,14 +455,29 @@ export const BioCellAnatomy3DEngine: React.FC<LabEngineProps> = ({
     [mode, isDark, reduceMotion, playing, paramProgress, bpm],
   );
 
+  const effectivePlaying = shellPlaying !== undefined ? shellPlaying : playing;
+  const effectiveAutoSpin = shellPlaying !== undefined ? shellPlaying : autoSpin;
+
   const is3D = mode === 'cell' || mode === 'dna';
   const viewport = useCanvasViewport({
-    playing: !reduceMotion && (is3D ? autoSpin && !contextLost : playing),
+    playing: !reduceMotion && (is3D ? effectiveAutoSpin && !contextLost : effectivePlaying),
     defaultWidth: 640,
     defaultHeight: 370,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: is3D ? undefined : draw2DFrame,
   });
   const effectiveReduce = reduceMotion || viewport.effectiveReducedMotion;
+
+  useEffect(() => {
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setContextLost(false);
+      setCanvasKey((k) => k + 1);
+      mitosisProgRef.current = 0.45;
+      setMitosisProgress(0.45);
+    }
+  }, [resetVersion]);
 
   useEffect(() => {
     if (!is3D) {
@@ -598,12 +617,12 @@ export const BioCellAnatomy3DEngine: React.FC<LabEngineProps> = ({
       </div>
 
       {/* Main Stage */}
-      <div ref={viewport.containerRef} className="relative h-[350px] sm:h-[390px] w-full">
+      <div ref={viewport.containerRef} className="relative h-[350px] sm:h-[390px] w-full touch-none">
         {is3D ? (
           contextLost ? (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-xs">
               <p className="font-semibold text-amber-400">
-                Ngữ cảnh đồ họa WebGL tạm thời bị gián đoạn.
+                Ngữ cảnh đồ họa 3D tạm thời bị gián đoạn.
               </p>
               <button
                 type="button"
@@ -644,13 +663,13 @@ export const BioCellAnatomy3DEngine: React.FC<LabEngineProps> = ({
                     setSelectedOrgId(id);
                     onEngineEvent?.('organelle_selected', { id });
                   }}
-                  autoSpin={autoSpin}
+                  autoSpin={effectiveAutoSpin}
                   reduceMotion={effectiveReduce}
                 />
               ) : (
                 <Dna3DScene
                   unzipProgress={effectiveUnzip}
-                  autoSpin={autoSpin}
+                  autoSpin={effectiveAutoSpin}
                   reduceMotion={effectiveReduce}
                 />
               )}
@@ -658,7 +677,7 @@ export const BioCellAnatomy3DEngine: React.FC<LabEngineProps> = ({
             </Canvas>
           )
         ) : (
-          <canvas ref={viewport.canvasRef} className="w-full h-full block" />
+          <canvas ref={viewport.canvasRef} className="w-full h-full block touch-none" />
         )}
       </div>
 

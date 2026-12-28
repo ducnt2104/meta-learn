@@ -370,6 +370,200 @@ pub struct AudioPrefsDoc {
     pub playlists: Vec<AudioPlaylistPref>,
 }
 
+fn default_inventory_qty() -> u32 {
+    1
+}
+
+fn default_inventory_tier() -> u8 {
+    1
+}
+
+fn default_inventory_source() -> String {
+    "migration".to_string()
+}
+
+/// v7.0 Single Source of Truth inventory item entry stored in `UserWalletDoc.inventory`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InventoryItemEntry {
+    pub item_id: String,
+    #[serde(default = "default_inventory_qty", deserialize_with = "deserialize_u32_flex")]
+    pub quantity: u32,
+    #[serde(default = "default_inventory_tier")]
+    pub tier: u8,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub acquired_at: String,
+    #[serde(default = "default_inventory_source", deserialize_with = "deserialize_null_default")]
+    pub source: String,
+    #[serde(default)]
+    pub trade_locked_until: Option<String>,
+    #[serde(default)]
+    pub serial_number: Option<u32>,
+}
+
+/// Canonicalizes any raw item ID (trim, lowercase, strips legacy `theme:` prefix, maps exam `skin_key` aliases).
+pub fn canonicalize_inventory_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let bare = lower.strip_prefix("theme:").unwrap_or(&lower).trim();
+    if bare.is_empty() {
+        return String::new();
+    }
+    // Map known Exam Room short `skin_key` aliases cleanly to canonical exam item IDs
+    match bare {
+        "galaxy" | "exam-theme-galaxy" => "exam_theme_galaxy".to_string(),
+        "cyberpunk-neon" | "exam-theme-cyberpunk-neon" => "exam_theme_cyberpunk_neon".to_string(),
+        "classic-paper" | "exam-theme-classic-paper" => "exam_theme_classic_paper".to_string(),
+        "minimal-zen" | "exam-theme-minimal-zen" => "exam_theme_minimal_zen".to_string(),
+        "pastel" | "exam-theme-pastel" => "exam_theme_pastel".to_string(),
+        "galaxy-fireworks" | "celeb-fx-galaxy-fireworks" => "celeb_fx_galaxy_fireworks".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Merges `owned_items`, `cosmetic_tiers`, `equipped`, `exam_equipped`, and existing `inventory`
+/// into a canonical, 100% backward-compatible `inventory` map and keeps `owned_items` + `cosmetic_tiers` synced.
+pub fn normalize_v7_wallet_inventory(wallet: &mut UserWalletDoc) {
+    let fallback_ts = if wallet.updated_at.trim().is_empty() {
+        if wallet.created_at.trim().is_empty() {
+            crate::models::now_iso()
+        } else {
+            wallet.created_at.clone()
+        }
+    } else {
+        wallet.updated_at.clone()
+    };
+
+    let mut canonical_inv: HashMap<String, InventoryItemEntry> = HashMap::new();
+
+    // 1. Ingest existing `inventory` entries (canonicalizing keys)
+    for (k, mut entry) in std::mem::take(&mut wallet.inventory) {
+        let cid = canonicalize_inventory_id(if entry.item_id.trim().is_empty() { &k } else { &entry.item_id });
+        if cid.is_empty() {
+            continue;
+        }
+        entry.item_id = cid.clone();
+        entry.tier = entry.tier.clamp(1, 7);
+        if entry.quantity == 0 {
+            continue;
+        }
+        if entry.acquired_at.trim().is_empty() {
+            entry.acquired_at = fallback_ts.clone();
+        }
+        if entry.source.trim().is_empty() {
+            entry.source = "migration".to_string();
+        }
+        canonical_inv
+            .entry(cid)
+            .and_modify(|cur| {
+                cur.quantity = cur.quantity.max(entry.quantity);
+                cur.tier = cur.tier.max(entry.tier);
+                if cur.serial_number.is_none() {
+                    cur.serial_number = entry.serial_number;
+                }
+            })
+            .or_insert(entry);
+    }
+
+    // Helper closure to ensure an item exists in `canonical_inv`
+    let mut ensure_present = |raw_id: &str, tier_hint: u8, source: &str| {
+        let cid = canonicalize_inventory_id(raw_id);
+        if cid.is_empty() {
+            return;
+        }
+        let clamped_tier = tier_hint.clamp(1, 7);
+        canonical_inv
+            .entry(cid.clone())
+            .and_modify(|cur| {
+                cur.quantity = cur.quantity.max(1);
+                cur.tier = cur.tier.max(clamped_tier);
+            })
+            .or_insert_with(|| InventoryItemEntry {
+                item_id: cid,
+                quantity: 1,
+                tier: clamped_tier,
+                acquired_at: fallback_ts.clone(),
+                source: source.to_string(),
+                trade_locked_until: None,
+                serial_number: None,
+            });
+    };
+
+    // 2. Merge legacy `owned_items`
+    for raw in &wallet.owned_items {
+        ensure_present(raw, 1, "migration");
+    }
+
+    // 3. Merge legacy `cosmetic_tiers`
+    for (raw, &tier) in &wallet.cosmetic_tiers {
+        ensure_present(raw, tier, "migration");
+    }
+
+    // 4. Merge currently equipped items (`equipped` + `exam_equipped`) so upgraded/equipped items are never lost
+    let eq = &wallet.equipped;
+    let ex = &wallet.exam_equipped;
+    let equipped_refs: Vec<String> = [
+        &eq.title,
+        &eq.badge,
+        &eq.ui_effect,
+        &eq.sound_pack,
+        &eq.background,
+        &eq.task_effect,
+        &eq.cursor_trail,
+        &eq.click_effect,
+        &eq.avatar,
+        &eq.avatar_frame,
+        &eq.theme,
+        &eq.animated_theme,
+        &eq.banner,
+        &eq.chat_bubble,
+        &eq.pet_id,
+        &eq.bgm_pack,
+        &eq.voice_pack,
+        &ex.exam_theme,
+        &ex.answer_effect,
+        &ex.transition_effect,
+        &ex.timer_skin,
+        &ex.celebration_effect,
+    ]
+    .iter()
+    .map(|s| s.trim().to_string())
+    .chain(eq.stickers.iter().map(|s| s.trim().to_string()))
+    .filter(|s| !s.is_empty())
+    .collect();
+
+    for raw in &equipped_refs {
+        ensure_present(raw, 1, "migration");
+    }
+
+    // 5. Sync `owned_items` and `cosmetic_tiers` back from `canonical_inv` (100% backward compatibility without duplicating theme: aliases)
+    let mut owned_seen_canon: std::collections::HashSet<String> = wallet
+        .owned_items
+        .iter()
+        .map(|s| canonicalize_inventory_id(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (cid, entry) in &canonical_inv {
+        if entry.quantity >= 1 && owned_seen_canon.insert(cid.clone()) {
+            wallet.owned_items.push(cid.clone());
+        }
+        if entry.tier > 1 {
+            let cur = wallet.cosmetic_tiers.get(cid).copied().unwrap_or(1);
+            if entry.tier > cur {
+                wallet.cosmetic_tiers.insert(cid.clone(), entry.tier);
+            }
+        }
+    }
+    // Also clamp any existing cosmetic_tiers to 1..=7
+    for (_, t) in wallet.cosmetic_tiers.iter_mut() {
+        *t = (*t).clamp(1, 7);
+    }
+
+    wallet.inventory = canonical_inv;
+}
+
 /// Dual-key tolerant raw deserializer for `UserWalletDoc`: accepts legacy `mlg_*` alone,
 /// canonical `mld_*` alone, OR both simultaneously without ever throwing serde `duplicate field`.
 #[derive(Debug, Clone, Deserialize)]
@@ -398,6 +592,14 @@ struct UserWalletDocRaw {
     last_checkin_date: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     owned_items: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    inventory: HashMap<String, InventoryItemEntry>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    gacha_pity: HashMap<String, u32>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    claimed_compendium_milestones: Vec<u32>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    study_pass_premium_months: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     equipped: EquippedLoadout,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -490,6 +692,18 @@ pub struct UserWalletDoc {
     pub daily_streak: u32,
     pub last_checkin_date: Option<String>,
     pub owned_items: Vec<String>,
+    /// v7.0 Single Source of Truth inventory map (`canonical_item_id -> InventoryItemEntry`).
+    #[serde(default)]
+    pub inventory: HashMap<String, InventoryItemEntry>,
+    /// v7.0 Per-banner Gacha Pity counter (`banner_id -> rolls_since_mythic`).
+    #[serde(default)]
+    pub gacha_pity: HashMap<String, u32>,
+    /// v7.0 Claimed Compendium collection percentage milestones (e.g. `[10, 25, 50, 75, 100]`).
+    #[serde(default)]
+    pub claimed_compendium_milestones: Vec<u32>,
+    /// v7.0 Activated Premium Monthly Study Pass months (`YYYY-MM` in UTC+7).
+    #[serde(default)]
+    pub study_pass_premium_months: Vec<String>,
     pub equipped: EquippedLoadout,
     pub exam_equipped: ExamEquippedLoadout,
     pub presets: Vec<LoadoutPreset>,
@@ -538,7 +752,7 @@ pub struct UserWalletDoc {
 
 impl From<UserWalletDocRaw> for UserWalletDoc {
     fn from(r: UserWalletDocRaw) -> Self {
-        Self {
+        let mut wallet = Self {
             id: r.id,
             user_id: r.user_id,
             balance: r.balance,
@@ -549,6 +763,10 @@ impl From<UserWalletDocRaw> for UserWalletDoc {
             daily_streak: r.daily_streak,
             last_checkin_date: r.last_checkin_date,
             owned_items: r.owned_items,
+            inventory: r.inventory,
+            gacha_pity: r.gacha_pity,
+            claimed_compendium_milestones: r.claimed_compendium_milestones,
+            study_pass_premium_months: r.study_pass_premium_months,
             equipped: r.equipped,
             exam_equipped: r.exam_equipped,
             presets: r.presets,
@@ -598,7 +816,9 @@ impl From<UserWalletDocRaw> for UserWalletDoc {
             updated_at_ms: r.updated_at_ms,
             created_at: r.created_at,
             updated_at: r.updated_at,
-        }
+        };
+        normalize_v7_wallet_inventory(&mut wallet);
+        wallet
     }
 }
 
@@ -1823,6 +2043,263 @@ pub struct RefreshTokenDoc {
     pub created_at_ms: i64,
     pub expires_at: mongodb::bson::DateTime,
     pub expires_at_ms: i64,
+}
+
+// =========================================================================
+// v7.0 HYPER-UPGRADE DOCUMENTS (MARKET, P2P TRADE, BADGES, AFFINITY, FUNDS, EVENTS, REAL USAGE)
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketListingDoc {
+    pub id: String,
+    pub seller_id: String,
+    pub seller_name: String,
+    pub item_id: String,
+    pub item_name: String,
+    pub category: String,
+    pub rarity: String,
+    pub quantity: u32,
+    pub tier: u8,
+    pub price_mlc: i64,
+    pub price_mld: i64,
+    pub floor_mlc: i64,
+    pub ceiling_mlc: i64,
+    /// `"active" | "sold" | "cancelled"`
+    pub status: String,
+    #[serde(default)]
+    pub buyer_id: Option<String>,
+    #[serde(default)]
+    pub buyer_name: Option<String>,
+    #[serde(default)]
+    pub fee_mlc: i64,
+    #[serde(default)]
+    pub fee_mld: i64,
+    pub created_at: String,
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub closed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TradeAssetBundle {
+    #[serde(default)]
+    pub mlc: i64,
+    #[serde(default)]
+    pub mld: i64,
+    /// `(item_id, quantity, tier)`
+    #[serde(default)]
+    pub items: Vec<TradeItemSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TradeItemSpec {
+    pub item_id: String,
+    #[serde(default = "default_inventory_qty")]
+    pub quantity: u32,
+    #[serde(default = "default_inventory_tier")]
+    pub tier: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct P2PTradeOfferDoc {
+    pub id: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub receiver_id: String,
+    pub receiver_name: String,
+    pub offer: TradeAssetBundle,
+    pub request: TradeAssetBundle,
+    #[serde(default)]
+    pub note: String,
+    /// `"pending" | "accepted" | "cancelled" | "expired"`
+    pub status: String,
+    pub created_at: String,
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeacherCustomBadgeDoc {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// `"shield" | "star" | "hexagon" | "crown" | "medal"`
+    pub shape: String,
+    pub icon: String,
+    pub gradient_from: String,
+    pub gradient_to: String,
+    /// `"solid" | "glow" | "shimmer" | "rainbow" | "pulse"`
+    pub border_style: String,
+    pub created_by: String,
+    pub creator_name: String,
+    pub created_at: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FriendAffinityDoc {
+    pub id: String,
+    pub pair_key: String,
+    pub user_a: String,
+    pub user_b: String,
+    #[serde(default)]
+    pub affinity_points: u64,
+    #[serde(default)]
+    pub relationship: Option<String>,
+    #[serde(default)]
+    pub pending_relationship: Option<String>,
+    #[serde(default)]
+    pub pending_requested_by: Option<String>,
+    /// Per-viewer custom nickname (`viewer_user_id -> nickname_for_partner`)
+    #[serde(default)]
+    pub nicknames: HashMap<String, String>,
+    #[serde(default)]
+    pub last_interaction_at: String,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupFundLedgerEntry {
+    pub id: String,
+    pub actor_id: String,
+    pub actor_name: String,
+    /// `"contribute" | "unlock_skin" | "activate_buff"`
+    pub kind: String,
+    pub amount_mlc: i64,
+    pub amount_mld: i64,
+    pub note: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupFundBuff {
+    pub active: bool,
+    pub label: String,
+    pub bonus_pct: u32,
+    pub expires_at: String,
+    pub expires_at_ms: i64,
+    pub activated_by: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupFundDoc {
+    pub id: String,
+    /// `"class" | "community"`
+    pub scope: String,
+    pub target_id: String,
+    #[serde(default)]
+    pub balance_mlc: i64,
+    #[serde(default)]
+    pub balance_mld: i64,
+    #[serde(default)]
+    pub active_skin_id: String,
+    #[serde(default)]
+    pub unlocked_skin_ids: Vec<String>,
+    #[serde(default)]
+    pub active_buff: Option<GroupFundBuff>,
+    #[serde(default)]
+    pub ledger: Vec<GroupFundLedgerEntry>,
+    pub updated_at: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BossRaidAttackerEntry {
+    pub user_id: String,
+    pub display_name: String,
+    pub username: String,
+    pub damage: u64,
+    pub attacks: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BossRaidDoc {
+    pub id: String,
+    pub week_key: String,
+    pub boss_name: String,
+    pub boss_title: String,
+    pub subject: String,
+    pub hp_current: i64,
+    pub hp_max: i64,
+    /// `"active" | "defeated"`
+    pub status: String,
+    pub reward_chest_id: String,
+    pub reward_chest_name: String,
+    pub reward_mlc: i64,
+    pub reward_mld: i64,
+    pub ends_at: String,
+    #[serde(default)]
+    pub attackers: HashMap<String, BossRaidAttackerEntry>,
+    #[serde(default)]
+    pub reward_claimed_users: Vec<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserEventProgressDoc {
+    pub id: String,
+    pub user_id: String,
+    #[serde(default)]
+    pub speed_blitz_day: String,
+    #[serde(default)]
+    pub speed_blitz_attempts_today: u32,
+    #[serde(default)]
+    pub speed_blitz_best_score: u32,
+    #[serde(default)]
+    pub speed_blitz_best_combo: u32,
+    #[serde(default)]
+    pub boss_attack_day: String,
+    #[serde(default)]
+    pub boss_attacks_today: u32,
+    #[serde(default)]
+    pub survival_cycle_key: String,
+    #[serde(default)]
+    pub survival_day: u32,
+    #[serde(default)]
+    pub survival_last_checkin_day: String,
+    #[serde(default)]
+    pub survival_claimed_days: Vec<u32>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaterialUsageEventDoc {
+    pub id: String,
+    pub user_id: String,
+    pub material_id: String,
+    pub day_bucket: String,
+    pub created_at: String,
+    pub created_at_ms: i64,
+}
+
+/// Wave 2: Per-user persistent Interactive Curriculum lesson progress, bookmarks, notes & anti-farm reward state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CurriculumProgressDoc {
+    pub id: String,
+    pub user_id: String,
+    pub lesson_id: String,
+    /// `"not_started" | "in_progress" | "completed" | "mastered"`
+    pub status: String,
+    #[serde(default)]
+    pub progress_pct: u32,
+    #[serde(default)]
+    pub last_section_id: Option<String>,
+    #[serde(default)]
+    pub checkpoint_score_pct: Option<u32>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub bookmarked: bool,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub study_seconds: u64,
+    #[serde(default)]
+    pub reward_claimed: bool,
+    pub updated_at: String,
+    pub updated_at_ms: i64,
 }
 
 #[cfg(test)]

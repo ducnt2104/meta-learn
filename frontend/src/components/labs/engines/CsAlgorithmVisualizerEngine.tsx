@@ -124,6 +124,9 @@ export const CsAlgorithmVisualizerEngine: React.FC<LabEngineProps> = ({
   reduceMotion,
   isDark,
   onEngineEvent,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
 }) => {
   const { effectiveReducedMotion } = useTheme();
   const effectiveReduce = reduceMotion || effectiveReducedMotion;
@@ -159,8 +162,17 @@ export const CsAlgorithmVisualizerEngine: React.FC<LabEngineProps> = ({
     setPlaying(false);
   }, [initialConfig]);
 
-  const arraySize = Math.max(6, Math.min(16, Math.round(pickParam(params, ['n', 'size', 'array_size', 'count'], 10))));
-  const dpCap = pickParam(params, ['capacity', 'cap', 'W', 'max_weight'], 8);
+  useEffect(() => {
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setPlaying(false);
+      setStepIdx(0);
+    }
+  }, [resetVersion]);
+
+  const effectivePlaying = shellPlaying !== undefined ? shellPlaying && playing : playing;
+
+  const arraySize = Math.max(6, Math.min(16, Math.round(pickParam(params, ['n', 'n_arr', 'n_el', 'size', 'array_size', 'count'], 10))));
+  const dpCap = pickParam(params, ['capacity', 'cap', 'W', 'W_cap', 'max_weight'], 8);
   const queryL = Math.max(0, Math.min(7, Math.round(pickParam(params, ['query_l', 'l', 'left'], 1))));
   const queryR = Math.max(queryL, Math.min(7, Math.round(pickParam(params, ['query_r', 'r', 'right'], 5))));
 
@@ -191,7 +203,8 @@ export const CsAlgorithmVisualizerEngine: React.FC<LabEngineProps> = ({
   }, [effectiveReduce, playing]);
 
   useEffect(() => {
-    if (!playing || effectiveReduce) return;
+    if (!effectivePlaying || effectiveReduce) return;
+    const scaledMs = clamp(Math.round(speedMs / Math.max(0.25, timeScale)), 120, 3200);
     const id = window.setInterval(() => {
       setStepIdx((prev) => {
         if (prev >= frames.length - 1) {
@@ -201,9 +214,9 @@ export const CsAlgorithmVisualizerEngine: React.FC<LabEngineProps> = ({
         }
         return prev + 1;
       });
-    }, clamp(speedMs, 120, 1400));
+    }, scaledMs);
     return () => window.clearInterval(id);
-  }, [playing, effectiveReduce, speedMs, frames.length, subAlgo, onEngineEvent]);
+  }, [effectivePlaying, effectiveReduce, speedMs, timeScale, frames.length, subAlgo, onEngineEvent]);
 
   const handleLocalReset = () => {
     setPlaying(false);

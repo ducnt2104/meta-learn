@@ -37,6 +37,10 @@ export const BioGeneticsEcologyEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  graphicsTier,
 }) => {
   const initialMode: BioGenEcoMode = useMemo(() => {
     const s = `${item.scene} ${item.title}`.toLowerCase();
@@ -62,16 +66,16 @@ export const BioGeneticsEcologyEngine: React.FC<LabEngineProps> = ({
     setMode(initialMode);
   }, [initialMode]);
 
-  const pFreq = clamp(pickParam(params, ['p', 'p_freq', 'allele_p', 'freq_A'], 0.6), 0.02, 0.98);
-  const alpha = clamp(pickParam(params, ['alpha', 'r_prey', 'birth_rate'], 1.1), 0.1, 5);
+  const pFreq = clamp(pickParam(params, ['p', 'p_al', 'pA', 'p_freq', 'allele_p', 'freq_A'], 0.6), 0.02, 0.98);
+  const alpha = clamp(pickParam(params, ['alpha', 'r_gr', 'r_prey', 'birth_rate'], 1.1), 0.1, 5);
   const beta = clamp(pickParam(params, ['beta', 'predation', 'a'], 0.35), 0.02, 3);
   const delta = clamp(pickParam(params, ['delta', 'conversion', 'c'], 0.12), 0.02, 3);
   const gamma = clamp(pickParam(params, ['gamma', 'death_rate', 'd'], 0.42), 0.08, 5);
-  const prey0 = clamp(pickParam(params, ['prey0', 'x0', 'n_prey'], 12), 2, 120);
+  const prey0 = clamp(pickParam(params, ['prey0', 'x0', 'N0_p', 'n_prey'], 12), 2, 120);
   const pred0 = clamp(pickParam(params, ['pred0', 'y0', 'n_pred'], 4), 1, 120);
   const vmax = clamp(pickParam(params, ['vmax', 'Vmax', 'v_max'], 100), 10, 500);
   const km = clamp(pickParam(params, ['km', 'Km', 'k_m'], 12), 1, 120);
-  const inhConc = clamp(pickParam(params, ['inhibitor', 'inhibitor_conc', 'I'], 8), 0, 100);
+  const inhConc = clamp(pickParam(params, ['inhibitor', 'I_conc', 'inhibitor_conc', 'I'], 8), 0, 100);
 
   const punnettData = useMemo<PunnettResult>(() => {
     const wasm = simComputeSync<PunnettResult>('bio_genetics', {
@@ -152,9 +156,12 @@ export const BioGeneticsEcologyEngine: React.FC<LabEngineProps> = ({
   );
 
   const viewport = useCanvasViewport({
-    playing: mode === 'ecosystem' && playing && !reduceMotion,
+    playing: mode === 'ecosystem' && (shellPlaying !== undefined ? shellPlaying : playing) && !reduceMotion,
     defaultWidth: 640,
     defaultHeight: 350,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: mode === 'punnett' ? undefined : drawFrame,
   });
   const effectiveReduce = reduceMotion || viewport.effectiveReducedMotion;
@@ -345,8 +352,8 @@ export const BioGeneticsEcologyEngine: React.FC<LabEngineProps> = ({
           </div>
         </div>
       ) : (
-        <div ref={viewport.containerRef} className="relative h-[330px] sm:h-[360px] w-full">
-          <canvas ref={viewport.canvasRef} className="w-full h-full block" />
+        <div ref={viewport.containerRef} className="relative h-[330px] sm:h-[360px] w-full touch-none">
+          <canvas ref={viewport.canvasRef} className="w-full h-full block touch-none" />
         </div>
       )}
     </div>

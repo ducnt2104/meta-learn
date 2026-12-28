@@ -517,6 +517,11 @@ export const ChemVsepr3DEngine: React.FC<LabEngineProps> = ({
   reduceMotion,
   isDark,
   onEngineEvent,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
+  showAnnotations,
+  graphicsTier,
 }) => {
   const initialSelection = useMemo(() => {
     const s = (item.scene || '').toLowerCase();
@@ -545,12 +550,25 @@ export const ChemVsepr3DEngine: React.FC<LabEngineProps> = ({
   const [canvasKey, setCanvasKey] = useState(0);
   const contextCleanupRef = useRef<(() => void) | null>(null);
 
+  const effectiveAutoSpin = shellPlaying !== undefined ? shellPlaying : autoSpin;
+  const effectiveShowLabels = showAnnotations !== undefined ? showAnnotations && showLabels : showLabels;
+
   const viewport = useCanvasViewport({
-    playing: autoSpin && !reduceMotion && !contextLost,
+    playing: effectiveAutoSpin && !reduceMotion && !contextLost,
     defaultWidth: 640,
     defaultHeight: 390,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
   });
   const effectiveReduce = reduceMotion || viewport.effectiveReducedMotion;
+
+  useEffect(() => {
+    if (resetVersion !== undefined && resetVersion > 0) {
+      setContextLost(false);
+      setCanvasKey((k) => k + 1);
+    }
+  }, [resetVersion]);
 
   useEffect(() => {
     return () => {
@@ -771,11 +789,11 @@ export const ChemVsepr3DEngine: React.FC<LabEngineProps> = ({
       )}
 
       {/* 3D Interactive Stage */}
-      <div ref={viewport.containerRef} className="relative h-[370px] sm:h-[410px] w-full">
+      <div ref={viewport.containerRef} className="relative h-[370px] sm:h-[410px] w-full touch-none">
         {contextLost ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-xs">
             <p className="font-semibold text-amber-400">
-              Ngữ cảnh đồ họa WebGL tạm thời bị gián đoạn.
+              Ngữ cảnh đồ họa 3D tạm thời bị gián đoạn.
             </p>
             <button
               type="button"
@@ -814,8 +832,8 @@ export const ChemVsepr3DEngine: React.FC<LabEngineProps> = ({
               scaleFactor={scaleFactor}
               orbitalKind={orbitalKind}
               isTransIsomer={isomerToggle}
-              showLabels={showLabels}
-              autoSpin={autoSpin}
+              showLabels={effectiveShowLabels}
+              autoSpin={effectiveAutoSpin}
               reduceMotion={effectiveReduce}
               isDark={isDark}
             />

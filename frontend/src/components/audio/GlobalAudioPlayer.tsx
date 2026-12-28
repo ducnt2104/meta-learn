@@ -1,16 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   Check,
-  CloudRain,
-  Headphones,
   Link2,
   ListMusic,
   Loader2,
   Lock,
   Mic,
-  Music2,
   Pause,
   Play,
   Plus,
@@ -20,7 +16,6 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  Sparkles,
   Square,
   Trash2,
   Volume2,
@@ -37,6 +32,7 @@ import {
 } from '@/effects/bgmEngine';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useEconomy } from '@/contexts/EconomyContext';
+import { AudioMixerPanel } from './AudioMixerPanel';
 import { CustomAudioUriModal } from './CustomAudioUriModal';
 
 export interface GlobalAudioPlayerProps {
@@ -174,187 +170,29 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
 
   return (
     <div className={`space-y-5 ${className}`}>
-      {/* 1. Independent 4-Channel Audio Mixer + Beat-Sync */}
-      <section className="card space-y-4 p-4 sm:p-5">
+      {/* 1. Audio Mixer v2 (5 Channels + Multi-Layer Ambient + YouTube IFrame Player + Presets) */}
+      <AudioMixerPanel compact={compact} />
+
+      {/* 1B. Legacy Single-Track Ambient DSP Quick Selector + Voice Level */}
+      <section className="card space-y-3 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-ink">Bộ trộn âm thanh 4 kênh độc lập</h3>
-            <p className="text-xs text-ink-muted">
-              Chỉnh riêng Nhạc nền, Hiệu ứng tương tác, Không gian môi trường và Giọng đọc tự nhiên.
-            </p>
+          <div className="flex items-center gap-2">
+            <Mic className="h-4 w-4 text-violet-500" />
+            <span className="text-xs font-bold text-ink">Âm lượng Giọng đọc & Sóng tập trung</span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              role="switch"
-              aria-checked={audio.beatSyncEnabled}
-              onClick={audio.toggleBeatSync}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
-                audio.beatSyncEnabled
-                  ? 'border-accent-500 bg-accent-600/15 text-accent-600 dark:text-accent-400'
-                  : 'border-line bg-surface text-ink-muted hover:text-ink'
-              }`}
-              title="Bật hoặc tắt hiệu ứng nền và hào quang nhịp theo nhạc để bảo vệ mắt"
+              onClick={() => audio.setVoiceMuted(!audio.voiceMuted)}
+              className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
+              aria-label={audio.voiceMuted ? 'Bật giọng đọc' : 'Tắt giọng đọc'}
             >
-              <Activity className="h-3.5 w-3.5" />
-              <span>Giật nền theo nhạc</span>
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  audio.beatSyncEnabled ? 'bg-emerald-500' : 'bg-ink-muted/40'
-                }`}
-              />
+              {audio.voiceMuted ? (
+                <VolumeX className="h-4 w-4 text-status-danger" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => audio.playSfx('unlock_s_ss_sss')}
-              className="btn-secondary px-2.5 py-1.5 text-[11px] font-semibold"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
-              Thử hiệu ứng
-            </button>
-          </div>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {/* Channel 1: Focus BGM */}
-          <div className="space-y-2 rounded-xl border border-line bg-surface-muted/40 p-3">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                <Music2 className="h-4 w-4 text-accent-600" />
-                Nhạc nền
-              </span>
-              <button
-                type="button"
-                onClick={() => audio.setBgmMuted(!audio.bgmMuted)}
-                className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                aria-label={audio.bgmMuted ? 'Bật nhạc nền' : 'Tắt nhạc nền'}
-              >
-                {audio.bgmMuted ? (
-                  <VolumeX className="h-4 w-4 text-status-danger" />
-                ) : (
-                  <Volume2 className="h-4 w-4" />
-                )}
-              </button>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={audio.bgmMuted ? 0 : audio.bgmVolume}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (audio.bgmMuted && v > 0) audio.setBgmMuted(false);
-                audio.setBgmVolume(v);
-              }}
-              aria-label="Âm lượng Nhạc nền"
-              className="w-full accent-accent-600"
-            />
-            <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
-              {audio.bgmMuted ? 'Tắt tiếng' : `${Math.round(audio.bgmVolume * 100)}%`}
-            </p>
-          </div>
-
-          {/* Channel 2: Interactive SFX */}
-          <div className="space-y-2 rounded-xl border border-line bg-surface-muted/40 p-3">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                <Headphones className="h-4 w-4 text-emerald-500" />
-                Hiệu ứng
-              </span>
-              <button
-                type="button"
-                onClick={() => audio.setSfxMuted(!audio.sfxMuted)}
-                className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                aria-label={audio.sfxMuted ? 'Bật hiệu ứng âm thanh' : 'Tắt hiệu ứng âm thanh'}
-              >
-                {audio.sfxMuted ? (
-                  <VolumeX className="h-4 w-4 text-status-danger" />
-                ) : (
-                  <Volume2 className="h-4 w-4" />
-                )}
-              </button>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={audio.sfxMuted ? 0 : audio.sfxVolume}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (audio.sfxMuted && v > 0) audio.setSfxMuted(false);
-                audio.setSfxVolume(v);
-              }}
-              aria-label="Âm lượng Hiệu ứng tương tác"
-              className="w-full accent-emerald-600"
-            />
-            <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
-              {audio.sfxMuted ? 'Tắt tiếng' : `${Math.round(audio.sfxVolume * 100)}%`}
-            </p>
-          </div>
-
-          {/* Channel 3: Ambient Environment */}
-          <div className="space-y-2 rounded-xl border border-line bg-surface-muted/40 p-3">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                <CloudRain className="h-4 w-4 text-sky-500" />
-                Môi trường
-              </span>
-              <button
-                type="button"
-                onClick={() => audio.setAmbientMuted(!audio.ambientMuted)}
-                className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                aria-label={audio.ambientMuted ? 'Bật không gian môi trường' : 'Tắt không gian môi trường'}
-              >
-                {audio.ambientMuted ? (
-                  <VolumeX className="h-4 w-4 text-status-danger" />
-                ) : (
-                  <Volume2 className="h-4 w-4" />
-                )}
-              </button>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={audio.ambientMuted ? 0 : audio.ambientVolume}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (audio.ambientMuted && v > 0) audio.setAmbientMuted(false);
-                audio.setAmbientVolume(v);
-              }}
-              aria-label="Âm lượng Không gian môi trường"
-              className="w-full accent-sky-600"
-            />
-            <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
-              {audio.ambientMuted || audio.ambientMode === 'off'
-                ? 'Đang tắt'
-                : `${Math.round(audio.ambientVolume * 100)}%`}
-            </p>
-          </div>
-
-          {/* Channel 4: Natural Voice */}
-          <div className="space-y-2 rounded-xl border border-line bg-surface-muted/40 p-3">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
-                <Mic className="h-4 w-4 text-violet-500" />
-                Giọng đọc
-              </span>
-              <button
-                type="button"
-                onClick={() => audio.setVoiceMuted(!audio.voiceMuted)}
-                className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                aria-label={audio.voiceMuted ? 'Bật giọng đọc' : 'Tắt giọng đọc'}
-              >
-                {audio.voiceMuted ? (
-                  <VolumeX className="h-4 w-4 text-status-danger" />
-                ) : (
-                  <Volume2 className="h-4 w-4" />
-                )}
-              </button>
-            </div>
             <input
               type="range"
               min={0}
@@ -367,22 +205,22 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
                 audio.setVoiceVolume(v);
               }}
               aria-label="Âm lượng Giọng đọc tự nhiên"
-              className="w-full accent-violet-600"
+              className="w-28 accent-violet-600"
             />
-            <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
-              {audio.voiceMuted ? 'Tắt tiếng' : `${Math.round(audio.voiceVolume * 100)}%`}
-            </p>
+            <span className="w-10 text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
+              {audio.voiceMuted ? 'Tắt' : `${Math.round(audio.voiceVolume * 100)}%`}
+            </span>
           </div>
         </div>
 
-        {/* Ambient Soundscape Quick Selector */}
+        {/* Ambient Soundscape Quick Selector (Alpha/Theta waves & single-mode beds) */}
         <div className="space-y-2 border-t border-line pt-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-ink">
-              Không gian nền môi trường (phát song song mượt mà)
+              Sóng tập trung & Không gian nhanh
             </span>
             <span className="text-[11px] text-ink-muted">
-              Kết hợp tự nhiên cùng nhạc nền học tập
+              Bật thêm sóng Alpha / Theta khi đọc hiểu hoặc ghi nhớ
             </span>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -541,37 +379,45 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-accent-600">
-              {audio.sourceMode === 'custom_uri'
+              {audio.sourceMode === 'youtube'
+                ? 'Đang phát từ YouTube Học Tập'
+                : audio.sourceMode === 'custom_uri'
                 ? 'Đang phát từ Danh sách phát cá nhân'
                 : 'Nhạc nền Tập trung'}
             </span>
             <h4 className="truncate text-base font-bold text-ink">
-              {audio.sourceMode === 'custom_uri' && audio.activeTrack
+              {audio.sourceMode === 'youtube'
+                ? audio.youtubeState.title || 'Nhạc YouTube Tập Trung'
+                : audio.sourceMode === 'custom_uri' && audio.activeTrack
                 ? audio.activeTrack.title
                 : activeBgmMeta?.name}
             </h4>
             <p className="text-xs text-ink-muted">
-              {audio.sourceMode === 'custom_uri' && audio.activeTrack
+              {audio.sourceMode === 'youtube'
+                ? audio.youtubeState.url || 'Trình phát YouTube tích hợp'
+                : audio.sourceMode === 'custom_uri' && audio.activeTrack
                 ? audio.activeTrack.artist || audio.activeTrack.url
                 : `${activeBgmMeta?.description} · ${activeBgmMeta?.bpm ?? 72} nhịp/phút`}
             </p>
           </div>
 
           <div className="flex items-center gap-1.5">
-            {audio.sourceMode === 'custom_uri' && (
+            {(audio.sourceMode === 'custom_uri' || audio.sourceMode === 'youtube') && (
               <>
-                <button
-                  type="button"
-                  onClick={audio.toggleShuffle}
-                  className={`rounded-lg p-2 ${
-                    audio.shuffle
-                      ? 'bg-accent-600/15 text-accent-600'
-                      : 'text-ink-muted hover:bg-surface-muted'
-                  }`}
-                  aria-label="Phát ngẫu nhiên"
-                >
-                  <Shuffle className="h-4 w-4" />
-                </button>
+                {audio.sourceMode === 'custom_uri' && (
+                  <button
+                    type="button"
+                    onClick={audio.toggleShuffle}
+                    className={`rounded-lg p-2 ${
+                      audio.shuffle
+                        ? 'bg-accent-600/15 text-accent-600'
+                        : 'text-ink-muted hover:bg-surface-muted'
+                    }`}
+                    aria-label="Phát ngẫu nhiên"
+                  >
+                    <Shuffle className="h-4 w-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={audio.prevTrack}
@@ -598,7 +444,7 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
               )}
             </button>
 
-            {audio.sourceMode === 'custom_uri' && (
+            {(audio.sourceMode === 'custom_uri' || audio.sourceMode === 'youtube') && (
               <>
                 <button
                   type="button"
@@ -658,8 +504,9 @@ export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
           ))}
         </div>
 
-        {/* Seek scrubber for Custom Streams */}
-        {audio.sourceMode === 'custom_uri' && audio.durationSec > 0 && (
+        {/* Seek scrubber for Custom Streams & YouTube */}
+        {(audio.sourceMode === 'custom_uri' || audio.sourceMode === 'youtube') &&
+          audio.durationSec > 0 && (
           <div className="flex items-center gap-2.5 font-mono text-[11px] tabular-nums text-ink-muted">
             <span>{formatTime(audio.currentTimeSec)}</span>
             <input

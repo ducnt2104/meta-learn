@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Award,
@@ -7,13 +7,17 @@ import {
   Circle,
   Clock,
   Compass,
+  Eye,
+  EyeOff,
   Flame,
   Gauge,
   HardDriveDownload,
   HelpCircle,
   Layers,
   LineChart as LineChartIcon,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
@@ -29,6 +33,7 @@ import {
 import { MathText } from '@/components/MathText';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useEconomy } from '@/contexts/EconomyContext';
+import { useGraphics } from '@/contexts/GraphicsContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
 import { getAuthToken, saveLabProgress as saveLabProgressApi } from '@/lib/api';
@@ -56,11 +61,33 @@ export interface LabWorkspaceShellProps {
   unifiedGroup?: UnifiedLabGroup | null;
   onSelectMode?: (labId: string) => void;
   onSaveUnifiedOffline?: (group: UnifiedLabGroup) => Promise<void>;
-  isOfflineSaved: boolean;
+  isOfflineSaved?: boolean;
   isInitiallyCompleted?: boolean;
+  /** Compact inline mode for embedding inside Interactive Lesson Reader (Pillar 1–5 preserved). */
+  embedded?: boolean;
   onOfflineChanged?: (labId: string, saved: boolean) => void;
   onCompletedChanged?: (labId: string) => void;
   onClose?: () => void;
+}
+
+const TIME_SCALE_OPTIONS: ReadonlyArray<0.25 | 0.5 | 1> = [0.25, 0.5, 1];
+
+function substituteFormulaExpr(
+  expr: string,
+  params: Record<string, number>,
+  specs: LabCatalogItem['preset_params']
+): string {
+  if (!expr) return '';
+  const stepMap = new Map<string, number>();
+  for (const s of specs) stepMap.set(s.key, s.step);
+  return expr.replace(/\b([a-zA-Z_][a-zA-Z0-9_]*)\b/g, (token) => {
+    if (token in params && Number.isFinite(params[token])) {
+      const step = stepMap.get(token) ?? 0.1;
+      const digits = step < 0.05 ? 2 : step < 1 ? 1 : 0;
+      return formatLabNumber(params[token], digits);
+    }
+    return token;
+  });
 }
 
 interface WorkspaceEvalResult {
@@ -76,17 +103,20 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
   unifiedGroup = null,
   onSelectMode,
   onSaveUnifiedOffline,
-  isOfflineSaved,
+  isOfflineSaved = false,
   isInitiallyCompleted = false,
+  embedded = false,
   onOfflineChanged,
   onCompletedChanged,
   onClose,
 }) => {
   const { isDark, settings, effectiveReducedMotion } = useTheme();
+  const { tier: graphicsTier } = useGraphics();
   const audio = useAudioOptional();
   const { earnCoins, refreshWallet, triggerTaskCelebration } = useEconomy();
   const toast = useToast();
   const navigate = useNavigate();
+  const shellRef = useRef<HTMLDivElement | null>(null);
 
   const defaultParams = useMemo(() => {
     const init: Record<string, number> = {};
@@ -106,6 +136,10 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
 
   const [params, setParams] = useState<Record<string, number>>(defaultParams);
   const [simPlaying, setSimPlaying] = useState(true);
+  const [simTimeScale, setSimTimeScale] = useState<0.25 | 0.5 | 1>(1);
+  const [showAnnotations, setShowAnnotations] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [cssFullscreenFallback, setCssFullscreenFallback] = useState(false);
   const [simResetVersion, setSimResetVersion] = useState(0);
   const [manualStepIds, setManualStepIds] = useState<Set<string>>(new Set());
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
@@ -248,9 +282,64 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
   const resetParams = useCallback(() => {
     setParams(defaultParams);
     setSimPlaying(true);
+    setSimTimeScale(1);
     setSimResetVersion((v) => v + 1);
     audio?.playSfx('click');
   }, [defaultParams, audio]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const activeEl = document.fullscreenElement;
+      const inNativeFs = Boolean(activeEl && shellRef.current && activeEl === shellRef.current);
+      if (!inNativeFs && !cssFullscreenFallback) {
+        setIsFullscreen(false);
+      } else if (inNativeFs) {
+        setIsFullscreen(true);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && cssFullscreenFallback) {
+        setCssFullscreenFallback(false);
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [cssFullscreenFallback]);
+
+  const toggleFullscreen = useCallback(async () => {
+    audio?.playSfx('click');
+    if (isFullscreen) {
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // ignore exit failure and clear CSS fallback
+        }
+      }
+      setCssFullscreenFallback(false);
+      setIsFullscreen(false);
+      return;
+    }
+
+    const node = shellRef.current;
+    if (node && typeof node.requestFullscreen === 'function') {
+      try {
+        await node.requestFullscreen();
+        setCssFullscreenFallback(false);
+        setIsFullscreen(true);
+        return;
+      } catch {
+        // Fallback to fixed overlay fullscreen on iOS / restricted browsers
+      }
+    }
+    setCssFullscreenFallback(true);
+    setIsFullscreen(true);
+  }, [isFullscreen, audio]);
 
   // Combine manual ticks + automatic parameter-condition step checks (compiled by Rust core)
   const completedStepSet = useMemo(
@@ -388,9 +477,33 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
   const subjectMeta = getLabSubjectMeta(item.subject);
   const EngineComponent = LAB_ENGINE_REGISTRY[item.engine_type];
   const chartSpec = item.live_formulas_and_charts.chart;
+  const stepCompletionPct = Math.round(
+    (completedStepSet.size / Math.max(1, item.guided_experiment_steps.length)) * 100
+  );
+
+  const substitutedReadouts = useMemo(
+    () =>
+      item.live_formulas_and_charts.readouts.map((spec, idx) => ({
+        label: spec.label,
+        rawExpr: spec.expr,
+        substitutedExpr: substituteFormulaExpr(spec.expr, params, item.preset_params),
+        formatted: liveReadouts[idx]?.formatted ?? '—',
+        unit: liveReadouts[idx]?.unit ?? spec.unit ?? '',
+      })),
+    [item.live_formulas_and_charts.readouts, item.preset_params, params, liveReadouts]
+  );
 
   return (
-    <div className="space-y-4">
+    <div
+      ref={shellRef}
+      className={
+        cssFullscreenFallback
+          ? 'fixed inset-0 z-[75] overflow-y-auto bg-canvas p-3 sm:p-5 space-y-4'
+          : isFullscreen
+            ? 'h-full w-full overflow-y-auto bg-canvas p-3 sm:p-5 space-y-4'
+            : 'space-y-4'
+      }
+    >
       {/* Unified Interactive Lab Mode Switcher (PhET / Desmos multi-mode workspace) */}
       {unifiedGroup && unifiedGroup.modes.length > 1 && onSelectMode && (
         <div className="card space-y-2.5 border-accent-500/35 bg-gradient-to-r from-accent-500/5 via-surface to-indigo-500/5 p-3.5">
@@ -459,7 +572,7 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
       )}
 
       {/* Header Toolbar */}
-      <div className="card flex flex-wrap items-start justify-between gap-3 p-4">
+      <div className={`card flex flex-wrap items-start justify-between gap-3 ${embedded ? 'p-3' : 'p-4'}`}>
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
             <span
@@ -468,12 +581,14 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
             >
               {subjectMeta.label} · Lớp {item.grade}
             </span>
-            <span className="badge-neutral">{item.chapter}</span>
+            {!embedded && <span className="badge-neutral">{item.chapter}</span>}
             <span className="badge-neutral">{LAB_ENGINE_LABELS[item.engine_type]}</span>
-            <span className="badge-neutral">{LAB_DIFFICULTY_LABELS[item.difficulty]}</span>
-            <span className="inline-flex items-center gap-1 text-ink-muted">
-              <Clock className="h-3 w-3" /> {item.estimated_minutes} phút
-            </span>
+            {!embedded && <span className="badge-neutral">{LAB_DIFFICULTY_LABELS[item.difficulty]}</span>}
+            {!embedded && (
+              <span className="inline-flex items-center gap-1 text-ink-muted">
+                <Clock className="h-3 w-3" /> {item.estimated_minutes} phút
+              </span>
+            )}
             {quizPassed && (
               <span className="badge-success">
                 <Award className="h-3 w-3" /> Đã hoàn thành
@@ -481,53 +596,122 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
             )}
           </div>
 
-          <h2 className="text-lg font-extrabold tracking-tight text-ink sm:text-xl">{item.title}</h2>
-          <p className="text-xs text-ink-muted">{item.summary}</p>
+          <h2 className={`${embedded ? 'text-base sm:text-lg' : 'text-lg sm:text-xl'} font-extrabold tracking-tight text-ink`}>
+            {item.title}
+          </h2>
+          {!embedded && <p className="text-xs text-ink-muted">{item.summary}</p>}
         </div>
 
+        {/* Pillar 5 Unified Transport Toolbar: Play/Pause, Slow-Motion 0.25x/0.5x/1x, Annotations, Reset, Fullscreen */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            disabled={savingOffline}
-            onClick={() => void handleToggleOffline()}
-            className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
-              isOfflineSaved
-                ? 'border-status-success/40 bg-status-success/10 text-status-success'
+            onClick={() => {
+              setSimPlaying((p) => !p);
+              audio?.playSfx('click');
+            }}
+            className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              simPlaying
+                ? 'border-accent-500/40 bg-accent-600/15 text-accent-700 dark:text-accent-300'
                 : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
             }`}
-          >
-            <HardDriveDownload className="h-3.5 w-3.5" />
-            <span>{isOfflineSaved ? 'Đã lưu ngoại tuyến' : 'Lưu ngoại tuyến'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleShareToChat()}
-            className="btn-secondary min-h-[36px] px-3 py-1.5 text-xs font-semibold"
-          >
-            <MessageSquare className="h-3.5 w-3.5 text-accent-600" />
-            <span>Chia sẻ vào Chat</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSimPlaying((p) => !p)}
-            className="btn-secondary min-h-[36px] px-2.5 py-1.5 text-xs font-semibold"
-            title={simPlaying ? 'Tạm dừng mô phỏng' : 'Tiếp tục mô phỏng'}
+            title={simPlaying ? 'Tạm dừng mô phỏng' : 'Chạy tiếp mô phỏng'}
           >
             {simPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            <span className="hidden sm:inline">{simPlaying ? 'Tạm dừng' : 'Chạy'}</span>
+            <span>{simPlaying ? 'Tạm dừng' : 'Chạy'}</span>
+          </button>
+
+          {/* Slow-Motion Speed Selector */}
+          <div
+            role="group"
+            aria-label="Tốc độ mô phỏng"
+            className="inline-flex min-h-[36px] items-center rounded-xl border border-line bg-surface-muted/60 p-0.5 text-[11px] font-bold"
+          >
+            {TIME_SCALE_OPTIONS.map((spd) => (
+              <button
+                key={spd}
+                type="button"
+                onClick={() => {
+                  setSimTimeScale(spd);
+                  audio?.playSfx('click');
+                }}
+                className={`rounded-lg px-2 py-1 font-mono transition-colors ${
+                  simTimeScale === spd
+                    ? 'bg-accent-600 text-white shadow-sm'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+                title={`Tốc độ mô phỏng ${spd}x`}
+              >
+                {spd}x
+              </button>
+            ))}
+          </div>
+
+          {/* Pillar 1: Live Annotations Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowAnnotations((v) => !v);
+              audio?.playSfx('click');
+            }}
+            className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              showAnnotations
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-line bg-surface text-ink-muted hover:bg-surface-muted hover:text-ink'
+            }`}
+            title="Bật hoặc tắt nhãn bộ phận, lưới tọa độ và mũi tên vector lực/vận tốc"
+          >
+            {showAnnotations ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">Nhãn & Vector</span>
           </button>
 
           <button
             type="button"
             onClick={resetParams}
-            className="btn-ghost min-h-[36px] px-2.5 py-1.5 text-xs"
+            className="btn-ghost min-h-[36px] px-2.5 py-1.5 text-xs font-semibold"
             title="Đặt lại tham số và đồng hồ mô phỏng"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Đặt lại</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className="btn-secondary min-h-[36px] px-2.5 py-1.5 text-xs font-semibold"
+            title={isFullscreen ? 'Thu gọn khỏi toàn màn hình' : 'Phóng to toàn màn hình'}
+            aria-label={isFullscreen ? 'Thu gọn khỏi toàn màn hình' : 'Phóng to toàn màn hình'}
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            <span className="hidden md:inline">{isFullscreen ? 'Thu gọn' : 'Toàn màn hình'}</span>
+          </button>
+
+          {!embedded && (
+            <>
+              <button
+                type="button"
+                disabled={savingOffline}
+                onClick={() => void handleToggleOffline()}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  isOfflineSaved
+                    ? 'border-status-success/40 bg-status-success/10 text-status-success'
+                    : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                }`}
+              >
+                <HardDriveDownload className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">{isOfflineSaved ? 'Đã lưu ngoại tuyến' : 'Lưu ngoại tuyến'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleShareToChat()}
+                className="btn-secondary min-h-[36px] px-3 py-1.5 text-xs font-semibold"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-accent-600" />
+                <span className="hidden lg:inline">Chia sẻ vào Chat</span>
+              </button>
+            </>
+          )}
 
           {onClose && (
             <button
@@ -594,8 +778,13 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
                   item={item}
                   params={params}
                   setParam={setParam}
-                  reduceMotion={!simPlaying || effectiveReducedMotion || settings.lowSpecMode}
+                  reduceMotion={effectiveReducedMotion || settings.lowSpecMode}
                   isDark={isDark}
+                  playing={simPlaying}
+                  timeScale={simTimeScale}
+                  resetVersion={simResetVersion}
+                  showAnnotations={showAnnotations}
+                  graphicsTier={graphicsTier}
                 />
               </Suspense>
               <VirtualMeasuringTools
@@ -704,23 +893,57 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
             </div>
           </div>
 
-          {/* Live Readout KPI Strip */}
-          {liveReadouts.length > 0 && (
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {liveReadouts.map((r) => (
-                <div
-                  key={r.label}
-                  className="rounded-xl border border-line bg-surface px-3.5 py-2.5"
-                >
-                  <p className="text-[11px] text-ink-muted">{r.label}</p>
-                  <p className="mt-0.5 font-mono text-base font-extrabold tabular-nums text-ink">
-                    {r.formatted}
-                    {r.unit && (
-                      <span className="ml-1 text-xs font-semibold text-ink-secondary">{r.unit}</span>
-                    )}
-                  </p>
+          {/* Pillar 3: Parallel Dual-Coding Strip (Live Substituted Formula ↔ Readout KPIs ↔ Primary Formula) */}
+          {(substitutedReadouts.length > 0 || item.live_formulas_and_charts.formulas.length > 0) && (
+            <div className="card space-y-3 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-ink-muted">
+                  <LineChartIcon className="h-3.5 w-3.5 text-emerald-500" />
+                  Đo đạc song song & Thay số trực tiếp
+                </h3>
+                {activeSideTab !== 'formulas' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveSideTab('formulas')}
+                    className="text-[11px] font-semibold text-accent-600 hover:underline"
+                  >
+                    Xem đủ công thức & đồ thị →
+                  </button>
+                )}
+              </div>
+
+              {substitutedReadouts.length > 0 && (
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {substitutedReadouts.map((r) => (
+                    <div
+                      key={r.label}
+                      className="rounded-xl border border-line bg-surface-muted/35 px-3 py-2"
+                    >
+                      <p className="text-[11px] font-medium text-ink-muted">{r.label}</p>
+                      <p className="mt-0.5 font-mono text-base font-extrabold tabular-nums text-ink">
+                        {r.formatted}
+                        {r.unit && (
+                          <span className="ml-1 text-xs font-semibold text-ink-secondary">{r.unit}</span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-[10px] text-ink-muted" title={`${r.rawExpr} → ${r.substitutedExpr}`}>
+                        = {r.substitutedExpr}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
+
+              {item.live_formulas_and_charts.formulas[0] && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2">
+                  <span className="text-[11px] font-semibold text-ink-muted">
+                    {item.live_formulas_and_charts.formulas[0].label}:
+                  </span>
+                  <div className="overflow-x-auto text-xs text-ink">
+                    <MathText text={`$${item.live_formulas_and_charts.formulas[0].latex}$`} />
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -783,14 +1006,19 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
 
           {activeSideTab === 'steps' && (
             <div className="card space-y-3 p-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-ink">Hướng dẫn thực hành từng bước</h3>
-                <span className="font-mono text-[11px] font-bold text-accent-600">
-                  {Math.round(
-                    (completedStepSet.size / Math.max(1, item.guided_experiment_steps.length)) * 100,
-                  )}
-                  %
-                </span>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-ink">Hướng dẫn khám phá từng bước</h3>
+                  <span className="font-mono text-[11px] font-bold text-accent-600">
+                    {completedStepSet.size}/{item.guided_experiment_steps.length} ({stepCompletionPct}%)
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                  <div
+                    className="h-full rounded-full bg-accent-600 transition-all duration-300"
+                    style={{ width: `${stepCompletionPct}%` }}
+                  />
+                </div>
               </div>
 
               <div className="space-y-2.5">
@@ -813,9 +1041,16 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
                         <Circle className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" />
                       )}
                       <div className="min-w-0 space-y-0.5 text-xs">
-                        <p className={`font-semibold ${done ? 'text-status-success' : 'text-ink'}`}>
-                          Bước {idx + 1}: {st.instruction}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className={`font-semibold ${done ? 'text-status-success' : 'text-ink'}`}>
+                            Bước {idx + 1}: {st.instruction}
+                          </p>
+                          {st.check && !done && (
+                            <span className="rounded bg-accent-600/10 px-1.5 py-0.5 text-[10px] font-semibold text-accent-600">
+                              Tự động kiểm tra
+                            </span>
+                          )}
+                        </div>
                         {st.hint && <p className="text-[11px] text-ink-muted">Gợi ý: {st.hint}</p>}
                       </div>
                     </button>
@@ -836,9 +1071,9 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
 
           {activeSideTab === 'formulas' && (
             <div className="space-y-4">
-              {/* KaTeX Formulas */}
+              {/* Dual-Coding KaTeX Formulas + Live Substituted Expressions */}
               <div className="card space-y-2.5 p-4">
-                <h3 className="text-sm font-bold text-ink">Công thức & Cơ sở lý thuyết</h3>
+                <h3 className="text-sm font-bold text-ink">Công thức & Thay số trực tiếp</h3>
                 <div className="space-y-2">
                   {item.live_formulas_and_charts.formulas.map((f, i) => (
                     <div
@@ -852,6 +1087,28 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {substitutedReadouts.length > 0 && (
+                  <div className="space-y-1.5 border-t border-line pt-2.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+                      Giá trị thay số theo thanh trượt hiện tại
+                    </p>
+                    {substitutedReadouts.map((r) => (
+                      <div
+                        key={r.label}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-ink">{r.label}:</span>{' '}
+                          <span className="font-mono text-[11px] text-ink-muted">{r.substitutedExpr}</span>
+                        </div>
+                        <span className="font-mono font-extrabold text-accent-600">
+                          = {r.formatted} {r.unit}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Live Vector SVG Chart (zero heavy chart runtime) */}

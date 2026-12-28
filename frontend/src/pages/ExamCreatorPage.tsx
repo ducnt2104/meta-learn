@@ -43,11 +43,14 @@ import {
   DEFAULT_EXAM_BOUNTY_POOL,
   ExamBountyPoolPanel,
 } from '@/components/exams/ExamBountyPoolPanel';
-import type { ExamBountyPoolV6 } from '@/lib/apiV6ExamAi';
+import {
+  calculateRewardTiersEscrowTotals,
+  type ExamBountyPoolV7,
+} from '@/lib/apiV7TeacherAdmin';
 import { LoadingSpinner } from '@/components/EmptyState';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
-import { awardMetaLearnCoin } from '@/contexts/EconomyContext';
+import { awardMetaLearnCoin, useEconomy } from '@/contexts/EconomyContext';
 import {
   api,
   checkExamCode,
@@ -132,6 +135,7 @@ export function ExamCreatorPage() {
   const isEditing = Boolean(id);
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { wallet } = useEconomy();
   const toast = useToast();
 
   const [loading, setLoading] = useState(isEditing);
@@ -185,7 +189,7 @@ export function ExamCreatorPage() {
   const [questions, setQuestions] = useState<Question[]>([]);
   const [passages, setPassages] = useState<ReadingPassage[]>([]);
   const [banks, setBanks] = useState<QuestionBank[]>([]);
-  const [bountyPool, setBountyPool] = useState<ExamBountyPoolV6>(DEFAULT_EXAM_BOUNTY_POOL);
+  const [bountyPool, setBountyPool] = useState<ExamBountyPoolV7>(DEFAULT_EXAM_BOUNTY_POOL);
   const [lockedBountyFunded, setLockedBountyFunded] = useState<number>(0);
   const [lockedBountyFundedMld, setLockedBountyFundedMld] = useState<number>(0);
   const [examThemeId, setExamThemeId] = useState<string>('exam_theme_default');
@@ -305,10 +309,11 @@ export function ExamCreatorPage() {
         setExamThemeId(res.exam_theme_id || 'exam_theme_default');
         setAllowStudentTheme(res.allow_student_theme !== false);
         if (res.bounty_pool) {
-          const bp = res.bounty_pool as ExamBountyPoolV6;
+          const bp = res.bounty_pool as ExamBountyPoolV7;
           setBountyPool({
             ...DEFAULT_EXAM_BOUNTY_POOL,
             ...bp,
+            reward_tiers: Array.isArray(bp.reward_tiers) ? bp.reward_tiers : [],
           });
           setLockedBountyFunded(bp.total_funded || 0);
           setLockedBountyFundedMld(bp.total_funded_mld || 0);
@@ -836,19 +841,42 @@ export function ExamCreatorPage() {
         payload.access_password = accessPassword.trim();
       }
       if (bountyPool.enabled || lockedBountyFunded > 0 || lockedBountyFundedMld > 0) {
-        const mode = bountyPool.reward_mode || 'top_rank';
-        if (mode === 'top_rank') {
-          const splitSum =
-            bountyPool.jackpot_splits_pct[0] +
-            bountyPool.jackpot_splits_pct[1] +
-            bountyPool.jackpot_splits_pct[2];
-          if (splitSum !== 100) {
-            toast.warning('Tổng tỷ lệ chia thưởng chung cuộc Top 1/2/3 phải đúng bằng 100%.');
+        const mode = String(bountyPool.reward_mode || 'top_rank');
+        if (mode === 'multi_tier') {
+          const tiers = Array.isArray(bountyPool.reward_tiers) ? bountyPool.reward_tiers : [];
+          if (tiers.length === 0) {
+            toast.warning('Vui lòng thêm ít nhất 1 mốc thưởng hoặc chọn hình thức chia thưởng khác.');
             setSaving(false);
             return;
           }
+          const totals = calculateRewardTiersEscrowTotals(tiers);
+          const extraMlc = Math.max(0, totals.totalMlc - lockedBountyFunded);
+          const extraMld = Math.max(0, totals.totalMld - lockedBountyFundedMld);
+          if (extraMlc > Number(wallet.balance || 0) || extraMld > Number(wallet.mld_balance || 0)) {
+            toast.warning('Số dư ví chưa đủ để ký quỹ cho toàn bộ các mốc thưởng đã cấu hình.');
+            setSaving(false);
+            return;
+          }
+          payload.bounty_pool = {
+            ...bountyPool,
+            total_funded: Math.max(lockedBountyFunded, totals.totalMlc),
+            total_funded_mld: Math.max(lockedBountyFundedMld, totals.totalMld),
+            max_winners: Math.max(1, totals.totalSlots),
+          };
+        } else {
+          if (mode === 'top_rank') {
+            const splitSum =
+              bountyPool.jackpot_splits_pct[0] +
+              bountyPool.jackpot_splits_pct[1] +
+              bountyPool.jackpot_splits_pct[2];
+            if (splitSum !== 100) {
+              toast.warning('Tổng tỷ lệ chia thưởng chung cuộc Top 1/2/3 phải đúng bằng 100%.');
+              setSaving(false);
+              return;
+            }
+          }
+          payload.bounty_pool = bountyPool;
         }
-        payload.bounty_pool = bountyPool;
       }
 
       if (isEditing && id) {

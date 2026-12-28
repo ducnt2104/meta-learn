@@ -35,10 +35,15 @@ export const PhysicsOpticsWavesEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  graphicsTier,
 }) => {
   const initialMode = useMemo(() => detectOpticsMode(item.scene), [item.scene]);
   const [mode, setMode] = useState<OpticsMode>(initialMode);
-  const [playing, setPlaying] = useState(!reduceMotion);
+  const [localPlaying, setLocalPlaying] = useState(!reduceMotion);
+  const playing = (shellPlaying !== undefined ? shellPlaying : localPlaying) && !reduceMotion;
   const [localAngle, setLocalAngle] = useState(42);
   const [localObjDist, setLocalObjDist] = useState(28);
   const offscreenRef = useRef<HTMLCanvasElement | null>(null);
@@ -46,10 +51,10 @@ export const PhysicsOpticsWavesEngine: React.FC<LabEngineProps> = ({
   const draggingRef = useRef(false);
 
   useEffect(() => { setMode(initialMode); }, [item.id, initialMode]);
-  useEffect(() => { if (reduceMotion) setPlaying(false); }, [reduceMotion]);
+  useEffect(() => { if (reduceMotion) setLocalPlaying(false); }, [reduceMotion]);
 
-  const angleSpec = item.preset_params.find((p) => ['incident_deg', 'i_deg', 'angle', 'i', 'theta_i'].includes(p.key.toLowerCase()));
-  const distSpec = item.preset_params.find((p) => ['obj_dist', 'd', 'd_obj', 'u'].includes(p.key.toLowerCase()));
+  const angleSpec = item.preset_params.find((p) => ['incident_deg', 'inc_deg', 'i_deg', 'angle', 'i', 'theta_i'].includes(p.key.toLowerCase()));
+  const distSpec = item.preset_params.find((p) => ['obj_dist', 'd', 'd_obj', 'd_near', 'u'].includes(p.key.toLowerCase()));
   const angleKey = angleSpec?.key;
   const distKey = distSpec?.key;
 
@@ -70,21 +75,21 @@ export const PhysicsOpticsWavesEngine: React.FC<LabEngineProps> = ({
       const rp = safeDiv(n1 * cosT - n2 * cosI, n1 * cosT + n2 * cosI, 0) ** 2;
       reflectance = clamp(0.5 * (rs + rp), 0, 1);
     }
-    const focal = pickParam(params, ['focal_len', 'f', 'F', 'tieu_cu'], item.scene.toLowerCase().includes('diverg') ? -15 : 15);
+    const focal = pickParam(params, ['focal_len', 'f', 'f_abs', 'F', 'tieu_cu'], item.scene.toLowerCase().includes('diverg') ? -15 : 15);
     const safeF = Math.abs(focal) < 1 ? (focal >= 0 ? 1 : -1) : focal;
     const dObj = Math.max(2, distKey && Number.isFinite(params[distKey]) ? params[distKey] : localObjDist);
     const hObj = Math.max(2, pickParam(params, ['obj_height', 'h', 'AB'], 6));
     const denom = dObj - safeF;
     const dImg = Math.abs(denom) < 0.2 ? Infinity : safeDiv(dObj * safeF, denom, Infinity);
     const mag = Number.isFinite(dImg) ? safeDiv(-dImg, dObj, 0) : Infinity;
-    const lambdaRaw = pickParam(params, ['wavelength_nm', 'lambda', 'lambda_nm', 'buoc_song'], 550);
+    const lambdaRaw = pickParam(params, ['wavelength_nm', 'lam_nm', 'lambda', 'lambda_nm', 'buoc_song'], 550);
     const lambdaNm = lambdaRaw < 10 ? clamp(lambdaRaw * 1000, 380, 780) : clamp(lambdaRaw, 380, 780);
-    const slitSep = Math.max(0.15, pickParam(params, ['slit_sep_mm', 'a', 'a_mm', 'd_slit'], 1.0));
-    const screenD = Math.max(0.4, pickParam(params, ['screen_dist_m', 'D', 'D_m'], 2.0));
+    const slitSep = Math.max(0.15, pickParam(params, ['slit_sep_mm', 'a_mm', 'a', 'd_slit'], 1.0));
+    const screenD = Math.max(0.4, pickParam(params, ['screen_dist_m', 'D_m', 'D'], 2.0));
     const slitW = Math.max(0.02, Math.min(slitSep * 0.7, pickParam(params, ['slit_width_mm', 'b', 'b_mm'], 0.16)));
     const fringeMm = safeDiv(lambdaNm * 1e-6 * screenD * 1000, slitSep, 0.5);
-    const waveLen = Math.max(0.4, pickParam(params, ['wavelength', 'lambda_wave', 'lambda'], 1.6));
-    const srcSep = Math.max(0.6, pickParam(params, ['source_sep', 'S1S2', 'sep', 'a'], 4.2));
+    const waveLen = Math.max(0.4, pickParam(params, ['wavelength', 'lambda_wave', 'lam', 'lambda'], 1.6));
+    const srcSep = Math.max(0.6, pickParam(params, ['source_sep', 'd_src', 'S1S2', 'sep', 'a'], 4.2));
     const phaseDiff = pickParam(params, ['phase_diff_rad', 'delta_phi', 'phi'], 0);
     return { n1, n2, incDeg, isTir, refrDeg, critDeg, reflectance, safeF, dObj, hObj, dImg, mag, lambdaNm, slitSep, screenD, slitW, fringeMm, waveLen, srcSep, phaseDiff };
   }, [params, item.scene, angleKey, distKey, localAngle, localObjDist]);
@@ -133,9 +138,12 @@ export const PhysicsOpticsWavesEngine: React.FC<LabEngineProps> = ({
   );
 
   const { containerRef, canvasRef, redraw, resetClock } = useCanvasViewport({
-    playing: playing && !reduceMotion && mode !== 'thin_lens',
+    playing: playing && mode !== 'thin_lens',
     defaultWidth: 680,
     defaultHeight: 390,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame,
   });
 
@@ -178,7 +186,7 @@ export const PhysicsOpticsWavesEngine: React.FC<LabEngineProps> = ({
 
         <div className="flex items-center gap-1.5">
           {mode !== 'thin_lens' && (
-            <button type="button" onClick={() => setPlaying((p) => !p)} className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500">
+            <button type="button" onClick={() => setLocalPlaying((p) => !p)} className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500">
               {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {playing ? 'Tạm dừng' : 'Chạy sóng'}
             </button>

@@ -35,7 +35,7 @@ use uuid::Uuid;
 // =========================================================================
 
 pub fn can_manage_class(c: &Classroom, user: &User) -> bool {
-    user.role == Role::Admin
+    user.role.is_admin()
         || c.teacher_id == user.id
         || c.co_teacher_ids.iter().any(|id| id == &user.id)
 }
@@ -1887,6 +1887,291 @@ pub async fn get_class_gradebook(
         "assignments": assignments,
         "rows": rows,
     })))
+}
+
+/// Maps rank position to visual leaderboard tier badge (`top1` | `top2` | `top3` | `top10` | null).
+pub fn rank_effect_tier_for_rank(rank: usize) -> Option<&'static str> {
+    match rank {
+        1 => Some("top1"),
+        2 => Some("top2"),
+        3 => Some("top3"),
+        4..=10 => Some("top10"),
+        _ => None,
+    }
+}
+
+/// P0.3 `GET /api/classes/{id}/leaderboard` — Accessible to ALL enrolled students, teachers & admins!
+/// Respects `class.show_leaderboard != false` (teachers/admins can still preview), cached 20s in Moka.
+pub async fn get_class_leaderboard(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(class_id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let c = load_class_for_member(&db, &class_id, &auth.user).await?;
+    let is_manager = can_manage_class(&c, &auth.user);
+
+    if !c.show_leaderboard && !is_manager {
+        return Ok(Json(json!({
+            "class_id": c.id,
+            "class_name": c.name,
+            "show_leaderboard": false,
+            "total_students": c.student_ids.len(),
+            "total_participants": 0,
+            "total_assignments": 0,
+            "entries": [],
+            "my_rank": null,
+            "my_entry": null,
+        })));
+    }
+
+    let cache_key = format!("class_lb:{}", c.id);
+    let base_payload = if let Some(cached) = state.cache.class_leaderboard_cache.get(&cache_key).await {
+        state.cache.record_hit();
+        cached
+    } else {
+        state.cache.record_miss();
+        let (assignments, students, wallets, csubs) = tokio::try_join!(
+            async {
+                db.col::<ClassAssignment>("class_assignments")
+                    .find(doc! { "class_id": &c.id })
+                    .await?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(AppError::from)
+            },
+            async {
+                if c.student_ids.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    db.col::<User>("users")
+                        .find(doc! { "id": { "$in": &c.student_ids } })
+                        .await?
+                        .try_collect::<Vec<_>>()
+                        .await
+                        .map_err(AppError::from)
+                }
+            },
+            async {
+                if c.student_ids.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    db.col::<crate::models_v3::UserWalletDoc>("user_wallets")
+                        .find(doc! { "user_id": { "$in": &c.student_ids } })
+                        .await?
+                        .try_collect::<Vec<_>>()
+                        .await
+                        .map_err(AppError::from)
+                }
+            },
+            async {
+                db.col::<ClassSubmission>("class_submissions")
+                    .find(doc! { "class_id": &c.id })
+                    .await?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(AppError::from)
+            }
+        )?;
+
+        let exam_ids: Vec<String> = assignments
+            .iter()
+            .filter_map(|a| a.exam_id.clone())
+            .collect();
+        let mut exam_best: HashMap<(String, String), f64> = HashMap::new();
+        if !exam_ids.is_empty() && !c.student_ids.is_empty() {
+            let esubs = db
+                .col::<Submission>("submissions")
+                .find(doc! { "exam_id": { "$in": &exam_ids }, "student_id": { "$in": &c.student_ids } })
+                .projection(doc! {
+                    "answers": 0,
+                    "question_results": 0,
+                    "question_timings": 0,
+                    "cheat_logs": 0,
+                })
+                .await?
+                .try_collect::<Vec<_>>()
+                .await?;
+            for s in esubs {
+                if let Some(ref sid) = s.student_id {
+                    let key = (s.exam_id.clone(), sid.clone());
+                    let sc = s.score;
+                    exam_best
+                        .entry(key)
+                        .and_modify(|prev| {
+                            if sc > *prev {
+                                *prev = sc;
+                            }
+                        })
+                        .or_insert(sc);
+                }
+            }
+        }
+
+        let mut csub_map: HashMap<(String, String), ClassSubmission> = HashMap::new();
+        for s in csubs {
+            csub_map.insert((s.assignment_id.clone(), s.student_id.clone()), s);
+        }
+        let w_map: HashMap<String, crate::models_v3::UserWalletDoc> =
+            wallets.into_iter().map(|w| (w.user_id.clone(), w)).collect();
+
+        let total_assignments = assignments.len();
+        struct RawRow {
+            user: User,
+            avg_score: f64,
+            total_score: f64,
+            completed: usize,
+            daily_streak: u32,
+            exp: u64,
+            avatar: Option<String>,
+            avatar_frame: Option<String>,
+            badge: Option<String>,
+            title: Option<String>,
+        }
+
+        let mut rows: Vec<RawRow> = Vec::with_capacity(students.len());
+        for stu in students {
+            let mut sum_score = 0.0_f64;
+            let mut scored_count = 0usize;
+            let mut completed = 0usize;
+            for a in &assignments {
+                if !a.target_student_ids.is_empty() && !a.target_student_ids.contains(&stu.id) {
+                    continue;
+                }
+                if a.kind == AssignmentKind::Exam {
+                    if let Some(ref eid) = a.exam_id {
+                        if let Some(&sc) = exam_best.get(&(eid.clone(), stu.id.clone())) {
+                            completed += 1;
+                            sum_score += sc;
+                            scored_count += 1;
+                        }
+                    }
+                } else if let Some(cs) = csub_map.get(&(a.id.clone(), stu.id.clone())) {
+                    completed += 1;
+                    if let Some(sc_centi) = cs.score_centi {
+                        sum_score += centi_to_points(sc_centi);
+                        scored_count += 1;
+                    }
+                }
+            }
+            let avg_score = if scored_count > 0 {
+                ((sum_score / scored_count as f64) * 100.0).round() / 100.0
+            } else {
+                0.0
+            };
+            let total_score = (sum_score * 100.0).round() / 100.0;
+            let w = w_map.get(&stu.id);
+            rows.push(RawRow {
+                avatar: w.and_then(|x| {
+                    x.equipped
+                        .custom_avatar_url
+                        .clone()
+                        .or_else(|| {
+                            let a = x.equipped.avatar.trim();
+                            if a.is_empty() { None } else { Some(a.to_string()) }
+                        })
+                }),
+                avatar_frame: w.and_then(|x| {
+                    let f = x.equipped.avatar_frame.trim();
+                    if f.is_empty() { None } else { Some(f.to_string()) }
+                }),
+                badge: w.and_then(|x| {
+                    let b = x.equipped.badge.trim();
+                    if b.is_empty() { None } else { Some(b.to_string()) }
+                }),
+                title: w.and_then(|x| {
+                    let t = x.equipped.title.trim();
+                    if t.is_empty() { None } else { Some(t.to_string()) }
+                }),
+                daily_streak: w.map(|x| x.daily_streak).unwrap_or(0),
+                exp: w.map(|x| x.exp).unwrap_or(0),
+                user: stu,
+                avg_score,
+                total_score,
+                completed,
+            });
+        }
+
+        // Rank deterministically: higher avg_score -> more completed -> higher total_score -> higher streak -> higher EXP
+        rows.sort_by(|a, b| {
+            b.avg_score
+                .partial_cmp(&a.avg_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.completed.cmp(&a.completed))
+                .then_with(|| {
+                    b.total_score
+                        .partial_cmp(&a.total_score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| b.daily_streak.cmp(&a.daily_streak))
+                .then_with(|| b.exp.cmp(&a.exp))
+                .then_with(|| a.user.full_name.cmp(&b.user.full_name))
+        });
+
+        let entries: Vec<serde_json::Value> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let rank = i + 1;
+                json!({
+                    "rank": rank,
+                    "user_id": r.user.id,
+                    "username": r.user.username,
+                    "full_name": r.user.full_name,
+                    "avatar": r.avatar,
+                    "avatar_frame": r.avatar_frame,
+                    "badge": r.badge,
+                    "title": r.title,
+                    "avg_score": r.avg_score,
+                    "total_score": r.total_score,
+                    "completed": r.completed,
+                    "total_assignments": total_assignments,
+                    "daily_streak": r.daily_streak,
+                    "exp": r.exp,
+                    "rank_effect_tier": rank_effect_tier_for_rank(rank),
+                })
+            })
+            .collect();
+
+        let total_participants = entries.len();
+        let val = json!({
+            "class_id": c.id,
+            "class_name": c.name,
+            "show_leaderboard": c.show_leaderboard,
+            "total_students": c.student_ids.len(),
+            "total_participants": total_participants,
+            "total_assignments": total_assignments,
+            "entries": entries,
+        });
+        state
+            .cache
+            .class_leaderboard_cache
+            .insert(cache_key, val.clone())
+            .await;
+        val
+    };
+
+    // Attach caller-specific `is_me`, `my_rank`, and `my_entry` without breaking shared cache
+    let mut response = base_payload;
+    let mut my_rank: Option<usize> = None;
+    let mut my_entry: Option<serde_json::Value> = None;
+    if let Some(arr) = response.get_mut("entries").and_then(|v| v.as_array_mut()) {
+        for item in arr.iter_mut() {
+            let is_me = item.get("user_id").and_then(|v| v.as_str()) == Some(auth.user.id.as_str());
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("is_me".to_string(), json!(is_me));
+            }
+            if is_me {
+                my_rank = item.get("rank").and_then(|v| v.as_u64()).map(|r| r as usize);
+                my_entry = Some(item.clone());
+            }
+        }
+    }
+    if let Some(obj) = response.as_object_mut() {
+        obj.insert("my_rank".to_string(), json!(my_rank));
+        obj.insert("my_entry".to_string(), json!(my_entry));
+    }
+    Ok(Json(response))
 }
 
 pub async fn remind_unsubmitted(

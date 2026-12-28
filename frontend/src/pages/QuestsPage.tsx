@@ -26,13 +26,17 @@ import { useToast } from '@/contexts/ToastContext';
 import { playSfx, type SfxEventName } from '@/effects/soundEngine';
 import { claimAllQuests, claimQuest, claimQuestMilestone, getQuests } from '@/lib/api';
 import {
-  claimStudyPassTier,
   getMyAchievements,
-  getStudyPass,
   type AchievementItemV6,
-  type StudyPassResponse,
-  type StudyPassTierItem,
 } from '@/lib/apiV6Admin';
+import {
+  activateStudyPassPremiumV7,
+  claimStudyPassV7,
+  fetchStudyPassV7,
+  type StudyPassResponseV7,
+  type StudyPassTierV7,
+} from '@/lib/apiV7ShopSocial';
+import { resolveMonthlyPassTheme } from '@/catalog/v7CatalogData';
 import { realtimeWs } from '@/lib/ws';
 import type { QuestItem, QuestMilestoneChest, QuestsResponse } from '@/types';
 
@@ -69,20 +73,45 @@ const DEFAULT_MILESTONES: QuestMilestoneChest[] = [
   { percent: 100, reward_mlc: 100, unlocked: false, claimed: false },
 ];
 
+type AchievementBranch = 'all' | 'study' | 'exam' | 'collection' | 'social' | 'event';
+
+const ACHIEVEMENT_BRANCHES: ReadonlyArray<{ id: AchievementBranch; label: string }> = [
+  { id: 'all', label: 'Tất cả (5 nhánh)' },
+  { id: 'study', label: 'Học tập' },
+  { id: 'exam', label: 'Thi cử' },
+  { id: 'collection', label: 'Sưu tầm' },
+  { id: 'social', label: 'Xã hội' },
+  { id: 'event', label: 'Sự kiện' },
+];
+
 const ACHIEVEMENT_CATEGORY_LABELS: Record<string, string> = {
-  streak: 'Chuỗi học tập',
-  exam: 'Chinh phục đề thi',
+  study: 'Học tập',
+  streak: 'Học tập · Chuỗi ngày',
+  focus: 'Học tập · Tập trung',
+  exam: 'Thi cử',
+  collection: 'Sưu tầm',
   shop: 'Sưu tầm Cửa hàng',
-  focus: 'Tập trung & Thực hành',
+  social: 'Xã hội',
+  event: 'Sự kiện',
 };
 
+function mapAchievementToBranch(cat?: string): AchievementBranch {
+  const c = (cat || '').toLowerCase();
+  if (c === 'exam' || c.includes('thi')) return 'exam';
+  if (c === 'shop' || c === 'collection' || c.includes('collect')) return 'collection';
+  if (c === 'social' || c.includes('friend') || c.includes('affinity')) return 'social';
+  if (c === 'event' || c.includes('boss') || c.includes('raid')) return 'event';
+  return 'study';
+}
+
 export function QuestsPage() {
-  const { refreshWallet, triggerTaskCelebration } = useEconomy();
+  const { wallet, refreshWallet, triggerTaskCelebration, applyWalletReconciliation } = useEconomy();
   const toast = useToast();
 
   const [tab, setTab] = useState<QuestTab>('daily');
+  const [achBranch, setAchBranch] = useState<AchievementBranch>('all');
   const [data, setData] = useState<QuestsResponse | null>(null);
-  const [studyPass, setStudyPass] = useState<StudyPassResponse | null>(null);
+  const [studyPass, setStudyPass] = useState<StudyPassResponseV7 | null>(null);
   const [achievements, setAchievements] = useState<AchievementItemV6[]>([]);
   const [achSummary, setAchSummary] = useState<{
     unlocked_count: number;
@@ -95,7 +124,8 @@ export function QuestsPage() {
   const [claimingId, setClaimingId] = useState<string | null>(null);
   const [claimingAll, setClaimingAll] = useState(false);
   const [claimingChest, setClaimingChest] = useState<number | null>(null);
-  const [claimingTier, setClaimingTier] = useState<number | null>(null);
+  const [claimingTierKey, setClaimingTierKey] = useState<string | null>(null);
+  const [activatingPremium, setActivatingPremium] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadAll = useCallback(
@@ -104,7 +134,7 @@ export function QuestsPage() {
       try {
         const [qRes, spRes, achRes] = await Promise.allSettled([
           getQuests(),
-          getStudyPass(),
+          fetchStudyPassV7(),
           getMyAchievements(),
         ]);
         if (qRes.status === 'fulfilled') {
@@ -227,26 +257,88 @@ export function QuestsPage() {
     }
   };
 
-  const handleClaimStudyPassTier = async (tierItem: StudyPassTierItem) => {
-    if (claimingTier !== null || !tierItem.claimable) return;
-    setClaimingTier(tierItem.tier);
+  const handleClaimStudyPassTier = async (
+    tierItem: StudyPassTierV7,
+    track: 'free' | 'premium' = 'free'
+  ) => {
+    const key = `${tierItem.tier}:${track}`;
+    if (claimingTierKey !== null) return;
+    if (track === 'free' && !tierItem.claimable) return;
+    if (track === 'premium' && (!studyPass?.is_premium || !tierItem.unlocked || tierItem.premium_claimed)) return;
+
+    setClaimingTierKey(key);
     try {
-      const res = await claimStudyPassTier(tierItem.tier);
-      setStudyPass(res.study_pass);
+      const res = await claimStudyPassV7(tierItem.tier, track);
+      applyWalletReconciliation(res);
       void refreshWallet();
       triggerTaskCelebration();
-      playSfx(tierItem.highlight ? ('level_up' as SfxEventName) : ('gift_open' as SfxEventName));
+      playSfx(tierItem.highlight || track === 'premium' ? ('level_up' as SfxEventName) : ('gift_open' as SfxEventName));
       toast.success(
-        `Nhận quà Study Pass Cấp ${tierItem.tier}: +${res.awarded_mlc} MLC${
-          res.awarded_mld > 0 ? ` · +${res.awarded_mld} MLD` : ''
-        }${res.reward_item_name ? ` · ${res.reward_item_name}` : ''}!`
+        `Nhận quà Study Pass ${track === 'premium' ? 'Cao Cấp' : 'Miễn Phí'} Cấp ${tierItem.tier}${
+          res.awarded_mlc ? ` (+${res.awarded_mlc} MLC)` : ''
+        }${res.awarded_mld ? ` (+${res.awarded_mld} MLD)` : ''}${
+          res.reward_item_name ? ` · ${res.reward_item_name}` : ''
+        }!`
       );
+      await loadAll(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Không thể nhận mốc Study Pass này.');
     } finally {
-      setClaimingTier(null);
+      setClaimingTierKey(null);
     }
   };
+
+  const handleActivatePremiumPass = async () => {
+    if (activatingPremium || studyPass?.is_premium) return;
+    const priceMld = studyPass?.premium_price_mld ?? 280;
+    const userMld = wallet.mld_balance ?? wallet.mlg_balance ?? 0;
+    if (userMld < priceMld) {
+      toast.warning(`Bạn cần ${priceMld} MLD (hiện có ${userMld} MLD) để kích hoạt Gói Cao Cấp tháng này.`);
+      return;
+    }
+    setActivatingPremium(true);
+    try {
+      const res = await activateStudyPassPremiumV7();
+      applyWalletReconciliation(res);
+      void refreshWallet();
+      triggerTaskCelebration();
+      playSfx('level_up' as SfxEventName);
+      toast.success(
+        res.message || 'Kích hoạt Study Pass Gói Cao Cấp thành công! Toàn bộ lộ trình Cao Cấp đã mở khóa.'
+      );
+      await loadAll(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể kích hoạt Gói Cao Cấp lúc này.');
+    } finally {
+      setActivatingPremium(false);
+    }
+  };
+
+  const monthlyTheme = useMemo(
+    () => resolveMonthlyPassTheme(studyPass?.month_key),
+    [studyPass?.month_key]
+  );
+  const currentMonthKey =
+    studyPass?.month_key ||
+    `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+  const passClaimableBadge = useMemo(
+    () =>
+      (studyPass?.tiers || []).reduce(
+        (acc, t) =>
+          acc +
+          (t.claimable ? 1 : 0) +
+          (studyPass?.is_premium && t.unlocked && !t.premium_claimed ? 1 : 0),
+        0
+      ),
+    [studyPass]
+  );
+  const filteredAchievements = useMemo(
+    () =>
+      achBranch === 'all'
+        ? achievements
+        : achievements.filter((a) => mapAchievementToBranch(a.category) === achBranch),
+    [achievements, achBranch]
+  );
 
   const dailyResetTarget = data?.daily_reset_at_ms || getNextGmt7ResetMs('daily');
   const weeklyResetTarget = data?.weekly_reset_at_ms || getNextGmt7ResetMs('weekly');
@@ -400,7 +492,7 @@ export function QuestsPage() {
                 id: 'study_pass',
                 label: `Study Pass (${studyPass?.current_tier ?? 0}/${studyPass?.max_tier ?? 10})`,
                 icon: Crown,
-                badge: studyPass?.claimable_count ?? 0,
+                badge: passClaimableBadge,
               },
               {
                 id: 'achievements',
@@ -447,25 +539,56 @@ export function QuestsPage() {
           </div>
         ) : tab === 'study_pass' ? (
           <section className="space-y-4">
-            {/* Study Pass Hero Card */}
-            <div className="relative overflow-hidden rounded-2xl border border-amber-400/40 bg-gradient-to-br from-indigo-950 via-slate-900 to-amber-950/70 p-5 text-white shadow-lg">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
-                    <Crown className="h-3.5 w-3.5" /> {studyPass?.season_name || 'Mùa 6 · Hành Trình Chinh Phục'}
-                  </span>
+            {/* Monthly Study Pass v7 Hero Card (Auto-Rotating YYYY-MM Theme + 280 MLD Premium Activation) */}
+            <div
+              className="relative overflow-hidden rounded-2xl border border-amber-400/40 p-5 text-white shadow-lg"
+              style={{
+                background: `linear-gradient(135deg, ${monthlyTheme.colors[0]}, #0f172a 55%, ${monthlyTheme.colors[1]})`,
+              }}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="max-w-xl">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[11px] font-bold text-amber-200">
+                      <Crown className="h-3.5 w-3.5" /> Tháng {currentMonthKey} ·{' '}
+                      {studyPass?.season_name || monthlyTheme.name}
+                    </span>
+                    {studyPass?.is_premium && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/25 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-200">
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Đã kích hoạt Gói Cao Cấp
+                      </span>
+                    )}
+                  </div>
                   <h2 className="mt-1.5 text-xl font-extrabold">
-                    Study Pass — Cấp {studyPass?.current_tier ?? 0} / {studyPass?.max_tier ?? 10}
+                    Study Pass Tháng — Cấp {studyPass?.current_tier ?? 0} / {studyPass?.max_tier ?? 10}
                   </h2>
                   <p className="mt-1 text-xs text-slate-200/90">
-                    Tích lũy điểm tự động khi hoàn thành phiên Pomodoro, nộp đề thi và giữ chuỗi điểm danh hằng ngày!
+                    {studyPass?.theme_subtitle || monthlyTheme.subtitle} · Quà độc quyền tháng:{' '}
+                    <strong className="text-amber-300">{monthlyTheme.exclusiveItemName}</strong>
                   </p>
                 </div>
-                <div className="rounded-2xl border border-white/15 bg-white/10 px-4 py-2.5 text-right backdrop-blur-sm">
-                  <p className="text-[11px] text-amber-200">Tổng điểm Study Pass</p>
-                  <p className="font-mono text-xl font-extrabold tabular-nums">
-                    {(studyPass?.total_xp ?? 0).toLocaleString('vi-VN')} / {(studyPass?.max_xp ?? 3500).toLocaleString('vi-VN')} XP
-                  </p>
+
+                <div className="flex flex-col items-end gap-2">
+                  <div className="rounded-2xl border border-white/15 bg-white/10 px-4 py-2 text-right backdrop-blur-sm">
+                    <p className="text-[11px] text-amber-200">Tổng điểm Study Pass</p>
+                    <p className="font-mono text-lg font-extrabold tabular-nums">
+                      {(studyPass?.total_xp ?? 0).toLocaleString('vi-VN')} / {(studyPass?.max_xp ?? 3500).toLocaleString('vi-VN')} XP
+                    </p>
+                  </div>
+
+                  {!studyPass?.is_premium && (
+                    <button
+                      type="button"
+                      disabled={activatingPremium}
+                      onClick={() => void handleActivatePremiumPass()}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-300 to-sky-300 px-4 text-xs font-extrabold text-slate-950 shadow-lg transition-transform hover:scale-[1.02] disabled:opacity-50"
+                    >
+                      <Gem className="h-4 w-4" />
+                      {activatingPremium
+                        ? 'Đang kích hoạt...'
+                        : `Kích hoạt Gói Cao Cấp (${studyPass?.premium_price_mld ?? 280} MLD)`}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -491,90 +614,157 @@ export function QuestsPage() {
               )}
             </div>
 
-            {/* 10 Seasonal Tiers Grid */}
-            <div className="grid gap-3 sm:grid-cols-2">
-              {(studyPass?.tiers || []).map((t) => (
-                <div
-                  key={t.tier}
-                  className={`card flex flex-col justify-between gap-3 p-4 transition-all ${
-                    t.highlight
-                      ? 'border-amber-400/60 bg-gradient-to-br from-amber-50/40 via-surface to-indigo-50/30 dark:border-amber-500/40 dark:from-amber-950/20 dark:via-surface dark:to-indigo-950/20'
-                      : ''
-                  } ${!t.unlocked ? 'opacity-80' : ''}`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
+            {/* Dual-Track Tiers: Free Track & Premium Track */}
+            <div className="space-y-3">
+              {(studyPass?.tiers || []).map((t) => {
+                const premMlc = t.premium_reward_mlc ?? Math.round(t.reward_mlc * 2);
+                const premMld = t.premium_reward_mld ?? (t.tier >= 5 ? t.tier * 4 : t.tier * 2);
+                const premItemName =
+                  t.premium_reward_item_name ||
+                  (t.tier === (studyPass?.max_tier ?? 10) ? monthlyTheme.exclusiveItemName : undefined);
+                const premUnlocked = Boolean(studyPass?.is_premium && t.unlocked);
+                const premClaimable = Boolean(premUnlocked && !t.premium_claimed);
+
+                return (
+                  <div
+                    key={t.tier}
+                    className={`card grid gap-3 p-4 md:grid-cols-[auto_1fr_1fr] ${
+                      t.highlight ? 'border-amber-400/60' : ''
+                    } ${!t.unlocked ? 'opacity-85' : ''}`}
+                  >
+                    {/* Tier Badge */}
+                    <div className="flex items-center gap-3 md:w-40 md:flex-col md:items-start md:justify-center">
                       <div
-                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl font-mono text-sm font-extrabold ${
-                          t.claimed
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : t.unlocked
-                            ? 'bg-amber-500 text-white shadow-sm'
-                            : 'bg-surface-muted text-ink-muted'
+                        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl font-mono text-sm font-extrabold ${
+                          t.unlocked ? 'bg-amber-500 text-white shadow-sm' : 'bg-surface-muted text-ink-muted'
                         }`}
                       >
-                        {t.tier}
+                        Cấp {t.tier}
                       </div>
-                      <div>
-                        <p className="text-sm font-bold text-ink">{t.title}</p>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-ink">{t.title}</p>
                         <p className="font-mono text-[11px] text-ink-muted">
-                          Mốc {t.xp_required.toLocaleString('vi-VN')} XP
+                          {t.xp_required.toLocaleString('vi-VN')} XP
                         </p>
                       </div>
                     </div>
 
-                    {t.highlight && (
-                      <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                        <Star className="h-3 w-3" /> Mốc Đặc Biệt
-                      </span>
-                    )}
-                  </div>
+                    {/* Free Track */}
+                    <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-line bg-surface-muted/35 p-3">
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wide text-ink-muted">
+                          Lộ trình Miễn Phí
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono font-bold text-amber-700 dark:text-amber-300">
+                            <Coins className="h-3 w-3" />+{t.reward_mlc} MLC
+                          </span>
+                          {t.reward_mld > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono font-bold text-sky-700 dark:text-cyan-300">
+                              <Gem className="h-3 w-3" />+{t.reward_mld} MLD
+                            </span>
+                          )}
+                          {t.reward_item_name && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 font-semibold text-violet-700 dark:text-violet-300">
+                              <Sparkles className="h-3 w-3" /> {t.reward_item_name}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex justify-end">
+                        {t.claimed ? (
+                          <span className="badge-success px-3 py-1 text-xs">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Đã nhận
+                          </span>
+                        ) : t.claimable ? (
+                          <button
+                            type="button"
+                            disabled={claimingTierKey === `${t.tier}:free`}
+                            onClick={() => void handleClaimStudyPassTier(t, 'free')}
+                            className="btn-accent min-h-[38px] px-3.5 text-xs font-bold"
+                          >
+                            <Gift className="h-3.5 w-3.5" /> Nhận Miễn Phí
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+                            <Lock className="h-3 w-3" /> Thiếu{' '}
+                            {Math.max(0, t.xp_required - (studyPass?.total_xp ?? 0)).toLocaleString('vi-VN')} XP
+                          </span>
+                        )}
+                      </div>
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-mono font-bold text-amber-700 dark:text-amber-300">
-                      <Coins className="h-3 w-3" />+{t.reward_mlc} MLC
-                    </span>
-                    {t.reward_mld > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono font-bold text-sky-700 dark:text-cyan-300">
-                        <Gem className="h-3 w-3" />+{t.reward_mld} MLD
-                      </span>
-                    )}
-                    {t.reward_item_name && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-0.5 font-semibold text-violet-700 dark:text-violet-300">
-                        <Sparkles className="h-3 w-3" />
-                        {t.reward_item_name}
-                      </span>
-                    )}
+                    {/* Premium Track */}
+                    <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-amber-400/50 bg-gradient-to-br from-amber-500/10 via-surface to-sky-500/10 p-3">
+                      <div className="space-y-1.5">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                          <Crown className="h-3 w-3" /> Lộ trình Cao Cấp
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 font-mono font-bold text-amber-700 dark:text-amber-300">
+                            <Coins className="h-3 w-3" />+{premMlc} MLC
+                          </span>
+                          {premMld > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 font-mono font-bold text-sky-700 dark:text-cyan-300">
+                              <Gem className="h-3 w-3" />+{premMld} MLD
+                            </span>
+                          )}
+                          {premItemName && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-fuchsia-500/20 px-2 py-0.5 font-bold text-fuchsia-700 dark:text-fuchsia-300">
+                              <Star className="h-3 w-3" /> {premItemName}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex justify-end">
+                        {t.premium_claimed ? (
+                          <span className="badge-success px-3 py-1 text-xs">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Đã nhận Cao Cấp
+                          </span>
+                        ) : premClaimable ? (
+                          <button
+                            type="button"
+                            disabled={claimingTierKey === `${t.tier}:premium`}
+                            onClick={() => void handleClaimStudyPassTier(t, 'premium')}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-600 px-3.5 text-xs font-extrabold text-white shadow-sm hover:brightness-110"
+                          >
+                            <Crown className="h-3.5 w-3.5" /> Nhận Cao Cấp
+                          </button>
+                        ) : !studyPass?.is_premium ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                            <Lock className="h-3 w-3" /> Cần Gói Cao Cấp
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+                            <Lock className="h-3 w-3" /> Chưa đạt cấp
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-
-                  <div className="flex items-center justify-end">
-                    {t.claimed ? (
-                      <span className="badge-success px-3 py-1 text-xs">
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Đã nhận
-                      </span>
-                    ) : t.claimable ? (
-                      <button
-                        type="button"
-                        disabled={claimingTier === t.tier}
-                        onClick={() => void handleClaimStudyPassTier(t)}
-                        className="btn-accent min-h-[36px] px-4 text-xs font-semibold"
-                      >
-                        <Gift className="h-3.5 w-3.5" />
-                        {claimingTier === t.tier ? 'Đang mở quà...' : 'Nhận phần thưởng'}
-                      </button>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-2.5 py-1 text-[11px] font-medium text-ink-muted">
-                        <Lock className="h-3 w-3" /> Còn thiếu{' '}
-                        {Math.max(0, t.xp_required - (studyPass?.total_xp ?? 0)).toLocaleString('vi-VN')} XP
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         ) : tab === 'achievements' ? (
           <section className="space-y-4">
+            {/* 5-Branch Achievement Filter Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              {ACHIEVEMENT_BRANCHES.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setAchBranch(b.id)}
+                  className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-xl border px-3.5 text-xs font-bold transition-colors ${
+                    achBranch === b.id
+                      ? 'border-accent-600 bg-accent-600 text-white shadow-sm'
+                      : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted'
+                  }`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
             {achSummary && (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <div className="card p-3.5">
@@ -605,7 +795,7 @@ export function QuestsPage() {
             )}
 
             <div className="grid gap-3 sm:grid-cols-2">
-              {achievements.map((a) => {
+              {filteredAchievements.map((a) => {
                 const pct = Math.min(100, Math.round((a.progress / Math.max(1, a.target)) * 100));
                 return (
                   <div

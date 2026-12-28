@@ -1,7 +1,8 @@
 import { api, ApiError } from '@/lib/api';
 import { fetchWithSwr, getSwrCached, invalidateSwrCache, setSwrCached } from '@/lib/swrCache';
 import { V6_THEME_COMBO_PACKS, type ThemeComboPack } from '@/catalog/v6CatalogData';
-import type { EquippedLoadout, UserWallet } from '@/types';
+import type { EquippedLoadout, ExamEquippedLoadout, UserWallet } from '@/types';
+import type { InventoryItemEntry } from '@/lib/apiV7ShopSocial';
 
 export type ShopCurrencyFilter = 'all' | 'mlc' | 'mld' | 'free';
 
@@ -54,6 +55,8 @@ export interface AtomicEconomyMutationResponse {
   already_owned?: boolean;
   item_id?: string;
   tier?: number;
+  from_tier?: number;
+  to_tier?: number;
   tier_label?: string;
   cost_mlc?: number;
   cost_mld?: number;
@@ -65,12 +68,14 @@ export interface AtomicEconomyMutationResponse {
   mld_balance?: number;
   mlg_balance?: number;
   owned_items?: string[];
+  inventory?: Record<string, InventoryItemEntry>;
   inventoryDelta?: string[];
   granted_items?: string[];
   reward_items?: string[];
   equipped?: Partial<EquippedLoadout>;
+  exam_equipped?: Partial<ExamEquippedLoadout>;
   cosmetic_tiers?: Record<string, number>;
-  wallet?: Partial<UserWallet>;
+  wallet?: Partial<UserWallet> & { inventory?: Record<string, InventoryItemEntry> };
   stock_remaining?: number | null;
   combo_id?: string;
   applied_slots?: string[];
@@ -275,12 +280,24 @@ export async function upgradeCosmeticTierV6(
   itemId: string,
   targetTier?: number
 ): Promise<AtomicEconomyMutationResponse> {
-  const res = await api.post<AtomicEconomyMutationResponse>('/api/economy/upgrade-cosmetic', {
+  const payload = {
     item_id: itemId,
-    ...(targetTier ? { target_tier: targetTier } : {}),
-  });
-  invalidateSwrCache('shop:v6:catalog:');
-  return res;
+    ...(targetTier ? { target_tier: Math.max(2, Math.min(7, Math.round(targetTier))) } : {}),
+    idempotency_key: `upg_${itemId}_${targetTier || 'next'}_${Date.now()}`,
+  };
+  try {
+    const res = await api.post<AtomicEconomyMutationResponse>('/api/shop/upgrade-direct', payload);
+    invalidateSwrCache('shop:v6:catalog:');
+    invalidateSwrCache('shop:v7:');
+    return res;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      const res = await api.post<AtomicEconomyMutationResponse>('/api/economy/upgrade-cosmetic', payload);
+      invalidateSwrCache('shop:v6:catalog:');
+      return res;
+    }
+    throw err;
+  }
 }
 
 function normalizeServerCombo(raw: Record<string, unknown>, idx: number): ThemeComboPack {

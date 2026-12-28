@@ -324,6 +324,8 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
     // Explicit tight per-(IP + User ID) Token-Bucket limits on high-sensitivity endpoints
     if method == "POST" && path == "/api/auth/login" {
         Some(("auth_login", 8.0, 0.2))
+    } else if method == "POST" && path == "/api/auth/register" {
+        Some(("auth_register", 6.0, 0.1))
     } else if method == "POST" && path == "/api/auth/refresh" {
         Some(("auth_refresh", 20.0, 0.5))
     } else if method == "POST" && path.starts_with("/api/auth/") {
@@ -335,18 +337,37 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
         Some(("exam_submit", 6.0, 0.25))
     } else if method == "POST" && path == "/api/giftcodes/redeem" {
         Some(("giftcode_redeem", 5.0, 0.1))
-    } else if method == "POST" && path == "/api/economy/upgrade-cosmetic" {
+    } else if method == "POST"
+        && (path == "/api/economy/upgrade-cosmetic"
+            || path == "/api/shop/upgrade-direct"
+            || path == "/api/shop/batch-upgrade")
+    {
         Some(("cosmetic_upgrade", 8.0, 0.333))
     } else if method == "POST"
         && (path == "/api/shop/purchase"
+            || path == "/api/shop/batch-buy"
+            || path == "/api/shop/gacha/roll"
+            || path == "/api/shop/chests/buy"
+            || path == "/api/shop/chests/open"
+            || (path.starts_with("/api/shop/bundles/") && path.ends_with("/buy"))
             || path == "/api/economy/purchase"
             || path == "/api/economy/exam-shop/purchase"
             || (path.starts_with("/api/economy/combos/")
                 && (path.ends_with("/purchase") || path.ends_with("/apply"))))
     {
         Some(("shop_purchase", 10.0, 0.5))
-    } else if method == "POST" && path.starts_with("/api/events/") && path.ends_with("/claim") {
-        Some(("event_claim", 8.0, 0.25))
+    } else if matches!(method, "POST" | "DELETE") && path.starts_with("/api/market/") {
+        Some(("market_trade", 10.0, 0.4))
+    } else if method == "POST" && path.starts_with("/api/funds/") {
+        Some(("fund_action", 10.0, 0.4))
+    } else if method == "POST"
+        && (path.starts_with("/api/events/")
+            && (path.ends_with("/claim")
+                || path.ends_with("/submit")
+                || path.ends_with("/attack")
+                || path.ends_with("/checkin")))
+    {
+        Some(("event_claim", 10.0, 0.4))
     } else if method == "POST" && path == "/api/audio/tts" {
         Some(("tts", 25.0, 1.5))
     } else if method == "POST"
@@ -375,7 +396,7 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
             || path == "/api/chat/report"
             || path == "/api/chat/mute")
     {
-        Some(("chat_write", 20.0, 1.5))
+        Some(("chat_write", 12.0, 1.5))
     } else if matches!(method, "POST" | "DELETE")
         && (path.starts_with("/api/friends") || path.starts_with("/api/focus/rooms"))
     {

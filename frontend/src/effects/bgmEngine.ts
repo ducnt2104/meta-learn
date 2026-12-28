@@ -18,6 +18,63 @@ export type AmbientDspMode =
   | 'binaural_alpha'
   | 'binaural_theta';
 
+export type AmbientLayerId = 'rain' | 'cafe' | 'waves' | 'whitenoise' | 'campfire';
+
+export interface AmbientLayerLevel {
+  enabled: boolean;
+  volume: number; // 0..1
+}
+
+export type AmbientLayersMap = Record<AmbientLayerId, AmbientLayerLevel>;
+
+export const AMBIENT_LAYERS_META: ReadonlyArray<{
+  id: AmbientLayerId;
+  label: string;
+  description: string;
+  accentColor: string;
+}> = [
+  {
+    id: 'rain',
+    label: 'Mưa rơi',
+    description: 'Tiếng mưa rơi êm dịu trên mái hiên thư viện',
+    accentColor: '#38BDF8',
+  },
+  {
+    id: 'cafe',
+    label: 'Quán cà phê',
+    description: 'Âm thanh ấm áp xôn xao nhẹ góc quán quen',
+    accentColor: '#D97706',
+  },
+  {
+    id: 'waves',
+    label: 'Sóng biển',
+    description: 'Nhịp sóng đại dương rì rào giúp thư giãn sâu',
+    accentColor: '#0EA5E9',
+  },
+  {
+    id: 'whitenoise',
+    label: 'Tiếng ồn trắng',
+    description: 'Lọc tạp âm xung quanh giúp tập trung tuyệt đối',
+    accentColor: '#94A3B8',
+  },
+  {
+    id: 'campfire',
+    label: 'Lửa trại',
+    description: 'Tiếng củi nổ tí tách ấm áp cho buổi ôn thi đêm',
+    accentColor: '#F97316',
+  },
+];
+
+export function createDefaultAmbientLayers(): AmbientLayersMap {
+  return {
+    rain: { enabled: false, volume: 0.45 },
+    cafe: { enabled: false, volume: 0.35 },
+    waves: { enabled: false, volume: 0.4 },
+    whitenoise: { enabled: false, volume: 0.3 },
+    campfire: { enabled: false, volume: 0.4 },
+  };
+}
+
 export type BgmGenre =
   | 'lofi'
   | 'piano'
@@ -995,6 +1052,14 @@ export class FocusBgmEngine {
   private workletNode: AudioWorkletNode | null = null;
   private ambientFallbackCleanup: (() => void) | null = null;
 
+  // Multi-layer simultaneous ambient mixer (rain, cafe, waves, whitenoise, campfire)
+  private ambientLayersState: AmbientLayersMap = createDefaultAmbientLayers();
+  private ambientLayerNodes = new Map<
+    AmbientLayerId,
+    { gain: GainNode; cleanup: () => void }
+  >();
+  private ambientMultiMasterGain: GainNode | null = null;
+
   private getOrCreateContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     const w = window as WebkitAudioWindow;
@@ -1015,6 +1080,12 @@ export class FocusBgmEngine {
         this.ambientGain = this.ctx.createGain();
         this.ambientGain.gain.value = this.ambientMuted ? 0.0001 : this.effectiveAmbientGain();
         this.ambientGain.connect(this.ctx.destination);
+
+        this.ambientMultiMasterGain = this.ctx.createGain();
+        this.ambientMultiMasterGain.gain.value = this.ambientMuted
+          ? 0.0001
+          : this.effectiveAmbientGain();
+        this.ambientMultiMasterGain.connect(this.ctx.destination);
 
         this.hiHatBuffer = null;
         this.workletLoadPromise = null;
@@ -1082,11 +1153,180 @@ export class FocusBgmEngine {
   public setAmbientVolume(vol: number): void {
     this.ambientVolume = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 0.28));
     this.applyAmbientGain();
+    this.syncMultiAmbientMasterGain();
   }
 
   public setAmbientMuted(muted: boolean): void {
     this.ambientMuted = Boolean(muted);
     this.applyAmbientGain();
+    this.syncMultiAmbientMasterGain();
+  }
+
+  /**
+   * Synchronizes all 5 independent ambient soundscape layers simultaneously
+   * (`rain`, `cafe`, `waves`, `whitenoise`, `campfire`) without stopping active BGM/YouTube.
+   */
+  public syncAmbientLayers(layers: AmbientLayersMap): void {
+    this.ambientLayersState = {
+      rain: { ...layers.rain },
+      cafe: { ...layers.cafe },
+      waves: { ...layers.waves },
+      whitenoise: { ...layers.whitenoise },
+      campfire: { ...layers.campfire },
+    };
+
+    const anyEnabled = (Object.keys(this.ambientLayersState) as AmbientLayerId[]).some(
+      (id) => this.ambientLayersState[id].enabled && this.ambientLayersState[id].volume > 0.01,
+    );
+
+    if (!anyEnabled) {
+      this.stopAllAmbientLayerNodes();
+      return;
+    }
+
+    const ctx = this.getOrCreateContext();
+    if (!ctx || !this.ambientMultiMasterGain) return;
+    this.syncMultiAmbientMasterGain();
+
+    for (const id of Object.keys(this.ambientLayersState) as AmbientLayerId[]) {
+      const cfg = this.ambientLayersState[id];
+      const shouldRun = cfg.enabled && cfg.volume > 0.01;
+      const existing = this.ambientLayerNodes.get(id);
+
+      if (!shouldRun) {
+        if (existing) {
+          existing.cleanup();
+          this.ambientLayerNodes.delete(id);
+        }
+        continue;
+      }
+
+      const targetVol = Math.max(0.001, Math.min(0.95, cfg.volume * 0.72));
+      if (existing) {
+        try {
+          existing.gain.gain.setTargetAtTime(targetVol, ctx.currentTime, 0.06);
+        } catch {
+          existing.gain.gain.value = targetVol;
+        }
+      } else {
+        const created = this.spawnAmbientLayerNode(ctx, this.ambientMultiMasterGain, id, targetVol);
+        if (created) {
+          this.ambientLayerNodes.set(id, created);
+        }
+      }
+    }
+  }
+
+  private syncMultiAmbientMasterGain(): void {
+    if (!this.ambientMultiMasterGain || !this.ctx || this.ctx.state === 'closed') return;
+    const g = this.ambientMuted ? 0.0001 : this.effectiveAmbientGain();
+    try {
+      this.ambientMultiMasterGain.gain.setTargetAtTime(g, this.ctx.currentTime, 0.06);
+    } catch {
+      this.ambientMultiMasterGain.gain.value = g;
+    }
+  }
+
+  private stopAllAmbientLayerNodes(): void {
+    for (const [, entry] of this.ambientLayerNodes) {
+      try {
+        entry.cleanup();
+      } catch {
+        // ignore
+      }
+    }
+    this.ambientLayerNodes.clear();
+  }
+
+  private spawnAmbientLayerNode(
+    ctx: AudioContext,
+    dest: GainNode,
+    id: AmbientLayerId,
+    initialGain: number,
+  ): { gain: GainNode; cleanup: () => void } | null {
+    try {
+      const durSec = id === 'waves' ? 6 : 4;
+      const len = Math.max(2048, Math.floor(ctx.sampleRate * durSec));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+
+      if (id === 'whitenoise') {
+        let seed = 0x51a7_3319 >>> 0;
+        for (let i = 0; i < len; i += 1) {
+          seed ^= seed << 13;
+          seed ^= seed >>> 17;
+          seed ^= seed << 5;
+          data[i] = (((seed >>> 0) / 4294967296) * 2 - 1) * 0.34;
+        }
+      } else if (id === 'cafe') {
+        // Warm pink murmur modulated slowly to feel like gentle coffee-shop ambience
+        const pink = generateFallbackNoiseChannel('pink', len, ctx.sampleRate);
+        for (let i = 0; i < len; i += 1) {
+          const t = i / ctx.sampleRate;
+          const mod = 0.68 + 0.2 * Math.sin(t * 1.9) + 0.12 * Math.sin(t * 4.3);
+          data[i] = pink[i] * mod * 0.85;
+        }
+      } else {
+        const mappedMode: AmbientDspMode =
+          id === 'rain' ? 'rain' : id === 'waves' ? 'ocean' : 'fireplace';
+        data.set(generateFallbackNoiseChannel(mappedMode, len, ctx.sampleRate));
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      if (id === 'rain') {
+        filter.type = 'bandpass';
+        filter.frequency.value = 1150;
+        filter.Q.value = 0.65;
+      } else if (id === 'cafe') {
+        filter.type = 'bandpass';
+        filter.frequency.value = 620;
+        filter.Q.value = 0.9;
+      } else if (id === 'waves') {
+        filter.type = 'lowpass';
+        filter.frequency.value = 540;
+        filter.Q.value = 0.7;
+      } else if (id === 'campfire') {
+        filter.type = 'lowpass';
+        filter.frequency.value = 780;
+        filter.Q.value = 0.85;
+      } else {
+        filter.type = 'lowpass';
+        filter.frequency.value = 3400;
+        filter.Q.value = 0.5;
+      }
+
+      const layerGain = ctx.createGain();
+      layerGain.gain.value = initialGain;
+
+      src.connect(filter);
+      filter.connect(layerGain);
+      layerGain.connect(dest);
+      src.start();
+
+      return {
+        gain: layerGain,
+        cleanup: () => {
+          try {
+            src.stop();
+          } catch {
+            // ignore
+          }
+          try {
+            src.disconnect();
+            filter.disconnect();
+            layerGain.disconnect();
+          } catch {
+            // ignore
+          }
+        },
+      };
+    } catch {
+      return null;
+    }
   }
 
   public getAmbientMode(): AmbientDspMode {
@@ -1104,6 +1344,15 @@ export class FocusBgmEngine {
         }
       }
       this.stopAmbientFallback();
+    this.stopAllAmbientLayerNodes();
+    if (this.ambientMultiMasterGain) {
+      try {
+        this.ambientMultiMasterGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.ambientMultiMasterGain = null;
+    }
       return;
     }
 
@@ -1147,6 +1396,15 @@ export class FocusBgmEngine {
 
     if (loaded) {
       this.stopAmbientFallback();
+    this.stopAllAmbientLayerNodes();
+    if (this.ambientMultiMasterGain) {
+      try {
+        this.ambientMultiMasterGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.ambientMultiMasterGain = null;
+    }
       try {
         if (!this.workletNode) {
           this.workletNode = new AudioWorkletNode(ctx, 'metalearn-ambient-dsp', {
@@ -1169,6 +1427,15 @@ export class FocusBgmEngine {
 
     // Graceful WebAudio filter/gain node fallback
     this.stopAmbientFallback();
+    this.stopAllAmbientLayerNodes();
+    if (this.ambientMultiMasterGain) {
+      try {
+        this.ambientMultiMasterGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.ambientMultiMasterGain = null;
+    }
     try {
       const dur = mode === 'ocean' ? 6 : 4;
       const len = ctx.sampleRate * dur;
@@ -1372,6 +1639,15 @@ export class FocusBgmEngine {
       this.currentLayer = null;
     }
     this.stopAmbientFallback();
+    this.stopAllAmbientLayerNodes();
+    if (this.ambientMultiMasterGain) {
+      try {
+        this.ambientMultiMasterGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.ambientMultiMasterGain = null;
+    }
     if (this.workletNode) {
       try {
         this.workletNode.disconnect();

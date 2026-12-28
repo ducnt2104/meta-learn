@@ -7,6 +7,10 @@ import {
 } from '../catalog';
 import { isPhase2ItemId, resolvePhase2VisualMeta } from '../catalog/phase2ExpansionLoader';
 import type { EffectIntensity } from '../catalog/types';
+import {
+  createCursorTrailEngineWasm,
+  type WasmCursorTrailEngineLike,
+} from '../lib/wasm';
 import { getWasmSync, isWasmMainReady } from '../lib/wasmRuntime';
 
 export type DeviceTier = 'low' | 'mid' | 'high';
@@ -146,15 +150,15 @@ export function resolveItemVisualStyle(
   explicitTier = 1,
   fallbackColors?: [string, string, string],
 ): ResolvedItemVisual {
-  const tier = Math.max(1, Math.min(4, Math.round(explicitTier || 1)));
+  const tier = Math.max(1, Math.min(7, Math.round(explicitTier || 1)));
   if (!itemId) {
     return {
       palette: fallbackColors ?? ['#6366F1', '#38BDF8', '#A855F7'],
       shape: 'orb',
       tier,
       glow: tier >= 2,
-      speed: 1,
-      size: 4 + tier * 0.9,
+      speed: 1 + (tier - 1) * 0.08,
+      size: 4 + tier * 0.72,
       bgMode: 'stars',
     };
   }
@@ -242,10 +246,269 @@ export function resolveItemVisualStyle(
     shape,
     tier,
     glow: tier >= 2 || /neon|lan_tinh|cyber|lua|aurora|hoa|sua/.test(nameHint),
-    speed: 0.9 + tier * 0.14,
-    size: 3.6 + tier * 1.15,
+    speed: 0.9 + tier * 0.1,
+    size: 3.6 + Math.min(tier, 7) * 0.85,
     bgMode,
   };
+}
+
+const SHAPE_KIND_LIST: readonly VisualShapeKind[] = [
+  'orb',
+  'jelly',
+  'sparkle',
+  'petal',
+  'shard',
+  'ring',
+  'hex',
+  'coin',
+];
+
+function shapeKindToIndex(shape: VisualShapeKind): number {
+  const idx = SHAPE_KIND_LIST.indexOf(shape);
+  return idx >= 0 ? idx : 0;
+}
+
+function indexToShapeKind(idx: number): VisualShapeKind {
+  const i = Math.round(idx);
+  return SHAPE_KIND_LIST[i] ?? 'orb';
+}
+
+/**
+ * Pure-JS One-Euro Filter + Catmull-Rom + Fixed TypedArray Object Pool fallback
+ * mirroring `wasm-core::CursorTrailEngine` when WASM has not initialized yet.
+ */
+class JsCursorTrailFallback implements WasmCursorTrailEngineLike {
+  private readonly capacity: number;
+  private readonly activeFlags: Uint8Array;
+  private readonly x: Float32Array;
+  private readonly y: Float32Array;
+  private readonly vx: Float32Array;
+  private readonly vy: Float32Array;
+  private readonly gravity: Float32Array;
+  private readonly drag: Float32Array;
+  private readonly size: Float32Array;
+  private readonly life: Float32Array;
+  private readonly maxLife: Float32Array;
+  private readonly rot: Float32Array;
+  private readonly vRot: Float32Array;
+  private readonly colorIdx: Uint8Array;
+  private readonly shapeIdxArr: Uint8Array;
+  private readonly packedOut: Float32Array;
+
+  private cursor = 0;
+  private activeLimit = 64;
+  private graphicsTier = 3;
+  private itemTier = 1;
+  private shapeIdx = 0;
+  private speed = 1;
+  private baseSize = 4.8;
+  private lastX = 0;
+  private lastY = 0;
+  private filteredX = 0;
+  private filteredY = 0;
+  private hasPrev = false;
+  private lastMs = 0;
+  private readonly ribbonX = new Float32Array(24);
+  private readonly ribbonY = new Float32Array(24);
+  private readonly ribbonLife = new Float32Array(24);
+  private readonly ribbonMax = new Float32Array(24);
+  private ribbonHead = 0;
+  private ribbonCount = 0;
+
+  constructor(maxParticles = 160) {
+    this.capacity = Math.max(32, Math.min(256, maxParticles));
+    this.activeFlags = new Uint8Array(this.capacity);
+    this.x = new Float32Array(this.capacity);
+    this.y = new Float32Array(this.capacity);
+    this.vx = new Float32Array(this.capacity);
+    this.vy = new Float32Array(this.capacity);
+    this.gravity = new Float32Array(this.capacity);
+    this.drag = new Float32Array(this.capacity);
+    this.size = new Float32Array(this.capacity);
+    this.life = new Float32Array(this.capacity);
+    this.maxLife = new Float32Array(this.capacity);
+    this.rot = new Float32Array(this.capacity);
+    this.vRot = new Float32Array(this.capacity);
+    this.colorIdx = new Uint8Array(this.capacity);
+    this.shapeIdxArr = new Uint8Array(this.capacity);
+    this.packedOut = new Float32Array(this.capacity * 8);
+  }
+
+  public configure(
+    graphicsTier: number,
+    itemTier: number,
+    shapeIdx: number,
+    speed: number,
+    baseSize: number,
+  ): void {
+    this.graphicsTier = Math.max(1, Math.min(5, Math.round(graphicsTier)));
+    this.itemTier = Math.max(1, Math.min(7, Math.round(itemTier)));
+    this.shapeIdx = Math.max(0, Math.min(7, Math.round(shapeIdx)));
+    this.speed = Number.isFinite(speed) ? Math.max(0.4, Math.min(3, speed)) : 1;
+    this.baseSize = Number.isFinite(baseSize) ? Math.max(2, Math.min(18, baseSize)) : 4.8;
+    const budget =
+      this.graphicsTier <= 1
+        ? 0
+        : this.graphicsTier === 2
+        ? 28
+        : this.graphicsTier === 3
+        ? 64
+        : this.graphicsTier === 4
+        ? 112
+        : this.capacity;
+    this.activeLimit = Math.min(this.capacity, budget);
+    if (this.graphicsTier <= 1) this.clear();
+  }
+
+  public clear(): void {
+    this.activeFlags.fill(0);
+    this.hasPrev = false;
+    this.ribbonCount = 0;
+    this.ribbonHead = 0;
+    this.ribbonMax.fill(0);
+  }
+
+  public push_pointer(rawX: number, rawY: number, nowMs: number, isTouch: boolean): void {
+    if (this.graphicsTier <= 1 || !Number.isFinite(rawX) || !Number.isFinite(rawY)) return;
+    const dt = this.hasPrev ? Math.max(0.004, Math.min(0.1, (nowMs - this.lastMs) * 0.001)) : 0.016;
+    if (this.hasPrev && nowMs - this.lastMs > 350) {
+      this.hasPrev = false;
+    }
+    this.lastMs = nowMs;
+
+    if (!this.hasPrev) {
+      this.hasPrev = true;
+      this.filteredX = rawX;
+      this.filteredY = rawY;
+      this.lastX = rawX;
+      this.lastY = rawY;
+    } else {
+      const speedPx = Math.hypot(rawX - this.lastX, rawY - this.lastY) / dt;
+      const cutoff = 2.2 + 0.015 * speedPx;
+      const tau = 1 / (Math.PI * 2 * cutoff);
+      const alpha = 1 / (1 + tau / dt);
+      this.filteredX = alpha * rawX + (1 - alpha) * this.filteredX;
+      this.filteredY = alpha * rawY + (1 - alpha) * this.filteredY;
+    }
+
+    const dx = this.filteredX - this.lastX;
+    const dy = this.filteredY - this.lastY;
+    const minSq = isTouch ? 16 : 6.25;
+    if (dx * dx + dy * dy < minSq && this.ribbonCount > 0) return;
+
+    // Push ribbon point
+    this.ribbonX[this.ribbonHead] = this.filteredX;
+    this.ribbonY[this.ribbonHead] = this.filteredY;
+    this.ribbonLife[this.ribbonHead] = 0;
+    this.ribbonMax[this.ribbonHead] = this.graphicsTier >= 5 ? 0.36 : 0.26;
+    this.ribbonHead = (this.ribbonHead + 1) % 24;
+    if (this.ribbonCount < 24) this.ribbonCount += 1;
+
+    const segLen = Math.hypot(dx, dy);
+    const maxSteps = this.graphicsTier <= 2 ? 1 : this.graphicsTier === 3 ? 2 : this.graphicsTier === 4 ? 3 : 4;
+    const steps = Math.max(1, Math.min(maxSteps, Math.ceil(segLen / 14)));
+    for (let s = 1; s <= steps; s += 1) {
+      const t = s / steps;
+      const px = this.lastX + dx * t;
+      const py = this.lastY + dy * t;
+      this.spawnOne(px, py, dx * 0.45, dy * 0.45, false);
+      if (this.graphicsTier >= 4 && this.itemTier >= 4 && s === steps) {
+        this.spawnOne(px, py, dx * 0.25, dy * 0.25, true);
+      }
+    }
+    this.lastX = this.filteredX;
+    this.lastY = this.filteredY;
+  }
+
+  private spawnOne(px: number, py: number, vxh: number, vyh: number, accent: boolean): void {
+    if (this.activeLimit <= 0) return;
+    const idx = this.cursor % this.activeLimit;
+    this.cursor = (this.cursor + 1) % this.activeLimit;
+    const spread = (14 + this.itemTier * 5) * (accent ? 1.6 : 1);
+    const grav = this.shapeIdx === 1 ? -18 : this.shapeIdx === 3 ? 28 : 6;
+    const lift = this.shapeIdx === 1 ? -12 : -4;
+    this.activeFlags[idx] = 1;
+    this.x[idx] = px + (Math.random() - 0.5) * (accent ? 12 : 5);
+    this.y[idx] = py + (Math.random() - 0.5) * (accent ? 12 : 5);
+    this.vx[idx] = vxh + (Math.random() - 0.5) * spread * this.speed;
+    this.vy[idx] = vyh + (Math.random() - 0.5) * spread * this.speed + lift;
+    this.gravity[idx] = grav;
+    this.drag[idx] = 0.925;
+    this.size[idx] = Math.min(22, this.baseSize * (accent ? 0.65 : 0.8 + Math.random() * 0.4));
+    this.life[idx] = 0;
+    this.maxLife[idx] = 0.38 + this.itemTier * 0.055 + Math.random() * 0.14;
+    this.rot[idx] = Math.random() * Math.PI * 2;
+    this.vRot[idx] = (Math.random() - 0.5) * 6;
+    this.colorIdx[idx] = (idx + (accent ? 2 : 0)) % 3;
+    this.shapeIdxArr[idx] = accent ? 2 : this.shapeIdx;
+  }
+
+  public step(dtSec: number): Float32Array {
+    if (this.graphicsTier <= 1) return new Float32Array(0);
+    const dt = Math.max(0.001, Math.min(0.05, dtSec));
+    for (let i = 0; i < 24; i += 1) {
+      if (this.ribbonMax[i] > 0 && this.ribbonLife[i] < this.ribbonMax[i]) {
+        this.ribbonLife[i] += dt;
+      }
+    }
+    let outIdx = 0;
+    for (let i = 0; i < this.activeLimit; i += 1) {
+      if (this.activeFlags[i] === 0) continue;
+      this.life[i] += dt;
+      if (this.life[i] >= this.maxLife[i]) {
+        this.activeFlags[i] = 0;
+        continue;
+      }
+      const t = this.life[i] / this.maxLife[i];
+      const damp = Math.pow(this.drag[i], dt * 60);
+      this.vx[i] *= damp;
+      this.vy[i] = this.vy[i] * damp + this.gravity[i] * dt;
+      this.x[i] += this.vx[i] * dt;
+      this.y[i] += this.vy[i] * dt;
+      this.rot[i] += this.vRot[i] * dt;
+      const alpha = Math.max(0, Math.min(1, Math.min(1, t * 8) * (1 - t) * (1 - t * 0.3)));
+      const sz = Math.max(0.8, this.size[i] * (this.shapeIdxArr[i] === 1 ? 1 + t * 0.25 : 1 - t * 0.5));
+      this.packedOut[outIdx++] = this.x[i];
+      this.packedOut[outIdx++] = this.y[i];
+      this.packedOut[outIdx++] = sz;
+      this.packedOut[outIdx++] = alpha;
+      this.packedOut[outIdx++] = this.rot[i];
+      this.packedOut[outIdx++] = this.colorIdx[i];
+      this.packedOut[outIdx++] = this.shapeIdxArr[i];
+      this.packedOut[outIdx++] = 1;
+    }
+    return this.packedOut.subarray(0, outIdx);
+  }
+
+  public get_ribbon_points(): Float32Array {
+    if (this.graphicsTier < 3 || this.ribbonCount < 2) return new Float32Array(0);
+    const maxPts = this.graphicsTier === 3 ? 10 : this.graphicsTier === 4 ? 16 : 24;
+    const count = Math.min(this.ribbonCount, maxPts);
+    const out = new Float32Array(count * 4);
+    const start = (this.ribbonHead + 24 - count) % 24;
+    const baseW = 1.8 + this.itemTier * 0.45;
+    let o = 0;
+    for (let i = 0; i < count; i += 1) {
+      const idx = (start + i) % 24;
+      const maxL = this.ribbonMax[idx];
+      if (maxL <= 0 || this.ribbonLife[idx] >= maxL) continue;
+      const ageT = 1 - this.ribbonLife[idx] / maxL;
+      const prog = (i + 1) / count;
+      out[o++] = this.ribbonX[idx];
+      out[o++] = this.ribbonY[idx];
+      out[o++] = Math.max(0, Math.min(0.85, ageT * prog * 0.7));
+      out[o++] = Math.max(0.5, baseW * prog * ageT);
+    }
+    return out.subarray(0, o);
+  }
+
+  public active_count(): number {
+    let n = 0;
+    for (let i = 0; i < this.activeLimit; i += 1) {
+      if (this.activeFlags[i] !== 0) n += 1;
+    }
+    return n;
+  }
 }
 
 interface PooledBgParticle {
@@ -457,6 +720,28 @@ class UnifiedCanvasEngine {
   private lastTrailEmitMs = 0;
   private fxCursor = 0;
   private rippleCursor = 0;
+  private trailEngine: WasmCursorTrailEngineLike = new JsCursorTrailFallback(160);
+  private trailEngineIsWasm = false;
+  private readonly scratchTrailParticle: PooledFxParticle = {
+    active: true,
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    gravity: 0,
+    drag: 0.92,
+    size: 4,
+    life: 0,
+    maxLife: 0.5,
+    rotation: 0,
+    vRot: 0,
+    color: '#6366F1',
+    shape: 'orb',
+    glow: false,
+    targetX: 0,
+    targetY: 0,
+    homing: false,
+  };
 
   private profile: DevicePerformanceProfile = detectDeviceTier();
   private config: CanvasEngineConfig = {
@@ -533,8 +818,13 @@ class UnifiedCanvasEngine {
     this.bgCanvas = bgCanvas;
     this.bgCtx = bgCanvas ? bgCanvas.getContext('2d', { alpha: true }) : null;
     this.fxCanvas = fxCanvas;
-    this.fxCtx = fxCanvas ? fxCanvas.getContext('2d', { alpha: true }) : null;
+    this.fxCtx = fxCanvas
+      ? fxCanvas.getContext('2d', { alpha: true, desynchronized: true }) ??
+        fxCanvas.getContext('2d', { alpha: true })
+      : null;
     this.profile = detectDeviceTier();
+    this.ensureTrailEngine();
+    this.syncTrailEngineConfig();
     this.handleResize();
     this.seedBgPositions();
     this.bindGlobalListeners();
@@ -550,10 +840,38 @@ class UnifiedCanvasEngine {
     this.stopLoop();
     this.unbindGlobalListeners();
     this.clearPools();
+    this.trailEngine.clear();
     this.bgCanvas = null;
     this.bgCtx = null;
     this.fxCanvas = null;
     this.fxCtx = null;
+  }
+
+  private ensureTrailEngine(): void {
+    if (this.trailEngineIsWasm) return;
+    const wasmEngine = createCursorTrailEngineWasm(160);
+    if (wasmEngine) {
+      this.trailEngine = wasmEngine;
+      this.trailEngineIsWasm = true;
+    }
+  }
+
+  private syncTrailEngineConfig(): void {
+    const gTier = Math.max(1, Math.min(5, Math.round(this.config.graphicsTier ?? 3)));
+    const vis = this.cursorVisual;
+    if (!vis || !this.config.enableCursorTrail) {
+      this.trailEngine.configure(1, 1, 0, 1, 4.5);
+      return;
+    }
+    const intensityScale =
+      this.config.intensity === 'low' ? 0.75 : this.config.intensity === 'max' ? 1.25 : 1.0;
+    this.trailEngine.configure(
+      gTier,
+      vis.tier,
+      shapeKindToIndex(vis.shape),
+      vis.speed * intensityScale,
+      vis.size * intensityScale,
+    );
   }
 
   public updateConfig(next: CanvasEngineConfig): void {
@@ -561,15 +879,25 @@ class UnifiedCanvasEngine {
     const tiers = next.cosmeticTiers ?? {};
     const bgId = next.animatedThemeId || next.backgroundId || null;
     this.bgVisual = bgId ? resolveItemVisualStyle(bgId, tiers[bgId] ?? 1) : null;
-    this.cursorVisual = next.cursorTrailId
-      ? resolveItemVisualStyle(next.cursorTrailId, tiers[next.cursorTrailId] ?? 1)
+
+    // P0.4: Always resolve cursor visual cleanly whenever enabled & user equipped a trail OR
+    // fallback to a refined luminous default when explicitly enabled at Graphics Tier >= 2!
+    const trailId = next.cursorTrailId && next.cursorTrailId !== 'none' ? next.cursorTrailId : null;
+    this.cursorVisual = trailId
+      ? resolveItemVisualStyle(trailId, tiers[trailId] ?? 1)
+      : next.enableCursorTrail && (next.graphicsTier ?? 3) >= 2
+      ? resolveItemVisualStyle('cursor_default_luminous', 1, ['#38BDF8', '#818CF8', '#E879F9'])
       : null;
+
     this.clickVisual = next.clickEffectId
       ? resolveItemVisualStyle(next.clickEffectId, tiers[next.clickEffectId] ?? 1)
       : null;
     this.taskVisual = next.taskEffectId
       ? resolveItemVisualStyle(next.taskEffectId, tiers[next.taskEffectId] ?? 1)
       : null;
+
+    this.ensureTrailEngine();
+    this.syncTrailEngineConfig();
     this.handleResize();
     this.ensureLoopState();
   }
@@ -581,6 +909,7 @@ class UnifiedCanvasEngine {
     for (let i = 0; i < MAX_RIPPLES; i += 1) {
       this.ripplePool[i].active = false;
     }
+    this.trailEngine.clear();
   }
 
   private seedBgPositions(): void {
@@ -595,8 +924,15 @@ class UnifiedCanvasEngine {
 
   private isEngineAllowed(): boolean {
     const gTier = this.config.graphicsTier ?? 3;
+    // Respect explicit lowSpecMode & off intensity, but allow explicitly equipped cursor trails
+    // on Desktop even if OS reducedMotion flag is ambiguous unless user chose Tier 1 / off.
+    const explicitCursorTrail =
+      Boolean(this.config.cursorTrailId && this.config.cursorTrailId !== 'none') &&
+      this.config.enableCursorTrail &&
+      !this.profile.isSmallTouch;
+    const motionBlocked = this.profile.reducedMotion && !explicitCursorTrail;
     return (
-      !this.profile.reducedMotion &&
+      !motionBlocked &&
       !this.config.lowSpecMode &&
       gTier >= 2 &&
       this.config.intensity !== 'off' &&
@@ -615,6 +951,7 @@ class UnifiedCanvasEngine {
   }
 
   private hasLiveFx(): boolean {
+    if (this.trailEngine.active_count() > 0) return true;
     for (let i = 0; i < MAX_FX_PARTICLES; i += 1) {
       if (this.fxPool[i].active) return true;
     }
@@ -706,43 +1043,18 @@ class UnifiedCanvasEngine {
   private handlePointerMove = (e: PointerEvent): void => {
     if (!this.config.enableCursorTrail || !this.cursorVisual || !this.isEngineAllowed()) return;
     const gTier = this.config.graphicsTier ?? 3;
-    // Keep touch trails responsive & light (throttle slightly higher on coarse pointers)
-    const minIntervalMs = e.pointerType === 'touch' ? 32 : gTier <= 2 ? 28 : 16;
+    const isTouch = e.pointerType === 'touch';
+    // Tier 5 unlocks 120FPS sub-8ms sampling; Tier 2 stays lightweight
+    const minIntervalMs = isTouch ? 24 : gTier >= 5 ? 6 : gTier >= 4 ? 10 : gTier === 3 ? 14 : 24;
     const now = performance.now();
     if (now - this.lastTrailEmitMs < minIntervalMs) return;
-
-    const dx = this.lastPointerX > -9000 ? e.clientX - this.lastPointerX : 0;
-    const dy = this.lastPointerY > -9000 ? e.clientY - this.lastPointerY : 0;
-    if (dx * dx + dy * dy < 16) return;
 
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
     this.lastTrailEmitMs = now;
 
-    const vis = this.cursorVisual;
-    const emitCount = gTier <= 2 ? 1 : vis.tier >= 3 ? 2 : 1;
-
-    for (let i = 0; i < emitCount; i += 1) {
-      const p = this.allocFxParticle();
-      const spread = 14 + vis.tier * 6;
-      p.active = true;
-      p.x = e.clientX + (Math.random() - 0.5) * 6;
-      p.y = e.clientY + (Math.random() - 0.5) * 6;
-      p.vx = dx * 0.45 + (Math.random() - 0.5) * spread;
-      p.vy = dy * 0.45 + (Math.random() - 0.5) * spread - (vis.shape === 'jelly' ? 12 : 4);
-      p.gravity = vis.shape === 'petal' ? 28 : vis.shape === 'jelly' ? -18 : 6;
-      p.drag = 0.92;
-      p.size = vis.size * (0.75 + Math.random() * 0.45);
-      p.life = 0;
-      p.maxLife = 0.42 + vis.tier * 0.08;
-      p.rotation = Math.random() * Math.PI * 2;
-      p.vRot = (Math.random() - 0.5) * 4.5;
-      p.color = vis.palette[(this.fxCursor + i) % vis.palette.length];
-      p.shape = vis.shape;
-      p.glow = vis.glow;
-      p.homing = false;
-    }
-
+    this.ensureTrailEngine();
+    this.trailEngine.push_pointer(e.clientX, e.clientY, now, isTouch);
     this.ensureLoopState();
   };
 
@@ -979,6 +1291,60 @@ class UnifiedCanvasEngine {
     ctx.clearRect(0, 0, this.width, this.height);
     let anyActive = false;
 
+    // 1. WASM One-Euro + Catmull-Rom Cursor Trail Ribbon & Pooled Particles
+    if (this.cursorVisual && this.config.enableCursorTrail) {
+      const vis = this.cursorVisual;
+      const gTier = this.config.graphicsTier ?? 3;
+      const trailBuf = this.trailEngine.step(dtSec);
+
+      // Luminous tapered ribbon spline on Graphics Tier 3..5
+      if (gTier >= 3) {
+        const ribbon = this.trailEngine.get_ribbon_points();
+        if (ribbon.length >= 8) {
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (let i = 4; i < ribbon.length; i += 4) {
+            const x0 = ribbon[i - 4];
+            const y0 = ribbon[i - 3];
+            const x1 = ribbon[i];
+            const y1 = ribbon[i + 1];
+            const alpha = ribbon[i + 2];
+            const width = ribbon[i + 3];
+            if (alpha <= 0.01) continue;
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.strokeStyle = vis.palette[(i >> 2) % vis.palette.length];
+            ctx.globalAlpha = alpha * (gTier >= 4 ? 0.82 : 0.55);
+            ctx.lineWidth = width;
+            ctx.stroke();
+          }
+          ctx.restore();
+          anyActive = true;
+        }
+      }
+
+      // Packed stride-8 particles: [x, y, size, alpha, rotation, colorIdx, shapeIdx, active]
+      if (trailBuf.length >= 8) {
+        const sp = this.scratchTrailParticle;
+        for (let i = 0; i + 7 < trailBuf.length; i += 8) {
+          if (trailBuf[i + 7] < 0.5) continue;
+          const alpha = trailBuf[i + 3];
+          if (alpha <= 0.01) continue;
+          sp.x = trailBuf[i];
+          sp.y = trailBuf[i + 1];
+          sp.rotation = trailBuf[i + 4];
+          sp.color = vis.palette[Math.abs(Math.round(trailBuf[i + 5])) % vis.palette.length];
+          sp.shape = indexToShapeKind(trailBuf[i + 6]);
+          sp.glow = vis.glow || gTier >= 4 || vis.tier >= 3;
+          drawParticleShape(ctx, sp, alpha, trailBuf[i + 2]);
+          anyActive = true;
+        }
+      }
+    }
+
+    // 2. Click ripples & task/coin-fly bursts
     for (let i = 0; i < MAX_RIPPLES; i += 1) {
       const r = this.ripplePool[i];
       if (!r.active) continue;

@@ -1008,11 +1008,51 @@ pub async fn get_motivation_summary(
 }
 
 // =========================================================================
-// PHASE 6 — SEASONAL STUDY PASS (10 TIERS) & AUTO ACHIEVEMENTS (100% REAL)
+// PHASE 7 — ROTATING MONTHLY STUDY PASS (12 THEMES, 280 MLD PREMIUM) & 5-BRANCH ACHIEVEMENTS
 // =========================================================================
 
-pub const STUDY_PASS_SEASON_ID: &str = "S6-2026";
-pub const STUDY_PASS_SEASON_NAME: &str = "Mùa 6 · Hành Trình Chinh Phục";
+pub const STUDY_PASS_SEASON_ID: &str = "S7-MONTHLY";
+#[allow(dead_code)]
+pub const STUDY_PASS_SEASON_NAME: &str = "Vé Học Tập Theo Tháng · MetaLearn v7";
+pub const STUDY_PASS_PREMIUM_COST_MLD: i64 = 280;
+
+pub struct MonthlyPassThemeSpec {
+    #[allow(dead_code)]
+    pub month: u32,
+    pub name: &'static str,
+    pub subtitle: &'static str,
+    pub colors: [&'static str; 3],
+    pub premium_capstone_item_id: &'static str,
+    pub premium_capstone_item_name: &'static str,
+}
+
+/// 12 rotating monthly Study Pass themes automatically selected from UTC+7 `YYYY-MM`.
+pub const MONTHLY_PASS_THEMES: &[MonthlyPassThemeSpec] = &[
+    MonthlyPassThemeSpec { month: 1, name: "Tháng 1 · Khởi Nguyên Ánh Sáng", subtitle: "Bứt phá đầu năm với tinh thần kỷ luật mới", colors: ["#1E3A8A", "#3B82F6", "#38BDF8"], premium_capstone_item_id: "v7_thm_ve_hoc_tap_mua_xuan", premium_capstone_item_name: "Giao diện động Sắc Xuân Học Đường" },
+    MonthlyPassThemeSpec { month: 2, name: "Tháng 2 · Hoa Xuân Khai Trí", subtitle: "Gieo hạt tri thức, đón lộc thành công", colors: ["#881337", "#F43F5E", "#FBBF24"], premium_capstone_item_id: "v7_frm_ve_hoc_tap_mua_xuan", premium_capstone_item_name: "Khung đại diện Sắc Xuân Học Đường" },
+    MonthlyPassThemeSpec { month: 3, name: "Tháng 3 · Thanh Xuân Bứt Tốc", subtitle: "Năng lượng tuổi trẻ chinh phục mục tiêu", colors: ["#065F46", "#10B981", "#34D399"], premium_capstone_item_id: "v7_trl_ve_hoc_tap_mua_xuan", premium_capstone_item_name: "Vệt con trỏ Sắc Xuân Học Đường" },
+    MonthlyPassThemeSpec { month: 4, name: "Tháng 4 · Mưa Sao Luyện Đề", subtitle: "Tăng tốc ôn luyện cho kỳ thi giữa kỳ", colors: ["#312E81", "#6366F1", "#A855F7"], premium_capstone_item_id: "v7_thm_ve_hoc_tap_mua_he", premium_capstone_item_name: "Giao diện động Sóng Biển Mùa Hè" },
+    MonthlyPassThemeSpec { month: 5, name: "Tháng 5 · Phượng Đỏ Chinh Phục", subtitle: "Nước rút rực rỡ mùa thi cuối năm", colors: ["#7C2D12", "#EA580C", "#FACC15"], premium_capstone_item_id: "v7_frm_ve_hoc_tap_mua_he", premium_capstone_item_name: "Khung đại diện Sóng Biển Mùa Hè" },
+    MonthlyPassThemeSpec { month: 6, name: "Tháng 6 · Sóng Biển Mùa Hè", subtitle: "Học tập sảng khoái, giữ vững phong độ", colors: ["#0C4A6E", "#0284C7", "#22D3EE"], premium_capstone_item_id: "v7_trl_ve_hoc_tap_mua_he", premium_capstone_item_name: "Vệt con trỏ Sóng Biển Mùa Hè" },
+    MonthlyPassThemeSpec { month: 7, name: "Tháng 7 · Thiên Hà Mùa Hạ", subtitle: "Khám phá tri thức khoa học không giới hạn", colors: ["#1E1B4B", "#4F46E5", "#EC4899"], premium_capstone_item_id: "v7_thm_ve_hoc_tap_mua_thu", premium_capstone_item_name: "Giao diện động Lá Phong Mùa Thu" },
+    MonthlyPassThemeSpec { month: 8, name: "Tháng 8 · Khởi Động Năm Học Mới", subtitle: "Chuẩn bị hành trang vững vàng trước thềm năm học", colors: ["#78350F", "#D97706", "#FDE047"], premium_capstone_item_id: "v7_frm_ve_hoc_tap_mua_thu", premium_capstone_item_name: "Khung đại diện Lá Phong Mùa Thu" },
+    MonthlyPassThemeSpec { month: 9, name: "Tháng 9 · Mùa Thu Tựu Trường", subtitle: "Sắc vàng lá phong và khởi đầu rực rỡ", colors: ["#92400E", "#F59E0B", "#FB923C"], premium_capstone_item_id: "v7_trl_ve_hoc_tap_mua_thu", premium_capstone_item_name: "Vệt con trỏ Lá Phong Mùa Thu" },
+    MonthlyPassThemeSpec { month: 10, name: "Tháng 10 · Học Giả Ánh Trăng", subtitle: "Tập trung sâu và bứt phá bảng xếp hạng", colors: ["#3B0764", "#9333EA", "#F472B6"], premium_capstone_item_id: "v7_thm_ve_hoc_tap_mua_dong", premium_capstone_item_name: "Giao diện động Băng Đăng Mùa Đông" },
+    MonthlyPassThemeSpec { month: 11, name: "Tháng 11 · Tri Ân & Tỏa Sáng", subtitle: "Khẳng định năng lực bằng những cột mốc thực chất", colors: ["#14532D", "#16A34A", "#4ADE80"], premium_capstone_item_id: "v7_frm_ve_hoc_tap_mua_dong", premium_capstone_item_name: "Khung đại diện Băng Đăng Mùa Đông" },
+    MonthlyPassThemeSpec { month: 12, name: "Tháng 12 · Băng Đăng Siêu Việt", subtitle: "Về đích ngoạn mục tổng kết năm học tập", colors: ["#0F172A", "#0EA5E9", "#A5F3FC"], premium_capstone_item_id: "v7_trl_ve_hoc_tap_mua_dong", premium_capstone_item_name: "Vệt con trỏ Băng Đăng Mùa Đông" },
+];
+
+pub fn current_monthly_pass_key_and_theme(now_ms: i64) -> (String, &'static MonthlyPassThemeSpec) {
+    let offset = FixedOffset::east_opt(7 * 3600).expect("UTC+7");
+    let vn = Utc
+        .timestamp_millis_opt(now_ms)
+        .single()
+        .unwrap_or_else(Utc::now)
+        .with_timezone(&offset);
+    let month_key = format!("{:04}-{:02}", vn.year(), vn.month());
+    let idx = (vn.month().saturating_sub(1) as usize) % MONTHLY_PASS_THEMES.len();
+    (month_key, &MONTHLY_PASS_THEMES[idx])
+}
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct StudyPassTierDef {
@@ -1151,6 +1191,8 @@ pub struct UserStudyPassDoc {
     #[serde(default)]
     pub claimed_tiers: Vec<u32>,
     #[serde(default)]
+    pub claimed_premium_tiers: Vec<u32>,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
@@ -1188,10 +1230,11 @@ pub fn resolve_study_pass_tier(xp: u64) -> u32 {
 async fn get_or_init_study_pass_doc(
     db: &mongodb::Database,
     user_id: &str,
+    season_id: &str,
 ) -> AppResult<UserStudyPassDoc> {
     let col = db.collection::<UserStudyPassDoc>("user_study_pass");
     if let Some(existing) = col
-        .find_one(doc! { "user_id": user_id, "season_id": STUDY_PASS_SEASON_ID })
+        .find_one(doc! { "user_id": user_id, "season_id": season_id })
         .await?
     {
         return Ok(existing);
@@ -1201,16 +1244,17 @@ async fn get_or_init_study_pass_doc(
     let fresh = UserStudyPassDoc {
         id: Uuid::new_v4().to_string(),
         user_id: user_id.to_string(),
-        season_id: STUDY_PASS_SEASON_ID.to_string(),
+        season_id: season_id.to_string(),
         bonus_xp: 0,
         claimed_tiers: Vec::new(),
+        claimed_premium_tiers: Vec::new(),
         created_at: now.clone(),
         updated_at: now,
         updated_at_ms: now_ms,
     };
     let _ = col.insert_one(&fresh).await;
     Ok(col
-        .find_one(doc! { "user_id": user_id, "season_id": STUDY_PASS_SEASON_ID })
+        .find_one(doc! { "user_id": user_id, "season_id": season_id })
         .await?
         .unwrap_or(fresh))
 }
@@ -1219,11 +1263,15 @@ async fn build_study_pass_payload(
     db: &mongodb::Database,
     user_id: &str,
 ) -> AppResult<serde_json::Value> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (month_key, theme) = current_monthly_pass_key_and_theme(now_ms);
+    let season_id = format!("PASS-{month_key}");
+
     let wallet_col = db.col::<UserWalletDoc>("user_wallets");
     let focus_col = db.col::<Document>("focus_sessions");
     let sub_col = db.col::<Document>("submissions");
     let (pass_doc_res, wallet_res, pomodoro_res, exams_res) = tokio::join!(
-        get_or_init_study_pass_doc(db, user_id),
+        get_or_init_study_pass_doc(db, user_id, &season_id),
         wallet_col.find_one(doc! { "user_id": user_id }),
         focus_col.count_documents(doc! { "user_id": user_id, "completed": true }),
         sub_col.count_documents(doc! { "student_id": user_id }),
@@ -1231,6 +1279,10 @@ async fn build_study_pass_payload(
 
     let pass_doc = pass_doc_res?;
     let wallet_opt = wallet_res.ok().flatten();
+    let is_premium = wallet_opt
+        .as_ref()
+        .map(|w| w.study_pass_premium_months.iter().any(|m| m == &month_key))
+        .unwrap_or(false);
     let pomodoro_count = pomodoro_res.unwrap_or(0);
     let exams_count = exams_res.unwrap_or(0);
     let daily_streak = wallet_opt.as_ref().map(|w| w.daily_streak).unwrap_or(0);
@@ -1245,6 +1297,16 @@ async fn build_study_pass_payload(
         .map(|t| {
             let unlocked = total_xp >= t.xp_required;
             let claimed = pass_doc.claimed_tiers.contains(&t.tier);
+            let premium_claimed = pass_doc.claimed_premium_tiers.contains(&t.tier);
+            let prem_mlc = t.reward_mlc.saturating_mul(2);
+            let prem_mld = (t.reward_mld.saturating_mul(2)).max(2);
+            let (prem_item_id, prem_item_name) = if t.tier == 10 {
+                (Some(theme.premium_capstone_item_id), Some(theme.premium_capstone_item_name))
+            } else if t.tier == 5 {
+                (Some("chest_tinh_anh_lam"), Some("Rương Tinh Anh Lam Ngọc"))
+            } else {
+                (None, None)
+            };
             json!({
                 "tier": t.tier,
                 "xp_required": t.xp_required,
@@ -1254,22 +1316,38 @@ async fn build_study_pass_payload(
                 "reward_exp": t.reward_exp,
                 "reward_item_id": t.reward_item_id,
                 "reward_item_name": t.reward_item_name,
+                "premium_reward_mlc": prem_mlc,
+                "premium_reward_mld": prem_mld,
+                "premium_reward_item_id": prem_item_id,
+                "premium_reward_item_name": prem_item_name,
                 "highlight": t.highlight,
                 "unlocked": unlocked,
                 "claimed": claimed,
                 "claimable": unlocked && !claimed,
+                "premium_claimed": premium_claimed,
+                "premium_claimable": is_premium && unlocked && !premium_claimed,
             })
         })
         .collect();
 
     let claimable_count = tiers
         .iter()
-        .filter(|t| t.get("claimable").and_then(|v| v.as_bool()).unwrap_or(false))
+        .filter(|t| {
+            t.get("claimable").and_then(|v| v.as_bool()).unwrap_or(false)
+                || t.get("premium_claimable")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+        })
         .count();
 
     Ok(json!({
-        "season_id": STUDY_PASS_SEASON_ID,
-        "season_name": STUDY_PASS_SEASON_NAME,
+        "season_id": season_id,
+        "month_key": month_key,
+        "season_name": theme.name,
+        "theme_subtitle": theme.subtitle,
+        "theme_colors": theme.colors,
+        "is_premium": is_premium,
+        "premium_price_mld": STUDY_PASS_PREMIUM_COST_MLD,
         "total_xp": total_xp,
         "max_xp": max_xp,
         "current_tier": current_tier,
@@ -1284,11 +1362,12 @@ async fn build_study_pass_payload(
             "bonus_xp": pass_doc.bonus_xp,
         },
         "claimed_tiers": pass_doc.claimed_tiers,
+        "claimed_premium_tiers": pass_doc.claimed_premium_tiers,
         "tiers": tiers,
     }))
 }
 
-/// `GET /api/quests/study-pass` — Live seasonal Study Pass progress & 10 tiers.
+/// `GET /api/quests/study-pass` — Live rotating Monthly Study Pass (`YYYY-MM`) with Free & Premium tracks.
 pub async fn get_study_pass(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1298,12 +1377,111 @@ pub async fn get_study_pass(
     Ok(Json(payload))
 }
 
+#[derive(Deserialize, Default)]
+pub struct ActivateStudyPassPremiumRequest {
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub idempotency_key: Option<String>,
+}
+
+/// `POST /api/quests/study-pass/activate-premium` — Unlocks current month's Premium Study Pass track for `280 MLD` atomically.
+pub async fn activate_study_pass_premium(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    body: Option<Json<ActivateStudyPassPremiumRequest>>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _guard = state.lock_user(&auth.user.id).await;
+    let db = state.db.get().await?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (month_key, theme) = current_monthly_pass_key_and_theme(now_ms);
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
+
+    if wallet.study_pass_premium_months.iter().any(|m| m == &month_key) {
+        let pass = build_study_pass_payload(&db, &auth.user.id).await?;
+        return Ok(Json(json!({
+            "ok": true,
+            "is_premium": true,
+            "already_active": true,
+            "month_key": month_key,
+            "message": "Vé Học Tập Cao Cấp tháng này đã được kích hoạt!",
+            "study_pass": pass,
+            "wallet": wallet,
+        })));
+    }
+
+    if wallet.mld_balance < STUDY_PASS_PREMIUM_COST_MLD {
+        return Err(AppError::payment_required(
+            "INSUFFICIENT_MLD",
+            format!(
+                "Số dư Kim Cương Tri Thức không đủ để mở Vé Cao Cấp (cần {STUDY_PASS_PREMIUM_COST_MLD} MLD, hiện có {} MLD).",
+                wallet.mld_balance
+            ),
+        ));
+    }
+
+    let _ = body;
+    let idemp = format!("study_pass_premium:{}:{month_key}", auth.user.id);
+    let outcome = crate::economy_tx::run_mlc_transaction_cached(
+        &state,
+        &db,
+        MlcTxSpec {
+            user_id: auth.user.id.clone(),
+            idempotency_key: idemp,
+            kind: "STUDY_PASS_PREMIUM_ACTIVATE".to_string(),
+            delta_mld: -STUDY_PASS_PREMIUM_COST_MLD,
+            flow_type: Some("sink".to_string()),
+            metadata: json!({
+                "month_key": &month_key,
+                "theme_name": theme.name,
+                "title_vi": format!("Kích hoạt Vé Học Tập Cao Cấp ({})", theme.name),
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    db.col::<UserWalletDoc>("user_wallets")
+        .update_one(
+            doc! { "user_id": &auth.user.id },
+            doc! { "$addToSet": { "study_pass_premium_months": &month_key } },
+        )
+        .await?;
+    let mut updated_wallet = outcome.wallet;
+    if !updated_wallet.study_pass_premium_months.contains(&month_key) {
+        updated_wallet.study_pass_premium_months.push(month_key.clone());
+    }
+    state.cache.put_wallet_hot(&updated_wallet).await;
+    state.realtime.push_user(
+        &auth.user.id,
+        RealtimeEvent::new(
+            "wallet:updated",
+            None,
+            build_wallet_ws_patch(&updated_wallet, "study_pass_premium", &[]),
+        ),
+    );
+
+    let pass = build_study_pass_payload(&db, &auth.user.id).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "is_premium": true,
+        "month_key": month_key,
+        "cost_mld": STUDY_PASS_PREMIUM_COST_MLD,
+        "message": format!("Kích hoạt thành công Vé Cao Cấp — {}!", theme.name),
+        "study_pass": pass,
+        "balance": updated_wallet.balance,
+        "mld_balance": updated_wallet.mld_balance,
+        "wallet": updated_wallet,
+    })))
+}
+
 #[derive(Deserialize)]
 pub struct ClaimStudyPassTierRequest {
     pub tier: u32,
+    #[serde(default)]
+    pub track: Option<String>, // "free" | "premium"
 }
 
-/// `POST /api/quests/study-pass/claim` — Idempotently claims an unlocked Study Pass tier.
+/// `POST /api/quests/study-pass/claim` — Idempotently claims an unlocked Monthly Study Pass Free or Premium tier.
 pub async fn claim_study_pass_tier(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1316,9 +1494,19 @@ pub async fn claim_study_pass_tier(
             AppError::validation("INVALID_TIER", "Cấp độ Study Pass không hợp lệ (1–10).")
         })?;
 
-    let db = state.db.get().await?;
-    let _ = get_or_init_study_pass_doc(&db, &auth.user.id).await?;
+    let is_premium_track = req
+        .track
+        .as_deref()
+        .map(|t| t.trim().eq_ignore_ascii_case("premium"))
+        .unwrap_or(false);
 
+    let _guard = state.lock_user(&auth.user.id).await;
+    let db = state.db.get().await?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (month_key, theme) = current_monthly_pass_key_and_theme(now_ms);
+    let season_id = format!("PASS-{month_key}");
+
+    let _ = get_or_init_study_pass_doc(&db, &auth.user.id, &season_id).await?;
     let pass_snapshot = build_study_pass_payload(&db, &auth.user.id).await?;
     let total_xp = pass_snapshot
         .get("total_xp")
@@ -1334,18 +1522,35 @@ pub async fn claim_study_pass_tier(
         ));
     }
 
+    if is_premium_track {
+        let is_prem = pass_snapshot
+            .get("is_premium")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !is_prem {
+            return Err(AppError::forbidden(
+                "PREMIUM_PASS_REQUIRED",
+                "Bạn cần kích hoạt Vé Học Tập Cao Cấp tháng này (280 MLD) để nhận phần thưởng nhánh Cao Cấp.",
+            ));
+        }
+    }
+
     let now = now_iso();
-    let now_ms = chrono::Utc::now().timestamp_millis();
     let col = db.collection::<UserStudyPassDoc>("user_study_pass");
+    let claim_field = if is_premium_track {
+        "claimed_premium_tiers"
+    } else {
+        "claimed_tiers"
+    };
     let upd = col
         .update_one(
             doc! {
                 "user_id": &auth.user.id,
-                "season_id": STUDY_PASS_SEASON_ID,
-                "claimed_tiers": { "$ne": tier_def.tier as i32 },
+                "season_id": &season_id,
+                claim_field: { "$ne": tier_def.tier as i32 },
             },
             doc! {
-                "$addToSet": { "claimed_tiers": tier_def.tier as i32 },
+                "$addToSet": { claim_field: tier_def.tier as i32 },
                 "$set": { "updated_at": &now, "updated_at_ms": now_ms },
             },
         )
@@ -1357,26 +1562,63 @@ pub async fn claim_study_pass_tier(
         ));
     }
 
-    let grant_items: Vec<String> = tier_def
-        .reward_item_id
-        .map(|s| vec![s.to_string()])
-        .unwrap_or_default();
+    let (award_mlc, award_mld, grant_items, inv_grants, item_name_opt) = if is_premium_track {
+        let mlc = tier_def.reward_mlc.saturating_mul(2);
+        let mld = tier_def.reward_mld.saturating_mul(2).max(2);
+        let (gi, ig, nm) = if tier_def.tier == 10 {
+            (
+                vec![theme.premium_capstone_item_id.to_string()],
+                vec![(theme.premium_capstone_item_id.to_string(), 1, "pass".to_string())],
+                Some(theme.premium_capstone_item_name),
+            )
+        } else if tier_def.tier == 5 {
+            (
+                Vec::new(),
+                vec![("chest_tinh_anh_lam".to_string(), 1, "pass".to_string())],
+                Some("Rương Tinh Anh Lam Ngọc"),
+            )
+        } else {
+            (Vec::new(), Vec::new(), None)
+        };
+        (mlc, mld, gi, ig, nm)
+    } else {
+        let gi: Vec<String> = tier_def
+            .reward_item_id
+            .map(|s| vec![s.to_string()])
+            .unwrap_or_default();
+        let ig: Vec<(String, u32, String)> = gi
+            .iter()
+            .map(|id| (id.clone(), 1, "pass".to_string()))
+            .collect();
+        (
+            tier_def.reward_mlc,
+            tier_def.reward_mld,
+            gi,
+            ig,
+            tier_def.reward_item_name,
+        )
+    };
 
-    let outcome = run_mlc_transaction(
+    let track_key = if is_premium_track { "premium" } else { "free" };
+    let outcome = crate::economy_tx::run_mlc_transaction_cached(
+        &state,
         &db,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
             idempotency_key: format!(
-                "study_pass:{}:{}:tier:{}",
-                STUDY_PASS_SEASON_ID, auth.user.id, tier_def.tier
+                "study_pass:{}:{}:{track_key}:tier:{}",
+                season_id, auth.user.id, tier_def.tier
             ),
             kind: "study_pass_reward".to_string(),
-            delta_mlc: tier_def.reward_mlc,
-            delta_mld: tier_def.reward_mld,
+            delta_mlc: award_mlc,
+            delta_mld: award_mld,
             delta_exp: tier_def.reward_exp,
             grant_items: grant_items.clone(),
+            inventory_grants: inv_grants,
             metadata: json!({
-                "season_id": STUDY_PASS_SEASON_ID,
+                "season_id": season_id,
+                "month_key": month_key,
+                "track": track_key,
                 "tier": tier_def.tier,
                 "title": tier_def.title,
             }),
@@ -1398,13 +1640,16 @@ pub async fn claim_study_pass_tier(
     Ok(Json(json!({
         "ok": true,
         "tier": tier_def.tier,
+        "track": track_key,
         "title": tier_def.title,
-        "awarded_mlc": tier_def.reward_mlc,
-        "awarded_mld": tier_def.reward_mld,
+        "awarded_mlc": award_mlc,
+        "awarded_mld": award_mld,
         "awarded_exp": tier_def.reward_exp,
         "awarded_items": grant_items,
-        "reward_item_name": tier_def.reward_item_name,
+        "reward_item_name": item_name_opt,
         "study_pass": updated_pass,
+        "balance": outcome.wallet.balance,
+        "mld_balance": outcome.wallet.mld_balance,
         "wallet": outcome.wallet,
     })))
 }
@@ -1508,12 +1753,56 @@ pub const ACHIEVEMENT_DEFS: &[AchievementDef] = &[
         id: "lab_explorer_5",
         title: "Nhà Thám Hiểm Phòng Thí Nghiệm",
         description: "Hoàn thành 5 bài mô phỏng tương tác trực quan.",
-        category: "focus",
+        category: "study",
         target: 5,
         reward_mlc: 180,
         reward_mld: 2,
         reward_item_id: Some("badge_binh_thi_nghiem"),
         reward_item_name: Some("Huy hiệu: Bình Thí Nghiệm Xanh"),
+    },
+    AchievementDef {
+        id: "curriculum_master_10",
+        title: "Học Giả Chăm Chỉ 10 Bài",
+        description: "Hoàn thành 10 bài học tương tác trong Góc Học Tập.",
+        category: "study",
+        target: 10,
+        reward_mlc: 320,
+        reward_mld: 4,
+        reward_item_id: Some("v7_bdg_vuong_mien_thu_khoa"),
+        reward_item_name: Some("Huy hiệu Vương Miện Thủ Khoa"),
+    },
+    AchievementDef {
+        id: "collection_50",
+        title: "Đại Sưu Tầm 50 Vật Phẩm",
+        description: "Sở hữu từ 50 vật phẩm trang trí & âm thanh trong Kho đồ.",
+        category: "collection",
+        target: 50,
+        reward_mlc: 750,
+        reward_mld: 10,
+        reward_item_id: Some("v7_frm_tri_tue_vo_han"),
+        reward_item_name: Some("Khung đại diện Trí Tuệ Vô Hạn"),
+    },
+    AchievementDef {
+        id: "social_friends_5",
+        title: "Kết Nối Cộng Đồng",
+        description: "Kết bạn cùng 5 bạn học đồng hành trên MetaLearn.",
+        category: "social",
+        target: 5,
+        reward_mlc: 200,
+        reward_mld: 3,
+        reward_item_id: Some("v7_bdg_ket_noi_tri_ky"),
+        reward_item_name: Some("Huy hiệu Sợi Dây Tri Kỷ"),
+    },
+    AchievementDef {
+        id: "streak_100",
+        title: "Bất Diệt 100 Ngày Học Tập",
+        description: "Duy trì chuỗi học tập liên tiếp suốt 100 ngày.",
+        category: "streak",
+        target: 100,
+        reward_mlc: 2500,
+        reward_mld: 30,
+        reward_item_id: Some("v7_ttl_ban_linh_chien_than"),
+        reward_item_name: Some("Danh hiệu Bản Lĩnh Chiến Thần"),
     },
 ];
 
@@ -1551,16 +1840,20 @@ pub struct UserAchievementStats {
     pub owned_items_count: u64,
     pub pomodoro_completed: u64,
     pub labs_completed: u64,
+    pub curriculum_completed: u64,
+    pub friends_count: u64,
 }
 
 pub fn progress_for_achievement(def: &AchievementDef, stats: &UserAchievementStats) -> u64 {
     match def.id {
-        "streak_7" | "streak_30" => stats.daily_streak,
+        "streak_7" | "streak_30" | "streak_100" => stats.daily_streak,
         "perfect_score_10" => stats.perfect_scores,
         "exams_10" | "exams_50" => stats.exams_completed,
-        "shop_collector_20" => stats.owned_items_count,
+        "shop_collector_20" | "collection_50" => stats.owned_items_count,
         "pomodoro_10" => stats.pomodoro_completed,
         "lab_explorer_5" => stats.labs_completed,
+        "curriculum_master_10" => stats.curriculum_completed,
+        "social_friends_5" => stats.friends_count,
         _ => 0,
     }
 }
@@ -1573,7 +1866,9 @@ async fn load_user_achievement_stats(
     let sub_col = db.col::<Document>("submissions");
     let focus_col = db.col::<Document>("focus_sessions");
     let lab_col = db.col::<Document>("lab_progress");
-    let (wallet_res, exams_res, perfect_res, pomo_res, labs_res) = tokio::join!(
+    let cur_col = db.col::<Document>("curriculum_progress");
+    let fr_col = db.col::<Document>("friendships");
+    let (wallet_res, exams_res, perfect_res, pomo_res, labs_res, cur_res, fr_res) = tokio::join!(
         wallet_col.find_one(doc! { "user_id": user_id }),
         sub_col.count_documents(doc! { "student_id": user_id }),
         sub_col.count_documents(doc! {
@@ -1586,12 +1881,17 @@ async fn load_user_achievement_stats(
         }),
         focus_col.count_documents(doc! { "user_id": user_id, "completed": true }),
         lab_col.count_documents(doc! { "user_id": user_id, "quiz_passed": true }),
+        cur_col.count_documents(doc! { "user_id": user_id, "status": { "$in": ["completed", "mastered"] } }),
+        fr_col.count_documents(doc! {
+            "status": "accepted",
+            "$or": [{ "requester_id": user_id }, { "addressee_id": user_id }]
+        }),
     );
 
     let wallet_opt = wallet_res.ok().flatten();
     let owned_items_count = wallet_opt
         .as_ref()
-        .map(|w| w.owned_items.len() as u64)
+        .map(|w| w.inventory.len().max(w.owned_items.len()) as u64)
         .unwrap_or(0);
 
     UserAchievementStats {
@@ -1601,6 +1901,8 @@ async fn load_user_achievement_stats(
         owned_items_count,
         pomodoro_completed: pomo_res.unwrap_or(0),
         labs_completed: labs_res.unwrap_or(0),
+        curriculum_completed: cur_res.unwrap_or(0),
+        friends_count: fr_res.unwrap_or(0),
     }
 }
 
@@ -1872,6 +2174,8 @@ mod tests {
             owned_items_count: 22,
             pomodoro_completed: 10,
             labs_completed: 6,
+            curriculum_completed: 0,
+            friends_count: 0,
         };
         let met: Vec<&str> = ACHIEVEMENT_DEFS
             .iter()

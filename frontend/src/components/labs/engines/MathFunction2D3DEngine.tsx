@@ -55,6 +55,11 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  showAnnotations = true,
+  graphicsTier,
   onEngineEvent,
 }) => {
   const initial3D = useMemo(() => {
@@ -63,10 +68,11 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
   }, [item.scene]);
 
   const [viewMode, setViewMode] = useState<'2d' | '3d'>(initial3D ? '3d' : '2d');
-  const [showDerivative, setShowDerivative] = useState(true);
+  const [showDerivative, setShowDerivative] = useState(showAnnotations);
   const [xrayMode, setXrayMode] = useState(true);
   const [hasDraggedOnce, setHasDraggedOnce] = useState(false);
-  const [playing, setPlaying] = useState(!reduceMotion);
+  const [localPlaying, setLocalPlaying] = useState(!reduceMotion);
+  const playing = (shellPlaying !== undefined ? shellPlaying : localPlaying) && !reduceMotion;
   const [zoom, setZoom] = useState(1);
   const [localX0, setLocalX0] = useState(1);
   const [orbit, setOrbit] = useState({ yaw: 0.72, pitch: 0.56 });
@@ -98,7 +104,8 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
   );
 
   useEffect(() => { setViewMode(initial3D ? '3d' : '2d'); }, [item.id, initial3D]);
-  useEffect(() => { if (reduceMotion) setPlaying(false); }, [reduceMotion]);
+  useEffect(() => { setShowDerivative(showAnnotations); }, [showAnnotations]);
+  useEffect(() => { if (reduceMotion) setLocalPlaying(false); }, [reduceMotion]);
 
   const x0ParamKey = useMemo(
     () => item.preset_params.find((p) => ['x0', 'x_0', 't0', 'point'].includes(p.key.toLowerCase()))?.key ?? null,
@@ -161,9 +168,12 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
   };
 
   const viewport = useCanvasViewport({
-    playing: playing && !reduceMotion,
+    playing,
     defaultWidth: 680,
     defaultHeight: 400,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: drawFrame,
   });
 
@@ -271,7 +281,7 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
           <button type="button" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} className={`rounded-lg px-2 py-1 text-xs font-bold ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'}`}>−</button>
           <span className="font-mono text-[11px] opacity-75">{Math.round(zoom * 100)}%</span>
           <button type="button" onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))} className={`rounded-lg px-2 py-1 text-xs font-bold ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'}`}>+</button>
-          <button type="button" onClick={() => { setPlaying((p) => !p); onEngineEvent?.('toggle_play', { playing: !playing }); }} className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'}`}>
+          <button type="button" onClick={() => { setLocalPlaying((p) => !p); onEngineEvent?.('toggle_play', { playing: !playing }); }} className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'}`}>
             {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {playing ? 'Tạm dừng' : 'Chạy'}
           </button>

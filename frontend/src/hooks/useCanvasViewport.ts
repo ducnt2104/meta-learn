@@ -28,6 +28,10 @@ export interface UseCanvasViewportOptions {
   defaultHeight?: number;
   /** Optional explicit max DPR cap (still respects eco/balanced ThemeContext mode). */
   maxDpr?: number;
+  /** Optional Graphics Tier (1..5) for adaptive HiDPI scaling. */
+  graphicsTier?: number;
+  /** Optional slow-motion time scale applied to frame.dt and frame.time. */
+  timeScale?: number;
   /** Optional draw callback executed cleanly with transformed DPR context. */
   onFrame?: (ctx: CanvasRenderingContext2D, frame: CanvasFrameInfo) => void;
   /** Incremented or toggled by callers to trigger a reset of accumulated animation clock. */
@@ -71,11 +75,15 @@ export function useCanvasViewport(
     defaultWidth = 640,
     defaultHeight = 360,
     maxDpr,
+    graphicsTier,
+    timeScale = 1,
     onFrame,
     resetKey = 0,
   } = options;
 
   const { performanceMode, effectiveReducedMotion } = useTheme();
+  const timeScaleRef = useRef(timeScale);
+  timeScaleRef.current = Number.isFinite(timeScale) && timeScale > 0 ? timeScale : 1;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -83,13 +91,23 @@ export function useCanvasViewport(
   onFrameRef.current = onFrame;
 
   const computeDpr = useCallback(() => {
-    const modeCap = performanceMode === 'eco' ? 1 : 2;
+    const tierCap =
+      typeof graphicsTier === 'number' && Number.isFinite(graphicsTier)
+        ? graphicsTier <= 1
+          ? 1
+          : graphicsTier === 2
+          ? 1.25
+          : graphicsTier === 3
+          ? 1.5
+          : 2
+        : 2;
+    const modeCap = performanceMode === 'eco' ? 1 : tierCap;
     const cap = typeof maxDpr === 'number' && Number.isFinite(maxDpr)
       ? Math.min(modeCap, Math.max(1, maxDpr))
       : modeCap;
     if (typeof window === 'undefined') return 1;
     return Math.min(cap, Math.max(1, window.devicePixelRatio || 1));
-  }, [performanceMode, maxDpr]);
+  }, [performanceMode, maxDpr, graphicsTier]);
 
   const [size, setSize] = useState<CanvasViewportSize>(() => ({
     width: defaultWidth,
@@ -258,7 +276,9 @@ export function useCanvasViewport(
       lastTsRef.current = nowMs;
       const rawDt = prev === null ? 1 / 60 : (nowMs - prev) / 1000;
       const clampedDt =
-        Number.isFinite(rawDt) && rawDt >= 0 ? Math.min(MAX_FRAME_DT_SEC, rawDt) : 0;
+        Number.isFinite(rawDt) && rawDt >= 0
+          ? Math.min(MAX_FRAME_DT_SEC, rawDt) * timeScaleRef.current
+          : 0;
       animTimeRef.current += clampedDt;
       drawSingleFrame(clampedDt, true);
       rafId = window.requestAnimationFrame(tick);

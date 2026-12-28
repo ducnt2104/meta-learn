@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Ban,
   BarChart3,
   BellRing,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Coins,
   Cpu,
   Database,
@@ -14,6 +17,7 @@ import {
   Flame,
   Gauge,
   Gem,
+  Globe,
   History,
   KeyRound,
   Loader2,
@@ -33,6 +37,9 @@ import {
   ShoppingBag,
   Sparkles,
   Trash2,
+  Unlock,
+  UserCheck,
+  UserRound,
   Users,
   VolumeX,
   Wrench,
@@ -78,6 +85,17 @@ import {
   type ServerEventDoc,
   type ServerEventType,
 } from '@/lib/apiV6Admin';
+import {
+  getAdminOnlineInspector,
+  listAdminModerationRooms,
+  performAdminRoomModerationAction,
+  type AdminModeratedRoom,
+  type AdminOnlineInspectorResponse,
+  type ModerationRoomAction,
+  type ModerationRoomScope,
+  type OnlineSessionEntry,
+} from '@/lib/apiV7TeacherAdmin';
+import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { getWasmSync } from '@/lib/wasmRuntime';
@@ -523,12 +541,426 @@ export const AdminModerationPanel: React.FC<{ users: User[] }> = ({ users }) => 
             />
             Tự động chặn liên kết ngoài lạ để chống spam lừa đảo
           </label>
-          <button type="submit" disabled={savingFilter} className="btn-accent text-xs">
+          <button type="submit" disabled={savingFilter} className="btn-accent min-h-[44px] text-xs md:min-h-[36px]">
             {savingFilter ? 'Đang lưu...' : 'Lưu bộ lọc tự động'}
           </button>
         </form>
       </div>
+
+      {/* Phase 6.1: Admin/SuperAdmin Chat Rooms, Class Chats & Communities Governance */}
+      <AdminRoomGovernancePanel />
     </div>
+  );
+};
+
+// =========================================================================
+// 1B. ADMIN / SUPER_ADMIN ROOM & COMMUNITY MODERATION PANEL (PHASE 6.1)
+// =========================================================================
+
+const ROOM_SCOPE_LABELS: Record<ModerationRoomScope, string> = {
+  private: 'Phòng chat riêng / Nhóm kín',
+  class: 'Phòng chat Lớp học',
+  community: 'Cộng đồng công khai',
+};
+
+export const AdminRoomGovernancePanel: React.FC = () => {
+  const { user } = useAuth();
+  const toast = useToast();
+  const canModerateRooms = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
+
+  const [scopeFilter, setScopeFilter] = useState<'all' | ModerationRoomScope>('all');
+  const [query, setQuery] = useState('');
+  const [rooms, setRooms] = useState<AdminModeratedRoom[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [expandedRoomId, setExpandedRoomId] = useState<string | null>(null);
+  const [actionTarget, setActionTarget] = useState<{
+    room: AdminModeratedRoom;
+    action: ModerationRoomAction;
+  } | null>(null);
+  const [actionReason, setActionReason] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadRooms = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listAdminModerationRooms({
+        scope: scopeFilter,
+        q: query,
+      });
+      setRooms(res.items);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Chưa thể tải danh sách phòng chat & cộng đồng.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [scopeFilter, query, toast]);
+
+  useEffect(() => {
+    void loadRooms();
+  }, [loadRooms]);
+
+  const executeRoomAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actionTarget) return;
+    if (actionReason.trim().length < 5) {
+      toast.warning('Vui lòng nhập lý do kiểm duyệt tối thiểu 5 ký tự để ghi Nhật ký Bất biến.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await performAdminRoomModerationAction(
+        actionTarget.room.scope,
+        actionTarget.room.id,
+        {
+          action: actionTarget.action,
+          reason: actionReason.trim(),
+        }
+      );
+      toast.success(
+        res.message ||
+          `Đã thực hiện thao tác "${actionTarget.action}" đối với "${actionTarget.room.name}" và ghi Audit Log!`
+      );
+      setActionTarget(null);
+      setActionReason('');
+      await loadRooms();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể thực hiện thao tác kiểm duyệt phòng.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section className="card space-y-4 p-4 sm:p-5 text-xs">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 text-sm font-bold text-ink">
+            <ShieldAlert className="h-4 w-4 text-rose-500" />
+            Quản lý Kiểm duyệt Phòng Chat & Cộng đồng ({rooms.length})
+          </h3>
+          <p className="mt-0.5 text-[11px] text-ink-muted">
+            Xem, khóa, cấm hoạt động hoặc xóa vĩnh viễn các phòng chat riêng, chat lớp và cộng đồng vi phạm (chỉ ADMIN / SUPER_ADMIN, mọi thao tác bắt buộc ghi lý do & lưu Nhật ký Bất biến).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadRooms()}
+          disabled={loading}
+          className="btn-secondary min-h-[44px] px-3 text-xs md:min-h-[34px]"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Tải lại
+        </button>
+      </div>
+
+      {!canModerateRooms && (
+        <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300">
+          Tài khoản hiện tại chỉ có quyền xem danh sách. Chỉ Quản trị viên (ADMIN) và Quản trị cấp cao (SUPER_ADMIN) mới được phép khóa, cấm hoặc xóa vĩnh viễn phòng/cộng đồng.
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="absolute left-3 top-3 h-4 w-4 text-ink-muted md:top-2.5" />
+          <input
+            className="input min-h-[44px] pl-9 text-xs md:min-h-[36px]"
+            placeholder="Tìm theo tên phòng, lớp, cộng đồng hoặc chủ sở hữu..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        <select
+          value={scopeFilter}
+          onChange={(e) => setScopeFilter(e.target.value as 'all' | ModerationRoomScope)}
+          className="input min-h-[44px] w-full text-xs sm:w-52 md:min-h-[36px]"
+        >
+          <option value="all">Tất cả loại phòng</option>
+          <option value="private">Phòng chat riêng / Nhóm kín</option>
+          <option value="class">Phòng chat Lớp học</option>
+          <option value="community">Cộng đồng</option>
+        </select>
+      </div>
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-8 text-ink-muted">
+          <Loader2 className="h-4 w-4 animate-spin" /> Đang tải danh sách phòng...
+        </div>
+      ) : rooms.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-line py-8 text-center text-ink-muted">
+          Không tìm thấy phòng chat hoặc cộng đồng nào phù hợp bộ lọc.
+        </div>
+      ) : (
+        <>
+          {/* Mobile Expandable Accordion Cards (< 768px) */}
+          <div className="space-y-2.5 md:hidden">
+            {rooms.map((r) => {
+              const expanded = expandedRoomId === `${r.scope}:${r.id}`;
+              const isLocked = r.status === 'locked';
+              const isBanned = r.status === 'banned';
+              return (
+                <div
+                  key={`${r.scope}:${r.id}`}
+                  className="overflow-hidden rounded-xl border border-line bg-surface-muted/30"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedRoomId(expanded ? null : `${r.scope}:${r.id}`)
+                    }
+                    className="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-ink">{r.name}</p>
+                      <p className="truncate text-[11px] text-ink-muted">
+                        {ROOM_SCOPE_LABELS[r.scope]} · {r.members_count} TV · {r.messages_count} tin
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span
+                        className={
+                          isBanned
+                            ? 'badge-danger'
+                            : isLocked
+                            ? 'badge-warning'
+                            : 'badge-success'
+                        }
+                      >
+                        {isBanned ? 'Đã cấm' : isLocked ? 'Đã khóa' : 'Hoạt động'}
+                      </span>
+                      {expanded ? (
+                        <ChevronUp className="h-4 w-4 text-ink-muted" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 text-ink-muted" />
+                      )}
+                    </div>
+                  </button>
+                  {expanded && (
+                    <div className="space-y-2.5 border-t border-line bg-surface px-3.5 py-3">
+                      <p className="text-[11px] text-ink-secondary">
+                        Chủ phòng: <strong className="text-ink">{r.owner_name}</strong>
+                      </p>
+                      {r.moderation_reason && (
+                        <p className="rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                          Ghi chú kiểm duyệt: {r.moderation_reason}
+                        </p>
+                      )}
+                      {canModerateRooms && (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionReason('');
+                              setActionTarget({ room: r, action: isLocked ? 'unlock' : 'lock' });
+                            }}
+                            className="btn-secondary min-h-[44px] text-xs"
+                          >
+                            {isLocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+                            {isLocked ? 'Mở khóa' : 'Khóa phòng'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionReason('');
+                              setActionTarget({ room: r, action: 'ban' });
+                            }}
+                            className="btn-secondary min-h-[44px] text-xs text-amber-600"
+                          >
+                            <Ban className="h-3.5 w-3.5" /> Cấm phòng
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionReason('');
+                              setActionTarget({ room: r, action: 'delete' });
+                            }}
+                            className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Xóa vĩnh viễn
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table (>= 768px) */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
+                <tr>
+                  <th className="px-3 py-2.5 font-medium">Tên phòng / Cộng đồng</th>
+                  <th className="px-3 py-2.5 font-medium">Phân loại</th>
+                  <th className="px-3 py-2.5 font-medium">Quản lý / Tạo bởi</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Thành viên / Tin</th>
+                  <th className="px-3 py-2.5 font-medium">Trạng thái</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Thao tác kiểm duyệt</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {rooms.map((r) => {
+                  const isLocked = r.status === 'locked';
+                  const isBanned = r.status === 'banned';
+                  return (
+                    <tr key={`${r.scope}:${r.id}`} className="hover:bg-surface-muted/25">
+                      <td className="px-3 py-2.5">
+                        <p className="font-semibold text-ink">{r.name}</p>
+                        {r.moderation_reason && (
+                          <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                            Lý do gần nhất: {r.moderation_reason}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className="badge-neutral">{ROOM_SCOPE_LABELS[r.scope]}</span>
+                      </td>
+                      <td className="px-3 py-2.5 text-ink-secondary">{r.owner_name}</td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums text-ink-secondary">
+                        {r.members_count} TV · {r.messages_count} tin
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={
+                            isBanned
+                              ? 'badge-danger'
+                              : isLocked
+                              ? 'badge-warning'
+                              : 'badge-success'
+                          }
+                        >
+                          {isBanned ? 'Đã cấm' : isLocked ? 'Đã khóa' : 'Hoạt động'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {canModerateRooms ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionReason('');
+                                setActionTarget({
+                                  room: r,
+                                  action: isLocked ? 'unlock' : 'lock',
+                                });
+                              }}
+                              className="btn-secondary min-h-[30px] px-2 py-1 text-[11px]"
+                            >
+                              {isLocked ? 'Mở khóa' : 'Khóa'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionReason('');
+                                setActionTarget({ room: r, action: 'ban' });
+                              }}
+                              className="btn-secondary min-h-[30px] px-2 py-1 text-[11px] text-amber-600"
+                            >
+                              Cấm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionReason('');
+                                setActionTarget({ room: r, action: 'delete' });
+                              }}
+                              className="btn-ghost min-h-[30px] px-2 py-1 text-[11px] text-rose-600"
+                              title="Xóa vĩnh viễn phòng/cộng đồng"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-ink-muted">Chỉ xem</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {/* Mandatory Reason + Audit Log Confirmation Modal / Bottom-Sheet */}
+      {actionTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/65 p-0 sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Xác nhận kiểm duyệt phòng"
+          onClick={() => setActionTarget(null)}
+        >
+          <form
+            onSubmit={executeRoomAction}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-t-3xl border border-line bg-surface p-5 shadow-2xl sm:rounded-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-base font-bold text-ink">
+                  {actionTarget.action === 'delete'
+                    ? 'Xóa vĩnh viễn phòng / cộng đồng'
+                    : actionTarget.action === 'ban'
+                    ? 'Cấm hoạt động phòng / cộng đồng'
+                    : actionTarget.action === 'lock'
+                    ? 'Khóa phòng trò chuyện'
+                    : 'Mở khóa phòng trò chuyện'}
+                </h4>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  Đối tượng: <strong className="text-ink">{actionTarget.room.name}</strong> (
+                  {ROOM_SCOPE_LABELS[actionTarget.room.scope]})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActionTarget(null)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-ink-muted hover:bg-surface-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="label">Lý do kiểm duyệt (Bắt buộc ghi Nhật ký Bất biến) *</label>
+              <textarea
+                rows={3}
+                required
+                className="input text-xs"
+                placeholder="Nhập rõ căn cứ vi phạm hoặc lý do xử lý..."
+                value={actionReason}
+                onChange={(e) => setActionReason(e.target.value)}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setActionTarget(null)}
+                className="btn-secondary min-h-[44px] px-4 text-xs md:min-h-[38px]"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className={`min-h-[44px] rounded-xl px-4 text-xs font-semibold text-white md:min-h-[38px] ${
+                  actionTarget.action === 'delete' || actionTarget.action === 'ban'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-accent-600 hover:bg-accent-700'
+                }`}
+              >
+                {submitting ? 'Đang thực thi...' : 'Xác nhận & Ghi Audit Log'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </section>
   );
 };
 
@@ -680,7 +1112,38 @@ export const AdminEconomyHealthPanel: React.FC = () => {
       <div className="grid gap-4 lg:grid-cols-12">
         <section className="card space-y-3 p-4 lg:col-span-7">
           <h3 className="text-sm font-bold text-ink">Top tài khoản giàu nhất & Cảnh báo lạm phát</h3>
-          <div className="overflow-x-auto">
+          {/* Mobile Cards (< 768px) */}
+          <div className="space-y-2 md:hidden">
+            {(health?.top_accounts || []).map((acc) => (
+              <div
+                key={acc.user_id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold text-ink">
+                    {acc.full_name}
+                    {acc.is_anomaly && (
+                      <span className="ml-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-600">
+                        Dư bất thường
+                      </span>
+                    )}
+                  </p>
+                  <p className="truncate text-[11px] text-ink-muted">
+                    @{acc.username} · {roleLabel(acc.role)}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right font-mono">
+                  <p className="font-bold text-amber-600">{formatExactNumber(acc.mlc_balance)} MLC</p>
+                  <p className="text-[11px] font-bold text-sky-600 dark:text-cyan-400">
+                    {formatExactNumber(acc.mld_balance ?? acc.mlg_balance ?? 0)} MLD
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table (>= 768px) */}
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-line text-[11px] text-ink-muted">
                 <tr>
@@ -807,6 +1270,15 @@ export const AdminEconomyHealthPanel: React.FC = () => {
 // 2B. LIVE REALTIME ADMIN COMMAND CENTER (WS 2s + HTTP FALLBACK + LIVE AUDIT)
 // =========================================================================
 
+function formatOnlineDuration(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 60) return `${s} giây`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} phút ${s % 60}s`;
+  const h = Math.floor(m / 60);
+  return `${h} giờ ${m % 60} phút`;
+}
+
 export const AdminLiveTelemetryPanel: React.FC = () => {
   const toast = useToast();
   const [telemetry, setTelemetry] = useState<AdminTelemetryV6Snapshot | null>(null);
@@ -815,6 +1287,32 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [flushing, setFlushing] = useState(false);
+
+  // Phase 6.1 Real-Time Online Inspector (Members vs Guests + Live Activity)
+  const [inspector, setInspector] = useState<AdminOnlineInspectorResponse | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorKindFilter, setInspectorKindFilter] = useState<'all' | 'member' | 'guest'>('all');
+  const [inspectorSearch, setInspectorSearch] = useState('');
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [mobileDetailSession, setMobileDetailSession] = useState<OnlineSessionEntry | null>(null);
+
+  const loadOnlineInspector = useCallback(async () => {
+    try {
+      const data = await getAdminOnlineInspector();
+      setInspector(data);
+    } catch {
+      // Non-fatal fallback; telemetry card still displays
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOnlineInspector();
+    const t = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadOnlineInspector();
+    }, 5_000);
+    return () => window.clearInterval(t);
+  }, [loadOnlineInspector]);
 
   const loadTelemetryHttp = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -914,8 +1412,23 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
     typeof val === 'number' && Number.isFinite(val) ? `${val.toFixed(1)} ms` : '—';
 
   const onlineTotal =
+    inspector?.total_online ??
     telemetry?.online_users ??
     Math.max(telemetry?.sse_connections ?? 0, telemetry?.ws_connections ?? 0);
+  const membersOnlineCount = inspector?.members_count ?? 0;
+  const guestsOnlineCount = inspector?.guests_count ?? 0;
+  const filteredSessions = (inspector?.sessions || []).filter((s) => {
+    if (inspectorKindFilter !== 'all' && s.kind !== inspectorKindFilter) return false;
+    const q = inspectorSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      s.display_name.toLowerCase().includes(q) ||
+      (s.username || '').toLowerCase().includes(q) ||
+      s.page_label.toLowerCase().includes(q) ||
+      s.activity_label.toLowerCase().includes(q) ||
+      (s.detail || '').toLowerCase().includes(q)
+    );
+  });
 
   const geminiKeys =
     (telemetry?.gemini_pool as unknown as {
@@ -1046,18 +1559,30 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
 
           {/* 6 Real-Time Telemetry KPI Cards */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="rounded-xl border border-line bg-surface p-3">
-              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Radio className="h-3.5 w-3.5 text-emerald-500" /> Người đang online
-              </p>
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-muted">
+                  <Radio className="h-3.5 w-3.5 text-emerald-500" /> Người đang online
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen((v) => !v)}
+                  className="text-[10px] font-bold text-accent-600 hover:underline"
+                >
+                  {inspectorOpen ? 'Thu gọn' : 'Xem chi tiết'}
+                </button>
+              </div>
               <p className="mt-1 font-mono text-base font-extrabold tabular-nums text-ink">
-                {telemetry ? formatExactNumber(onlineTotal) : '—'}
-                {telemetry && (
-                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
-                    ({telemetry.ws_connections ?? 0} WS · {telemetry.active_pomodoro_users ?? 0} Pomodoro)
-                  </span>
-                )}
+                {formatExactNumber(onlineTotal)}
               </p>
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">
+                  <UserCheck className="h-3 w-3" /> Thành viên: {formatExactNumber(membersOnlineCount)}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-sky-700 dark:text-sky-300">
+                  <Globe className="h-3 w-3" /> Khách: {formatExactNumber(guestsOnlineCount)}
+                </span>
+              </div>
             </div>
 
             <div className="rounded-xl border border-line bg-surface p-3">
@@ -1124,6 +1649,261 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
               </p>
             </div>
           </div>
+
+          {/* Phase 6.1: Live Online Inspector (Members vs Guests + Live Activity Table & Mobile Accordion Cards) */}
+          {inspectorOpen && (
+            <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-surface p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                    <Radio className="h-3.5 w-3.5 animate-pulse text-emerald-500" />
+                    Trình Quan Sát Người Dùng Trực Tuyến ({filteredSessions.length} phiên)
+                  </h3>
+                  <p className="text-[11px] text-ink-muted">
+                    Tách bạch Thành viên đã đăng nhập ({membersOnlineCount}) và Khách chưa đăng nhập ({guestsOnlineCount}) cùng trang đang mở & hành động theo thời gian thực.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['all', 'member', 'guest'] as const).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setInspectorKindFilter(k)}
+                      className={`min-h-[36px] rounded-lg px-2.5 text-[11px] font-semibold md:min-h-[30px] ${
+                        inspectorKindFilter === k
+                          ? 'bg-accent-600 text-white'
+                          : 'bg-surface-muted text-ink-secondary hover:text-ink'
+                      }`}
+                    >
+                      {k === 'all'
+                        ? `Tất cả (${onlineTotal})`
+                        : k === 'member'
+                        ? `Thành viên (${membersOnlineCount})`
+                        : `Khách (${guestsOnlineCount})`}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => void loadOnlineInspector()}
+                    className="btn-ghost min-h-[36px] px-2 md:min-h-[30px]"
+                    title="Làm mới danh sách trực tuyến"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-ink-muted" />
+                <input
+                  className="input min-h-[40px] pl-8 text-xs md:min-h-[34px]"
+                  placeholder="Lọc theo tên, trang đang mở hoặc hành động (Vd: Đang làm đề, Pomodoro, Cửa hàng)..."
+                  value={inspectorSearch}
+                  onChange={(e) => setInspectorSearch(e.target.value)}
+                />
+              </div>
+
+              {filteredSessions.length === 0 ? (
+                <p className="py-4 text-center text-[11px] text-ink-muted">
+                  Hiện chưa có phiên truy cập nào khớp bộ lọc.
+                </p>
+              ) : (
+                <>
+                  {/* Mobile Expandable Accordion Cards (< 768px) */}
+                  <div className="space-y-2 md:hidden">
+                    {filteredSessions.map((sess) => {
+                      const isExpanded = expandedSessionId === sess.session_id;
+                      return (
+                        <div
+                          key={sess.session_id}
+                          className="overflow-hidden rounded-xl border border-line bg-surface-muted/30"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedSessionId(isExpanded ? null : sess.session_id)
+                            }
+                            className="flex min-h-[52px] w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                                    sess.kind === 'member' ? 'bg-emerald-500' : 'bg-sky-500'
+                                  }`}
+                                />
+                                <p className="truncate font-bold text-ink">{sess.display_name}</p>
+                                <span
+                                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                                    sess.kind === 'member'
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                  }`}
+                                >
+                                  {sess.kind === 'member' ? 'Thành viên' : 'Khách'}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 truncate text-[11px] text-ink-secondary">
+                                {sess.activity_label}
+                                {sess.detail ? ` · ${sess.detail}` : ''}
+                              </p>
+                            </div>
+                            <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                              {formatOnlineDuration(sess.online_seconds)}
+                            </span>
+                          </button>
+                          {isExpanded && (
+                            <div className="space-y-1.5 border-t border-line bg-surface px-3 py-2.5 text-[11px]">
+                              <p className="text-ink-secondary">
+                                Vai trò:{' '}
+                                <strong className="text-ink">
+                                  {sess.kind === 'guest' ? 'Khách vãng lai' : roleLabel(sess.role)}
+                                </strong>
+                              </p>
+                              <p className="text-ink-secondary">
+                                Trang đang mở: <strong className="text-ink">{sess.page_label}</strong>{' '}
+                                <span className="font-mono text-[10px] text-ink-muted">({sess.page})</span>
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setMobileDetailSession(sess)}
+                                className="btn-secondary mt-1 min-h-[40px] w-full text-xs"
+                              >
+                                Mở thẻ chi tiết phiên
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Real-Time Table (>= 768px) */}
+                  <div className="hidden max-h-72 overflow-auto md:block">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 z-10 border-b border-line bg-surface-muted/95 text-[11px] text-ink-muted">
+                        <tr>
+                          <th className="px-2.5 py-2 font-medium">Tên hiển thị / Vai trò</th>
+                          <th className="px-2.5 py-2 font-medium">Trạng thái</th>
+                          <th className="px-2.5 py-2 font-medium">Trang đang mở</th>
+                          <th className="px-2.5 py-2 font-medium">Hành động cụ thể</th>
+                          <th className="px-2.5 py-2 text-right font-medium">Thời lượng online</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {filteredSessions.map((sess) => (
+                          <tr key={sess.session_id} className="hover:bg-surface-muted/25">
+                            <td className="px-2.5 py-2">
+                              <div className="flex items-center gap-1.5">
+                                <UserRound className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold text-ink">{sess.display_name}</p>
+                                  <p className="text-[10px] text-ink-muted">
+                                    {sess.kind === 'guest'
+                                      ? 'Khách chưa đăng nhập'
+                                      : `${roleLabel(sess.role)}${sess.username ? ` · @${sess.username}` : ''}`}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  sess.kind === 'member'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    sess.kind === 'member' ? 'bg-emerald-500' : 'bg-sky-500'
+                                  }`}
+                                />
+                                {sess.kind === 'member' ? 'Thành viên' : 'Khách'}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <p className="font-medium text-ink">{sess.page_label}</p>
+                              <p className="font-mono text-[10px] text-ink-muted">{sess.page}</p>
+                            </td>
+                            <td className="px-2.5 py-2 text-ink-secondary">
+                              <span className="font-medium text-ink">{sess.activity_label}</span>
+                              {sess.detail && (
+                                <span className="ml-1 text-accent-600 dark:text-accent-400">
+                                  · {sess.detail}
+                                </span>
+                              )}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-2 text-right font-mono tabular-nums text-ink-secondary">
+                              {formatOnlineDuration(sess.online_seconds)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Mobile Bottom-Sheet Drawer for Online Session Detail */}
+          {mobileDetailSession && (
+            <div
+              className="fixed inset-0 z-50 flex items-end bg-zinc-950/60 md:hidden"
+              onClick={() => setMobileDetailSession(null)}
+            >
+              <div
+                className="w-full space-y-3 rounded-t-3xl border-t border-line bg-surface p-5 pb-8 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <h4 className="text-base font-bold text-ink">{mobileDetailSession.display_name}</h4>
+                  <button
+                    type="button"
+                    onClick={() => setMobileDetailSession(null)}
+                    className="flex h-11 w-11 items-center justify-center rounded-xl text-ink-muted hover:bg-surface-muted"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+                <div className="space-y-1.5 text-xs text-ink-secondary">
+                  <p>
+                    Loại phiên:{' '}
+                    <strong className="text-ink">
+                      {mobileDetailSession.kind === 'member' ? 'Thành viên đã đăng nhập' : 'Khách chưa đăng nhập'}
+                    </strong>
+                  </p>
+                  <p>
+                    Vai trò:{' '}
+                    <strong className="text-ink">
+                      {mobileDetailSession.kind === 'guest'
+                        ? 'Khách'
+                        : roleLabel(mobileDetailSession.role)}
+                    </strong>
+                  </p>
+                  <p>
+                    Trang đang mở:{' '}
+                    <strong className="text-ink">{mobileDetailSession.page_label}</strong> (
+                    {mobileDetailSession.page})
+                  </p>
+                  <p>
+                    Hành động cụ thể:{' '}
+                    <strong className="text-ink">
+                      {mobileDetailSession.activity_label}
+                      {mobileDetailSession.detail ? ` · ${mobileDetailSession.detail}` : ''}
+                    </strong>
+                  </p>
+                  <p>
+                    Thời lượng online:{' '}
+                    <strong className="font-mono text-ink">
+                      {formatOnlineDuration(mobileDetailSession.online_seconds)}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Per-Key Gemini API Pool Health Grid */}
           {telemetry?.gemini_pool && (
@@ -2571,7 +3351,107 @@ export const AdminShopCrudPanel: React.FC = () => {
       )}
 
       <div className="card overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Shop CRUD Cards (< 768px) */}
+        <div className="space-y-3 p-3 md:hidden">
+          {loading ? (
+            <p className="py-8 text-center text-xs text-ink-muted">
+              Đang tải danh sách vật phẩm Cửa hàng...
+            </p>
+          ) : items.length === 0 ? (
+            <p className="py-8 text-center text-xs text-ink-muted">
+              Chưa có vật phẩm nào khớp bộ lọc.
+            </p>
+          ) : (
+            items.slice(0, 60).map((it) => {
+              const d = drafts[it.id] || it;
+              return (
+                <div
+                  key={it.id}
+                  className="space-y-2.5 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate font-bold text-ink">{it.name}</p>
+                      <p className="truncate font-mono text-[10px] text-ink-muted">
+                        {it.id} · {it.category}
+                      </p>
+                    </div>
+                    <label className="inline-flex min-h-[36px] items-center gap-1.5 text-[11px] font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(d.is_active)}
+                        onChange={(e) => updateDraft(it.id, { is_active: e.target.checked })}
+                        className="h-4 w-4 rounded accent-accent-600"
+                      />
+                      Mở bán
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-ink-muted">MLC</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={d.price_mlc}
+                        onChange={(e) =>
+                          updateDraft(it.id, { price_mlc: Number(e.target.value) || 0 })
+                        }
+                        className="input h-10 px-2 font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-ink-muted">MLD</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={d.price_mld}
+                        onChange={(e) =>
+                          updateDraft(it.id, { price_mld: Number(e.target.value) || 0 })
+                        }
+                        className="input h-10 px-2 font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-ink-muted">Max Bậc</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={7}
+                        value={d.max_tier}
+                        onChange={(e) =>
+                          updateDraft(it.id, { max_tier: Number(e.target.value) || 1 })
+                        }
+                        className="input h-10 px-2 font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={savingId === it.id}
+                      onClick={() => void handleSaveRow(it.id)}
+                      className="btn-accent min-h-[44px] flex-1 text-xs"
+                    >
+                      <Save className="h-3.5 w-3.5" /> Lưu thay đổi
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingId === it.id}
+                      onClick={() => void handleDeleteRow(it)}
+                      className="btn-secondary min-h-[44px] px-3 text-rose-600"
+                      aria-label={`Xóa ${it.name}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Desktop Shop CRUD Table (>= 768px) */}
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
               <tr>
@@ -2660,7 +3540,7 @@ export const AdminShopCrudPanel: React.FC = () => {
                         <input
                           type="number"
                           min={1}
-                          max={4}
+                          max={7}
                           value={d.max_tier}
                           onChange={(e) =>
                             updateDraft(it.id, { max_tier: Number(e.target.value) || 1 })

@@ -171,6 +171,16 @@ export interface LabEngineProps {
   setParam: (key: string, value: number) => void;
   reduceMotion: boolean;
   isDark: boolean;
+  /** Unified shell playback state (Play/Pause). */
+  playing?: boolean;
+  /** Unified slow-motion speed multiplier (`0.25x / 0.5x / 1x`). */
+  timeScale?: 0.25 | 0.5 | 1;
+  /** Incremented when user clicks Reset in `LabWorkspaceShell`. */
+  resetVersion?: number;
+  /** Live annotations toggle (force/velocity/current vectors, part labels, measuring grid). */
+  showAnnotations?: boolean;
+  /** Active Graphics Tier (`1..=5`) for adaptive 2D/3D mesh & DPR quality. */
+  graphicsTier?: number;
   /** Optional engine → shell event channel (e.g. 'sim_completed'). */
   onEngineEvent?: (event: string, payload?: Record<string, unknown>) => void;
 }

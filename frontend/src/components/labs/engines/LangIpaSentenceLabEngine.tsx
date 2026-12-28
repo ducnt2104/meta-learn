@@ -103,6 +103,10 @@ export const LangIpaSentenceLabEngine: React.FC<LabEngineProps> = ({
   reduceMotion,
   isDark,
   onEngineEvent,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion,
+  graphicsTier,
 }) => {
   const audio = useAudioOptional();
 
@@ -218,10 +222,15 @@ export const LangIpaSentenceLabEngine: React.FC<LabEngineProps> = ({
     [mode, isDark, reduceMotion, acousticData, selectedVowel, toneId, f0Base]
   );
 
+  const effectivePlaying = shellPlaying !== undefined ? shellPlaying : playing;
+
   const viewport = useCanvasViewport({
-    playing: mode === 'ipa_acoustic' && playing && !reduceMotion,
+    playing: mode === 'ipa_acoustic' && effectivePlaying && !reduceMotion,
     defaultWidth: 640,
     defaultHeight: 155,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: mode === 'ipa_acoustic' ? drawAcousticFrame : undefined,
   });
   const effectiveReduce = reduceMotion || viewport.effectiveReducedMotion;
@@ -499,8 +508,8 @@ export const LangIpaSentenceLabEngine: React.FC<LabEngineProps> = ({
           </div>
 
           {/* Lower row: Live Acoustic Waveform & 6-Tone F0 Pitch Contour */}
-          <div ref={viewport.containerRef} className="h-[155px] w-full rounded-xl overflow-hidden border border-slate-800/40">
-            <canvas ref={viewport.canvasRef} className="w-full h-full block" />
+          <div ref={viewport.containerRef} className="h-[155px] w-full rounded-xl overflow-hidden border border-slate-800/40 touch-none">
+            <canvas ref={viewport.canvasRef} className="w-full h-full block touch-none" />
           </div>
         </div>
       ) : (

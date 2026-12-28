@@ -57,6 +57,11 @@ export const MathCalculusEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  showAnnotations = true,
+  graphicsTier,
 }) => {
   const initialMethod = useMemo<IntegralMethod>(() => {
     const s = item.scene.toLowerCase();
@@ -68,7 +73,7 @@ export const MathCalculusEngine: React.FC<LabEngineProps> = ({
   }, [item.scene]);
 
   const [method, setMethod] = useState<IntegralMethod>(initialMethod);
-  const [showDeriv, setShowDeriv] = useState(true);
+  const [showDeriv, setShowDeriv] = useState(showAnnotations);
   const [playing, setPlaying] = useState(false);
   const [localX0, setLocalX0] = useState(1.0);
   const [hud, setHud] = useState<CalcHud>({});
@@ -78,19 +83,20 @@ export const MathCalculusEngine: React.FC<LabEngineProps> = ({
   const hudRef = useRef<CalcHud>({});
 
   useEffect(() => { setMethod(initialMethod); }, [item.id, initialMethod]);
-  useEffect(() => { if (reduceMotion) setPlaying(false); }, [reduceMotion]);
+  useEffect(() => { setShowDeriv(showAnnotations); }, [showAnnotations]);
+  useEffect(() => { if (reduceMotion || shellPlaying === false) setPlaying(false); }, [reduceMotion, shellPlaying]);
 
   const x0Spec = useMemo(
     () => item.preset_params.find((p) => ['x0', 'x_0', 't0', 'point'].includes(p.key.toLowerCase())),
     [item.preset_params]
   );
 
-  const aBound = pickParam(params, ['a_bound', 'x_min', 'lower', 'a_int', 'a'], -2);
-  const bBoundRaw = pickParam(params, ['b_bound', 'x_max', 'upper', 'b_int', 'b'], 2.5);
+  const aBound = pickParam(params, ['a_bound', 'a_lo', 'x_lo', 'x_min', 'lower', 'a_int', 'a'], -2);
+  const bBoundRaw = pickParam(params, ['b_bound', 'b_hi', 'b_up', 'b_lim', 'x_hi', 'x_max', 'upper', 'b_int', 'b'], 2.5);
   const bBound = Math.abs(bBoundRaw - aBound) < 0.25 ? aBound + 3 : bBoundRaw;
   const xLoBound = Math.min(aBound, bBound);
   const xHiBound = Math.max(aBound, bBound);
-  const subN = Math.round(Math.max(2, Math.min(60, pickParam(params, ['subintervals', 'n', 'bars', 'steps', 'k'], 12))));
+  const subN = Math.round(Math.max(2, Math.min(60, pickParam(params, ['subintervals', 'n_rect', 'n_even', 'n', 'bars', 'steps', 'k'], 12))));
   const x0 = x0Spec && Number.isFinite(params[x0Spec.key]) ? params[x0Spec.key] : localX0;
 
   const resolvedExpr = useMemo(() => {
@@ -129,6 +135,9 @@ export const MathCalculusEngine: React.FC<LabEngineProps> = ({
     playing: playing && !reduceMotion,
     defaultWidth: 680,
     defaultHeight: 390,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: renderFrame,
   });
 

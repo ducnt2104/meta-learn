@@ -167,11 +167,25 @@ export function LeaderboardPanel({
     return base;
   };
 
-  const renderRowCells = (row: ExamLeaderboardEntry) => (
+  const renderRowCells = (row: ExamLeaderboardEntry) => {
+    const rankNameCls =
+      tier >= 2
+        ? row.rank === 1
+          ? 'ml-rank-name-top1 font-extrabold'
+          : row.rank === 2
+          ? 'ml-rank-name-top2 font-bold'
+          : row.rank === 3
+          ? 'ml-rank-name-top3 font-bold'
+          : row.rank <= 10
+          ? 'ml-rank-name-top10 font-semibold'
+          : 'font-medium'
+        : 'font-medium';
+
+    return (
     <>
       <td className="py-2.5 pr-3">{renderRankBadge(row.rank)}</td>
       <td className="py-2.5 pr-3 text-ink">
-        <span className="font-medium">{row.name}</span>
+        <span className={rankNameCls}>{row.name}</span>
         {row.is_viewer && <span className="badge-accent ml-1.5 py-0 text-[10px]">Bạn</span>}
         {row.is_guest && (
           <span className="ml-1.5 rounded-full border border-line bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
@@ -233,7 +247,8 @@ export function LeaderboardPanel({
         )}
       </td>
     </>
-  );
+    );
+  };
 
   return (
     <div className="card space-y-4 p-5">
@@ -366,9 +381,42 @@ export function LeaderboardPanel({
           Chưa có thí sinh phù hợp trên bảng xếp hạng.
         </p>
       ) : (
+        <>
+        {/* Mobile Card View (< 768px) — Zero Horizontal Overflow */}
+        <div className="space-y-2 md:hidden">
+          {entries.map((row) => {
+            const primaryCrit = effectiveOrder[0] || 'highest';
+            const metricScore = getMetricScore(row, primaryCrit);
+            const metricDur = getMetricDuration(row, primaryCrit);
+            return (
+              <div
+                key={`mob-${row.submission_id}-${row.rank}`}
+                className={`flex items-center justify-between gap-3 rounded-xl border border-line p-3 ${getRowClassName(row)}`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {renderRankBadge(row.rank)}
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-bold text-ink">
+                      {row.name} {row.is_viewer ? '(Bạn)' : ''}
+                    </p>
+                    <p className="truncate text-[11px] text-ink-muted">
+                      {row.class_name || 'Tự do'} · {formatDurationSeconds(metricDur)}
+                    </p>
+                  </div>
+                </div>
+                <div className="shrink-0 text-right font-mono">
+                  <p className="text-sm font-extrabold text-accent-600">{formatScore(metricScore)}</p>
+                  <p className="text-[10px] text-ink-muted">{row.attempt_count ?? 1} lượt</p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop Full Table */}
         <div
           ref={scrollParentRef}
-          className={`overflow-x-auto ${useVirtual ? 'max-h-[480px] overflow-y-auto' : ''}`}
+          className={`hidden overflow-x-auto md:block ${useVirtual ? 'max-h-[480px] overflow-y-auto' : ''}`}
         >
           <table className="w-full text-left text-xs">
             <thead className={useVirtual ? 'sticky top-0 z-10 bg-surface' : ''}>
@@ -478,6 +526,7 @@ export function LeaderboardPanel({
             </div>
           )}
         </div>
+        </>
       )}
     </div>
   );

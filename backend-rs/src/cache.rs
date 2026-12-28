@@ -1,6 +1,6 @@
 use crate::analytics::LeaderboardEntry;
 use crate::models::{Classroom, Exam, Role, SharedLabItem, SharedLabManifestItem, Submission, User};
-use crate::models_v3::{ChatChannelDoc, ChatMuteDoc, ChatSenderCosmetics, MailDoc, ShopItemOverrideDoc};
+use crate::models_v3::{ChatChannelDoc, ChatMuteDoc, ChatSenderCosmetics, MailDoc, ShopItemOverrideDoc, UserWalletDoc};
 use crate::routes::exams::PublicExamMeta;
 use moka::future::Cache;
 use serde::Serialize;
@@ -62,6 +62,18 @@ pub struct AppCache {
     pub economy_config: Cache<String, serde_json::Value>,
     pub active_broadcasts: Cache<String, serde_json::Value>,
     pub global_leaderboard: Cache<String, serde_json::Value>,
+    /// v7.0 Hot L1 Write-Through Wallet Cache (max 2000, TTL 120s — slashes MongoDB wallet round-trips!)
+    pub wallet_hot_cache: Cache<String, UserWalletDoc>,
+    /// v7.0 Student Class Leaderboard Cache (TTL 20s)
+    pub class_leaderboard_cache: Cache<String, serde_json::Value>,
+    /// v7.0 Weekly Leaderboard Cache (TTL 20s)
+    pub weekly_leaderboard_cache: Cache<String, serde_json::Value>,
+    /// v7.0 Multi-Category Leaderboards Hub Cache (TTL 20s)
+    pub leaderboards_hub_cache: Cache<String, serde_json::Value>,
+    /// v7.0 Compendium static base cache (TTL 300s)
+    pub compendium_cache: Cache<String, serde_json::Value>,
+    /// v7.0 Shop Bundles cache (TTL 300s)
+    pub bundles_cache: Cache<String, serde_json::Value>,
     pub admin_stats: Cache<String, serde_json::Value>,
     pub admin_economy_health: Cache<String, serde_json::Value>,
     hits: AtomicU64,
@@ -195,6 +207,30 @@ impl AppCache {
                 .max_capacity(32)
                 .time_to_live(Duration::from_secs(20))
                 .build(),
+            wallet_hot_cache: Cache::builder()
+                .max_capacity(2_000)
+                .time_to_live(Duration::from_secs(120))
+                .build(),
+            class_leaderboard_cache: Cache::builder()
+                .max_capacity(128)
+                .time_to_live(Duration::from_secs(20))
+                .build(),
+            weekly_leaderboard_cache: Cache::builder()
+                .max_capacity(8)
+                .time_to_live(Duration::from_secs(20))
+                .build(),
+            leaderboards_hub_cache: Cache::builder()
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(20))
+                .build(),
+            compendium_cache: Cache::builder()
+                .max_capacity(8)
+                .time_to_live(Duration::from_secs(300))
+                .build(),
+            bundles_cache: Cache::builder()
+                .max_capacity(8)
+                .time_to_live(Duration::from_secs(300))
+                .build(),
             admin_stats: Cache::builder()
                 .max_capacity(4)
                 .time_to_live(Duration::from_secs(45))
@@ -238,9 +274,22 @@ impl AppCache {
         self.user_mini_profiles.invalidate(uid).await;
         self.user_chat_mutes.invalidate(uid).await;
         self.bootstrap_cache.invalidate(uid).await;
+        self.wallet_hot_cache.invalidate(uid).await;
         self.public_profiles.invalidate(uid).await;
         self.public_profiles.invalidate(&format!("id:{uid}")).await;
         self.public_profiles.invalidate(&uid.to_ascii_lowercase()).await;
+    }
+
+    pub async fn put_wallet_hot(&self, wallet: &UserWalletDoc) {
+        self.wallet_hot_cache
+            .insert(wallet.user_id.clone(), wallet.clone())
+            .await;
+    }
+
+    #[allow(dead_code)]
+    pub async fn invalidate_class_leaderboard(&self, class_id: &str) {
+        self.class_leaderboard_cache.invalidate(class_id.trim()).await;
+        self.leaderboards_hub_cache.invalidate_all();
     }
 
     #[allow(dead_code)]
@@ -319,6 +368,8 @@ impl AppCache {
         self.shop_catalog.invalidate_all();
         self.shop_overrides.invalidate_all();
         self.economy_config.invalidate_all();
+        self.compendium_cache.invalidate_all();
+        self.bundles_cache.invalidate_all();
     }
 
     pub async fn invalidate_shop_catalog(&self) {
@@ -394,6 +445,12 @@ impl AppCache {
         self.economy_config.invalidate_all();
         self.active_broadcasts.invalidate_all();
         self.global_leaderboard.invalidate_all();
+        self.wallet_hot_cache.invalidate_all();
+        self.class_leaderboard_cache.invalidate_all();
+        self.weekly_leaderboard_cache.invalidate_all();
+        self.leaderboards_hub_cache.invalidate_all();
+        self.compendium_cache.invalidate_all();
+        self.bundles_cache.invalidate_all();
         self.admin_stats.invalidate_all();
         self.admin_economy_health.invalidate_all();
     }

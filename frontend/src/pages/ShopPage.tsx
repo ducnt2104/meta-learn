@@ -3,8 +3,11 @@ import { useSearchParams } from 'react-router-dom';
 import {
   ArrowUpCircle,
   Backpack,
+  BookOpen,
+  Box,
   CalendarCheck2,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -31,6 +34,7 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
+  Store,
   TrendingDown,
   TrendingUp,
   UserCircle2,
@@ -60,11 +64,16 @@ import {
   type StyleTagId,
 } from '@/catalog/shopTaxonomy';
 import { loadPhase2ExpansionItems } from '@/catalog/phase2ExpansionLoader';
+import { V7_LEAN_SHOP_ITEMS } from '@/catalog/v7CatalogData';
 import { getRarityMeta, type AnyShopItem, type Rarity, type ShopCategoryId } from '@/catalog/types';
 import { Layout } from '@/components/Layout';
 import { GlobalAudioPlayer } from '@/components/audio/GlobalAudioPlayer';
 import { ComboPacksPanel } from '@/components/shop/ComboPacksPanel';
+import { CompendiumPanel } from '@/components/shop/CompendiumPanel';
+import { DirectUpgradeModal } from '@/components/shop/DirectUpgradeModal';
 import { EventsHubContent } from '@/components/shop/EventsHubContent';
+import { GachaAndChestsPanel } from '@/components/shop/GachaAndChestsPanel';
+import { MarketplacePanel } from '@/components/shop/MarketplacePanel';
 import { ShopExtrasPanel } from '@/components/shop/ShopExtrasPanel';
 import { ShopPaginationBar } from '@/components/shop/ShopPaginationBar';
 import { ShopPresetsBar } from '@/components/shop/ShopPresetsBar';
@@ -88,6 +97,7 @@ import { useGraphics } from '@/contexts/GraphicsContext';
 import { THEME_CATALOG, useTheme, type ThemeMeta } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
 import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
+import { UpgradeCinemaModal } from '@/effects/UpgradeCinemaModal';
 import { VipArtworkPreview } from '@/effects/Shop3DPreview';
 import { getFocusBgmCatalog, type FocusBgmTrackMeta } from '@/effects/bgmEngine';
 import {
@@ -100,7 +110,13 @@ import {
 import { dispatchTaskEffect } from '@/effects/canvasEngine';
 import { useInViewport } from '@/hooks/useInViewport';
 import { formatExactNumber } from '@/lib/format';
-import { shopFilterIndicesWorker } from '@/lib/wasm';
+import { shopBatchCostWasm, shopFilterIndicesWorker } from '@/lib/wasm';
+import {
+  batchBuyShopV7,
+  batchUpgradeShopV7,
+  canonicalizeItemId,
+  getTierDisplayMetaV7,
+} from '@/lib/apiV7ShopSocial';
 import {
   api,
   equipExamShopItem,
@@ -126,7 +142,7 @@ import {
 
 type ShopRotationData = Awaited<ReturnType<typeof getWeeklyShopRotation>>;
 type ExtrasDrawerTab = 'mystery' | 'utilities' | 'giftcode';
-type ShopViewMode = 'catalog' | 'combos' | 'events' | 'inventory';
+type ShopViewMode = 'catalog' | 'combos' | 'gacha' | 'chests' | 'compendium' | 'market' | 'events' | 'inventory';
 
 const MAX_SHOP_PRESETS = MAX_NEW_LOADOUT_PRESETS;
 const SHOP_PAGE_SIZE = 24;
@@ -597,8 +613,20 @@ function resolveInitialNavigation(
   if (t === 'inventory' || t === 'bag') {
     return { section: 'profile_prestige', subChip: 'all', viewMode: 'inventory' };
   }
-  if (t === 'combos') {
+  if (t === 'combos' || t === 'bundles') {
     return { section: 'vip_fx_themes', subChip: 'all', viewMode: 'combos' };
+  }
+  if (t === 'gacha' || t === 'summon') {
+    return { section: 'mld_vault', subChip: 'all', viewMode: 'gacha' };
+  }
+  if (t === 'chests' || t === 'mystery') {
+    return { section: 'mld_vault', subChip: 'all', viewMode: 'chests' };
+  }
+  if (t === 'compendium' || t === 'collection' || t === 'library_items') {
+    return { section: 'profile_prestige', subChip: 'all', viewMode: 'compendium' };
+  }
+  if (t === 'market' || t === 'marketplace' || t === 'p2p' || t === 'trade') {
+    return { section: 'mld_vault', subChip: 'all', viewMode: 'market' };
   }
   if (t === 'events') {
     return { section: 'mld_vault', subChip: 'all', viewMode: 'events' };
@@ -828,7 +856,7 @@ const ExamRoomShopCard: React.FC<{
         </div>
       </div>
 
-      <div className="mt-3 flex items-center gap-1.5">
+      <div className="relative z-10 mt-3 flex items-center gap-1.5">
         <button
           type="button"
           onClick={onPreview}
@@ -923,20 +951,14 @@ const CoreShopCard: React.FC<{
       ? computeUpgradeTierCost(cosmeticTier, item.rarity)
       : null;
 
-  const tierCardClass =
-    cosmeticTier >= 4
-      ? 'ml-tier-card-4 ml-card-3d-tilt'
-      : cosmeticTier === 3
-      ? 'ml-tier-card-3 ml-card-3d-tilt'
-      : cosmeticTier === 2
-      ? 'ml-tier-card-2'
-      : '';
+  const tierMeta = getTierDisplayMetaV7(cosmeticTier);
+  const tierCardClass = cosmeticTier >= 2 ? tierMeta.cardClass : '';
 
   return (
     <article
       ref={ref}
       onMouseEnter={() => playSfx('hover')}
-      className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-colors ${tierCardClass} ${
+      className={`card ml-shop-card-anchor ml-virtual-card relative flex flex-col justify-between p-3.5 transition-colors ${tierCardClass} ${
         !inView ? 'ml-offscreen-paused' : ''
       } ${
         isPreviewing
@@ -947,9 +969,9 @@ const CoreShopCard: React.FC<{
       }`}
       style={{ borderColor: isPreviewing ? undefined : rarityMeta.borderColor }}
     >
-      <div className="space-y-2.5">
+      <div className="relative z-10 space-y-2.5">
         <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <span
               className="rounded-full px-2 py-0.5 text-[10px] font-bold"
               style={{ backgroundColor: rarityMeta.bgTint, color: rarityMeta.color }}
@@ -957,16 +979,8 @@ const CoreShopCard: React.FC<{
               {RARITY_VI_LABEL[item.rarity]}
             </span>
             {owned && cosmeticTier >= 2 && (
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold text-white ${
-                  cosmeticTier >= 4
-                    ? 'ml-tier-badge-4'
-                    : cosmeticTier === 3
-                    ? 'ml-tier-badge-3'
-                    : 'ml-tier-badge-2'
-                }`}
-              >
-                {cosmeticTier >= 4 ? 'Bậc 4 Tối Thượng' : `Bậc ${cosmeticTier}`}
+              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${tierMeta.badgeClass}`}>
+                {tierMeta.name}
               </span>
             )}
           </div>
@@ -1003,7 +1017,7 @@ const CoreShopCard: React.FC<{
         </div>
       </div>
 
-      <div className="mt-3 space-y-1.5">
+      <div className="relative z-10 mt-3 space-y-1.5">
         <div className="flex items-center gap-1.5">
           {isAudio && onPlayAudio ? (
             <button
@@ -1088,6 +1102,8 @@ export function ShopPage() {
     nextCheckinReward,
     dailyCheckin,
     isOwned,
+    getItemQuantity,
+    getItemTier,
     isThemeOwned,
     isEquipped,
     purchaseItem,
@@ -1371,6 +1387,70 @@ export function ShopPage() {
     }).catch(() => {});
   }, [activeSection, subChip, rarityFilter, ownershipFilter, sortBy, debouncedSearchQuery]);
 
+  // Horizontal Primary Tab Bar & Sticky Filter Bar Measure (P0.2 Fix: zero clipping & zero card overlap!)
+  const primaryTabStripRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
+  const stickyFilterRef = useRef<HTMLElement | null>(null);
+
+  const updatePrimaryTabArrows = useCallback(() => {
+    const el = primaryTabStripRef.current;
+    if (!el) return;
+    setCanScrollTabsLeft(el.scrollLeft > 4);
+    setCanScrollTabsRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updatePrimaryTabArrows();
+    const el = primaryTabStripRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updatePrimaryTabArrows);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [updatePrimaryTabArrows]);
+
+  useEffect(() => {
+    const el = stickyFilterRef.current;
+    if (!el || typeof document === 'undefined') return;
+    const syncHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 40) {
+        document.documentElement.style.setProperty('--shop-filter-height', `${h}px`);
+      }
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode, inventoryOnly, activeSection]);
+
+  // Direct Upgrade Modal + Worker B's UpgradeCinemaModal + Batch Selection Mode
+  const [directUpgradeTarget, setDirectUpgradeTarget] = useState<{
+    id: string;
+    name: string;
+    tier: number;
+    colors?: [string, string, string];
+  } | null>(null);
+  const [cinemaState, setCinemaState] = useState<{
+    open: boolean;
+    itemName: string;
+    fromTier: number;
+    toTier: number;
+    costMlc: number;
+    costMld: number;
+    colors?: [string, string, string];
+  }>({ open: false, itemName: '', fromTier: 1, toTier: 2, costMlc: 0, costMld: 0 });
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const toggleBatchSelect = useCallback((id: string) => {
+    setBatchSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }, []);
+
   // Horizontal Sub-Chip Scroll Arrows (zero ugly native scrollbar!)
   const chipStripRef = useRef<HTMLDivElement | null>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -1526,6 +1606,14 @@ export function ShopPage() {
         ? 'inventory'
         : nextMode === 'combos'
         ? 'combos'
+        : nextMode === 'gacha'
+        ? 'gacha'
+        : nextMode === 'chests'
+        ? 'chests'
+        : nextMode === 'compendium'
+        ? 'compendium'
+        : nextMode === 'market'
+        ? 'market'
         : nextMode === 'events'
         ? 'events'
         : activeSection;
@@ -1830,15 +1918,52 @@ export function ShopPage() {
       });
     }
 
+    // 11b. Lean v7 Shop Catalog Items (only acquisition_source === 'shop'; rare/event/pass/gacha live in Compendium!)
+    for (const v7 of V7_LEAN_SHOP_ITEMS) {
+      if (seenIds.has(v7.id)) continue;
+      seenIds.add(v7.id);
+      const normCat = normalizeCanonicalShopCategory(v7.category);
+      out.push({
+        kind: 'server_v6',
+        id: v7.id,
+        section: categoryToV5Section(normCat),
+        category: normCat,
+        name: v7.name,
+        description: v7.description,
+        rarity: v7.rarity,
+        price: v7.price_mlc,
+        priceMld: v7.price_mld > 0 ? v7.price_mld : undefined,
+        style: inferStyleTagFromText(`${v7.name} ${v7.series}`),
+        colors: v7.colors,
+        item: {
+          id: v7.id,
+          name: v7.name,
+          description: v7.description,
+          category: normCat,
+          rarity: v7.rarity,
+          price_mlc: v7.price_mlc,
+          price_mld: v7.price_mld,
+          colors: v7.colors,
+        },
+      });
+    }
+
     return out;
   }, [examItems, expansionItems, liveStockMap, serverV6Items]);
 
   const checkExamOwned = useCallback(
     (item: ExamShopItem): boolean => {
       if (item.price_mlc <= 0 || item.owned) return true;
-      return examOwnedIds.includes(item.id) || (wallet.owned_items || []).includes(item.id);
+      const canon = canonicalizeItemId(item.id);
+      const invEntry = wallet.inventory?.[canon];
+      if (invEntry && invEntry.quantity >= 1) return true;
+      if (invEntry && invEntry.quantity <= 0) return false;
+      return (
+        examOwnedIds.some((id) => canonicalizeItemId(id) === canon) ||
+        isOwned(item.id)
+      );
     },
-    [examOwnedIds, wallet.owned_items]
+    [examOwnedIds, wallet.inventory, isOwned]
   );
 
   const checkExamEquipped = useCallback(
@@ -1928,6 +2053,10 @@ export function ShopPage() {
   const filteredItems = useMemo<UnifiedEntry[]>(() => {
     if (
       viewMode === 'combos' ||
+      viewMode === 'gacha' ||
+      viewMode === 'chests' ||
+      viewMode === 'compendium' ||
+      viewMode === 'market' ||
       viewMode === 'events' ||
       (!inventoryOnly && (subChip === 'audio_studio' || subChip === 'mystery' || subChip === 'giftcode'))
     ) {
@@ -2374,33 +2503,98 @@ export function ShopPage() {
     [checkEntryOwned, checkEntryEquipped, wallet.cosmetic_tiers]
   );
 
-  // P0.2 Tier 1 -> Tier 4 Tối Thượng Upgrade Handler (awaits pending purchase + flushes outbox + atomic reconcile!)
+  // Phase 4: Open Direct 7-Tier Upgrade Modal (1->7) triggering Worker B's UpgradeCinemaModal on success
   const handleUpgradeCosmetic = useCallback(
-    async (itemId: string, itemName: string) => {
+    async (itemId: string, itemName: string, colors?: [string, string, string]) => {
       if (upgradingItemId) return;
-      const curTier = wallet.cosmetic_tiers?.[itemId] ?? 1;
-      const nextTier = Math.min(4, curTier + 1);
-      setUpgradingItemId(itemId);
-      try {
-        const res = await upgradeCosmeticItem(itemId, nextTier);
-        const achievedTier = res.tier || nextTier;
-        if (achievedTier >= 4) playSfx('upgrade_t4');
-        else if (achievedTier === 3) playSfx('upgrade_t3');
-        else playSfx('upgrade_t2');
-        dispatchTaskEffect();
-        toast.success(
-          achievedTier >= 4
-            ? `Đột phá thành công! "${itemName}" đạt Bậc 4 Tối Thượng!`
-            : `Đã nâng cấp "${itemName}" lên Bậc ${achievedTier}!`
-        );
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Chưa đủ MLC hoặc MLD để nâng cấp bậc.');
-      } finally {
-        setUpgradingItemId(null);
+      const curTier = getItemTier(itemId);
+      if (curTier >= 7) {
+        toast.info(`"${itemName}" đã đạt bậc tối đa Bậc 7 · Siêu Việt (SSS)!`);
+        return;
       }
+      setDirectUpgradeTarget({ id: itemId, name: itemName, tier: curTier, colors });
     },
-    [upgradingItemId, wallet.cosmetic_tiers, upgradeCosmeticItem, toast]
+    [upgradingItemId, getItemTier, toast]
   );
+
+  // Batch Buy & Batch Upgrade computed summary (WASM-accelerated cost calculator)
+  const batchEntries = useMemo(
+    () => allUnifiedEntries.filter((e) => batchSelectedIds.includes(e.id)),
+    [allUnifiedEntries, batchSelectedIds]
+  );
+  const batchUnowned = useMemo(
+    () => batchEntries.filter((e) => !checkEntryOwned(e)),
+    [batchEntries, checkEntryOwned]
+  );
+  const batchOwnedUpgradeable = useMemo(
+    () => batchEntries.filter((e) => checkEntryOwned(e) && getItemTier(e.id) < 7),
+    [batchEntries, checkEntryOwned, getItemTier]
+  );
+  const batchCostSummary = useMemo(() => {
+    const buys = batchUnowned.map((e) => ({
+      item_id: e.id,
+      quantity: 1,
+      unit_mlc: e.price,
+      unit_mld: e.priceMld ?? 0,
+    }));
+    const upgrades = batchOwnedUpgradeable.map((e) => {
+      const cur = getItemTier(e.id);
+      return { item_id: e.id, from_tier: cur, to_tier: Math.min(7, cur + 1) };
+    });
+    return shopBatchCostWasm({
+      buys,
+      upgrades,
+      balance_mlc: wallet.balance ?? 0,
+      balance_mld: wallet.mld_balance ?? wallet.mlg_balance ?? 0,
+    });
+  }, [batchUnowned, batchOwnedUpgradeable, getItemTier, wallet.balance, wallet.mld_balance, wallet.mlg_balance]);
+
+  const handleExecuteBatchBuy = async () => {
+    if (!isAuthenticated) {
+      toast.info('Vui lòng đăng nhập để mua hàng loạt.');
+      return;
+    }
+    if (batchUnowned.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const res = await batchBuyShopV7(batchUnowned.map((e) => ({ item_id: e.id, quantity: 1 })));
+      applyWalletReconciliation({
+        ...res,
+        inventoryDelta: [...(res.inventoryDelta || []), ...batchUnowned.map((e) => e.id)],
+      });
+      playSfx('purchase_mlc');
+      dispatchTaskEffect();
+      toast.success(`Đã mua thành công ${batchUnowned.length} vật phẩm trong giỏ hàng loạt!`);
+      setBatchSelectedIds([]);
+      void refreshWallet();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể hoàn tất mua hàng loạt.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleExecuteBatchUpgrade = async () => {
+    if (!isAuthenticated) {
+      toast.info('Vui lòng đăng nhập để nâng cấp hàng loạt.');
+      return;
+    }
+    if (batchOwnedUpgradeable.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const res = await batchUpgradeShopV7(batchOwnedUpgradeable.map((e) => e.id));
+      applyWalletReconciliation(res);
+      playSfx('upgrade_t4');
+      dispatchTaskEffect();
+      toast.success(`Đã nâng cấp hàng loạt ${batchOwnedUpgradeable.length} vật phẩm lên bậc kế tiếp!`);
+      setBatchSelectedIds([]);
+      void refreshWallet();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể nâng cấp hàng loạt.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const activeFilterCount =
     (rarityFilter !== 'all' ? 1 : 0) +
@@ -2435,7 +2629,9 @@ export function ShopPage() {
   const renderUnifiedCard = (entry: UnifiedEntry) => {
     const owned = checkEntryOwned(entry);
     const equipped = checkEntryEquipped(entry);
-    const cosmeticTier = wallet.cosmetic_tiers?.[entry.id] ?? 1;
+    const cosmeticTier = getItemTier(entry.id);
+    const quantity = getItemQuantity(entry.id);
+    const isBatchSelected = batchSelectedIds.includes(entry.id);
     const isPreviewing =
       previewItemId === entry.id ||
       (entry.kind === 'theme' && previewTheme === entry.item.id) ||
@@ -2506,7 +2702,7 @@ export function ShopPage() {
             </div>
           </div>
 
-          <div className="mt-3 flex items-center gap-1.5">
+          <div className="relative z-10 mt-3 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => handlePreviewVoice(vp)}
@@ -2635,7 +2831,7 @@ export function ShopPage() {
             </div>
           </div>
 
-          <div className="mt-3 space-y-1.5">
+          <div className="relative z-10 mt-3 space-y-1.5">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -2756,7 +2952,7 @@ export function ShopPage() {
             </div>
           </div>
 
-          <div className="mt-3 flex items-center gap-1.5">
+          <div className="relative z-10 mt-3 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => handleOpenLivePreview(entry)}
@@ -2841,7 +3037,7 @@ export function ShopPage() {
             </div>
           </div>
 
-          <div className="mt-3 flex items-center gap-1.5">
+          <div className="relative z-10 mt-3 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => handleOpenLivePreview(entry)}
@@ -2932,7 +3128,7 @@ export function ShopPage() {
             </div>
           </div>
 
-          <div className="mt-3 flex items-center gap-1.5">
+          <div className="relative z-10 mt-3 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => handleOpenLivePreview(entry)}
@@ -3008,7 +3204,11 @@ export function ShopPage() {
           reduceMotion={effectiveReducedMotion}
           graphicsTier={graphicsTier}
           cosmeticTier={cosmeticTier}
+          quantity={quantity}
           upgradingTier={upgradingItemId === entry.id}
+          batchMode={batchMode}
+          batchSelected={isBatchSelected}
+          onToggleBatchSelect={() => toggleBatchSelect(entry.id)}
           currentUserAvatarId={wallet.equipped.avatar}
           currentUserCustomAvatarUrl={wallet.equipped.custom_avatar_url}
           currentUserDisplayName={heroDisplayName}
@@ -3021,7 +3221,7 @@ export function ShopPage() {
           onBuy={() => handleBuyEntry(entry)}
           onEquip={() => handleEquipEntry(entry)}
           onPreview={() => handleOpenLivePreview(entry)}
-          onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name)}
+          onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name, entry.colors)}
         />
       );
     }
@@ -3074,7 +3274,7 @@ export function ShopPage() {
               <p className="mt-0.5 line-clamp-2 text-[11px] text-ink-muted">{t.description}</p>
             </div>
           </div>
-          <div className="mt-3 flex items-center gap-1.5">
+          <div className="relative z-10 mt-3 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => handleOpenLivePreview(entry)}
@@ -3122,7 +3322,11 @@ export function ShopPage() {
         graphicsTier={graphicsTier}
         allowHeavyPreview={hoveredId === entry.id || previewItemId === entry.id}
         cosmeticTier={cosmeticTier}
+        quantity={quantity}
         upgradingTier={upgradingItemId === entry.id}
+        batchMode={batchMode}
+        batchSelected={isBatchSelected}
+        onToggleBatchSelect={() => toggleBatchSelect(entry.id)}
         currentUserAvatarId={wallet.equipped.avatar}
         currentUserCustomAvatarUrl={wallet.equipped.custom_avatar_url}
         currentUserDisplayName={heroDisplayName}
@@ -3131,7 +3335,7 @@ export function ShopPage() {
         onBuy={() => handleBuyEntry(entry)}
         onEquip={() => handleEquipEntry(entry)}
         onPreview={() => handleOpenLivePreview(entry)}
-        onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name)}
+        onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name, entry.colors)}
         onPlayAudio={
           entry.category === 'sound_packs' || entry.category === 'bgm_packs'
             ? (it) => previewCustomSynthVoice(it.wave ?? 'sine', it.base_freq ?? 440)
@@ -3292,14 +3496,42 @@ export function ShopPage() {
           </section>
         )}
 
-        {/* Strict 4-Section Navigation Tabs + Gói Combo + Sự kiện + Túi đồ của tôi */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* P0.2 Full-Width Horizontal Scrollable Navigation Strip — ZERO Tab Clipping ("Kho Báu Kin..." Fixed!) */}
+        <div className="relative flex w-full items-center gap-1.5">
+          {canScrollTabsLeft && (
+            <button
+              type="button"
+              onClick={() => primaryTabStripRef.current?.scrollBy({ left: -260, behavior: 'smooth' })}
+              aria-label="Cuộn khu vực sang trái"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink-secondary shadow-sm hover:bg-surface-muted hover:text-ink"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          )}
+
           <div
+            ref={primaryTabStripRef}
+            onScroll={updatePrimaryTabArrows}
             data-tour-id="shop-categories"
             role="tablist"
-            aria-label="4 khu vực Cửa hàng"
-            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto rounded-2xl border border-line bg-surface-muted/60 p-1.5 text-xs font-semibold scrollbar-none"
+            aria-label="Khu vực Cửa hàng v7"
+            className="flex w-full min-w-0 items-center gap-1.5 overflow-x-auto rounded-2xl border border-line bg-surface-muted/60 p-1.5 text-xs font-semibold no-scrollbar"
           >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'combos'}
+              onClick={() => handleSelectViewMode('combos')}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
+                viewMode === 'combos'
+                  ? 'bg-gradient-to-r from-indigo-600 to-fuchsia-600 text-white shadow-sm'
+                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
+              }`}
+            >
+              <Package className="h-4 w-4 shrink-0" />
+              <span>Bộ Chủ Đề</span>
+            </button>
+
             {SHOP_V5_SECTIONS.map((sec) => {
               const Icon = SECTION_ICONS[sec.id];
               const active = viewMode === 'catalog' && activeSection === sec.id;
@@ -3310,7 +3542,7 @@ export function ShopPage() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => handleSelectSection(sec.id)}
-                  className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
+                  className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
                     active
                       ? sec.id === 'mld_vault'
                         ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow-sm'
@@ -3323,38 +3555,61 @@ export function ShopPage() {
                 </button>
               );
             })}
-          </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => handleSelectViewMode(viewMode === 'combos' ? 'catalog' : 'combos')}
-              aria-pressed={viewMode === 'combos'}
-              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-bold transition-all ${
-                viewMode === 'combos'
-                  ? 'border-fuchsia-500 bg-gradient-to-r from-indigo-600 to-fuchsia-600 text-white shadow-sm'
-                  : 'border-line bg-surface text-ink hover:border-fuchsia-500/50 hover:bg-surface-muted'
+              role="tab"
+              aria-selected={viewMode === 'gacha' || viewMode === 'chests'}
+              onClick={() => handleSelectViewMode('gacha')}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
+                viewMode === 'gacha' || viewMode === 'chests'
+                  ? 'bg-gradient-to-r from-violet-600 to-amber-500 text-white shadow-sm'
+                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
               }`}
             >
-              <Package className="h-4 w-4 shrink-0" />
-              <span>Gói Combo</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
-                  viewMode === 'combos' ? 'bg-white/20 text-white' : 'bg-fuchsia-500/15 text-fuchsia-600 dark:text-fuchsia-300'
-                }`}
-              >
-                12
-              </span>
+              <Box className="h-4 w-4 shrink-0" />
+              <span>Triệu hồi & Rương</span>
             </button>
 
             <button
               type="button"
-              onClick={() => handleSelectViewMode(viewMode === 'events' ? 'catalog' : 'events')}
-              aria-pressed={viewMode === 'events'}
-              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-bold transition-all ${
+              role="tab"
+              aria-selected={viewMode === 'compendium'}
+              onClick={() => handleSelectViewMode('compendium')}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
+                viewMode === 'compendium'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
+              }`}
+            >
+              <BookOpen className="h-4 w-4 shrink-0" />
+              <span>Thư viện Vật phẩm</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'market'}
+              onClick={() => handleSelectViewMode('market')}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
+                viewMode === 'market'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
+              }`}
+            >
+              <Store className="h-4 w-4 shrink-0" />
+              <span>Chợ P2P</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'events'}
+              onClick={() => handleSelectViewMode('events')}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
                 viewMode === 'events'
-                  ? 'border-amber-500 bg-gradient-to-r from-amber-500 to-rose-500 text-white shadow-sm'
-                  : 'border-line bg-surface text-ink hover:border-amber-500/50 hover:bg-surface-muted'
+                  ? 'bg-gradient-to-r from-amber-500 to-rose-500 text-white shadow-sm'
+                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
               }`}
             >
               <Flame className="h-4 w-4 shrink-0" />
@@ -3363,31 +3618,62 @@ export function ShopPage() {
 
             <button
               type="button"
+              role="tab"
+              aria-selected={inventoryOnly}
               onClick={handleToggleInventory}
-              aria-pressed={inventoryOnly}
-              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-2xl border px-3.5 py-2 text-xs font-bold transition-all ${
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
                 inventoryOnly
-                  ? 'border-emerald-500 bg-emerald-600 text-white shadow-sm'
-                  : 'border-line bg-surface text-ink hover:border-accent-500/60 hover:bg-surface-muted'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
               }`}
             >
               <Backpack className="h-4 w-4 shrink-0" />
               <span>Túi đồ</span>
               <span
                 className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
-                  inventoryOnly ? 'bg-white/20 text-white' : 'bg-surface-muted text-ink-secondary'
+                  inventoryOnly ? 'bg-white/20 text-white' : 'bg-surface text-ink-secondary'
                 }`}
               >
                 {ownedTotalCount}
               </span>
             </button>
           </div>
+
+          {canScrollTabsRight && (
+            <button
+              type="button"
+              onClick={() => primaryTabStripRef.current?.scrollBy({ left: 260, behavior: 'smooth' })}
+              aria-label="Cuộn khu vực sang phải"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink-secondary shadow-sm hover:bg-surface-muted hover:text-ink"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        {/* Sticky Solid Filter Bar — hidden on Combos & Events views */}
-        {viewMode !== 'combos' && viewMode !== 'events' && (
-        <section className="ml-shop-sticky-bar sticky top-[var(--header-height)] z-20 -mx-2 mb-5 space-y-2.5 px-3 py-2.5">
-          <div className="flex items-center gap-2">
+        {/* P0.2 Sticky Solid Filter Bar — Zero Negative Margins, Zero Card Overlap! */}
+        {(viewMode === 'catalog' || viewMode === 'inventory') && (
+        <section
+          ref={stickyFilterRef}
+          className="ml-shop-sticky-bar sticky top-[calc(var(--header-height,64px)+6px)] mb-6 space-y-2.5 p-3"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBatchMode((v) => !v);
+                setBatchSelectedIds([]);
+              }}
+              aria-pressed={batchMode}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
+                batchMode
+                  ? 'border-fuchsia-500 bg-fuchsia-600 text-white'
+                  : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+              }`}
+            >
+              <CheckSquare className="h-4 w-4" />
+              <span>{batchMode ? `Đang chọn (${batchSelectedIds.length})` : 'Chọn hàng loạt'}</span>
+            </button>
             {/* Search Input */}
             <div className="relative min-w-0 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
@@ -3587,9 +3873,15 @@ export function ShopPage() {
         </section>
         )}
 
-        {/* Active Content: Combos / Events / Audio Studio / Mystery / Giftcode / Paginated Grid */}
+        {/* Active Content: Bundles / Gacha & Chests / Compendium / P2P Market / Events / Audio Studio / Paginated Grid */}
         {viewMode === 'combos' ? (
           <ComboPacksPanel />
+        ) : viewMode === 'gacha' || viewMode === 'chests' ? (
+          <GachaAndChestsPanel initialSubView={viewMode === 'chests' ? 'chests' : 'gacha'} />
+        ) : viewMode === 'compendium' ? (
+          <CompendiumPanel />
+        ) : viewMode === 'market' ? (
+          <MarketplacePanel />
         ) : viewMode === 'events' ? (
           <EventsHubContent
             compact
@@ -3727,10 +4019,10 @@ export function ShopPage() {
                 </button>
               </div>
             ) : (
-              <div className="w-full space-y-5 pt-1">
+              <div className="w-full space-y-5 pt-2">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                   {visiblePaginatedItems.map((entry) => (
-                    <div key={entry.id} className="ml-virtual-card">
+                    <div key={entry.id} className="ml-shop-card-anchor ml-virtual-card">
                       {renderUnifiedCard(entry)}
                     </div>
                   ))}
@@ -3777,6 +4069,86 @@ export function ShopPage() {
           </button>
         </div>
       )}
+
+      {/* Batch Buy / Batch Upgrade Floating Bar */}
+      {batchMode && batchSelectedIds.length > 0 && (
+        <div
+          style={{ zIndex: 'var(--z-modal, 50)' }}
+          className="fixed inset-x-3 bottom-4 mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-fuchsia-500/60 bg-surface px-4 py-3 shadow-2xl"
+        >
+          <div className="space-y-0.5 text-xs">
+            <p className="font-extrabold text-ink">
+              Đã chọn {batchSelectedIds.length} vật phẩm
+            </p>
+            <p className="font-mono text-[11px] text-ink-muted">
+              Tổng dự kiến: {batchCostSummary.total_mlc.toLocaleString('vi-VN')} MLC
+              {batchCostSummary.total_mld > 0 ? ` + ${batchCostSummary.total_mld} MLD` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {batchUnowned.length > 0 && (
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => void handleExecuteBatchBuy()}
+                className="btn-accent min-h-[42px] px-4 text-xs font-bold"
+              >
+                {batchBusy ? 'Đang mua...' : `Mua hàng loạt (${batchUnowned.length})`}
+              </button>
+            )}
+            {batchOwnedUpgradeable.length > 0 && (
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => void handleExecuteBatchUpgrade()}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-fuchsia-600 px-4 text-xs font-bold text-white hover:bg-fuchsia-700 disabled:opacity-50"
+              >
+                <ArrowUpCircle className="h-4 w-4" />
+                Nâng cấp hàng loạt ({batchOwnedUpgradeable.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setBatchSelectedIds([])}
+              className="btn-secondary min-h-[42px] px-3 text-xs"
+            >
+              Bỏ chọn
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Direct 7-Tier Upgrade Modal -> Triggers Worker B's Cinematic UpgradeCinemaModal */}
+      <DirectUpgradeModal
+        open={Boolean(directUpgradeTarget)}
+        itemId={directUpgradeTarget?.id || ''}
+        itemName={directUpgradeTarget?.name || ''}
+        currentTier={directUpgradeTarget?.tier || 1}
+        colors={directUpgradeTarget?.colors}
+        onClose={() => setDirectUpgradeTarget(null)}
+        onSuccess={(res) => {
+          setCinemaState({
+            open: true,
+            itemName: res.itemName,
+            fromTier: res.fromTier,
+            toTier: res.toTier,
+            costMlc: res.costMlc,
+            costMld: res.costMld,
+            colors: res.colors,
+          });
+        }}
+      />
+
+      <UpgradeCinemaModal
+        open={cinemaState.open}
+        itemName={cinemaState.itemName}
+        fromTier={cinemaState.fromTier}
+        toTier={cinemaState.toTier}
+        costMlc={cinemaState.costMlc}
+        costMld={cinemaState.costMld}
+        colors={cinemaState.colors}
+        onClose={() => setCinemaState((prev) => ({ ...prev, open: false }))}
+      />
 
       {/* 5-Second Full-Screen Interactive Live Preview Overlay */}
       <LivePreviewOverlay

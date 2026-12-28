@@ -1040,6 +1040,7 @@ pub fn build_archived_item_with_hash(
         verified_by: None,
         is_hidden: false,
         usage_count: 0,
+        real_usage_count: 0,
         upvotes: 0,
         upvoted_by: vec![],
         flag_count: 0,

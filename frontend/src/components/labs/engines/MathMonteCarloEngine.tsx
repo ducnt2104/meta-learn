@@ -41,11 +41,16 @@ export const MathMonteCarloEngine: React.FC<LabEngineProps> = ({
   params,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  graphicsTier,
   onEngineEvent,
 }) => {
   const initialMode = useMemo(() => detectMcMode(item.scene), [item.scene]);
   const [mode, setMode] = useState<McMode>(initialMode);
-  const [playing, setPlaying] = useState(!reduceMotion);
+  const [localPlaying, setLocalPlaying] = useState(!reduceMotion);
+  const playing = (shellPlaying !== undefined ? shellPlaying : localPlaying) && !reduceMotion;
   const [speed, setSpeed] = useState(12);
   const [sampleCount, setSampleCount] = useState(240);
   const [seed, setSeed] = useState(1);
@@ -57,13 +62,13 @@ export const MathMonteCarloEngine: React.FC<LabEngineProps> = ({
   const tickRef = useRef(0);
 
   useEffect(() => { setMode(initialMode); }, [item.id, initialMode]);
-  useEffect(() => { if (reduceMotion) setPlaying(false); }, [reduceMotion]);
+  useEffect(() => { if (reduceMotion) setLocalPlaying(false); }, [reduceMotion]);
 
-  const needleLen = clamp(pickParam(params, ['needle_len', 'l', 'L', 'length'], 0.8), 0.2, 1.0);
-  const lineSpacing = Math.max(needleLen, clamp(pickParam(params, ['line_spacing', 'd', 'D', 'spacing'], 1.0), 0.2, 5.0));
-  const cltSampleSize = Math.round(clamp(pickParam(params, ['sample_size', 'n', 'k', 'm'], 12), 1, 64));
-  const binomN = Math.round(clamp(pickParam(params, ['n', 'trials_n', 'steps'], 16), 4, 40));
-  const binomP = clamp(pickParam(params, ['p', 'prob', 'probability'], 0.5), 0, 1);
+  const needleLen = clamp(pickParam(params, ['needle_len', 'L_ndl', 'l', 'L', 'length'], 0.8), 0.2, 1.0);
+  const lineSpacing = Math.max(needleLen, clamp(pickParam(params, ['line_spacing', 'D_gap', 'd', 'D', 'spacing'], 1.0), 0.2, 5.0));
+  const cltSampleSize = Math.round(clamp(pickParam(params, ['sample_size', 'n_samp', 'n', 'k', 'm'], 12), 1, 64));
+  const binomN = Math.round(clamp(pickParam(params, ['n', 'n_tr', 'n_trials', 'trials_n', 'steps'], 16), 4, 40));
+  const binomP = clamp(pickParam(params, ['p', 'p_suc', 'p_true', 'prob', 'probability'], 0.5), 0, 1);
 
   const renderFrame = useCallback(
     (ctx: CanvasRenderingContext2D, frame: CanvasFrameInfo) => {
@@ -105,9 +110,12 @@ export const MathMonteCarloEngine: React.FC<LabEngineProps> = ({
   );
 
   const viewport = useCanvasViewport({
-    playing: playing && !reduceMotion,
+    playing,
     defaultWidth: 680,
     defaultHeight: 380,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: renderFrame,
   });
 
@@ -157,7 +165,7 @@ export const MathMonteCarloEngine: React.FC<LabEngineProps> = ({
           >
             <Plus className="h-3 w-3" /> 150
           </button>
-          <button type="button" onClick={() => setPlaying((p) => !p)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500">
+          <button type="button" onClick={() => setLocalPlaying((p) => !p)} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500">
             {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {playing ? 'Tạm dừng' : 'Chạy'}
           </button>
@@ -167,8 +175,8 @@ export const MathMonteCarloEngine: React.FC<LabEngineProps> = ({
         </div>
       </div>
 
-      <div ref={viewport.containerRef} className="relative h-[340px] w-full overflow-hidden rounded-xl border border-indigo-500/20 sm:h-[390px]">
-        <canvas ref={viewport.canvasRef} className="h-full w-full" />
+      <div ref={viewport.containerRef} className="relative h-[340px] w-full touch-none overflow-hidden rounded-xl border border-indigo-500/20 sm:h-[390px]">
+        <canvas ref={viewport.canvasRef} className="h-full w-full touch-none" />
       </div>
 
       <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">

@@ -9,7 +9,8 @@ use crate::economy_tx::{build_wallet_ws_patch, run_mlc_transaction, MlcTxSpec};
 use crate::error::{AppError, AppResult};
 use crate::leaderboard::build_azota_leaderboard_v2;
 use crate::models::{
-    now_iso, BountyPayoutRecord, BountyPoolStatus, Exam, ExamBountyPool, Submission,
+    now_iso, BountyPayoutRecord, BountyPoolStatus, Exam, ExamBountyPool, ExamRewardTierRule,
+    Submission,
 };
 use crate::models_v3::{
     BountyClaimDoc, ExamEquippedLoadout, ExamRewardRecordDoc, ExamShopItemDoc, MlcLedgerDoc,
@@ -223,11 +224,49 @@ pub fn validate_bounty_pool_config(pool: &ExamBountyPool) -> AppResult<()> {
         ));
     }
     let mode = pool.reward_mode.trim().to_ascii_lowercase();
-    if !mode.is_empty() && !matches!(mode.as_str(), "top_rank" | "completion" | "score_threshold") {
+    if !mode.is_empty()
+        && !matches!(
+            mode.as_str(),
+            "top_rank" | "completion" | "score_threshold" | "multi_tier"
+        )
+    {
         return Err(AppError::validation(
             "INVALID_REWARD_MODE",
-            "Chế độ trao thưởng phải là top_rank, completion hoặc score_threshold.",
+            "Chế độ trao thưởng phải là top_rank, completion, score_threshold hoặc multi_tier.",
         ));
+    }
+    if mode == "multi_tier" && !pool.reward_tiers.is_empty() {
+        let mut req_mlc = 0_i64;
+        let mut req_mld = 0_i64;
+        for r in &pool.reward_tiers {
+            if r.mlc < 0 || r.mld < 0 {
+                return Err(AppError::validation(
+                    "INVALID_TIER_REWARD",
+                    "Giá trị thưởng trong từng mốc không được âm.",
+                ));
+            }
+            let slots = r.max_slots() as i64;
+            req_mlc = req_mlc.saturating_add(r.mlc.saturating_mul(slots));
+            req_mld = req_mld.saturating_add(r.mld.saturating_mul(slots));
+        }
+        if req_mlc > pool.total_funded {
+            return Err(AppError::validation(
+                "BOUNTY_ESCROW_INSUFFICIENT_MLC",
+                format!(
+                    "Tổng quỹ MLC nạp ({}) chưa đủ cho tất cả các mốc thưởng đã cấu hình (cần tối thiểu {req_mlc} MLC).",
+                    pool.total_funded
+                ),
+            ));
+        }
+        if req_mld > pool.total_funded_mld {
+            return Err(AppError::validation(
+                "BOUNTY_ESCROW_INSUFFICIENT_MLD",
+                format!(
+                    "Tổng quỹ MLD nạp ({}) chưa đủ cho tất cả các mốc thưởng đã cấu hình (cần tối thiểu {req_mld} MLD).",
+                    pool.total_funded_mld
+                ),
+            ));
+        }
     }
     if pool.reward_mlc_per_winner < 0 || pool.reward_mld_per_winner < 0 {
         return Err(AppError::validation(
@@ -956,6 +995,7 @@ pub async fn fund_exam_bounty_escrow(
     let normalized_mode = match requested.reward_mode.trim().to_ascii_lowercase().as_str() {
         "completion" => "completion".to_string(),
         "score_threshold" => "score_threshold".to_string(),
+        "multi_tier" => "multi_tier".to_string(),
         _ => "top_rank".to_string(),
     };
 
@@ -976,6 +1016,8 @@ pub async fn fund_exam_bounty_escrow(
         top1_milestone_reward_mld: requested.top1_milestone_reward_mld.max(0),
         one_time_per_user: requested.one_time_per_user,
         jackpot_splits_pct: requested.jackpot_splits_pct,
+        reward_tiers: requested.reward_tiers.clone(),
+        attached_badge_ids: requested.attached_badge_ids.clone(),
         funded_by: Some(
             current
                 .funded_by
@@ -1197,6 +1239,8 @@ pub async fn try_award_exam_bounty_winner(
         payout_type: payout_type.to_string(),
         amount_mlc: pay_mlc,
         amount_mld: pay_mld,
+        items_granted: Vec::new(),
+        custom_badge_id: None,
         idempotency_key: idemp.clone(),
         paid_at: now.clone(),
     };
@@ -1320,6 +1364,8 @@ pub async fn try_award_top1_milestone_bounty(
         payout_type: "TOP1_MILESTONE".to_string(),
         amount_mlc: reward_mlc,
         amount_mld: reward_mld,
+        items_granted: Vec::new(),
+        custom_badge_id: None,
         idempotency_key: idemp.clone(),
         paid_at: now.clone(),
     };
@@ -1474,20 +1520,162 @@ pub async fn settle_exam_bounty_jackpot(
             None,
         );
 
-        let mut eligible_winners: Vec<(String, String, usize)> = Vec::new();
+        let mut all_ranked_users: Vec<(String, String, usize, f64)> = Vec::new();
         let mut seen_uid: HashSet<String> = HashSet::new();
         for entry in &lb.entries {
             if let Some(ref uid) = entry.student_id {
                 if !uid.trim().is_empty() && seen_uid.insert(uid.clone()) {
-                    eligible_winners.push((uid.clone(), entry.name.clone(), entry.rank));
-                    if eligible_winners.len() >= 3 {
-                        break;
-                    }
+                    all_ranked_users.push((uid.clone(), entry.name.clone(), entry.rank, entry.score));
                 }
             }
         }
+        let eligible_winners: Vec<(String, String, usize)> = all_ranked_users
+            .iter()
+            .take(3)
+            .map(|(u, n, r, _)| (u.clone(), n.clone(), *r))
+            .collect();
 
-        if eligible_winners.is_empty() {
+        if pool.reward_mode.eq_ignore_ascii_case("multi_tier") && !pool.reward_tiers.is_empty() {
+            // v7.0 Flexible Multi-Tier Exam Rewards Settlement (exact_rank, rank_range, score_threshold)
+            let mut rem_mlc = remaining;
+            let mut rem_mld = remaining_mld;
+            for (rule_idx, rule) in pool.reward_tiers.iter().enumerate() {
+                let mode_low = rule.mode.trim().to_ascii_lowercase();
+                let mut matched_users: Vec<(String, String, usize)> = Vec::new();
+                match mode_low.as_str() {
+                    "exact_rank" => {
+                        let target_rank = rule.rank_from.unwrap_or(1).max(1);
+                        if let Some((u, n, r, _)) = all_ranked_users.iter().find(|x| x.2 == target_rank) {
+                            matched_users.push((u.clone(), n.clone(), *r));
+                        }
+                    }
+                    "rank_range" => {
+                        let r_from = rule.rank_from.unwrap_or(1).max(1);
+                        let r_to = rule.rank_to.unwrap_or(r_from).max(r_from);
+                        for (u, n, r, _) in &all_ranked_users {
+                            if *r >= r_from && *r <= r_to {
+                                matched_users.push((u.clone(), n.clone(), *r));
+                            }
+                        }
+                    }
+                    "score_threshold" => {
+                        let min_s = rule.min_score.unwrap_or(0.0);
+                        let cap = rule.max_winners.unwrap_or(100).max(1) as usize;
+                        for (u, n, r, sc) in &all_ranked_users {
+                            if *sc >= min_s {
+                                matched_users.push((u.clone(), n.clone(), *r));
+                                if matched_users.len() >= cap {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
+                for (uid, name, rank) in matched_users {
+                    let pay_mlc = rule.mlc.max(0).min(rem_mlc);
+                    let pay_mld = rule.mld.max(0).min(rem_mld);
+                    let mut grant_items = rule.item_ids.clone();
+                    if let Some(ref bid) = rule.custom_badge_id {
+                        let btrim = bid.trim();
+                        if !btrim.is_empty() {
+                            grant_items.push(format!("teacher_badge:{btrim}"));
+                        }
+                    }
+                    if pay_mlc <= 0 && pay_mld <= 0 && grant_items.is_empty() {
+                        continue;
+                    }
+                    let idemp = format!("bounty_tier:{exam_id}:r{rule_idx}:{uid}");
+                    let tx = run_mlc_transaction(
+                        db,
+                        MlcTxSpec {
+                            user_id: uid.clone(),
+                            idempotency_key: idemp.clone(),
+                            kind: "BOUNTY_MULTI_TIER".to_string(),
+                            delta_mlc: pay_mlc,
+                            delta_mld: pay_mld,
+                            grant_items: grant_items.clone(),
+                            flow_type: Some("faucet".to_string()),
+                            metadata: json!({
+                                "exam_id": exam_id,
+                                "rank": rank,
+                                "rule_id": rule.id,
+                                "rule_label": rule.label,
+                                "custom_badge_id": rule.custom_badge_id,
+                                "title_vi": format!("Thưởng mốc thành tích Hạng #{rank} đề thi \"{}\"", exam_before.title),
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                    rem_mlc = (rem_mlc - pay_mlc).max(0);
+                    rem_mld = (rem_mld - pay_mld).max(0);
+                    total_disbursed += pay_mlc;
+                    total_disbursed_mld += pay_mld;
+                    new_payouts.push(BountyPayoutRecord {
+                        user_id: uid.clone(),
+                        display_name: name,
+                        rank,
+                        payout_type: "MULTI_TIER_REWARD".to_string(),
+                        amount_mlc: pay_mlc,
+                        amount_mld: pay_mld,
+                        items_granted: grant_items.clone(),
+                        custom_badge_id: rule.custom_badge_id.clone(),
+                        idempotency_key: idemp,
+                        paid_at: now.clone(),
+                    });
+                    let ws_patch = build_wallet_ws_patch(&tx.wallet, "bounty_multi_tier", &grant_items);
+                    state
+                        .realtime
+                        .push_user(&uid, RealtimeEvent::new("wallet:updated", None, ws_patch));
+                }
+            }
+
+            // Refund any unspent escrow remainder cleanly back to creator
+            if rem_mlc > 0 || rem_mld > 0 {
+                let creator_id = pool
+                    .funded_by
+                    .as_deref()
+                    .unwrap_or(&exam_before.creator_id);
+                let idemp = format!("bounty_tier_refund:{exam_id}");
+                let tx = run_mlc_transaction(
+                    db,
+                    MlcTxSpec {
+                        user_id: creator_id.to_string(),
+                        idempotency_key: idemp.clone(),
+                        kind: "EXAM_ESCROW_REFUND".to_string(),
+                        delta_mlc: rem_mlc,
+                        delta_mld: rem_mld,
+                        flow_type: Some("transfer".to_string()),
+                        metadata: json!({
+                            "exam_id": exam_id,
+                            "title_vi": format!("Hoàn quỹ dư sau chốt thưởng đa mốc đề \"{}\"", exam_before.title),
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                refunded_to_creator = rem_mlc;
+                refunded_to_creator_mld = rem_mld;
+                new_payouts.push(BountyPayoutRecord {
+                    user_id: creator_id.to_string(),
+                    display_name: exam_before.creator_name.clone(),
+                    rank: 0,
+                    payout_type: "CREATOR_REFUND".to_string(),
+                    amount_mlc: rem_mlc,
+                    amount_mld: rem_mld,
+                    items_granted: Vec::new(),
+                    custom_badge_id: None,
+                    idempotency_key: idemp,
+                    paid_at: now.clone(),
+                });
+                let ws_patch = build_wallet_ws_patch(&tx.wallet, "exam_escrow_refund", &[]);
+                state
+                    .realtime
+                    .push_user(creator_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
+            }
+        } else if eligible_winners.is_empty() {
             let creator_id = pool
                 .funded_by
                 .as_deref()
@@ -1521,6 +1709,8 @@ pub async fn settle_exam_bounty_jackpot(
                 payout_type: "CREATOR_REFUND".to_string(),
                 amount_mlc: remaining,
                 amount_mld: remaining_mld,
+                items_granted: Vec::new(),
+                custom_badge_id: None,
                 idempotency_key: idemp,
                 paid_at: now.clone(),
             });
@@ -1575,6 +1765,8 @@ pub async fn settle_exam_bounty_jackpot(
                     payout_type: "FINAL_JACKPOT".to_string(),
                     amount_mlc: amt_mlc,
                     amount_mld: amt_mld,
+                    items_granted: Vec::new(),
+                    custom_badge_id: None,
                     idempotency_key: idemp,
                     paid_at: now.clone(),
                 });
@@ -1713,6 +1905,10 @@ pub struct FundBountyRequest {
     pub one_time_per_user: bool,
     #[serde(default = "default_splits")]
     pub jackpot_splits_pct: [i64; 3],
+    #[serde(default)]
+    pub reward_tiers: Vec<ExamRewardTierRule>,
+    #[serde(default)]
+    pub attached_badge_ids: Vec<String>,
 }
 
 fn default_reward_mode_req() -> String {
@@ -1752,6 +1948,8 @@ pub async fn fund_exam_bounty_endpoint(
         top1_milestone_reward_mld: req.top1_milestone_reward_mld,
         one_time_per_user: req.one_time_per_user,
         jackpot_splits_pct: req.jackpot_splits_pct,
+        reward_tiers: req.reward_tiers,
+        attached_badge_ids: req.attached_badge_ids,
         ..Default::default()
     };
     let updated_pool = fund_exam_bounty_escrow(&state, &db, &auth.user.id, &exam, &spec).await?;
@@ -1848,6 +2046,8 @@ pub async fn refund_exam_bounty_endpoint(
             payout_type: "CREATOR_REFUND".to_string(),
             amount_mlc: refund_mlc,
             amount_mld: refund_mld,
+            items_granted: Vec::new(),
+            custom_badge_id: None,
             idempotency_key: idemp,
             paid_at: now.clone(),
         };
@@ -2217,9 +2417,72 @@ pub fn exam_shop_category_matches(item: &ExamShopItemDoc, requested: &str) -> bo
     )
 }
 
-/// Checks whether a user owns an Exam Room Shop item (free items `price_mlc == 0` are always owned).
+/// Checks whether a user owns an Exam Room Shop item (free items `price_mlc == 0` are always owned,
+/// matching canonical ID, `skin_key`, `theme:`-stripped, and case-insensitive aliases!).
 pub fn is_exam_shop_item_owned(owned_items: &[String], item: &ExamShopItemDoc) -> bool {
-    item.price_mlc == 0 || owned_items.iter().any(|o| o == &item.id)
+    if item.price_mlc <= 0 {
+        return true;
+    }
+    let canon_id = crate::models_v3::canonicalize_inventory_id(&item.id);
+    let canon_skin = crate::models_v3::canonicalize_inventory_id(&item.skin_key);
+    owned_items.iter().any(|o| {
+        let t = o.trim();
+        let co = crate::models_v3::canonicalize_inventory_id(t);
+        t.eq_ignore_ascii_case(&item.id)
+            || t.eq_ignore_ascii_case(&item.skin_key)
+            || (!canon_id.is_empty() && co == canon_id)
+            || (!canon_skin.is_empty() && co == canon_skin)
+    })
+}
+
+/// P0.1 Unified Exam Room Ownership Check against full `UserWalletDoc` + active Admin overrides:
+/// checks `inventory[canonical].quantity >= 1`, `owned_items` (canonical/alias/`skin_key`/`theme:`-insensitive),
+/// free items (`price_mlc <= 0`), active 0-price overrides, AND currently equipped slots (`equipped` & `exam_equipped`).
+pub fn is_exam_shop_item_owned_wallet(
+    wallet: &UserWalletDoc,
+    item: &ExamShopItemDoc,
+    active_overrides: &[crate::models_v3::ShopItemOverrideDoc],
+) -> bool {
+    if item.price_mlc <= 0 {
+        return true;
+    }
+    if active_overrides.iter().any(|ov| {
+        ov.is_active
+            && !ov.is_deleted
+            && (ov.id.eq_ignore_ascii_case(&item.id) || ov.id.eq_ignore_ascii_case(&item.skin_key))
+            && ov.price_mlc <= 0
+            && ov.price_mld <= 0
+    }) {
+        return true;
+    }
+    let canon_id = crate::models_v3::canonicalize_inventory_id(&item.id);
+    let canon_skin = crate::models_v3::canonicalize_inventory_id(&item.skin_key);
+    if wallet
+        .inventory
+        .get(&canon_id)
+        .map(|e| e.quantity >= 1)
+        .unwrap_or(false)
+        || (!canon_skin.is_empty()
+            && wallet
+                .inventory
+                .get(&canon_skin)
+                .map(|e| e.quantity >= 1)
+                .unwrap_or(false))
+    {
+        return true;
+    }
+    if is_exam_shop_item_owned(&wallet.owned_items, item) {
+        return true;
+    }
+    crate::catalog_registry::wallet_equipped_ids_all(wallet)
+        .into_iter()
+        .any(|eq| {
+            let ceq = crate::models_v3::canonicalize_inventory_id(eq);
+            eq.eq_ignore_ascii_case(&item.id)
+                || eq.eq_ignore_ascii_case(&item.skin_key)
+                || ceq == canon_id
+                || (!canon_skin.is_empty() && ceq == canon_skin)
+        })
 }
 
 /// Ensures legacy MongoDB records never leak technical FPS jargon into the Shop UI.
@@ -2495,8 +2758,10 @@ pub async fn equip_exam_shop_item(
             .ok_or_else(|| AppError::not_found("Không tìm thấy vật phẩm phòng thi này."))?,
     };
 
-    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
-    if !is_exam_shop_item_owned(&wallet.owned_items, &item) {
+    let _guard = state.lock_user(&auth.user.id).await;
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
+    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
+    if !is_exam_shop_item_owned_wallet(&wallet, &item, &overrides) {
         return Err(AppError::item_not_owned(
             item.id.clone(),
             "Bạn chưa sở hữu vật phẩm phòng thi này.",
@@ -2537,11 +2802,14 @@ pub async fn equip_exam_shop_item(
         .ok_or_else(|| AppError::not_found("Không tìm thấy ví."))?;
 
     let canonical = updated.exam_equipped.to_canonical();
+    state.cache.put_wallet_hot(&updated).await;
+    state.cache.bootstrap_cache.invalidate(&auth.user.id).await;
     Ok(Json(json!({
         "ok": true,
         "exam_equipped": updated.exam_equipped,
         "equipped_exam_loadout": canonical,
         "balance": updated.balance,
+        "wallet": updated,
     })))
 }
 

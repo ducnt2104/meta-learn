@@ -51,6 +51,82 @@ import { AvatarRenderer, BadgeRenderer } from '@/effects/AvatarRenderer';
 import { flushSubmissionQueue, subscribeQueueCount } from '@/lib/offlineQueue';
 import { routePrefetchHandlers } from '@/lib/routePrefetch';
 import { roleLabel } from '@/lib/format';
+import { realtimeWs } from '@/lib/ws';
+import {
+  getOrCreateGuestSid,
+  getPresenceSessionStartedMs,
+  sendPresenceHeartbeat,
+} from '@/lib/apiV7TeacherAdmin';
+
+function describeRouteActivity(pathname: string, search: string): {
+  pageLabel: string;
+  activityLabel: string;
+} {
+  if (pathname === '/') return { pageLabel: 'Trang chủ', activityLabel: 'Đang xem Trang chủ' };
+  if (pathname.startsWith('/exam/')) {
+    return { pageLabel: 'Phòng thi', activityLabel: 'Đang làm bài thi trực tuyến' };
+  }
+  if (pathname.startsWith('/exams/new') || pathname.startsWith('/exams/create') || pathname.includes('/edit')) {
+    return { pageLabel: 'Soạn đề thi', activityLabel: 'Đang biên tập đề thi' };
+  }
+  if (pathname.startsWith('/exams') || pathname.startsWith('/join')) {
+    return { pageLabel: 'Phòng thi', activityLabel: 'Đang tìm đề thi để luyện tập' };
+  }
+  if (pathname.startsWith('/classes')) {
+    return { pageLabel: 'Lớp học', activityLabel: 'Đang xem Lớp học & Bảng xếp hạng' };
+  }
+  if (pathname.startsWith('/shop')) {
+    const params = new URLSearchParams(search);
+    const tab = params.get('tab');
+    if (tab === 'market') return { pageLabel: 'Chợ Trao Đổi', activityLabel: 'Đang xem Chợ Trao Đổi vật phẩm' };
+    if (tab === 'compendium') return { pageLabel: 'Thư viện Vật phẩm', activityLabel: 'Đang xem Thư viện Vật phẩm' };
+    if (tab === 'gacha') return { pageLabel: 'Vòng quay & Rương', activityLabel: 'Đang mở Rương & Vòng quay' };
+    return { pageLabel: 'Cửa hàng', activityLabel: 'Đang xem Cửa hàng vật phẩm' };
+  }
+  if (pathname.startsWith('/events')) {
+    return { pageLabel: 'Sự kiện & Minigame', activityLabel: 'Đang tham gia Sự kiện & Minigame' };
+  }
+  if (pathname.startsWith('/quests')) {
+    return { pageLabel: 'Nhiệm vụ & Thẻ Học Tập', activityLabel: 'Đang xem Nhiệm vụ & Thẻ Học Tập' };
+  }
+  if (pathname.startsWith('/community')) {
+    return { pageLabel: 'Cộng đồng', activityLabel: 'Đang khám phá Cộng đồng & BXH' };
+  }
+  if (pathname.startsWith('/chat') || pathname.startsWith('/groups')) {
+    return { pageLabel: 'Trò chuyện', activityLabel: 'Đang trao đổi trong phòng chat' };
+  }
+  if (pathname.startsWith('/learn/lesson/')) {
+    return { pageLabel: 'Bài học tương tác', activityLabel: 'Đang học bài tương tác · Góc Học Tập' };
+  }
+  if (pathname.startsWith('/library')) {
+    return { pageLabel: 'Mô phỏng 2D/3D', activityLabel: 'Đang thực hành Mô phỏng 2D/3D' };
+  }
+  if (pathname.startsWith('/learn') || pathname.startsWith('/lessons')) {
+    return { pageLabel: 'Góc Học Tập', activityLabel: 'Đang học bài giảng & lộ trình' };
+  }
+  if (pathname.startsWith('/mistakes')) {
+    return { pageLabel: 'Sổ tay câu sai', activityLabel: 'Đang ôn tập Sổ tay câu sai' };
+  }
+  if (pathname.startsWith('/duel')) {
+    return { pageLabel: 'Đấu trường 1v1', activityLabel: 'Đang thi đấu trong Đấu trường' };
+  }
+  if (pathname.startsWith('/dashboard')) {
+    return { pageLabel: 'Bảng điều khiển', activityLabel: 'Đang xem Tổng quan học tập' };
+  }
+  if (pathname.startsWith('/teacher')) {
+    return { pageLabel: 'Góc Giảng dạy', activityLabel: 'Đang quản lý lớp & đề thi' };
+  }
+  if (pathname.startsWith('/admin')) {
+    return { pageLabel: 'Trung tâm Quản trị', activityLabel: 'Đang giám sát hệ thống' };
+  }
+  if (pathname.startsWith('/profile') || pathname.startsWith('/u/')) {
+    return { pageLabel: 'Hồ sơ cá nhân', activityLabel: 'Đang xem Hồ sơ học tập' };
+  }
+  if (pathname.startsWith('/settings')) {
+    return { pageLabel: 'Cài đặt', activityLabel: 'Đang tùy chỉnh giao diện & cài đặt' };
+  }
+  return { pageLabel: pathname, activityLabel: 'Đang trực tuyến trên MetaLearn' };
+}
 
 interface PrimaryNavGroup {
   id: 'overview' | 'learn' | 'exam' | 'classes' | 'events' | 'settings';
@@ -82,8 +158,97 @@ export function Layout({ children }: { children: React.ReactNode }) {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [queuedCount, setQueuedCount] = useState(0);
+  const isExamRoom = location.pathname.startsWith('/exam/');
 
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const desktopHeaderRef = useRef<HTMLElement | null>(null);
+  const mobileHeaderRef = useRef<HTMLElement | null>(null);
+  const customPresenceDetailRef = useRef<{
+    activityLabel?: string;
+    detail?: string;
+  } | null>(null);
+
+  // Sync CSS variable --header-height accurately across desktop/mobile & zen mode
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const syncHeaderHeight = () => {
+      const isDesktop = window.matchMedia('(min-width: 768px)').matches;
+      const el = isDesktop ? desktopHeaderRef.current : mobileHeaderRef.current;
+      const measured = el && el.offsetHeight > 0 ? el.offsetHeight : isDesktop ? 64 : 56;
+      const hidden = zenMode && (isDesktop || isExamRoom);
+      document.documentElement.style.setProperty(
+        '--header-height',
+        `${hidden ? 0 : measured}px`
+      );
+    };
+    syncHeaderHeight();
+    window.addEventListener('resize', syncHeaderHeight);
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(syncHeaderHeight)
+        : null;
+    if (ro) {
+      if (desktopHeaderRef.current) ro.observe(desktopHeaderRef.current);
+      if (mobileHeaderRef.current) ro.observe(mobileHeaderRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', syncHeaderHeight);
+      ro?.disconnect();
+    };
+  }, [zenMode, isExamRoom]);
+
+  // Automatic lightweight real-time presence reporter (both authenticated members and guests)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const startedAtMs = getPresenceSessionStartedMs();
+    const guestSid = isAuthenticated ? undefined : getOrCreateGuestSid();
+
+    const reportNow = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const base = describeRouteActivity(location.pathname, location.search);
+      const override = customPresenceDetailRef.current;
+      const activityLabel = override?.activityLabel || base.activityLabel;
+      const detail = override?.detail || undefined;
+      const payload = {
+        page: location.pathname,
+        page_label: base.pageLabel,
+        activity_label: activityLabel,
+        detail,
+        started_at_ms: startedAtMs,
+      };
+      if (isAuthenticated && realtimeWs.isConnected()) {
+        realtimeWs.sendPresenceActivity(payload);
+      }
+      void sendPresenceHeartbeat({
+        ...payload,
+        guest_sid: guestSid,
+      });
+    };
+
+    // Reset route-scoped custom detail when switching path
+    customPresenceDetailRef.current = null;
+    reportNow();
+
+    const onCustomPresence = (ev: Event) => {
+      const ce = ev as CustomEvent<{ activityLabel?: string; detail?: string } | null>;
+      if (!ce.detail) {
+        customPresenceDetailRef.current = null;
+      } else {
+        customPresenceDetailRef.current = {
+          activityLabel: ce.detail.activityLabel,
+          detail: ce.detail.detail,
+        };
+      }
+      reportNow();
+    };
+
+    window.addEventListener('metalearn:presence-context', onCustomPresence);
+    const interval = window.setInterval(reportNow, 15_000);
+    return () => {
+      window.removeEventListener('metalearn:presence-context', onCustomPresence);
+      window.clearInterval(interval);
+    };
+  }, [location.pathname, location.search, isAuthenticated]);
 
   useEffect(() => {
     setProfileMenuOpen(false);
@@ -123,8 +288,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('metalearn:set-exam-focus', onExamFocus);
     };
   }, []);
-
-  const isExamRoom = location.pathname.startsWith('/exam/');
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -247,7 +410,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     activeTheme === 'sakura';
 
   return (
-    <div className="app-shell flex min-h-screen bg-canvas text-ink">
+    <div className="app-shell flex min-h-screen w-full max-w-full overflow-x-clip bg-canvas text-ink">
       {/* Flat Minimal Desktop Sidebar (>= 768px): strictly 5 flat links + compact Profile Popover */}
       {!zenMode && (
         <aside className="no-print hidden w-60 shrink-0 flex-col border-r border-line bg-surface md:sticky md:top-0 md:z-30 md:flex md:h-screen md:overflow-hidden">
@@ -361,7 +524,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   }
                 >
                   <Target className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">Nhiệm vụ & Study Pass</span>
+                  <span className="truncate">Nhiệm vụ & Thẻ Học Tập</span>
                 </NavLink>
               </div>
             )}
@@ -478,7 +641,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
         {/* Desktop Topbar Header (>= 768px) — solid opaque surface, strict z-30 */}
         {!zenMode && (
-          <header className="no-print sticky top-0 z-30 hidden h-[var(--header-height)] items-center justify-between gap-3 border-b border-line bg-surface px-5 md:flex">
+          <header
+            ref={desktopHeaderRef}
+            className="no-print sticky top-0 z-30 hidden h-[var(--header-height)] items-center justify-between gap-3 border-b border-line bg-surface px-5 md:flex"
+          >
             <button
               type="button"
               data-tour-id="header-search-btn"
@@ -530,7 +696,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
         {/* Mobile Topbar (< 768px) — solid opaque surface, strict z-30, 56px height */}
         {!(zenMode && isExamRoom) && (
-          <header className="no-print sticky top-0 z-30 flex h-[var(--header-height)] items-center justify-between gap-1.5 border-b border-line bg-surface px-2.5 sm:gap-2 sm:px-4 md:hidden">
+          <header
+            ref={mobileHeaderRef}
+            className="no-print sticky top-0 z-30 flex h-[var(--header-height)] items-center justify-between gap-1.5 border-b border-line bg-surface px-2.5 sm:gap-2 sm:px-4 md:hidden"
+          >
             <Link to="/" className="flex min-w-0 items-center gap-2">
               <BrandLogo className="h-6 w-6 shrink-0" />
               <span className="hidden truncate text-sm font-semibold tracking-tight text-ink min-[440px]:inline">
@@ -541,7 +710,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <Link
                 to="/events"
                 {...routePrefetchHandlers('/events')}
-                className="flex h-10 items-center gap-1 rounded-full bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                className="flex min-h-[44px] items-center gap-1 rounded-full bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
                 aria-label="Sự kiện"
                 title="Sự kiện & Ưu đãi"
               >

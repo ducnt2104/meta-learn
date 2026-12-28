@@ -160,73 +160,30 @@ export interface UpgradeTierCost {
   badgeLabel: string;
 }
 
-export function computeUpgradeTierCost(currentTier: number, rarity: Rarity = 'epic'): UpgradeTierCost | null {
+export function computeUpgradeTierCost(currentTier: number, _rarity: Rarity = 'epic'): UpgradeTierCost | null {
   const safeTier = Math.max(1, Math.floor(currentTier || 1));
-  if (safeTier >= 4) return null;
+  if (safeTier >= 7) return null;
 
-  if (isWasmMainReady()) {
-    try {
-      const wasm = getWasmSync() as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
-      const raw = wasm.shop_compute_upgrade_cost_json?.('cosmetic', safeTier, rarity);
-      if (typeof raw === 'string' && raw.length > 2) {
-        const parsed = JSON.parse(raw) as {
-          can_upgrade?: boolean;
-          next_tier?: number;
-          cost_mlc?: number;
-          cost_mld?: number;
-          mlc_cost?: number;
-          mld_cost?: number;
-          mlc?: number;
-          mld?: number;
-        };
-        if (parsed.can_upgrade === false) return null;
-        const toTier = parsed.next_tier ?? safeTier + 1;
-        const mlc = parsed.cost_mlc ?? parsed.mlc_cost ?? parsed.mlc ?? (toTier === 2 ? 350 : toTier === 3 ? 800 : 1800);
-        const mld = parsed.cost_mld ?? parsed.mld_cost ?? parsed.mld ?? (toTier === 2 ? 2 : toTier === 3 ? 5 : 12);
-        return {
-          fromTier: safeTier,
-          toTier,
-          mlc,
-          mld,
-          badgeLabel: toTier === 4 ? 'Bậc 4 Tối Thượng' : `Bậc ${toTier}`,
-          label:
-            toTier === 4
-              ? `Nâng Bậc 4 Tối Thượng · ${mlc.toLocaleString('vi-VN')} MLC + ${mld} MLD`
-              : `Nâng Bậc ${toTier} · ${mlc.toLocaleString('vi-VN')} MLC + ${mld} MLD`,
-        };
-      }
-    } catch {
-      // Fall through cleanly to JS fallback
-    }
-  }
+  // Exact Frozen Contract v7.0 7-Tier Evolution Schedule
+  const schedule: Readonly<Record<number, { toTier: number; mlc: number; mld: number; badgeLabel: string }>> = {
+    1: { toTier: 2, mlc: 600, mld: 8, badgeLabel: 'Bậc 2 · Tinh Anh' },
+    2: { toTier: 3, mlc: 1600, mld: 20, badgeLabel: 'Bậc 3 · Sử Thi' },
+    3: { toTier: 4, mlc: 3800, mld: 45, badgeLabel: 'Bậc 4 · Tối Thượng' },
+    4: { toTier: 5, mlc: 8500, mld: 95, badgeLabel: 'Bậc 5 · Huyền Thoại (S)' },
+    5: { toTier: 6, mlc: 18000, mld: 180, badgeLabel: 'Bậc 6 · Thần Thoại (SS)' },
+    6: { toTier: 7, mlc: 36000, mld: 340, badgeLabel: 'Bậc 7 · Siêu Việt (SSS)' },
+  };
 
-  if (safeTier === 1) {
-    return {
-      fromTier: 1,
-      toTier: 2,
-      mlc: 350,
-      mld: 2,
-      badgeLabel: 'Bậc 2',
-      label: 'Nâng Bậc 2 · 350 MLC + 2 MLD',
-    };
-  }
-  if (safeTier === 2) {
-    return {
-      fromTier: 2,
-      toTier: 3,
-      mlc: 800,
-      mld: 5,
-      badgeLabel: 'Bậc 3',
-      label: 'Nâng Bậc 3 · 800 MLC + 5 MLD',
-    };
-  }
+  const step = schedule[safeTier];
+  if (!step) return null;
+
   return {
-    fromTier: 3,
-    toTier: 4,
-    mlc: 1800,
-    mld: 12,
-    badgeLabel: 'Bậc 4 Tối Thượng',
-    label: 'Nâng Bậc 4 Tối Thượng · 1.800 MLC + 12 MLD',
+    fromTier: safeTier,
+    toTier: step.toTier,
+    mlc: step.mlc,
+    mld: step.mld,
+    badgeLabel: step.badgeLabel,
+    label: `Nâng ${step.badgeLabel} · ${step.mlc.toLocaleString('vi-VN')} MLC + ${step.mld} MLD`,
   };
 }
 

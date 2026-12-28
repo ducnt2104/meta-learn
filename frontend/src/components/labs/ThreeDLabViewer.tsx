@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { Atom, Box, Globe2, Pause, Play, RotateCcw, Sparkles, Tag } from 'lucide-react';
 import { MathText } from '@/components/MathText';
 import { useTheme } from '@/contexts/ThemeContext';
+import { useGraphics } from '@/contexts/GraphicsContext';
 import { attachWebGLContextLossGuard, useCanvasViewport } from '@/hooks/useCanvasViewport';
 import { getWasmSync } from '@/lib/wasmRuntime';
 import { clamp, safeSqrt } from './labMath';
@@ -661,6 +662,7 @@ export function ThreeDLabViewer({
   showQuiz = !compact,
 }: ThreeDLabViewerProps) {
   const { settings } = useTheme();
+  const { tier: graphicsTier } = useGraphics();
   const [domain, setDomain] = useState<ThreeDDomain>(initialDomain);
   const [geoModel, setGeoModel] = useState<GeometryModelId>(
     initialModel === 'prism' || initialModel === 'sphere' ? initialModel : 'pyramid'
@@ -687,6 +689,7 @@ export function ThreeDLabViewer({
     playing: autoSpin && !settings.lowSpecMode && !settings.reduceMotion && !contextLost,
     defaultWidth: 640,
     defaultHeight: compact ? 340 : 430,
+    graphicsTier,
   });
   const effectiveReduce = settings.lowSpecMode || settings.reduceMotion || viewport.effectiveReducedMotion;
 
@@ -845,14 +848,14 @@ export function ThreeDLabViewer({
       {/* 3D Canvas Viewport */}
       <div
         ref={viewport.containerRef}
-        className={`relative w-full overflow-hidden rounded-2xl border border-line bg-slate-950 ${
+        className={`relative w-full overflow-hidden rounded-2xl border border-line bg-slate-950 touch-none ${
           compact ? 'h-[340px]' : 'h-[430px]'
         }`}
       >
         {contextLost ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center text-xs text-slate-200">
             <p className="font-semibold text-amber-400">
-              Ngữ cảnh WebGL 3D tạm thời bị mất (context lost).
+              Ngữ cảnh đồ họa 3D tạm thời bị gián đoạn.
             </p>
             <button
               type="button"

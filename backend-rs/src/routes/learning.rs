@@ -2528,6 +2528,430 @@ fn fallback_modules(path: &LearningPath, report: &DiagnosticReport) -> Vec<Learn
     ]
 }
 
+// =========================================================================
+// WAVE 2: INTERACTIVE CURRICULUM PROGRESS, NOTES, BOOKMARKS & ANTI-FARM COMPLETION
+// =========================================================================
+
+pub const CURRICULUM_COMPLETE_MLC: i64 = 45;
+pub const CURRICULUM_COMPLETE_XP: u64 = 60;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurriculumCompletionDecision {
+    pub next_status: String,
+    pub passed: bool,
+    pub already_rewarded: bool,
+    pub mlc_awarded: i64,
+    pub xp_awarded: u64,
+    pub idempotency_key: String,
+}
+
+/// Pure anti-farm completion evaluator (100% unit-testable):
+/// - Requires `score_pct >= 70` to pass (`completed` for 70..=89, `mastered` for >= 90).
+/// - Awards `+45 MLC` and `+60 XP` **EXACTLY ONCE** per `(user_id, lesson_id)` via deterministic idempotency key!
+pub fn evaluate_curriculum_completion_idempotent(
+    user_id: &str,
+    lesson_id: &str,
+    score_pct: u32,
+    prev_status: Option<&str>,
+    already_claimed: bool,
+) -> CurriculumCompletionDecision {
+    let clamped = score_pct.min(100);
+    let passed = clamped >= 70;
+    let idemp = format!(
+        "curriculum_complete:{}:{}",
+        user_id.trim(),
+        lesson_id.trim().to_ascii_lowercase()
+    );
+    let next_status = if passed {
+        if clamped >= 90 || prev_status == Some("mastered") {
+            "mastered".to_string()
+        } else {
+            "completed".to_string()
+        }
+    } else if matches!(prev_status, Some("completed") | Some("mastered")) {
+        prev_status.unwrap_or("completed").to_string()
+    } else {
+        "in_progress".to_string()
+    };
+
+    if passed && !already_claimed {
+        CurriculumCompletionDecision {
+            next_status,
+            passed: true,
+            already_rewarded: false,
+            mlc_awarded: CURRICULUM_COMPLETE_MLC,
+            xp_awarded: CURRICULUM_COMPLETE_XP,
+            idempotency_key: idemp,
+        }
+    } else {
+        CurriculumCompletionDecision {
+            next_status,
+            passed,
+            already_rewarded: already_claimed,
+            mlc_awarded: 0,
+            xp_awarded: 0,
+            idempotency_key: idemp,
+        }
+    }
+}
+
+fn sanitize_lesson_id(raw: &str) -> AppResult<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+        .take(120)
+        .collect();
+    if clean.len() < 2 {
+        return Err(AppError::validation(
+            "INVALID_LESSON_ID",
+            "Mã bài học không hợp lệ.",
+        ));
+    }
+    Ok(clean)
+}
+
+/// `GET /api/learning/curriculum/progress` — Returns real per-user curriculum progress map & most recent resume lesson (zero mock!).
+pub async fn get_curriculum_progress(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let docs = db
+        .col::<crate::models_v3::CurriculumProgressDoc>("curriculum_progress")
+        .find(doc! { "user_id": &auth.user.id })
+        .sort(doc! { "updated_at_ms": -1 })
+        .limit(300)
+        .await?
+        .try_collect::<Vec<_>>()
+        .await?;
+
+    let mut items = serde_json::Map::new();
+    let mut resume_in_progress: Option<serde_json::Value> = None;
+    let mut resume_any: Option<serde_json::Value> = None;
+
+    for d in docs {
+        let val = json!({
+            "lesson_id": d.lesson_id,
+            "status": d.status,
+            "progress_pct": d.progress_pct,
+            "last_section_id": d.last_section_id,
+            "checkpoint_score_pct": d.checkpoint_score_pct,
+            "completed_at": d.completed_at,
+            "updated_at": d.updated_at,
+            "bookmarked": d.bookmarked,
+            "note": d.note,
+            "reward_claimed": d.reward_claimed,
+        });
+        if resume_in_progress.is_none() && d.status == "in_progress" {
+            resume_in_progress = Some(val.clone());
+        }
+        if resume_any.is_none() && d.status != "not_started" {
+            resume_any = Some(val.clone());
+        }
+        items.insert(d.lesson_id, val);
+    }
+
+    Ok(Json(json!({
+        "items": items,
+        "resume_lesson": resume_in_progress.or(resume_any),
+    })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct SaveCurriculumStateRequest {
+    #[serde(default)]
+    pub last_section_id: Option<String>,
+    #[serde(default)]
+    pub progress_pct: Option<u32>,
+    #[serde(default)]
+    pub bookmarked: Option<bool>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub study_seconds_delta: Option<u64>,
+}
+
+/// `PUT /api/learning/curriculum/{lesson_id}/state` — Saves section scroll progress, bookmark, XSS-safe personal note,
+/// and increments anti-spam `real_usage_count` (max 1/user/lesson/day) for real Admin KPI accuracy!
+pub async fn save_curriculum_lesson_state(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(raw_lesson_id): Path<String>,
+    Json(req): Json<SaveCurriculumStateRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let lesson_id = sanitize_lesson_id(&raw_lesson_id)?;
+    let db = state.db.get().await?;
+    let col = db.col::<crate::models_v3::CurriculumProgressDoc>("curriculum_progress");
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let existing = col
+        .find_one(doc! { "user_id": &auth.user.id, "lesson_id": &lesson_id })
+        .await?;
+
+    let prev_status = existing.as_ref().map(|e| e.status.as_str()).unwrap_or("not_started");
+    let next_status = if matches!(prev_status, "completed" | "mastered") {
+        prev_status.to_string()
+    } else {
+        "in_progress".to_string()
+    };
+    let next_pct = match req.progress_pct {
+        Some(p) => existing
+            .as_ref()
+            .map(|e| e.progress_pct)
+            .unwrap_or(0)
+            .max(p.min(100)),
+        None => existing.as_ref().map(|e| e.progress_pct).unwrap_or(5),
+    };
+    let next_section = req
+        .last_section_id
+        .as_deref()
+        .map(|s| crate::routes::v7_social_events::sanitize_strict_label(s, 80))
+        .filter(|s| !s.is_empty())
+        .or_else(|| existing.as_ref().and_then(|e| e.last_section_id.clone()));
+    let next_bookmarked = req
+        .bookmarked
+        .unwrap_or_else(|| existing.as_ref().map(|e| e.bookmarked).unwrap_or(false));
+    let next_note = match req.note.as_deref() {
+        Some(n) => crate::routes::chat::sanitize_chat_xss(n)
+            .chars()
+            .take(4000)
+            .collect(),
+        None => existing.as_ref().map(|e| e.note.clone()).unwrap_or_default(),
+    };
+    let add_secs = req.study_seconds_delta.unwrap_or(0).min(3600);
+    let total_secs = existing
+        .as_ref()
+        .map(|e| e.study_seconds)
+        .unwrap_or(0)
+        .saturating_add(add_secs);
+
+    let updated = crate::models_v3::CurriculumProgressDoc {
+        id: format!("curprog:{}:{lesson_id}", auth.user.id),
+        user_id: auth.user.id.clone(),
+        lesson_id: lesson_id.clone(),
+        status: next_status,
+        progress_pct: next_pct,
+        last_section_id: next_section,
+        checkpoint_score_pct: existing.as_ref().and_then(|e| e.checkpoint_score_pct),
+        completed_at: existing.as_ref().and_then(|e| e.completed_at.clone()),
+        bookmarked: next_bookmarked,
+        note: next_note,
+        study_seconds: total_secs,
+        reward_claimed: existing.as_ref().map(|e| e.reward_claimed).unwrap_or(false),
+        updated_at: now.clone(),
+        updated_at_ms: now_ms,
+    };
+
+    col.replace_one(
+        doc! { "user_id": &auth.user.id, "lesson_id": &lesson_id },
+        &updated,
+    )
+    .upsert(true)
+    .await?;
+
+    // Anti-spam real usage tracking (max 1/user/lesson/day)
+    let _ = crate::routes::library::record_real_material_usage(
+        &db,
+        &format!("u:{}", auth.user.id),
+        &lesson_id,
+    )
+    .await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "progress": {
+            "lesson_id": updated.lesson_id,
+            "status": updated.status,
+            "progress_pct": updated.progress_pct,
+            "last_section_id": updated.last_section_id,
+            "checkpoint_score_pct": updated.checkpoint_score_pct,
+            "completed_at": updated.completed_at,
+            "updated_at": updated.updated_at,
+            "bookmarked": updated.bookmarked,
+            "note": updated.note,
+            "reward_claimed": updated.reward_claimed,
+        }
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CompleteCurriculumLessonRequest {
+    pub score_pct: u32,
+    #[serde(default)]
+    pub correct_count: u32,
+    #[serde(default)]
+    pub total_count: u32,
+}
+
+/// `POST /api/learning/curriculum/{lesson_id}/complete` — Anti-farm checkpoint completion:
+/// Requires `score_pct >= 70`; awards `+45 MLC` and `+60 XP` **EXACTLY ONCE** per `(user_id, lesson_id)`
+/// using Per-User Async Mutex + deterministic idempotency key `curriculum_complete:{user_id}:{lesson_id}`!
+pub async fn complete_curriculum_lesson(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(raw_lesson_id): Path<String>,
+    Json(req): Json<CompleteCurriculumLessonRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let lesson_id = sanitize_lesson_id(&raw_lesson_id)?;
+    let _guard = state.lock_user(&auth.user.id).await;
+    let db = state.db.get().await?;
+    let col = db.col::<crate::models_v3::CurriculumProgressDoc>("curriculum_progress");
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let existing = col
+        .find_one(doc! { "user_id": &auth.user.id, "lesson_id": &lesson_id })
+        .await?;
+    let already_claimed = existing.as_ref().map(|e| e.reward_claimed).unwrap_or(false);
+    let decision = evaluate_curriculum_completion_idempotent(
+        &auth.user.id,
+        &lesson_id,
+        req.score_pct,
+        existing.as_ref().map(|e| e.status.as_str()),
+        already_claimed,
+    );
+
+    let best_score = existing
+        .as_ref()
+        .and_then(|e| e.checkpoint_score_pct)
+        .unwrap_or(0)
+        .max(req.score_pct.min(100));
+    let completed_at = if decision.passed {
+        existing
+            .as_ref()
+            .and_then(|e| e.completed_at.clone())
+            .or_else(|| Some(now.clone()))
+    } else {
+        existing.as_ref().and_then(|e| e.completed_at.clone())
+    };
+
+    let updated = crate::models_v3::CurriculumProgressDoc {
+        id: format!("curprog:{}:{lesson_id}", auth.user.id),
+        user_id: auth.user.id.clone(),
+        lesson_id: lesson_id.clone(),
+        status: decision.next_status.clone(),
+        progress_pct: if decision.passed {
+            100
+        } else {
+            existing.as_ref().map(|e| e.progress_pct).unwrap_or(60).max(60)
+        },
+        last_section_id: existing.as_ref().and_then(|e| e.last_section_id.clone()),
+        checkpoint_score_pct: Some(best_score),
+        completed_at,
+        bookmarked: existing.as_ref().map(|e| e.bookmarked).unwrap_or(false),
+        note: existing.as_ref().map(|e| e.note.clone()).unwrap_or_default(),
+        study_seconds: existing.as_ref().map(|e| e.study_seconds).unwrap_or(0),
+        reward_claimed: already_claimed || decision.passed,
+        updated_at: now.clone(),
+        updated_at_ms: now_ms,
+    };
+
+    col.replace_one(
+        doc! { "user_id": &auth.user.id, "lesson_id": &lesson_id },
+        &updated,
+    )
+    .upsert(true)
+    .await?;
+
+    let _ = crate::routes::library::record_real_material_usage(
+        &db,
+        &format!("u:{}", auth.user.id),
+        &lesson_id,
+    )
+    .await;
+
+    let mut awarded_mlc = 0_i64;
+    let mut awarded_xp = 0_u64;
+    let mut already_rewarded = decision.already_rewarded;
+    let mut wallet_out = None;
+
+    if decision.mlc_awarded > 0 || decision.xp_awarded > 0 {
+        let tx = crate::economy_tx::run_mlc_transaction_cached(
+            &state,
+            &db,
+            crate::economy_tx::MlcTxSpec {
+                user_id: auth.user.id.clone(),
+                idempotency_key: decision.idempotency_key.clone(),
+                kind: "CURRICULUM_LESSON_COMPLETE".to_string(),
+                delta_mlc: decision.mlc_awarded,
+                delta_exp: decision.xp_awarded,
+                flow_type: Some("faucet".to_string()),
+                metadata: json!({
+                    "lesson_id": &lesson_id,
+                    "score_pct": req.score_pct,
+                    "correct_count": req.correct_count,
+                    "total_count": req.total_count,
+                    "title_vi": format!("Hoàn thành bài học tương tác ({lesson_id})"),
+                }),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        if tx.duplicate {
+            already_rewarded = true;
+        } else {
+            awarded_mlc = decision.mlc_awarded;
+            awarded_xp = decision.xp_awarded;
+            state.realtime.push_user(
+                &auth.user.id,
+                crate::realtime::RealtimeEvent::new(
+                    "wallet:updated",
+                    None,
+                    crate::economy_tx::build_wallet_ws_patch(&tx.wallet, "curriculum_complete", &[]),
+                ),
+            );
+            let _ = crate::routes::quests::record_quest_action(
+                &db,
+                &state.realtime,
+                &auth.user.id,
+                "lab_run",
+                1,
+            )
+            .await;
+        }
+        wallet_out = Some(tx.wallet);
+    }
+
+    let message = if !decision.passed {
+        format!(
+            "Bạn đạt {}% (cần tối thiểu 70% để hoàn thành bài học và nhận thưởng).",
+            req.score_pct.min(100)
+        )
+    } else if already_rewarded {
+        "Bạn đã ôn lại thành công bài học này (thưởng hoàn thành lần đầu đã được nhận trước đó).".to_string()
+    } else {
+        format!("Xuất sắc! Hoàn thành bài học (+{awarded_mlc} MLC · +{awarded_xp} XP).")
+    };
+
+    Ok(Json(json!({
+        "ok": true,
+        "lesson_id": lesson_id,
+        "status": updated.status,
+        "score_pct": req.score_pct.min(100),
+        "passed": decision.passed,
+        "already_rewarded": already_rewarded,
+        "mlc_awarded": awarded_mlc,
+        "xp_awarded": awarded_xp,
+        "progress": {
+            "lesson_id": updated.lesson_id,
+            "status": updated.status,
+            "progress_pct": updated.progress_pct,
+            "last_section_id": updated.last_section_id,
+            "checkpoint_score_pct": updated.checkpoint_score_pct,
+            "completed_at": updated.completed_at,
+            "updated_at": updated.updated_at,
+            "bookmarked": updated.bookmarked,
+            "note": updated.note,
+            "reward_claimed": updated.reward_claimed,
+        },
+        "wallet": wallet_out,
+        "message": message,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

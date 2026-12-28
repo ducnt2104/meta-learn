@@ -20,6 +20,7 @@ import {
 } from '@/catalog';
 import { getRarityMeta } from '@/catalog/types';
 import { computeUpgradeTierCost } from '@/catalog/shopTaxonomy';
+import { getTierDisplayMetaV7 } from '@/lib/apiV7ShopSocial';
 import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
 import { playSfx } from '@/effects/soundEngine';
 import { useInViewport } from '@/hooks/useInViewport';
@@ -33,7 +34,11 @@ export interface V3ShopItemCardProps {
   reduceMotion?: boolean;
   graphicsTier?: number;
   cosmeticTier?: number;
+  quantity?: number;
   upgradingTier?: boolean;
+  batchMode?: boolean;
+  batchSelected?: boolean;
+  onToggleBatchSelect?: () => void;
   currentUserAvatarId?: string | null;
   currentUserCustomAvatarUrl?: string | null;
   currentUserDisplayName?: string | null;
@@ -77,7 +82,11 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
     reduceMotion = false,
     graphicsTier = 4,
     cosmeticTier = 1,
+    quantity = 1,
     upgradingTier = false,
+    batchMode = false,
+    batchSelected = false,
+    onToggleBatchSelect,
     currentUserAvatarId,
     currentUserCustomAvatarUrl,
     currentUserDisplayName,
@@ -101,14 +110,8 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
         ? computeUpgradeTierCost(cosmeticTier, item.rarity)
         : null;
 
-    const tierCardClass =
-      cosmeticTier >= 4
-        ? 'ml-tier-card-4 ml-card-3d-tilt'
-        : cosmeticTier === 3
-        ? 'ml-tier-card-3 ml-card-3d-tilt'
-        : cosmeticTier === 2
-        ? 'ml-tier-card-2'
-        : '';
+    const tierMeta = getTierDisplayMetaV7(cosmeticTier);
+    const tierCardClass = cosmeticTier >= 2 ? tierMeta.cardClass : '';
 
     const bgmMeta = item.category === 'bgm_packs' ? (item as BgmPackItem).config : null;
     const stickers = item.category === 'stickers' ? (item as StickerPackItem).config.stickers : undefined;
@@ -117,10 +120,12 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
       <article
         ref={ref}
         onMouseEnter={() => playSfx('hover')}
-        className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-all ${tierCardClass} ${
+        className={`card ml-shop-card-anchor ml-virtual-card relative flex flex-col justify-between p-3.5 transition-all ${tierCardClass} ${
           !inView ? 'ml-offscreen-paused' : ''
         } ${
-          isPreviewing
+          batchSelected
+            ? 'ring-2 ring-fuchsia-500 shadow-lg'
+            : isPreviewing
             ? 'ring-2 ring-accent-500 shadow-lg'
             : equipped
             ? 'ring-2 ring-status-success/80'
@@ -130,9 +135,24 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
           borderColor: isPreviewing ? undefined : rarityMeta.borderColor,
         }}
       >
-        <div className="space-y-2.5">
+        <div className="relative z-10 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-1">
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {batchMode && onToggleBatchSelect && (
+                <button
+                  type="button"
+                  onClick={onToggleBatchSelect}
+                  aria-pressed={batchSelected}
+                  className={`flex h-6 w-6 items-center justify-center rounded-lg border text-[11px] font-bold transition-colors ${
+                    batchSelected
+                      ? 'border-fuchsia-500 bg-fuchsia-600 text-white'
+                      : 'border-line bg-surface text-ink-muted hover:border-fuchsia-400'
+                  }`}
+                  title="Chọn cho thao tác hàng loạt"
+                >
+                  {batchSelected ? <Check className="h-3.5 w-3.5" /> : null}
+                </button>
+              )}
               <span
                 className="rounded-full px-2 py-0.5 text-[10px] font-bold"
                 style={{ backgroundColor: rarityMeta.bgTint, color: rarityMeta.color }}
@@ -140,16 +160,13 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
                 {rarityMeta.label}
               </span>
               {owned && cosmeticTier >= 2 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold text-white ${
-                    cosmeticTier >= 4
-                      ? 'ml-tier-badge-4'
-                      : cosmeticTier === 3
-                      ? 'ml-tier-badge-3'
-                      : 'ml-tier-badge-2'
-                  }`}
-                >
-                  {cosmeticTier >= 4 ? 'Bậc 4 Tối Thượng' : `Bậc ${cosmeticTier}`}
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${tierMeta.badgeClass}`}>
+                  {tierMeta.name}
+                </span>
+              )}
+              {owned && quantity > 1 && (
+                <span className="rounded-full bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
+                  x{quantity}
                 </span>
               )}
             </div>
@@ -195,7 +212,7 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
           </div>
         </div>
 
-        <div className="mt-3 space-y-1.5">
+        <div className="relative z-10 mt-3 space-y-1.5">
           <div className="flex items-center gap-1.5">
             <button
               type="button"

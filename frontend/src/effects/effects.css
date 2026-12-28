@@ -486,24 +486,49 @@ html[data-ui-effect='cyber-scan'] .card::before {
 }
 
 .ml-card-3d-tilt {
+  position: relative;
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
-  transform-style: preserve-3d;
   will-change: transform;
 }
 
 .ml-card-3d-tilt:hover {
-  transform: perspective(800px) translateY(-3px) rotateX(1.6deg) rotateY(-1.6deg);
+  transform: translate3d(0, -3px, 0);
+}
+
+.ml-card-3d-tilt::before,
+.ml-card-3d-tilt::after,
+.ml-tier-card-2::before,
+.ml-tier-card-2::after,
+.ml-tier-card-3::before,
+.ml-tier-card-3::after,
+.ml-tier-card-4::before,
+.ml-tier-card-4::after,
+.ml-tier-card-5::before,
+.ml-tier-card-5::after,
+.ml-tier-card-6::before,
+.ml-tier-card-6::after,
+.ml-tier-card-7::before,
+.ml-tier-card-7::after,
+.ml-rarity-card-supreme::before,
+.ml-rarity-card-supreme::after,
+.ml-rarity-card-limited::before,
+.ml-rarity-card-limited::after {
+  pointer-events: none !important;
 }
 
 .ml-mystery-reveal-3d {
   animation: ml-mystery-flip 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  transform-style: preserve-3d;
 }
 
 .ml-rarity-rays-bg {
+  pointer-events: none;
   animation: ml-rarity-rays 14s linear infinite;
 }
 
+/* =====================================================================
+   5C. 7-TIER EVOLUTION BADGES & CARD AURAS (Tier 1 -> Tier 7 Siêu Việt SSS)
+   All glow/shimmer pseudo-elements strictly pointer-events: none so buttons stay 100% clickable!
+   ===================================================================== */
 .ml-tier-badge-2 {
   background: linear-gradient(110deg, #0ea5e9, #38bdf8, #6366f1);
   background-size: 200% 100%;
@@ -511,29 +536,113 @@ html[data-ui-effect='cyber-scan'] .card::before {
 }
 
 .ml-tier-badge-3 {
-  background: linear-gradient(110deg, #f59e0b, #fbbf24, #f97316, #ec4899);
+  background: linear-gradient(110deg, #8b5cf6, #a855f7, #ec4899, #8b5cf6);
   background-size: 220% 100%;
-  animation: ml-gradient-flow 2.8s ease infinite;
+  animation: ml-gradient-flow 3.0s ease infinite;
+  box-shadow: 0 0 10px -2px rgba(168, 85, 247, 0.55);
 }
 
 .ml-tier-badge-4 {
-  background: linear-gradient(110deg, #f59e0b, #fde047, #38bdf8, #c084fc, #ec4899, #f59e0b);
-  background-size: 280% 100%;
+  background: linear-gradient(110deg, #f59e0b, #fbbf24, #f97316, #fde047, #f59e0b);
+  background-size: 240% 100%;
+  animation: ml-gradient-flow 2.5s ease infinite;
+  box-shadow: 0 0 12px -2px rgba(245, 158, 11, 0.65);
+}
+
+.ml-tier-badge-5 {
+  background: linear-gradient(110deg, #f59e0b, #fde047, #ef4444, #f97316, #f59e0b);
+  background-size: 260% 100%;
   animation: ml-gradient-flow 2.2s ease infinite;
-  box-shadow: 0 0 12px -2px rgba(250, 204, 21, 0.65), 0 0 8px -2px rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 14px -2px rgba(249, 115, 22, 0.72), 0 0 8px -2px rgba(250, 204, 21, 0.65);
+}
+
+.ml-tier-badge-6 {
+  background: linear-gradient(110deg, #e11d48, #fb7185, #c084fc, #38bdf8, #e11d48);
+  background-size: 280% 100%;
+  animation: ml-gradient-flow 2.0s ease infinite;
+  box-shadow: 0 0 16px -2px rgba(225, 29, 72, 0.75), 0 0 10px -2px rgba(192, 132, 252, 0.65);
+}
+
+.ml-tier-badge-7 {
+  background: linear-gradient(
+    110deg,
+    #facc15,
+    #38bdf8,
+    #a855f7,
+    #ec4899,
+    #22c55e,
+    #facc15
+  );
+  background-size: 320% 100%;
+  color: #090d1a;
+  font-weight: 800;
+  animation: ml-gradient-flow 1.8s linear infinite;
+  box-shadow: 0 0 18px -2px rgba(250, 204, 21, 0.85), 0 0 14px -2px rgba(56, 189, 248, 0.75);
 }
 
 .ml-tier-card-2 {
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35), 0 8px 20px -10px rgba(14, 165, 233, 0.38);
+  position: relative;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.38), 0 8px 20px -10px rgba(14, 165, 233, 0.42);
 }
 
 .ml-tier-card-3 {
-  box-shadow: 0 0 0 1.5px rgba(245, 158, 11, 0.48), 0 10px 26px -10px rgba(245, 158, 11, 0.45);
+  position: relative;
+  box-shadow: 0 0 0 1.5px rgba(168, 85, 247, 0.5), 0 10px 26px -10px rgba(168, 85, 247, 0.48);
 }
 
 .ml-tier-card-4 {
-  box-shadow: 0 0 0 1.5px rgba(250, 204, 21, 0.65), 0 0 22px -6px rgba(56, 189, 248, 0.45),
-    0 12px 30px -10px rgba(236, 72, 153, 0.48);
+  position: relative;
+  box-shadow: 0 0 0 1.5px rgba(245, 158, 11, 0.62), 0 0 20px -6px rgba(250, 204, 21, 0.45),
+    0 12px 28px -10px rgba(249, 115, 22, 0.48);
+}
+
+.ml-tier-card-5 {
+  position: relative;
+  box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.68), 0 0 26px -5px rgba(250, 204, 21, 0.52),
+    0 14px 32px -10px rgba(239, 68, 68, 0.5);
+}
+
+.ml-tier-card-6 {
+  position: relative;
+  box-shadow: 0 0 0 2px rgba(225, 29, 72, 0.72), 0 0 28px -5px rgba(192, 132, 252, 0.55),
+    0 16px 36px -10px rgba(56, 189, 248, 0.52);
+}
+
+.ml-tier-card-7 {
+  position: relative;
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.85), 0 0 32px -4px rgba(56, 189, 248, 0.65),
+    0 0 24px -6px rgba(236, 72, 153, 0.62), 0 18px 40px -10px rgba(168, 85, 247, 0.58);
+}
+
+.ml-tier-card-5::after,
+.ml-tier-card-6::after,
+.ml-tier-card-7::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none !important;
+  z-index: 1;
+}
+
+.ml-tier-card-5::after {
+  background: linear-gradient(125deg, rgba(250, 204, 21, 0.08), transparent 45%, rgba(249, 115, 22, 0.1));
+}
+
+.ml-tier-card-6::after {
+  background: linear-gradient(125deg, rgba(225, 29, 72, 0.1), transparent 45%, rgba(192, 132, 252, 0.12));
+}
+
+.ml-tier-card-7::after {
+  background: linear-gradient(
+    125deg,
+    rgba(250, 204, 21, 0.12) 0%,
+    rgba(56, 189, 248, 0.08) 38%,
+    rgba(236, 72, 153, 0.12) 72%,
+    rgba(168, 85, 247, 0.1) 100%
+  );
+  background-size: 240% 240%;
+  animation: ml-gradient-flow 4s ease infinite;
 }
 
 .ml-vip-shimmer-layer {
@@ -855,12 +964,20 @@ html[data-reduce-motion='true'] .ml-rarity-rays-bg,
 html[data-reduce-motion='true'] .ml-tier-badge-2,
 html[data-reduce-motion='true'] .ml-tier-badge-3,
 html[data-reduce-motion='true'] .ml-tier-badge-4,
+html[data-reduce-motion='true'] .ml-tier-badge-5,
+html[data-reduce-motion='true'] .ml-tier-badge-6,
+html[data-reduce-motion='true'] .ml-tier-badge-7,
+html[data-reduce-motion='true'] .ml-tier-card-7::after,
 html[data-reduce-motion='true'] .ml-vip-shimmer-layer::after,
 html[data-low-spec='true'] .ml-mystery-reveal-3d,
 html[data-low-spec='true'] .ml-rarity-rays-bg,
 html[data-low-spec='true'] .ml-tier-badge-2,
 html[data-low-spec='true'] .ml-tier-badge-3,
 html[data-low-spec='true'] .ml-tier-badge-4,
+html[data-low-spec='true'] .ml-tier-badge-5,
+html[data-low-spec='true'] .ml-tier-badge-6,
+html[data-low-spec='true'] .ml-tier-badge-7,
+html[data-low-spec='true'] .ml-tier-card-7::after,
 html[data-low-spec='true'] .ml-vip-shimmer-layer::after,
 html[data-reduce-motion='true'] .ml-title-text,
 html[data-reduce-motion='true'] .ml-frame-spin,

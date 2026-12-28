@@ -103,6 +103,8 @@ fn build_test_app_state() -> AppState {
         worker,
         maintenance,
         telemetry,
+        user_locks: Arc::new(dashmap::DashMap::new()),
+        audit_batcher: crate::audit_batcher::AuditBatcherHandle::noop_for_test(),
         started_at: Instant::now(),
     }
 }
@@ -119,6 +121,10 @@ fn build_test_wallet(balance: i64, mld_balance: i64, owned: Vec<&str>) -> UserWa
         daily_streak: 7,
         last_checkin_date: Some("2026-12-26".to_string()),
         owned_items: owned.into_iter().map(str::to_string).collect(),
+        inventory: HashMap::new(),
+        gacha_pity: HashMap::new(),
+        claimed_compendium_milestones: Vec::new(),
+        study_pass_premium_months: Vec::new(),
         equipped: EquippedLoadout::default(),
         exam_equipped: ExamEquippedLoadout::default(),
         presets: Vec::new(),
@@ -505,15 +511,18 @@ fn v5_mlg_to_mld_alias_deserialization_and_idempotent_migration_transforms() {
 
 #[test]
 fn v5_evolution_tier_1_to_4_and_mld_vault_and_monthly_shield_cap_and_overrides() {
-    // Exact Evolution Tier 1 -> 4 cost schedule
-    assert_eq!(cosmetic_upgrade_cost(1).unwrap(), (2, 350, 2, "Bậc 2 — Tinh Anh"));
-    assert_eq!(cosmetic_upgrade_cost(2).unwrap(), (3, 800, 5, "Bậc 3 — Huyền Thoại"));
-    assert_eq!(cosmetic_upgrade_cost(3).unwrap(), (4, 1800, 12, "Bậc 4 — Tối Thượng"));
-    let max_err = cosmetic_upgrade_cost(4).unwrap_err();
+    // Exact v7.0 Evolution Tier 1 -> 7 cost schedule
+    assert_eq!(cosmetic_upgrade_cost(1).unwrap(), (2, 600, 8, "Bậc 2 · Tinh Anh"));
+    assert_eq!(cosmetic_upgrade_cost(2).unwrap(), (3, 1600, 20, "Bậc 3 · Sử Thi"));
+    assert_eq!(cosmetic_upgrade_cost(3).unwrap(), (4, 3800, 45, "Bậc 4 · Tối Thượng"));
+    assert_eq!(cosmetic_upgrade_cost(4).unwrap(), (5, 8500, 95, "Bậc 5 · Huyền Thoại (S)"));
+    assert_eq!(cosmetic_upgrade_cost(5).unwrap(), (6, 18000, 180, "Bậc 6 · Thần Thoại (SS)"));
+    assert_eq!(cosmetic_upgrade_cost(6).unwrap(), (7, 36000, 340, "Bậc 7 · Siêu Việt (SSS)"));
+    let max_err = cosmetic_upgrade_cost(7).unwrap_err();
     assert_eq!(max_err.code_str(), "MAX_TIER_REACHED");
 
     // Ownership, MLC, MLD, and Max-tier rejections
-    let mut wallet = build_test_wallet(2000, 15, vec!["vault_quantum_prism_frame"]);
+    let mut wallet = build_test_wallet(4000, 50, vec!["vault_quantum_prism_frame"]);
     assert_eq!(
         validate_cosmetic_upgrade(&wallet, "vault_phoenix_emperor")
             .unwrap_err()
@@ -524,14 +533,14 @@ fn v5_evolution_tier_1_to_4_and_mld_vault_and_monthly_shield_cap_and_overrides()
     // Tier 1 -> 2 ok
     let (cur, next, c_mlc, c_mld, _) =
         validate_cosmetic_upgrade(&wallet, "vault_quantum_prism_frame").unwrap();
-    assert_eq!((cur, next, c_mlc, c_mld), (1, 2, 350, 2));
+    assert_eq!((cur, next, c_mlc, c_mld), (1, 2, 600, 8));
 
-    // Tier 3 -> 4 needs 1800 MLC + 12 MLD
+    // Tier 3 -> 4 needs 3800 MLC + 45 MLD
     wallet.cosmetic_tiers.insert("vault_quantum_prism_frame".into(), 3);
     assert!(validate_cosmetic_upgrade(&wallet, "vault_quantum_prism_frame").is_ok());
 
     // Insufficient MLD -> 402 Payment Required (`INSUFFICIENT_MLD`)
-    wallet.mld_balance = 11;
+    wallet.mld_balance = 44;
     let err_mld = validate_cosmetic_upgrade(&wallet, "vault_quantum_prism_frame").unwrap_err();
     assert_eq!(err_mld.code_str(), "INSUFFICIENT_MLD");
     assert_eq!(
@@ -540,8 +549,8 @@ fn v5_evolution_tier_1_to_4_and_mld_vault_and_monthly_shield_cap_and_overrides()
     );
 
     // Insufficient MLC -> 402 Payment Required (`INSUFFICIENT_COINS`)
-    wallet.mld_balance = 20;
-    wallet.balance = 1799;
+    wallet.mld_balance = 50;
+    wallet.balance = 3799;
     let err_mlc = validate_cosmetic_upgrade(&wallet, "vault_quantum_prism_frame").unwrap_err();
     assert_eq!(err_mlc.code_str(), "INSUFFICIENT_COINS");
     assert_eq!(
@@ -549,9 +558,10 @@ fn v5_evolution_tier_1_to_4_and_mld_vault_and_monthly_shield_cap_and_overrides()
         StatusCode::PAYMENT_REQUIRED
     );
 
-    // Tier 4 already reached -> 400 MAX_TIER_REACHED
-    wallet.balance = 9999;
-    wallet.cosmetic_tiers.insert("vault_quantum_prism_frame".into(), 4);
+    // Tier 7 already reached -> 400 MAX_TIER_REACHED
+    wallet.balance = 99999;
+    wallet.mld_balance = 999;
+    wallet.cosmetic_tiers.insert("vault_quantum_prism_frame".into(), 7);
     assert_eq!(
         validate_cosmetic_upgrade(&wallet, "vault_quantum_prism_frame")
             .unwrap_err()

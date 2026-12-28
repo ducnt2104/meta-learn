@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  Award,
   BarChart3,
   BookMarked,
   Copy,
@@ -25,6 +26,7 @@ import { SkeletonCardGrid } from '@/components/Skeleton';
 import { EmptyState } from '@/components/EmptyState';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import { QrModal } from '@/components/QrModal';
+import { TeacherBadgeStudioModal } from '@/components/exams/TeacherBadgeStudioModal';
 import { useToast } from '@/contexts/ToastContext';
 import { api, exportExamPrint, getExamsSummary } from '@/lib/api';
 import { readSpreadsheetAsCsv, triggerDownload } from '@/lib/export';
@@ -82,6 +84,7 @@ export function TeacherDashboardPage() {
   const [editStuEmail, setEditStuEmail] = useState('');
 
   // Modals
+  const [badgeStudioOpen, setBadgeStudioOpen] = useState(false);
   const [qrExam, setQrExam] = useState<Exam | null>(null);
   const [deleteExam, setDeleteExam] = useState<Exam | null>(null);
   const [deleteClass, setDeleteClass] = useState<ClassItem | null>(null);
@@ -494,12 +497,19 @@ export function TeacherDashboardPage() {
             </button>
             <button
               type="button"
+              onClick={() => setBadgeStudioOpen(true)}
+              className="btn-secondary min-h-[44px] text-xs md:min-h-[38px]"
+            >
+              <Award className="h-3.5 w-3.5 text-amber-500" /> Xưởng Phù hiệu
+            </button>
+            <button
+              type="button"
               onClick={() => setShowCreateClass(true)}
-              className="btn-secondary text-xs"
+              className="btn-secondary min-h-[44px] text-xs md:min-h-[38px]"
             >
               <Users className="h-3.5 w-3.5" /> Tạo lớp mới
             </button>
-            <Link to="/exams/new" className="btn-accent text-xs">
+            <Link to="/exams/new" className="btn-accent min-h-[44px] text-xs md:min-h-[38px]">
               <FilePlus2 className="h-3.5 w-3.5" /> Tạo đề thi mới
             </Link>
           </div>
@@ -523,8 +533,8 @@ export function TeacherDashboardPage() {
           ))}
         </div>
 
-        {/* Tabs */}
-        <div className="flex flex-wrap gap-1 border-b border-line">
+        {/* Responsive Scrollable Tabs */}
+        <div className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto border-b border-line pb-0.5 md:flex-wrap">
           {[
             { id: 'exams' as Tab, label: `Đề thi (${exams.length})`, icon: FilePlus2 },
             { id: 'classes' as Tab, label: `Lớp học (${classes.length})`, icon: Users },
@@ -541,7 +551,7 @@ export function TeacherDashboardPage() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors md:min-h-[38px] ${
                   tab === item.id
                     ? 'border-accent-600 text-accent-600 dark:border-accent-400 dark:text-accent-400'
                     : 'border-transparent text-ink-muted hover:text-ink'
@@ -1504,6 +1514,11 @@ export function TeacherDashboardPage() {
           </div>
         </div>
       )}
+
+      <TeacherBadgeStudioModal
+        open={badgeStudioOpen}
+        onClose={() => setBadgeStudioOpen(false)}
+      />
 
       <QrModal
         open={Boolean(qrExam)}

@@ -231,13 +231,15 @@ export function PublicResourcePage({ kind: explicitKind }: PublicResourcePagePro
           </div>
         </div>
 
-        <RichQuestionContent
-          content={q.content}
-          imageUrl={q.image_url}
-          mermaidDiagram={q.mermaid_diagram}
-          interactiveGraph={q.interactive_graph}
-          className="exam-question-stem font-medium text-ink"
-        />
+        <div className="overflow-x-auto">
+          <RichQuestionContent
+            content={q.content}
+            imageUrl={q.image_url}
+            mermaidDiagram={q.mermaid_diagram}
+            interactiveGraph={q.interactive_graph}
+            className="exam-question-stem font-medium text-ink"
+          />
+        </div>
 
         {qt === 'MCQ_SINGLE' && Array.isArray(q.options) && q.options.length > 0 && (
           <div className="grid gap-2 sm:grid-cols-2">
@@ -295,7 +297,7 @@ export function PublicResourcePage({ kind: explicitKind }: PublicResourcePagePro
         )}
 
         {q.explanation && (
-          <div className="rounded-lg border border-line bg-surface-muted/60 p-3 text-xs text-ink-secondary">
+          <div className="overflow-x-auto rounded-lg border border-line bg-surface-muted/60 p-3 text-xs text-ink-secondary">
             <strong className="text-ink">Lời giải:</strong> <MathText text={q.explanation} />
           </div>
         )}

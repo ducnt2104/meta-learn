@@ -245,11 +245,14 @@ export interface ProceduralTierAuraProps {
 }
 
 /**
- * Distinct Tier 1 -> Tier 4 Tối Thượng GPU aura overlay:
+ * Distinct Tier 1 -> Tier 7 Siêu Việt (SSS) GPU aura overlay:
  * - Tier 1: Subtle base ambient glow
  * - Tier 2: Floating luminous motes + light sheen sweep
  * - Tier 3: Multi-layer rotating halo + secondary glint ring
- * - Tier 4: Supreme prismatic radiance + double counter-rotating orbital crown & corner diamond sparks
+ * - Tier 4: Supreme golden radiance + corner diamond sparks
+ * - Tier 5 (S): Orbiting celestial dual-ring + rising flame/star beams
+ * - Tier 6 (SS): Deep parallax prism halo + vertical cosmic light pillars
+ * - Tier 7 (SSS): Full rainbow prismatic singularity + floating crown emblem + triple orbital arcs
  */
 export const ProceduralTierAura: React.FC<ProceduralTierAuraProps> = ({
   tier = 1,
@@ -261,7 +264,7 @@ export const ProceduralTierAura: React.FC<ProceduralTierAuraProps> = ({
   circular = false,
   className = '',
 }) => {
-  const effectiveTier = Math.max(1, Math.min(4, Math.round(tier || 1)));
+  const effectiveTier = Math.max(1, Math.min(7, Math.round(tier || 1)));
   const isSupremeRarity = rarity === 'supreme' || rarity === 'limited';
   const animate = active && !reduceMotion && graphicsTier >= 3;
   const [, c1, c2] = colors;
@@ -279,8 +282,8 @@ export const ProceduralTierAura: React.FC<ProceduralTierAuraProps> = ({
       <div
         className="absolute inset-0"
         style={{
-          boxShadow: `inset 0 0 ${effectiveTier >= 3 ? 18 : 10}px ${c1}${
-            effectiveTier >= 4 ? '66' : effectiveTier === 3 ? '4d' : '30'
+          boxShadow: `inset 0 0 ${effectiveTier >= 5 ? 24 : effectiveTier >= 3 ? 18 : 10}px ${c1}${
+            effectiveTier >= 6 ? '88' : effectiveTier >= 4 ? '66' : effectiveTier === 3 ? '4d' : '30'
           }`,
           borderRadius: 'inherit',
         }}
@@ -295,7 +298,7 @@ export const ProceduralTierAura: React.FC<ProceduralTierAuraProps> = ({
             }`}
             style={{
               background:
-                'linear-gradient(110deg, transparent 20%, rgba(255,255,255,0.45) 50%, transparent 80%)',
+                'linear-gradient(110deg, transparent 20%, rgba(255,255,255,0.48) 50%, transparent 80%)',
             }}
           />
           {graphicsTier >= 3 && (
@@ -328,8 +331,8 @@ export const ProceduralTierAura: React.FC<ProceduralTierAuraProps> = ({
         />
       )}
 
-      {/* Tier 4 Tối Thượng: Supreme prismatic counter-rotating radiance + corner diamond glints */}
-      {effectiveTier >= 4 && graphicsTier >= 4 && (
+      {/* Tier 4+: Golden counter-rotating radiance + corner diamond glints */}
+      {effectiveTier >= 4 && graphicsTier >= 3 && (
         <>
           <div
             className={`absolute -inset-3 opacity-45 ${animate ? 'ml-vfx-orbit-rev' : ''}`}
@@ -352,6 +355,99 @@ export const ProceduralTierAura: React.FC<ProceduralTierAuraProps> = ({
             }`}
           >
             ✦
+          </span>
+        </>
+      )}
+
+      {/* Tier 5 (Huyền Thoại S): Orbiting energy rings & diagonal light beams */}
+      {effectiveTier >= 5 && graphicsTier >= 3 && (
+        <>
+          <div
+            className={`absolute inset-1.5 rounded-[inherit] border border-amber-300/45 ${
+              animate ? 'ml-vfx-breathe-svg' : ''
+            }`}
+            style={{ boxShadow: `0 0 14px -2px ${c2}` }}
+          />
+          <div
+            className="absolute inset-x-0 top-0 h-1/2 opacity-35"
+            style={{
+              background: `radial-gradient(ellipse at 50% 0%, ${c2}99, transparent 72%)`,
+            }}
+          />
+        </>
+      )}
+
+      {/* Tier 6 (Thần Thoại SS): Vertical cosmic light pillars + 3D depth parallax ring */}
+      {effectiveTier >= 6 && graphicsTier >= 3 && (
+        <>
+          <div
+            className={`absolute inset-y-0 left-1/4 w-8 -skew-x-12 opacity-30 blur-md ${
+              animate ? 'ml-vfx-float-a' : ''
+            }`}
+            style={{
+              background: 'linear-gradient(180deg, transparent, #FB7185, #C084FC, transparent)',
+            }}
+          />
+          <div
+            className={`absolute inset-y-0 right-1/4 w-8 skew-x-12 opacity-30 blur-md ${
+              animate ? 'ml-vfx-float-b' : ''
+            }`}
+            style={{
+              background: 'linear-gradient(180deg, transparent, #38BDF8, #FACC15, transparent)',
+            }}
+          />
+          <svg
+            viewBox="0 0 120 120"
+            className={`absolute inset-0 h-full w-full opacity-55 ${
+              animate ? 'ml-vfx-orbit-svg' : ''
+            }`}
+            style={{ transformOrigin: 'center' }}
+          >
+            <ellipse
+              cx="60"
+              cy="60"
+              rx="52"
+              ry="18"
+              fill="none"
+              stroke="#FDE047"
+              strokeWidth="1.2"
+              strokeDasharray="6 5"
+              transform="rotate(-22 60 60)"
+            />
+          </svg>
+        </>
+      )}
+
+      {/* Tier 7 (Siêu Việt SSS): Prismatic crown emblem + dual counter-rotating orbital arcs */}
+      {effectiveTier >= 7 && (
+        <>
+          <svg
+            viewBox="0 0 120 120"
+            className={`absolute inset-0 h-full w-full opacity-70 ${
+              animate ? 'ml-vfx-orbit-rev-svg' : ''
+            }`}
+            style={{ transformOrigin: 'center' }}
+          >
+            <ellipse
+              cx="60"
+              cy="60"
+              rx="54"
+              ry="20"
+              fill="none"
+              stroke="#38BDF8"
+              strokeWidth="1.3"
+              strokeDasharray="10 4"
+              transform="rotate(24 60 60)"
+            />
+            <circle cx="110" cy="48" r="2.5" fill="#FACC15" />
+            <circle cx="10" cy="72" r="2.5" fill="#EC4899" />
+          </svg>
+          <span
+            className={`absolute left-1/2 top-1.5 -translate-x-1/2 rounded-full bg-gradient-to-r from-amber-300 via-yellow-200 to-cyan-200 px-1.5 py-0.5 text-[9px] font-black tracking-wider text-slate-950 shadow-[0_0_12px_rgba(250,204,21,0.9)] ${
+              animate ? 'ml-vfx-float-a' : ''
+            }`}
+          >
+            ♛ SSS
           </span>
         </>
       )}
@@ -586,14 +682,35 @@ export const ProceduralAvatarFrameRing: React.FC<ProceduralAvatarFrameRingProps>
         </g>
       )}
 
-      {/* Tier 4 Supreme Crown Sparkles */}
+      {/* Tier 4-7 Supreme / Mythic / SSS Crown Sparkles */}
       {isSupreme && (
         <g className={animate ? 'ml-vfx-orbit-rev-svg' : ''} style={{ transformOrigin: '60px 60px' }}>
           <circle cx="22" cy="22" r="2.8" fill="#FEF08A" />
           <circle cx="98" cy="22" r="2.8" fill="#67E8F9" />
           <circle cx="98" cy="98" r="2.8" fill="#F472B6" />
           <circle cx="22" cy="98" r="2.8" fill="#FFFFFF" />
+          {tier >= 5 && (
+            <circle
+              cx="60"
+              cy="60"
+              r="58"
+              fill="none"
+              stroke={tier >= 7 ? `url(#fr_prism_${uid})` : '#FACC15'}
+              strokeWidth={tier >= 6 ? '2.2' : '1.4'}
+              strokeDasharray={tier >= 7 ? '12 4 3 4' : '8 6'}
+              opacity="0.92"
+            />
+          )}
         </g>
+      )}
+      {tier >= 7 && (
+        <path
+          d="M44 9 L51 1 L60 7 L69 1 L76 9 L72 15 L48 15 Z"
+          fill="#FACC15"
+          stroke="#FFFFFF"
+          strokeWidth="0.8"
+          className={animate ? 'ml-vfx-float-a' : ''}
+        />
       )}
     </svg>
   );

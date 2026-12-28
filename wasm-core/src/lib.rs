@@ -3,6 +3,7 @@ pub mod ast_parser;
 pub mod audio_synth;
 pub mod canvas_fx;
 pub mod codec;
+pub mod cursor_trail;
 pub mod docx;
 pub mod domain_logic;
 pub mod exam;
@@ -25,6 +26,10 @@ pub mod shuffle;
 pub mod sim;
 pub mod svg_gen;
 pub mod theme;
+pub mod vfx_burst;
+
+pub use cursor_trail::CursorTrailEngine;
+pub use vfx_burst::ParticleBurstEngine;
 
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -1808,6 +1813,25 @@ pub fn vip_fx_step_particles_f32(
     )
 }
 
+// =========================================================================
+// v7.0 Hyper-Upgrade WASM Exports (Shop 7-Tier Calc, FFT Bands, Trail & Burst)
+// =========================================================================
+
+#[wasm_bindgen]
+pub fn shop_filter_sort_wasm(items_json: &str, query: &str, filters_json: &str) -> String {
+    shop::shop_filter_sort_impl(items_json, query, filters_json)
+}
+
+#[wasm_bindgen]
+pub fn shop_batch_cost_wasm(tiers_json: &str) -> String {
+    shop::shop_batch_cost_impl(tiers_json)
+}
+
+#[wasm_bindgen]
+pub fn audio_fft_bands_wasm(freq_bins: &[u8]) -> Vec<f32> {
+    audio_synth::audio_fft_bands_impl(freq_bins)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2790,5 +2814,42 @@ mod tests {
         assert!(!scene_chem.contains("NaN"));
         assert!(!scene_calc.contains("NaN"));
         assert!(radar.starts_with("<svg"));
+    }
+
+    #[test]
+    fn v7_wasm_cursor_trail_vfx_burst_shop_and_fft_smoke() {
+        let mut trail = CursorTrailEngine::new(160);
+        trail.configure(5, 7, 2, 1.1, 5.2);
+        trail.push_pointer(100.0, 100.0, 16.0, false);
+        trail.push_pointer(165.0, 128.0, 32.0, false);
+        trail.push_pointer(240.0, 140.0, 48.0, false);
+        let tbuf = trail.step(0.016);
+        assert!(!tbuf.is_empty() && tbuf.len() % 8 == 0);
+
+        let mut burst = ParticleBurstEngine::new(280);
+        burst.set_viewport(1280.0, 720.0);
+        burst.set_graphics_tier(4);
+        burst.trigger_upgrade_vortex(1, 7, 68_500, 688);
+        burst.trigger_upgrade_burst(7);
+        let bbuf = burst.step(0.016);
+        assert!(!bbuf.is_empty() && bbuf.len() % 8 == 0);
+
+        let cost_json = shop_batch_cost_wasm(r#"{"upgrades":[{"item_id":"x","from_tier":1,"to_tier":7}]}"#);
+        let cost: serde_json::Value = serde_json::from_str(&cost_json).unwrap();
+        assert_eq!(cost["total_mlc"], 68_500);
+        assert_eq!(cost["total_mld"], 688);
+
+        let filter_json = shop_filter_sort_wasm(
+            r#"[{"id":"a","name":"Hào Quang Siêu Việt","category":"titles","rarity":"supreme","price_mlc":5000,"price_mld":50,"owned":false,"tier":1}]"#,
+            "hao quang sieu viet",
+            "{}",
+        );
+        let filtered: serde_json::Value = serde_json::from_str(&filter_json).unwrap();
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["ids"][0], "a");
+
+        let fft = audio_fft_bands_wasm(&[220, 210, 190, 140, 80, 50, 30, 20]);
+        assert_eq!(fft.len(), 5);
+        assert!(fft[0] > 0.7);
     }
 }

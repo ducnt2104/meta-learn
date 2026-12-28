@@ -45,10 +45,15 @@ export const MathVectorMatrixEngine: React.FC<LabEngineProps> = ({
   setParam,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  graphicsTier,
 }) => {
   const initialMode = useMemo(() => detectLinMode(item.scene), [item.scene]);
   const [mode, setMode] = useState<LinAlgMode>(initialMode);
-  const [playing, setPlaying] = useState(!reduceMotion);
+  const [localPlaying, setLocalPlaying] = useState(!reduceMotion);
+  const playing = (shellPlaying !== undefined ? shellPlaying : localPlaying) && !reduceMotion;
   const [morphT, setMorphT] = useState(1);
   const [orbit, setOrbit] = useState({ yaw: 0.68, pitch: 0.46 });
   const [dragVec, setDragVec] = useState<'u' | 'v' | null>(null);
@@ -61,17 +66,18 @@ export const MathVectorMatrixEngine: React.FC<LabEngineProps> = ({
   const hudRef = useRef<LinAlgHud>({});
 
   useEffect(() => { setMode(initialMode); }, [item.id, initialMode]);
-  useEffect(() => { if (reduceMotion) setPlaying(false); }, [reduceMotion]);
+  useEffect(() => { if (reduceMotion) setLocalPlaying(false); }, [reduceMotion]);
 
   const hasAngleOnly = useMemo(
-    () => ('theta' in params || 'angle' in params || 'alpha' in params) && !('a' in params) && !('m11' in params),
+    () => ('theta' in params || 'angle' in params || 'rot_deg' in params || 'ang_deg' in params || 'alpha' in params) && !('a' in params) && !('m11' in params),
     [params]
   );
-  const rotRad = (pickParam(params, ['theta', 'angle', 'alpha', 'goc'], 0) * Math.PI) / 180;
-  const matA = hasAngleOnly ? Math.cos(rotRad) : pickParam(params, ['a', 'm11', 'a11'], 1.4);
-  const matB = hasAngleOnly ? -Math.sin(rotRad) : pickParam(params, ['b', 'm12', 'a12', 'shear'], 0.6);
-  const matC = hasAngleOnly ? Math.sin(rotRad) : pickParam(params, ['c', 'm21', 'a21'], -0.2);
-  const matD = hasAngleOnly ? Math.cos(rotRad) : pickParam(params, ['d', 'm22', 'a22'], 1.2);
+  const rotRad = (pickParam(params, ['rot_deg', 'ang_deg', 'theta', 'angle', 'alpha', 'goc'], 0) * Math.PI) / 180;
+  const scaleK = pickParam(params, ['scale_k'], 1);
+  const matA = hasAngleOnly ? Math.cos(rotRad) * scaleK : pickParam(params, ['a', 'm11', 'a11'], 1.4);
+  const matB = hasAngleOnly ? -Math.sin(rotRad) * scaleK : pickParam(params, ['b', 'm12', 'a12', 'shear'], 0.6);
+  const matC = hasAngleOnly ? Math.sin(rotRad) * scaleK : pickParam(params, ['c', 'm21', 'a21'], -0.2);
+  const matD = hasAngleOnly ? Math.cos(rotRad) * scaleK : pickParam(params, ['d', 'm22', 'a22'], 1.2);
 
   const uxKey = item.preset_params.find((p) => ['ux', 'u1', 'ax', 'x1'].includes(p.key.toLowerCase()))?.key;
   const uyKey = item.preset_params.find((p) => ['uy', 'u2', 'ay', 'y1'].includes(p.key.toLowerCase()))?.key;
@@ -115,9 +121,12 @@ export const MathVectorMatrixEngine: React.FC<LabEngineProps> = ({
   };
 
   const viewport = useCanvasViewport({
-    playing: playing && !reduceMotion && mode !== 'vectors_2d',
+    playing: playing && mode !== 'vectors_2d',
     defaultWidth: 680,
     defaultHeight: 390,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame: drawFrame,
   });
 
@@ -186,7 +195,7 @@ export const MathVectorMatrixEngine: React.FC<LabEngineProps> = ({
         </div>
         <div className="flex items-center gap-1.5">
           {mode !== 'vectors_2d' && (
-            <button type="button" onClick={() => setPlaying((p) => !p)} className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'}`}>
+            <button type="button" onClick={() => setLocalPlaying((p) => !p)} className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'}`}>
               {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {playing ? 'Tạm dừng' : 'Hoạt ảnh'}
             </button>
@@ -200,7 +209,7 @@ export const MathVectorMatrixEngine: React.FC<LabEngineProps> = ({
       {mode === 'matrix_2d' && (
         <label className={`flex items-center gap-3 rounded-xl px-3 py-1.5 text-xs ${isDark ? 'bg-slate-900' : 'bg-slate-50'}`}>
           <span className="whitespace-nowrap font-medium">Tiến trình biến đổi I → A</span>
-          <input type="range" min={0} max={1} step={0.02} value={morphT} onChange={(e) => { setPlaying(false); setMorphT(Number(e.target.value)); }} className="w-full accent-indigo-500" />
+          <input type="range" min={0} max={1} step={0.02} value={morphT} onChange={(e) => { setLocalPlaying(false); setMorphT(Number(e.target.value)); }} className="w-full accent-indigo-500" />
           <span className="w-10 text-right font-mono">{Math.round(morphT * 100)}%</span>
         </label>
       )}

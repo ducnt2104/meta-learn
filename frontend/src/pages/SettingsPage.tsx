@@ -381,16 +381,20 @@ export function SettingsPage() {
             <button
               type="button"
               onClick={() => setGiftModalOpen(true)}
-              className="btn-secondary text-xs"
+              className="btn-secondary min-h-[44px] text-xs md:min-h-[38px]"
             >
               <Gift className="h-3.5 w-3.5 text-amber-500" />
-              Nhập Giftcode
+              Nhập Mã Quà Tặng
             </button>
-            <Link to="/shop" className="btn-accent text-xs">
+            <Link to="/shop" className="btn-accent min-h-[44px] text-xs md:min-h-[38px]">
               <ShoppingBag className="h-3.5 w-3.5" />
               Mở Cửa hàng
             </Link>
-            <button type="button" onClick={() => openHandbook()} className="btn-secondary text-xs">
+            <button
+              type="button"
+              onClick={() => openHandbook()}
+              className="btn-secondary min-h-[44px] text-xs md:min-h-[38px]"
+            >
               <BookMarked className="h-3.5 w-3.5 text-accent-600" />
               Sổ tay hướng dẫn
             </button>
@@ -410,7 +414,7 @@ export function SettingsPage() {
                 key={tab.id}
                 type="button"
                 onClick={() => switchTab(tab.id)}
-                className={`inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors md:min-h-[40px] ${
                   active
                     ? 'bg-accent-600 text-white shadow-sm'
                     : 'bg-surface-muted/60 text-ink-secondary hover:bg-surface-muted hover:text-ink'
@@ -1187,8 +1191,8 @@ export function SettingsPage() {
                     },
                     {
                       id: 'local' as LocalAiMode,
-                      title: 'Ưu tiên Cục bộ (Nhanh, Offline)',
-                      desc: 'Ưu tiên xử lý trực tiếp trên trình duyệt, tiết kiệm mạng và làm việc khi mất kết nối.',
+                      title: 'Ưu tiên Cục bộ (Nhanh, Ngoại tuyến)',
+                      desc: 'Ưu tiên xử lý trực tiếp trên thiết bị, tiết kiệm dữ liệu mạng và vẫn học được khi mất kết nối.',
                     },
                     {
                       id: 'cloud' as LocalAiMode,

@@ -27,6 +27,7 @@ import {
   Sparkles,
   Target,
   Trash2,
+  Trophy,
   User as UserIcon,
   Users,
 } from 'lucide-react';
@@ -73,7 +74,7 @@ const DEFAULT_WIDGET_ORDER: DashboardWidgetId[] = [
 
 const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
   daily_pet: 'Mục tiêu ngày & Thú cưng học tập',
-  knowledge_radar: 'Bản đồ năng lực (Knowledge Radar)',
+  knowledge_radar: 'Bản đồ năng lực học tập',
   daily_quests: 'Nhiệm vụ hằng ngày',
   fsrs_due: 'Lịch ôn thông minh & Hạn nộp',
   mini_audio: 'Trình phát âm thanh & Nhạc nền',
@@ -376,25 +377,37 @@ export function StudentDashboardPage() {
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-2">
-            <Link to="/library" className="btn-secondary min-h-[38px] text-xs">
+            <Link to="/leaderboards" className="btn-secondary min-h-[44px] border-amber-400/50 bg-amber-500/10 text-xs font-semibold text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 sm:min-h-[38px]">
+              <Trophy className="h-3.5 w-3.5 text-amber-500" /> Bảng xếp hạng công khai
+            </Link>
+            <Link
+              to={classes.length > 0 ? `/classes/${classes[0].id}` : '/classes'}
+              className="btn-secondary min-h-[44px] text-xs font-semibold sm:min-h-[38px]"
+            >
+              <GraduationCap className="h-3.5 w-3.5 text-accent-600" /> Lớp & BXH lớp
+            </Link>
+            <Link to="/events" className="btn-secondary min-h-[44px] text-xs sm:min-h-[38px]">
+              <Flame className="h-3.5 w-3.5 text-rose-500" /> Sự kiện & Minigame
+            </Link>
+            <Link to="/library" className="btn-secondary min-h-[44px] text-xs sm:min-h-[38px]">
               <FlaskConical className="h-3.5 w-3.5" /> Mô phỏng 2D/3D
             </Link>
-            <Link to="/mistakes" className="btn-secondary min-h-[38px] text-xs">
+            <Link to="/mistakes" className="btn-secondary min-h-[44px] text-xs sm:min-h-[38px]">
               <BookX className="h-3.5 w-3.5" /> Sổ tay câu sai
             </Link>
-            <Link to="/quests" className="btn-secondary min-h-[38px] text-xs">
+            <Link to="/quests" className="btn-secondary min-h-[44px] text-xs sm:min-h-[38px]">
               <Target className="h-3.5 w-3.5 text-amber-500" /> Nhiệm vụ
             </Link>
-            <Link to="/chat" className="btn-secondary min-h-[38px] text-xs">
+            <Link to="/chat" className="btn-secondary min-h-[44px] text-xs sm:min-h-[38px]">
               <MessageCircle className="h-3.5 w-3.5 text-accent-600" /> Trò chuyện
             </Link>
-            <Link to="/profile" className="btn-secondary min-h-[38px] text-xs">
+            <Link to="/profile" className="btn-secondary min-h-[44px] text-xs sm:min-h-[38px]">
               <UserIcon className="h-3.5 w-3.5" /> Hồ sơ công khai
             </Link>
-            <Link to="/join" className="btn-secondary min-h-[38px] text-xs">
+            <Link to="/join" className="btn-secondary min-h-[44px] text-xs sm:min-h-[38px]">
               <KeyRound className="h-3.5 w-3.5" /> Vào phòng thi
             </Link>
-            <Link to="/learn" className="btn-accent min-h-[38px] text-xs">
+            <Link to="/learn" className="btn-accent min-h-[44px] text-xs sm:min-h-[38px]">
               <Sparkles className="h-3.5 w-3.5" /> Học chủ đề mới
             </Link>
           </div>

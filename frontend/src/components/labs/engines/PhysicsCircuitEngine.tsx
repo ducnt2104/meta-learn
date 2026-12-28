@@ -41,25 +41,30 @@ export const PhysicsCircuitEngine: React.FC<LabEngineProps> = ({
   params,
   reduceMotion,
   isDark,
+  playing: shellPlaying,
+  timeScale = 1,
+  resetVersion = 0,
+  graphicsTier,
 }) => {
   const initialMode = useMemo(() => detectCircuitMode(item.scene), [item.scene]);
   const [mode, setMode] = useState<CircuitMode>(initialMode);
-  const [playing, setPlaying] = useState(!reduceMotion);
+  const [localPlaying, setLocalPlaying] = useState(!reduceMotion);
   const [hud, setHud] = useState<CircuitHud>({});
   const hudRef = useRef<CircuitHud>({});
+  const playing = (shellPlaying !== undefined ? shellPlaying : localPlaying) && !reduceMotion;
 
   useEffect(() => { setMode(initialMode); }, [item.id, initialMode]);
-  useEffect(() => { if (reduceMotion) setPlaying(false); }, [reduceMotion]);
+  useEffect(() => { if (reduceMotion) setLocalPlaying(false); }, [reduceMotion]);
 
   const spec = useMemo(() => {
-    const r = Math.max(1, pickParam(params, ['r_ohm', 'r', 'R', 'r1', 'R1', 'resistance'], mode === 'dc_ohm' ? 60 : 80));
-    const r2 = Math.max(1, pickParam(params, ['r2', 'R2', 'r_in', 'r_load'], 120));
-    const lRaw = pickParam(params, ['l_henry', 'l', 'L', 'inductance'], 0.22);
+    const r = Math.max(0.5, pickParam(params, ['r_ohm', 'r', 'R', 'r1', 'R1', 'R_k', 'R_line', 'resistance'], mode === 'dc_ohm' ? 20 : 80));
+    const r2 = Math.max(0.2, pickParam(params, ['r2', 'R2', 'r_int', 'r_in', 'r_load'], 40));
+    const lRaw = pickParam(params, ['l_henry', 'L_mH', 'l', 'L', 'inductance'], 0.22);
     const lHenry = lRaw > 5 ? lRaw * 1e-3 : Math.max(1e-4, lRaw);
-    const cRaw = pickParam(params, ['c_farad', 'c', 'C', 'c_uf', 'capacitance'], 35);
+    const cRaw = pickParam(params, ['c_farad', 'C_uF', 'c_uf', 'c', 'C', 'capacitance'], 35);
     const cFarad = cRaw > 0.05 ? cRaw * 1e-6 : Math.max(1e-9, cRaw);
-    const vRms = Math.max(1, pickParam(params, ['v_rms', 'u', 'U', 'v', 'V', 'emf', 'E'], mode === 'dc_ohm' ? 12 : 220));
-    const freq = Math.max(5, pickParam(params, ['freq_hz', 'f', 'freq', 'frequency'], 50));
+    const vRms = Math.max(1, pickParam(params, ['v_rms', 'U_rms', 'U_kv', 'u', 'U', 'v', 'V', 'emf', 'E'], mode === 'dc_ohm' ? 12 : 220));
+    const freq = Math.max(5, pickParam(params, ['freq_hz', 'f', 'freq', 'f0', 'frequency'], 50));
     return { r, r2, lHenry, cFarad, vRms, freq };
   }, [params, mode]);
 
@@ -87,9 +92,12 @@ export const PhysicsCircuitEngine: React.FC<LabEngineProps> = ({
   );
 
   const { containerRef, canvasRef, redraw, resetClock } = useCanvasViewport({
-    playing: playing && !reduceMotion,
+    playing,
     defaultWidth: 680,
     defaultHeight: 420,
+    graphicsTier,
+    timeScale,
+    resetKey: resetVersion,
     onFrame,
   });
 
@@ -111,7 +119,7 @@ export const PhysicsCircuitEngine: React.FC<LabEngineProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button type="button" onClick={() => setPlaying((p) => !p)} className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500">
+          <button type="button" onClick={() => setLocalPlaying((p) => !p)} className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500">
             {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {playing ? 'Tạm dừng' : 'Chạy'}
           </button>
@@ -121,8 +129,8 @@ export const PhysicsCircuitEngine: React.FC<LabEngineProps> = ({
         </div>
       </div>
 
-      <div ref={containerRef} className="relative h-[380px] w-full overflow-hidden rounded-xl border border-sky-500/20 sm:h-[430px]">
-        <canvas ref={canvasRef} className="h-full w-full" />
+      <div ref={containerRef} className="relative h-[380px] w-full touch-none overflow-hidden rounded-xl border border-sky-500/20 sm:h-[430px]">
+        <canvas ref={canvasRef} className="h-full w-full touch-none" />
       </div>
 
       <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">

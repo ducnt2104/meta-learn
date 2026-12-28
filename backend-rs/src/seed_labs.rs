@@ -69,6 +69,7 @@ fn make_test_asset(
         verified_by: Some("test".to_string()),
         is_hidden: false,
         usage_count: 0,
+        real_usage_count: 0,
         upvotes: 0,
         upvoted_by: vec![],
         flag_count: 0,

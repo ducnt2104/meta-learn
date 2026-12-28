@@ -292,13 +292,64 @@ pub fn compute_mechanics_rk4(p: &Value) -> Result<Value, String> {
                 "frames": frames
             }))
         }
-        _ => {
-            // Projectile with optional quadratic air drag
-            let v0 = get_f64(p, "v0", 25.0, 0.5, 300.0);
-            let angle_rad = get_f64(p, "angle_deg", 45.0, 0.0, 89.5).to_radians();
-            let y0 = get_f64(p, "y0", 0.0, 0.0, 500.0);
+        "inclined_plane" => {
+            let mass = get_f64(p, "mass", 5.0, 0.1, 200.0);
+            let slope_deg = get_f64(p, "slope", get_f64(p, "slope_deg", 30.0, 1.0, 85.0), 1.0, 85.0);
+            let mu = get_f64(p, "mu_f", get_f64(p, "mu", 0.2, 0.0, 1.5), 0.0, 1.5);
             let g = get_f64(p, "g", 9.81, 0.5, 30.0);
-            let drag_k = get_f64(p, "drag_k", 0.0, 0.0, 2.0);
+            let alpha = slope_deg.to_radians();
+            let weight = mass * g;
+            let px = weight * alpha.sin();
+            let py = weight * alpha.cos();
+            let normal = py;
+            let f_ms_max = mu * normal;
+            let sliding = px > f_ms_max + 1e-6;
+            let f_ms = if sliding { f_ms_max } else { px };
+            let accel = if sliding { (g * (alpha.sin() - mu * alpha.cos())).max(0.0) } else { 0.0 };
+            Ok(json!({
+                "mode": "inclined_plane",
+                "mass": round4(mass),
+                "slope_deg": round4(slope_deg),
+                "mu_f": round4(mu),
+                "weight_n": round4(weight),
+                "px_n": round4(px),
+                "py_n": round4(py),
+                "normal_n": round4(normal),
+                "friction_n": round4(f_ms),
+                "sliding": sliding,
+                "accel_m_s2": round4(accel),
+                "critical_angle_deg": round4(mu.atan().to_degrees())
+            }))
+        }
+        "resonance" => {
+            let f0 = get_f64(p, "f0", 2.5, 0.2, 20.0);
+            let f_drv = get_f64(p, "f_drv", 2.5, 0.1, 20.0);
+            let zeta = get_f64(p, "zeta", 0.15, 0.01, 2.0);
+            let r = f_drv / f0;
+            let amp_ratio = 1.0 / ((1.0 - r * r).powi(2) + (2.0 * zeta * r).powi(2)).sqrt().max(1e-6);
+            let peak_ratio = 1.0 / (2.0 * zeta);
+            Ok(json!({
+                "mode": "resonance",
+                "f0": round4(f0),
+                "f_drv": round4(f_drv),
+                "zeta": round4(zeta),
+                "amplitude_ratio": round4(amp_ratio),
+                "peak_ratio": round4(peak_ratio),
+                "phase_lag_deg": round4((2.0 * zeta * r).atan2(1.0 - r * r).to_degrees())
+            }))
+        }
+        _ => {
+            // Projectile with optional air drag (supports both `drag` and `drag_k`, and horizontal launch 0 deg)
+            let v0 = get_f64(p, "v0", 25.0, 0.5, 300.0);
+            let y0 = get_f64(p, "y0", get_f64(p, "h0", 0.0, 0.0, 500.0), 0.0, 500.0);
+            let default_angle = if y0 > 0.0 && p.get("angle_deg").is_none() && p.get("angle").is_none() {
+                0.0
+            } else {
+                45.0
+            };
+            let angle_rad = get_f64(p, "angle_deg", get_f64(p, "angle", default_angle, 0.0, 89.5), 0.0, 89.5).to_radians();
+            let g = get_f64(p, "g", 9.81, 0.5, 30.0);
+            let drag_k = get_f64(p, "drag_k", get_f64(p, "drag", 0.0, 0.0, 2.0), 0.0, 2.0);
             let mass = get_f64(p, "mass", 1.0, 0.05, 100.0);
             let dt = get_f64(p, "dt", 0.02, 0.002, 0.1);
             let max_steps = get_usize(p, "steps", 600, 10, 2000);
@@ -1237,6 +1288,69 @@ mod tests {
         // R = v0^2 * sin(90) / g = 40.0 m, H = 10.0 m
         assert!((res["range_m"].as_f64().unwrap() - 40.0).abs() < 0.15);
         assert!((res["max_height_m"].as_f64().unwrap() - 10.0).abs() < 0.05);
+
+        // Horizontal projectile (h0=45, v0=20, g=10 -> t=3s, range=60m, max_h=45m, angle=0 deg)
+        let horiz = compute_mechanics_rk4(&json!({
+            "mode": "projectile",
+            "v0": 20.0,
+            "h0": 45.0,
+            "g": 10.0
+        }))
+        .unwrap();
+        assert!((horiz["range_m"].as_f64().unwrap() - 60.0).abs() < 0.6);
+        assert!((horiz["max_height_m"].as_f64().unwrap() - 45.0).abs() < 0.1);
+
+        // Air drag visibly reduces range
+        let dragged = compute_mechanics_rk4(&json!({
+            "mode": "projectile",
+            "v0": 25.0,
+            "angle": 40.0,
+            "g": 9.8,
+            "drag": 0.2
+        }))
+        .unwrap();
+        let vac = compute_mechanics_rk4(&json!({
+            "mode": "projectile",
+            "v0": 25.0,
+            "angle": 40.0,
+            "g": 9.8,
+            "drag": 0.0
+        }))
+        .unwrap();
+        assert!(dragged["range_m"].as_f64().unwrap() < vac["range_m"].as_f64().unwrap() * 0.85);
+
+        // Inclined plane: mu=0.2, slope=10 deg -> stays at rest (tan 10 < 0.2); slope=45 deg -> slides
+        let rest = compute_mechanics_rk4(&json!({
+            "mode": "inclined_plane",
+            "mass": 5.0,
+            "slope": 10.0,
+            "mu_f": 0.2,
+            "g": 9.8
+        }))
+        .unwrap();
+        assert_eq!(rest["sliding"], false);
+        assert_eq!(rest["accel_m_s2"], 0.0);
+
+        let slide = compute_mechanics_rk4(&json!({
+            "mode": "inclined_plane",
+            "mass": 5.0,
+            "slope": 45.0,
+            "mu_f": 0.2,
+            "g": 9.8
+        }))
+        .unwrap();
+        assert_eq!(slide["sliding"], true);
+        assert!(slide["accel_m_s2"].as_f64().unwrap() > 5.0);
+
+        // Forced resonance: f_drv == f0 spikes to 1/(2*zeta)
+        let res_peak = compute_mechanics_rk4(&json!({
+            "mode": "resonance",
+            "f0": 2.5,
+            "f_drv": 2.5,
+            "zeta": 0.05
+        }))
+        .unwrap();
+        assert!((res_peak["amplitude_ratio"].as_f64().unwrap() - 10.0).abs() < 0.01);
     }
 
     #[test]

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Bell,
   CloudRain,
   Headphones,
   Link2,
@@ -15,11 +16,17 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Youtube,
 } from 'lucide-react';
-import { getFocusBgmCatalog, resolveFocusBgmMeta } from '@/effects/bgmEngine';
+import {
+  AMBIENT_LAYERS_META,
+  getFocusBgmCatalog,
+  resolveFocusBgmMeta,
+} from '@/effects/bgmEngine';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { CustomAudioUriModal } from './CustomAudioUriModal';
+import { CURATED_YOUTUBE_PRESETS, parseYouTubeUrl } from './YouTubePlayerBridge';
 
 export interface MiniAudioControllerProps {
   variant?: 'hub' | 'topbar' | 'inline';
@@ -98,6 +105,7 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
   const { isOwned } = useEconomy();
   const [uriModalOpen, setUriModalOpen] = useState(false);
   const [showMixer, setShowMixer] = useState(variant === 'hub');
+  const [quickYtUrl, setQuickYtUrl] = useState('');
 
   if (!audio) return null;
 
@@ -105,10 +113,13 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
   const activeBgmMeta = resolveFocusBgmMeta(audio.activeBgmPackId);
   const ownedBgmPacks = fullCatalog.filter((p) => p.price === 0 || isOwned(p.id));
   const nowPlayingLabel =
-    audio.sourceMode === 'custom_uri' && audio.activeTrack
+    audio.sourceMode === 'youtube'
+      ? audio.youtubeState.title || 'YouTube Học Tập'
+      : audio.sourceMode === 'custom_uri' && audio.activeTrack
       ? audio.activeTrack.title
       : activeBgmMeta?.name ?? 'Nhạc nền tập trung';
-  const activeAccent = activeBgmMeta?.accentColor ?? '#6366F1';
+  const activeAccent =
+    audio.sourceMode === 'youtube' ? '#F43F5E' : activeBgmMeta?.accentColor ?? '#6366F1';
 
   if (variant === 'topbar') {
     return (
@@ -181,7 +192,11 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
               <div className="min-w-0">
                 <p className="truncate font-semibold text-ink">{nowPlayingLabel}</p>
                 <p className="text-[10px] text-ink-muted">
-                  {audio.sourceMode === 'custom_uri' ? 'Danh sách phát cá nhân' : 'Nhạc nền Tập trung'}
+                  {audio.sourceMode === 'youtube'
+                    ? 'YouTube Học Tập'
+                    : audio.sourceMode === 'custom_uri'
+                    ? 'Danh sách phát cá nhân'
+                    : 'Nhạc nền Tập trung'}
                   {audio.isPlaying ? ' · Đang phát' : ' · Tạm dừng'}
                 </p>
               </div>
@@ -305,9 +320,42 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
           })}
         </div>
 
-        {/* 4 Independent Volume Sliders + Quick Voice Selector */}
+        {/* 5 Independent Volume Sliders + Quick Ambient Layers + YouTube + Voice */}
         {showMixer && (
           <div className="space-y-2 rounded-xl border border-line bg-surface-muted/40 p-2.5">
+            {/* Master Volume */}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => audio.setMasterMuted(!audio.masterMuted)}
+                className="flex w-20 shrink-0 items-center gap-1 text-[11px] font-semibold text-ink hover:text-accent-600"
+              >
+                {audio.masterMuted ? (
+                  <VolumeX className="h-3.5 w-3.5 text-status-danger" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 text-accent-600" />
+                )}
+                <span>Tổng</span>
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={audio.masterMuted ? 0 : audio.masterVolume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (audio.masterMuted && v > 0) audio.setMasterMuted(false);
+                  audio.setMasterVolume(v);
+                }}
+                aria-label="Âm lượng tổng"
+                className="w-full accent-accent-600"
+              />
+              <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
+                {audio.masterMuted ? '0%' : `${Math.round(audio.masterVolume * 100)}%`}
+              </span>
+            </div>
+
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -407,34 +455,95 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => audio.setVoiceMuted(!audio.voiceMuted)}
+                onClick={() => audio.setPomodoroBellMuted(!audio.pomodoroBellMuted)}
                 className="flex w-20 shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
               >
-                {audio.voiceMuted ? (
+                {audio.pomodoroBellMuted ? (
                   <VolumeX className="h-3.5 w-3.5 text-status-danger" />
                 ) : (
-                  <Mic className="h-3.5 w-3.5 text-violet-500" />
+                  <Bell className="h-3.5 w-3.5 text-amber-500" />
                 )}
-                <span>Giọng đọc</span>
+                <span>Chuông</span>
               </button>
               <input
                 type="range"
                 min={0}
                 max={1}
                 step={0.05}
-                value={audio.voiceMuted ? 0 : audio.voiceVolume}
+                value={audio.pomodoroBellMuted ? 0 : audio.pomodoroBellVolume}
                 onChange={(e) => {
                   const v = Number(e.target.value);
-                  if (audio.voiceMuted && v > 0) audio.setVoiceMuted(false);
-                  audio.setVoiceVolume(v);
+                  if (audio.pomodoroBellMuted && v > 0) audio.setPomodoroBellMuted(false);
+                  audio.setPomodoroBellVolume(v);
                 }}
-                aria-label="Âm lượng giọng đọc tự nhiên"
-                className="w-full accent-violet-600"
+                aria-label="Âm lượng chuông Pomodoro"
+                className="w-full accent-amber-500"
               />
               <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
-                {audio.voiceMuted ? '0%' : `${Math.round(audio.voiceVolume * 100)}%`}
+                {audio.pomodoroBellMuted ? '0%' : `${Math.round(audio.pomodoroBellVolume * 100)}%`}
               </span>
             </div>
+
+            {/* Quick Multi-Layer Ambient Pills */}
+            <div className="flex flex-wrap gap-1 border-t border-line/70 pt-2">
+              {AMBIENT_LAYERS_META.map((layer) => {
+                const on = audio.ambientLayers[layer.id]?.enabled;
+                return (
+                  <button
+                    key={layer.id}
+                    type="button"
+                    onClick={() => audio.setAmbientLayerEnabled(layer.id, !on)}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                      on
+                        ? 'border-sky-500 bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                        : 'border-line bg-surface text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {layer.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Quick YouTube Input + Preset */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!quickYtUrl.trim()) return;
+                if (parseYouTubeUrl(quickYtUrl).valid) {
+                  void audio.playYouTubeUrl(quickYtUrl);
+                  setQuickYtUrl('');
+                }
+              }}
+              className="flex items-center gap-1.5 border-t border-line/70 pt-2"
+            >
+              <Youtube className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+              <input
+                value={quickYtUrl}
+                onChange={(e) => setQuickYtUrl(e.target.value)}
+                placeholder="Dán link YouTube..."
+                className="input min-w-0 flex-1 py-1 text-[11px]"
+              />
+              <button
+                type="submit"
+                className="btn-secondary shrink-0 px-2 py-1 text-[10px] font-semibold"
+              >
+                Phát
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void audio.playYouTubeUrl(
+                    CURATED_YOUTUBE_PRESETS[0].url,
+                    CURATED_YOUTUBE_PRESETS[0].title,
+                  )
+                }
+                className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] font-semibold text-rose-600 dark:text-rose-300"
+                title="Bật nhanh nhạc Lo-fi YouTube"
+              >
+                Lo-fi YT
+              </button>
+            </form>
 
             {/* Compact Voice Selector */}
             <div className="flex items-center gap-1.5 border-t border-line/70 pt-2">

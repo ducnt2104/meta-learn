@@ -232,11 +232,34 @@ impl RealtimeEvent {
     }
 }
 
+/// Rich live presence session entry (supports both logged-in members and unauthenticated guests).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PresenceSession {
+    pub session_id: String,
+    pub user_id: Option<String>,
+    pub display_name: String,
+    pub username: Option<String>,
+    pub role: String,
+    /// `"member" | "guest"`
+    pub kind: String,
+    pub page: String,
+    pub page_label: String,
+    pub activity_label: String,
+    pub detail: Option<String>,
+    pub started_at_ms: i64,
+    pub last_seen_ms: i64,
+}
+
+pub const PRESENCE_EXPIRY_MS: i64 = 45_000;
+const MAX_PRESENCE_SESSIONS: usize = 4096;
+
 pub struct RealtimeHub {
     users: DashMap<String, broadcast::Sender<RealtimeEvent>>,
     rooms: DashMap<String, broadcast::Sender<RealtimeEvent>>,
     presence_counts: DashMap<String, AtomicUsize>,
     presence_activities: DashMap<String, String>,
+    /// Rich live presence map keyed by `"u:<user_id>"` (member) or `"g:<guest_sid>"` (guest).
+    presence_sessions: DashMap<String, PresenceSession>,
     slow_mode_last_sent: DashMap<(String, String), i64>,
     global_tx: broadcast::Sender<RealtimeEvent>,
 }
@@ -249,9 +272,119 @@ impl RealtimeHub {
             rooms: DashMap::new(),
             presence_counts: DashMap::new(),
             presence_activities: DashMap::new(),
+            presence_sessions: DashMap::new(),
             slow_mode_last_sent: DashMap::new(),
             global_tx,
         }
+    }
+
+    /// Upserts a live presence session (member or guest) and prunes sessions stale > 45s.
+    pub fn upsert_presence_session(&self, mut session: PresenceSession) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        session.last_seen_ms = now_ms;
+        if session.started_at_ms <= 0 || session.started_at_ms > now_ms {
+            session.started_at_ms = now_ms;
+        }
+        let key = if let Some(ref uid) = session.user_id {
+            format!("u:{uid}")
+        } else {
+            format!("g:{}", session.session_id)
+        };
+        if let Some(existing) = self.presence_sessions.get(&key) {
+            // Preserve earliest valid start time for accurate session duration
+            if existing.started_at_ms > 0 && existing.started_at_ms < session.started_at_ms {
+                session.started_at_ms = existing.started_at_ms;
+            }
+        }
+        if self.presence_sessions.len() >= MAX_PRESENCE_SESSIONS {
+            self.prune_expired_presence(now_ms);
+        }
+        self.presence_sessions.insert(key, session);
+    }
+
+    pub fn prune_expired_presence(&self, now_ms: i64) {
+        let cutoff = now_ms.saturating_sub(PRESENCE_EXPIRY_MS);
+        self.presence_sessions.retain(|_, s| s.last_seen_ms >= cutoff);
+    }
+
+    /// Returns `(members_count, guests_count, sessions_sorted)` for Admin Online Inspector.
+    pub fn snapshot_online_inspector(&self) -> (usize, usize, Vec<serde_json::Value>, i64) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        self.prune_expired_presence(now_ms);
+
+        let mut sessions: Vec<PresenceSession> = self
+            .presence_sessions
+            .iter()
+            .map(|e| e.value().clone())
+            .collect();
+
+        // Also include any WS-connected users that haven't sent an HTTP heartbeat yet
+        let tracked_uids: HashSet<String> = sessions
+            .iter()
+            .filter_map(|s| s.user_id.clone())
+            .collect();
+        for uid in self.online_user_ids() {
+            if !tracked_uids.contains(&uid) {
+                let act = self.get_activity(&uid);
+                let act_label = match act.as_str() {
+                    "in_exam" => "Đang làm bài thi",
+                    "pomodoro" => "Đang tập trung Pomodoro",
+                    _ => "Đang trực tuyến",
+                };
+                sessions.push(PresenceSession {
+                    session_id: format!("ws_{uid}"),
+                    user_id: Some(uid.clone()),
+                    display_name: "Thành viên đang trực tuyến".to_string(),
+                    username: None,
+                    role: "STUDENT".to_string(),
+                    kind: "member".to_string(),
+                    page: "/".to_string(),
+                    page_label: "Trang chủ".to_string(),
+                    activity_label: act_label.to_string(),
+                    detail: None,
+                    started_at_ms: now_ms,
+                    last_seen_ms: now_ms,
+                });
+            }
+        }
+
+        // Members first, then most recently active
+        sessions.sort_by(|a, b| {
+            let am = a.kind == "member";
+            let bm = b.kind == "member";
+            bm.cmp(&am).then_with(|| b.last_seen_ms.cmp(&a.last_seen_ms))
+        });
+
+        let mut members_count = 0usize;
+        let mut guests_count = 0usize;
+        let out: Vec<serde_json::Value> = sessions
+            .into_iter()
+            .map(|s| {
+                if s.kind == "member" {
+                    members_count += 1;
+                } else {
+                    guests_count += 1;
+                }
+                let online_seconds = now_ms.saturating_sub(s.started_at_ms).max(0) / 1000;
+                serde_json::json!({
+                    "session_id": s.session_id,
+                    "user_id": s.user_id,
+                    "display_name": s.display_name,
+                    "username": s.username,
+                    "role": s.role,
+                    "kind": s.kind,
+                    "page": s.page,
+                    "page_label": s.page_label,
+                    "activity_label": s.activity_label,
+                    "detail": s.detail,
+                    "started_at_ms": s.started_at_ms,
+                    "last_seen_ms": s.last_seen_ms,
+                    "online_seconds": online_seconds,
+                })
+            })
+            .collect();
+
+        (members_count, guests_count, out, now_ms)
     }
 
     /// Checks whether `(channel_id, user_id)` is still within the room's slow-mode window.

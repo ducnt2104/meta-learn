@@ -77,6 +77,10 @@ const BLOCKED_CHAT_TERMS: &[&str] = &[
 
 static CHAT_AUTOMATON: OnceLock<AhoCorasick> = OnceLock::new();
 static CHAT_RATE_MAP: OnceLock<DashMap<String, Vec<Instant>>> = OnceLock::new();
+/// Flood auto-mute map (`user_id -> muted_until`) triggered on severe spam bursts (>=15 hits/5s).
+static CHAT_FLOOD_MUTE_MAP: OnceLock<DashMap<String, Instant>> = OnceLock::new();
+/// Duplicate-content spam detector (`user_id -> (normalized_msg, repeat_count, last_instant)`).
+static CHAT_DUPLICATE_MAP: OnceLock<DashMap<String, (String, u32, Instant)>> = OnceLock::new();
 /// In-RAM idempotency dedupe cache for `(channel_id, sender_id, client_msg_id)` -> `(server_msg_id, created_at_ms, view, cached_at)`.
 /// Prevents duplicate messages across WS -> HTTP POST Dual-Transport Fallback & retries.
 static CHAT_IDEMPOTENCY_CACHE: OnceLock<
@@ -222,23 +226,76 @@ pub fn validate_chat_message_payload(
     Ok(filtered_content)
 }
 
-/// Sliding-window anti-spam rate limiter: max 5 messages per 3 seconds per user.
+/// Sliding-window anti-spam & flood-mute rate limiter:
+/// - Max 5 messages per 3 seconds per user (`429 Too Many Requests`).
+/// - Severe flood bursts (>= 12 rapid attempts within 5s) trigger a 15-second automatic chat flood cooldown!
 pub fn check_chat_rate_limit(user_id: &str) -> AppResult<()> {
     let now = Instant::now();
+    let mute_map = CHAT_FLOOD_MUTE_MAP.get_or_init(DashMap::new);
+    if let Some(until) = mute_map.get(user_id).map(|v| *v) {
+        if until > now {
+            let wait = until.duration_since(now).as_secs().max(1);
+            return Err(AppError::rate_limited_with_retry(
+                wait,
+                format!("Bạn vừa gửi tin quá dồn dập nên tạm khóa chat {wait} giây. Vui lòng chờ giây lát."),
+            ));
+        } else {
+            mute_map.remove(user_id);
+        }
+    }
+
     let window = Duration::from_secs(3);
     let map = CHAT_RATE_MAP.get_or_init(DashMap::new);
     if map.len() > 8192 {
         map.clear();
     }
     let mut hits = map.entry(user_id.to_string()).or_default();
-    hits.retain(|t| now.duration_since(*t) < window);
-    if hits.len() >= 5 {
+    hits.retain(|t| now.duration_since(*t) < Duration::from_secs(5));
+    let recent_3s = hits.iter().filter(|t| now.duration_since(**t) < window).count();
+    if hits.len() >= 12 {
+        mute_map.insert(user_id.to_string(), now + Duration::from_secs(15));
+        return Err(AppError::rate_limited_with_retry(
+            15,
+            "Phát hiện spam tin nhắn liên tục! Tài khoản tạm bị hạn chế gửi tin 15 giây.",
+        ));
+    }
+    if recent_3s >= 5 {
+        hits.push(now);
         return Err(AppError::rate_limited_with_retry(
             3,
             "Bạn gửi tin nhắn quá nhanh (tối đa 5 tin mỗi 3 giây). Vui lòng chờ giây lát.",
         ));
     }
     hits.push(now);
+    Ok(())
+}
+
+/// Blocks sending the exact same message text 3+ times consecutively within 10 seconds.
+pub fn check_chat_duplicate_spam(user_id: &str, content: &str) -> AppResult<()> {
+    let norm = content.trim().to_ascii_lowercase();
+    if norm.len() < 4 {
+        return Ok(());
+    }
+    let now = Instant::now();
+    let map = CHAT_DUPLICATE_MAP.get_or_init(DashMap::new);
+    if map.len() > 8192 {
+        map.clear();
+    }
+    let mut entry = map
+        .entry(user_id.to_string())
+        .or_insert_with(|| (String::new(), 0, now));
+    if entry.0 == norm && now.duration_since(entry.2) < Duration::from_secs(10) {
+        entry.1 = entry.1.saturating_add(1);
+        entry.2 = now;
+        if entry.1 >= 3 {
+            return Err(AppError::rate_limited_with_retry(
+                5,
+                "Vui lòng không gửi lặp lại cùng một nội dung liên tiếp.",
+            ));
+        }
+    } else {
+        *entry = (norm, 1, now);
+    }
     Ok(())
 }
 
@@ -1047,6 +1104,16 @@ struct WsClientCommand {
     pub lucky_mlc: Option<serde_json::Value>,
     #[serde(default)]
     pub attachments: Vec<ChatAttachment>,
+    #[serde(default)]
+    pub page: Option<String>,
+    #[serde(default)]
+    pub page_label: Option<String>,
+    #[serde(default)]
+    pub activity_label: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub started_at_ms: Option<i64>,
 }
 
 enum WsOutbound {
@@ -1341,6 +1408,39 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                 "presence:activity" | "activity" => {
                                     if let Some(act) = cmd.activity.as_deref() {
                                         hub.set_activity(&user_id, act);
+                                    }
+                                    if cmd.page.is_some() || cmd.activity_label.is_some() {
+                                        let page = crate::routes::v7_social_events::sanitize_strict_label(
+                                            cmd.page.as_deref().unwrap_or("/"),
+                                            120,
+                                        );
+                                        let page_label = crate::routes::v7_social_events::sanitize_strict_label(
+                                            cmd.page_label.as_deref().unwrap_or("Trang chủ"),
+                                            80,
+                                        );
+                                        let activity_label = crate::routes::v7_social_events::sanitize_strict_label(
+                                            cmd.activity_label.as_deref().unwrap_or("Đang trực tuyến"),
+                                            120,
+                                        );
+                                        let detail = cmd
+                                            .detail
+                                            .as_deref()
+                                            .map(|d| crate::routes::v7_social_events::sanitize_strict_label(d, 160))
+                                            .filter(|s| !s.is_empty());
+                                        hub.upsert_presence_session(crate::realtime::PresenceSession {
+                                            session_id: format!("u_{user_id}"),
+                                            user_id: Some(user_id.clone()),
+                                            display_name: user.full_name.clone(),
+                                            username: Some(user.username.clone()),
+                                            role: user.role.as_str().to_string(),
+                                            kind: "member".to_string(),
+                                            page: if page.is_empty() { "/".to_string() } else { page },
+                                            page_label: if page_label.is_empty() { "Trang chủ".to_string() } else { page_label },
+                                            activity_label: if activity_label.is_empty() { "Đang trực tuyến".to_string() } else { activity_label },
+                                            detail,
+                                            started_at_ms: cmd.started_at_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+                                            last_seen_ms: chrono::Utc::now().timestamp_millis(),
+                                        });
                                     }
                                 }
                                 "typing" | "chat:typing" => {
@@ -2217,6 +2317,7 @@ async fn dispatch_chat_message(
 
     // 1. Pure in-RAM guards FIRST (0 DB queries, 0 DB writes on spam / empty / oversized payloads!)
     check_chat_rate_limit(&user.id)?;
+    check_chat_duplicate_spam(&user.id, &req.content)?;
 
     let attachments: Vec<ChatAttachment> = req.attachments.into_iter().take(4).collect();
     let clean_sticker = req
@@ -2392,10 +2493,23 @@ async fn dispatch_chat_message(
     let ch_id_bg = ch.id.clone();
     let is_dm = ch.kind == "dm";
     let dm_members = ch.member_ids.clone();
+    let db_dm_aff = db.clone();
+    let sender_dm_aff = user.id.clone();
     tokio::spawn(async move {
         rt_bg.publish_room(&ch_id_bg, ev.clone());
         if is_dm {
             rt_bg.push_users(&dm_members, ev);
+            for member_id in &dm_members {
+                if member_id != &sender_dm_aff {
+                    let _ = crate::routes::v7_social_events::increment_friend_affinity(
+                        &db_dm_aff,
+                        &sender_dm_aff,
+                        member_id,
+                        2,
+                    )
+                    .await;
+                }
+            }
         }
     });
 

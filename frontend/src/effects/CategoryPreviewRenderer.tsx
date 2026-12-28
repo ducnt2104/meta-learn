@@ -1066,6 +1066,20 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
           reduceMotion={reduceMotion}
           graphicsTier={graphicsTier}
         />
+        {tier >= 5 && (
+          <span
+            className={`pointer-events-none absolute left-2 top-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-extrabold shadow ${
+              tier >= 7
+                ? 'ml-tier-badge-7'
+                : tier === 6
+                ? 'ml-tier-badge-6 text-white'
+                : 'ml-tier-badge-5 text-white'
+            }`}
+          >
+            <Crown className="h-2.5 w-2.5" />
+            {tier >= 7 ? 'Bậc 7 SSS' : tier === 6 ? 'Bậc 6 SS' : 'Bậc 5 S'}
+          </span>
+        )}
         {badgeLabel && (
           <span className="pointer-events-none absolute bottom-1.5 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[9px] font-semibold text-white">
             {badgeLabel}

@@ -463,6 +463,7 @@ pub async fn run_startup_migrations(db: &Database) {
         run_v5_0_mlg_to_mld_migration(db).await;
         run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
         run_v6_0_catalog_events_indexes(db).await;
+        run_v7_0_hyper_upgrade_migration(db).await;
         tracing::debug!(
             migration = MIGRATION_V4_2_ID,
             "MongoDB 12-collection schema already migrated; indexes verified"
@@ -689,6 +690,245 @@ pub async fn run_startup_migrations(db: &Database) {
     run_v5_0_mlg_to_mld_migration(db).await;
     run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
     run_v6_0_catalog_events_indexes(db).await;
+    run_v7_0_hyper_upgrade_migration(db).await;
+}
+
+const MIGRATION_V7_0_ID: &str = "v7_0_hyper_upgrade_inventory_and_real_usage";
+
+/// Builds all v7.0 compound & unique indexes on the 12 consolidated collections
+/// (inventory/market/trades/affinity/funds/material_usage_events/curriculum_progress/teacher_badges/boss_raid).
+pub fn build_v7_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> {
+    vec![
+        (
+            "shared_library",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "material_id": 1, "day_bucket": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! {
+                                "doc_kind": "material_usage_event",
+                                "user_id": { "$gt": "" },
+                                "material_id": { "$gt": "" },
+                                "day_bucket": { "$gt": "" }
+                            })
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "lesson_id": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! {
+                                "doc_kind": "curriculum_progress",
+                                "user_id": { "$gt": "" },
+                                "lesson_id": { "$gt": "" }
+                            })
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "real_usage_count": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "economy_ledger",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "status": 1, "created_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "item_id": 1, "status": 1, "price_mlc": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "seller_id": 1, "status": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "sender_id": 1, "receiver_id": 1, "status": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "created_by": 1, "created_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "updated_at": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "social_inbox",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "pair_key": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! {
+                                "doc_kind": "friend_affinity",
+                                "pair_key": { "$gt": "" }
+                            })
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "affinity_points": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "classes",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "scope": 1, "target_id": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! {
+                                "doc_kind": "group_fund",
+                                "scope": { "$gt": "" },
+                                "target_id": { "$gt": "" }
+                            })
+                            .build(),
+                    )
+                    .build(),
+            ],
+        ),
+        (
+            "ephemeral_store",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "week_key": 1 })
+                    .build(),
+            ],
+        ),
+        (
+            "users",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "exp": -1, "daily_streak": -1 })
+                    .build(),
+            ],
+        ),
+    ]
+}
+
+/// Idempotent v7.0 Startup Migration:
+/// 1. Creates all v7 compound & unique indexes cleanly.
+/// 2. Migrates legacy v3/v5/v6 `user_wallets` to v7 (`inventory` Single Source of Truth merged from
+///    `owned_items`, `cosmetic_tiers`, `equipped`, `exam_equipped` — zero item/tier loss!).
+/// 3. Resets unbacked legacy/seeded `shared_library.usage_count` to `0` ONLY where `real_usage_count`
+///    is missing/0 and no real `material_usage_events` exist (never overwrites teacher-created lessons!).
+pub async fn run_v7_0_hyper_upgrade_migration(db: &Database) {
+    for (col_name, idxs) in build_v7_index_specs() {
+        create_indexes_resilient(db, col_name, idxs).await;
+    }
+
+    let mig_col = db.collection::<Document>("schema_migrations");
+    if mig_col
+        .find_one(doc! { "_id": MIGRATION_V7_0_ID })
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+
+    // 1. Migrate legacy wallets missing `inventory` or `schema_version < 7`
+    let wallets_col = crate::db_collections::ConsolidatedDbExt::col::<crate::models_v3::UserWalletDoc>(
+        db,
+        "user_wallets",
+    );
+    let mut wallets_migrated = 0u64;
+    if let Ok(mut cur) = wallets_col
+        .find(doc! {
+            "$or": [
+                { "inventory": { "$exists": false } },
+                { "schema_version": { "$lt": 7_i32 } }
+            ]
+        })
+        .batch_size(100)
+        .await
+    {
+        while let Ok(Some(mut wallet)) = cur.try_next().await {
+            crate::models_v3::normalize_v7_wallet_inventory(&mut wallet);
+            if let (Ok(inv_bson), Ok(owned_bson), Ok(tiers_bson)) = (
+                mongodb::bson::to_bson(&wallet.inventory),
+                mongodb::bson::to_bson(&wallet.owned_items),
+                mongodb::bson::to_bson(&wallet.cosmetic_tiers),
+            ) {
+                let _ = wallets_col
+                    .update_one(
+                        doc! { "user_id": &wallet.user_id },
+                        doc! {
+                            "$set": {
+                                "inventory": inv_bson,
+                                "owned_items": owned_bson,
+                                "cosmetic_tiers": tiers_bson,
+                                "schema_version": 7_i32,
+                            }
+                        },
+                    )
+                    .await;
+                wallets_migrated += 1;
+            }
+        }
+    }
+
+    // 2. P0.5 Safe startup reset of unbacked legacy `shared_library.usage_count` if no real usage events exist
+    let events_count = crate::db_collections::ConsolidatedDbExt::col::<Document>(
+        db,
+        "material_usage_events",
+    )
+    .count_documents(doc! {})
+    .await
+    .unwrap_or(0);
+    let mut library_reset = 0u64;
+    if events_count == 0 {
+        let lib_col = crate::db_collections::ConsolidatedDbExt::col::<Document>(db, "shared_library");
+        if let Ok(res) = lib_col
+            .update_many(
+                doc! {
+                    "$or": [
+                        { "real_usage_count": { "$exists": false } },
+                        { "real_usage_count": 0_i64 }
+                    ]
+                },
+                doc! {
+                    "$set": {
+                        "real_usage_count": 0_i64,
+                        "usage_count": 0_i64,
+                    }
+                },
+            )
+            .await
+        {
+            library_reset = res.modified_count;
+        }
+    }
+
+    let _ = mig_col
+        .replace_one(
+            doc! { "_id": MIGRATION_V7_0_ID },
+            doc! {
+                "_id": MIGRATION_V7_0_ID,
+                "version": "7.0.0",
+                "wallets_migrated": wallets_migrated as i64,
+                "library_unbacked_usage_reset": library_reset as i64,
+                "applied_at": now_iso(),
+            },
+        )
+        .upsert(true)
+        .await;
+
+    tracing::info!(
+        migration = MIGRATION_V7_0_ID,
+        wallets_migrated,
+        library_unbacked_usage_reset = library_reset,
+        "Applied v7.0 Hyper-Upgrade inventory & real-usage migration cleanly"
+    );
 }
 
 /// Builds all v6.0 dedicated collection indexes (`shop_limited_stock`, `server_events`, `event_claims`,
