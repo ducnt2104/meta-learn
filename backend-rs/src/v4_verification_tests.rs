@@ -469,6 +469,7 @@ fn v4_diagnostic_engine_and_plain_vietnamese_error_jargon_audit() {
             timestamp_ms: 1766700000000,
             timestamp_iso: "2026-12-26T00:00:00Z".into(),
         }],
+        variant_snapshot: None,
     };
 
     let report = build_attempt_diagnostic_report(&sub, Some(&exam), None, None);

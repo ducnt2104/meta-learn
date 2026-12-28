@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
+  CloudRain,
   Headphones,
   Link2,
   Loader2,
@@ -14,7 +16,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { BGM_PACKS_CATALOG, getBgmPackById } from '@/catalog';
+import { getFocusBgmCatalog, resolveFocusBgmMeta } from '@/effects/bgmEngine';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { CustomAudioUriModal } from './CustomAudioUriModal';
@@ -25,9 +27,67 @@ export interface MiniAudioControllerProps {
   className?: string;
 }
 
+const MINI_BAR_COUNT = 14;
+const MINI_BAR_INDICES = Array.from({ length: MINI_BAR_COUNT }, (_, i) => i);
+
+/**
+ * Zero-re-render GPU spectrum visualizer bars reacting to real Web Audio FFT frequencies.
+ */
+const LiveSpectrumBars: React.FC<{
+  isPlaying: boolean;
+  accentColor?: string;
+  compact?: boolean;
+}> = ({ isPlaying, accentColor = '#6366F1', compact = false }) => {
+  const audio = useAudioOptional();
+  const barRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const barCount = compact ? 8 : MINI_BAR_COUNT;
+
+  useEffect(() => {
+    if (!audio) return;
+    if (!isPlaying) {
+      for (let i = 0; i < barCount; i += 1) {
+        const el = barRefs.current[i];
+        if (el) el.style.transform = 'scaleY(0.14)';
+      }
+      return;
+    }
+    return audio.subscribeSpectrum((bars) => {
+      for (let i = 0; i < barCount; i += 1) {
+        const el = barRefs.current[i];
+        if (!el) continue;
+        const level = Math.max(0.12, Math.min(1, (bars[i] ?? 0) * 1.15));
+        el.style.transform = `scaleY(${level.toFixed(3)})`;
+      }
+    }, barCount);
+  }, [audio, isPlaying, barCount]);
+
+  return (
+    <div
+      className={`flex items-end gap-[2px] ${compact ? 'h-4' : 'h-6'}`}
+      aria-hidden="true"
+    >
+      {MINI_BAR_INDICES.slice(0, barCount).map((idx) => (
+        <span
+          key={idx}
+          ref={(el) => {
+            barRefs.current[idx] = el;
+          }}
+          className="h-full w-[3px] origin-bottom rounded-full transition-opacity duration-200 will-change-transform"
+          style={{
+            backgroundColor: accentColor,
+            opacity: isPlaying ? 0.92 : 0.35,
+            transform: 'scaleY(0.14)',
+          }}
+        />
+      ))}
+    </div>
+  );
+};
+
 /**
  * Embeddable compact global audio controller (zero `fixed` overlap).
- * Designed for FloatingQuickHub, header mini-bar, or sidebar docks.
+ * Includes Live Mini Audio Visualizer, "Giật nền theo nhạc" toggle, 4-channel mixer,
+ * and quick Neural Voice selector.
  */
 export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
   variant = 'hub',
@@ -41,17 +101,21 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
 
   if (!audio) return null;
 
-  const activeBgmMeta = getBgmPackById(audio.activeBgmPackId) ?? BGM_PACKS_CATALOG[0];
-  const ownedBgmPacks = BGM_PACKS_CATALOG.filter((p) => p.price === 0 || isOwned(p.id));
+  const fullCatalog = getFocusBgmCatalog();
+  const activeBgmMeta = resolveFocusBgmMeta(audio.activeBgmPackId);
+  const ownedBgmPacks = fullCatalog.filter((p) => p.price === 0 || isOwned(p.id));
   const nowPlayingLabel =
     audio.sourceMode === 'custom_uri' && audio.activeTrack
       ? audio.activeTrack.title
       : activeBgmMeta?.name ?? 'Nhạc nền tập trung';
+  const activeAccent = activeBgmMeta?.accentColor ?? '#6366F1';
 
   if (variant === 'topbar') {
     return (
       <>
-        <div className={`inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-muted/75 px-2 py-1 text-xs ${className}`}>
+        <div
+          className={`inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-muted/75 px-2 py-1 text-xs ${className}`}
+        >
           <button
             type="button"
             onClick={audio.togglePlay}
@@ -66,10 +130,11 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
               <Play className="h-3 w-3" />
             )}
           </button>
+          <LiveSpectrumBars isPlaying={audio.isPlaying} accentColor={activeAccent} compact />
           <button
             type="button"
             onClick={() => (onOpenFullPlayer ? onOpenFullPlayer() : setUriModalOpen(true))}
-            className="max-w-[130px] truncate pr-1 text-[11px] font-medium text-ink hover:text-accent-600"
+            className="max-w-[120px] truncate pr-1 text-[11px] font-medium text-ink hover:text-accent-600"
             title={nowPlayingLabel}
           >
             {nowPlayingLabel}
@@ -80,7 +145,11 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
             className="rounded-full p-1 text-ink-muted hover:bg-surface hover:text-ink"
             aria-label={audio.bgmMuted ? 'Bật tiếng nhạc nền' : 'Tắt tiếng nhạc nền'}
           >
-            {audio.bgmMuted ? <VolumeX className="h-3.5 w-3.5 text-status-danger" /> : <Volume2 className="h-3.5 w-3.5" />}
+            {audio.bgmMuted ? (
+              <VolumeX className="h-3.5 w-3.5 text-status-danger" />
+            ) : (
+              <Volume2 className="h-3.5 w-3.5" />
+            )}
           </button>
         </div>
         <CustomAudioUriModal open={uriModalOpen} onClose={() => setUriModalOpen(false)} />
@@ -91,79 +160,114 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
   return (
     <>
       <div className={`space-y-3 text-xs ${className}`}>
-        {/* Now Playing Strip */}
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-muted/60 px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={audio.togglePlay}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-600 text-white hover:bg-accent-700"
-              aria-label={audio.isPlaying ? 'Tạm dừng' : 'Phát'}
-            >
-              {audio.isLoadingStream ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : audio.isPlaying ? (
-                <Pause className="h-4 w-4" />
-              ) : (
-                <Play className="h-4 w-4" />
+        {/* Now Playing Strip + Live Mini Audio Visualizer */}
+        <div className="space-y-2 rounded-xl border border-line bg-surface-muted/60 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={audio.togglePlay}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-600 text-white hover:bg-accent-700"
+                aria-label={audio.isPlaying ? 'Tạm dừng' : 'Phát'}
+              >
+                {audio.isLoadingStream ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : audio.isPlaying ? (
+                  <Pause className="h-4 w-4" />
+                ) : (
+                  <Play className="h-4 w-4" />
+                )}
+              </button>
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-ink">{nowPlayingLabel}</p>
+                <p className="text-[10px] text-ink-muted">
+                  {audio.sourceMode === 'custom_uri' ? 'Danh sách phát cá nhân' : 'Nhạc nền Tập trung'}
+                  {audio.isPlaying ? ' · Đang phát' : ' · Tạm dừng'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {audio.sourceMode === 'custom_uri' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={audio.prevTrack}
+                    className="rounded-lg p-1.5 text-ink-muted hover:bg-surface hover:text-ink"
+                    aria-label="Bài trước"
+                  >
+                    <SkipBack className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={audio.nextTrack}
+                    className="rounded-lg p-1.5 text-ink-muted hover:bg-surface hover:text-ink"
+                    aria-label="Bài kế tiếp"
+                  >
+                    <SkipForward className="h-3.5 w-3.5" />
+                  </button>
+                </>
               )}
-            </button>
-            <div className="min-w-0">
-              <p className="truncate font-semibold text-ink">{nowPlayingLabel}</p>
-              <p className="text-[10px] text-ink-muted">
-                {audio.sourceMode === 'custom_uri' ? 'Custom Audio URI' : 'Nhạc nền Tập trung'}
-                {audio.isPlaying ? ' · Đang phát' : ' · Tạm dừng'}
-              </p>
+              <button
+                type="button"
+                onClick={() => setUriModalOpen(true)}
+                className="rounded-lg p-1.5 text-ink-muted hover:bg-surface hover:text-accent-600"
+                title="Thêm liên kết nhạc cá nhân"
+                aria-label="Thêm liên kết nhạc cá nhân"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMixer((s) => !s)}
+                className={`rounded-lg p-1.5 ${
+                  showMixer
+                    ? 'bg-accent-600/15 text-accent-600'
+                    : 'text-ink-muted hover:bg-surface hover:text-ink'
+                }`}
+                title="Bộ chỉnh âm lượng 4 kênh"
+                aria-label="Bộ chỉnh âm lượng"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+              </button>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
-            {audio.sourceMode === 'custom_uri' && (
-              <>
-                <button
-                  type="button"
-                  onClick={audio.prevTrack}
-                  className="rounded-lg p-1.5 text-ink-muted hover:bg-surface hover:text-ink"
-                  aria-label="Bài trước"
-                >
-                  <SkipBack className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={audio.nextTrack}
-                  className="rounded-lg p-1.5 text-ink-muted hover:bg-surface hover:text-ink"
-                  aria-label="Bài kế tiếp"
-                >
-                  <SkipForward className="h-3.5 w-3.5" />
-                </button>
-              </>
-            )}
+          {/* Live Frequency Visualizer + Beat-Sync Toggle Switch */}
+          <div className="flex items-center justify-between gap-2 border-t border-line/70 pt-2">
+            <div className="flex items-center gap-2">
+              <LiveSpectrumBars isPlaying={audio.isPlaying} accentColor={activeAccent} />
+              <span className="text-[10px] font-medium text-ink-muted">
+                {audio.isPlaying ? 'Sóng âm thực' : 'Chờ phát nhạc'}
+              </span>
+            </div>
+
             <button
               type="button"
-              onClick={() => setUriModalOpen(true)}
-              className="rounded-lg p-1.5 text-ink-muted hover:bg-surface hover:text-accent-600"
-              title="Thêm liên kết âm thanh (Custom URI)"
-              aria-label="Thêm liên kết âm thanh"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowMixer((s) => !s)}
-              className={`rounded-lg p-1.5 ${
-                showMixer ? 'bg-accent-600/15 text-accent-600' : 'text-ink-muted hover:bg-surface hover:text-ink'
+              role="switch"
+              aria-checked={audio.beatSyncEnabled}
+              onClick={audio.toggleBeatSync}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                audio.beatSyncEnabled
+                  ? 'border-accent-500/60 bg-accent-600/15 text-accent-600 dark:text-accent-400'
+                  : 'border-line bg-surface text-ink-muted hover:text-ink'
               }`}
-              title="Bộ chỉnh 3 kênh âm lượng"
-              aria-label="Bộ chỉnh âm lượng"
+              title="Bật hoặc tắt hiệu ứng nền và hào quang nhịp theo nhạc để bảo vệ mắt"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <Activity className="h-3 w-3" />
+              <span>Giật nền theo nhạc</span>
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  audio.beatSyncEnabled ? 'bg-emerald-500' : 'bg-ink-muted/40'
+                }`}
+              />
             </button>
           </div>
         </div>
 
         {/* Stream Error Fallback */}
         {audio.errorMessage && (
-          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300 space-y-1.5">
+          <div className="space-y-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
             <div className="flex items-start gap-1.5">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{audio.errorMessage}</span>
@@ -180,7 +284,7 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
 
         {/* Quick Owned Focus BGM Picker */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          {ownedBgmPacks.slice(0, 6).map((pack) => {
+          {ownedBgmPacks.slice(0, 10).map((pack) => {
             const active =
               audio.sourceMode === 'bgm' && audio.activeBgmPackId === pack.id && audio.isPlaying;
             return (
@@ -201,16 +305,20 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
           })}
         </div>
 
-        {/* 3 Independent Volume Sliders */}
+        {/* 4 Independent Volume Sliders + Quick Voice Selector */}
         {showMixer && (
           <div className="space-y-2 rounded-xl border border-line bg-surface-muted/40 p-2.5">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => audio.setBgmMuted(!audio.bgmMuted)}
-                className="flex w-16 shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
+                className="flex w-20 shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
               >
-                {audio.bgmMuted ? <VolumeX className="h-3.5 w-3.5 text-status-danger" /> : <Music2 className="h-3.5 w-3.5 text-accent-600" />}
+                {audio.bgmMuted ? (
+                  <VolumeX className="h-3.5 w-3.5 text-status-danger" />
+                ) : (
+                  <Music2 className="h-3.5 w-3.5 text-accent-600" />
+                )}
                 <span>Nhạc nền</span>
               </button>
               <input
@@ -236,10 +344,14 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
               <button
                 type="button"
                 onClick={() => audio.setSfxMuted(!audio.sfxMuted)}
-                className="flex w-16 shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
+                className="flex w-20 shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
               >
-                {audio.sfxMuted ? <VolumeX className="h-3.5 w-3.5 text-status-danger" /> : <Headphones className="h-3.5 w-3.5 text-emerald-500" />}
-                <span>SFX</span>
+                {audio.sfxMuted ? (
+                  <VolumeX className="h-3.5 w-3.5 text-status-danger" />
+                ) : (
+                  <Headphones className="h-3.5 w-3.5 text-emerald-500" />
+                )}
+                <span>Hiệu ứng</span>
               </button>
               <input
                 type="range"
@@ -252,7 +364,7 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
                   if (audio.sfxMuted && v > 0) audio.setSfxMuted(false);
                   audio.setSfxVolume(v);
                 }}
-                aria-label="Âm lượng hiệu ứng SFX"
+                aria-label="Âm lượng hiệu ứng tương tác"
                 className="w-full accent-emerald-600"
               />
               <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
@@ -263,10 +375,46 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => audio.setVoiceMuted(!audio.voiceMuted)}
-                className="flex w-16 shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
+                onClick={() => audio.setAmbientMuted(!audio.ambientMuted)}
+                className="flex w-20 shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
               >
-                {audio.voiceMuted ? <VolumeX className="h-3.5 w-3.5 text-status-danger" /> : <Mic className="h-3.5 w-3.5 text-violet-500" />}
+                {audio.ambientMuted ? (
+                  <VolumeX className="h-3.5 w-3.5 text-status-danger" />
+                ) : (
+                  <CloudRain className="h-3.5 w-3.5 text-sky-500" />
+                )}
+                <span>Môi trường</span>
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={audio.ambientMuted ? 0 : audio.ambientVolume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  if (audio.ambientMuted && v > 0) audio.setAmbientMuted(false);
+                  audio.setAmbientVolume(v);
+                }}
+                aria-label="Âm lượng không gian môi trường"
+                className="w-full accent-sky-600"
+              />
+              <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
+                {audio.ambientMuted ? '0%' : `${Math.round(audio.ambientVolume * 100)}%`}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => audio.setVoiceMuted(!audio.voiceMuted)}
+                className="flex w-20 shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
+              >
+                {audio.voiceMuted ? (
+                  <VolumeX className="h-3.5 w-3.5 text-status-danger" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5 text-violet-500" />
+                )}
                 <span>Giọng đọc</span>
               </button>
               <input
@@ -280,12 +428,42 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
                   if (audio.voiceMuted && v > 0) audio.setVoiceMuted(false);
                   audio.setVoiceVolume(v);
                 }}
-                aria-label="Âm lượng giọng đọc phát âm"
+                aria-label="Âm lượng giọng đọc tự nhiên"
                 className="w-full accent-violet-600"
               />
               <span className="w-8 text-right font-mono text-[10px] tabular-nums text-ink-muted">
                 {audio.voiceMuted ? '0%' : `${Math.round(audio.voiceVolume * 100)}%`}
               </span>
+            </div>
+
+            {/* Compact Voice Selector */}
+            <div className="flex items-center gap-1.5 border-t border-line/70 pt-2">
+              <select
+                value={audio.voicePackId}
+                onChange={(e) => audio.setVoicePackId(e.target.value)}
+                aria-label="Chọn giọng đọc tự nhiên"
+                className="input min-w-0 flex-1 py-1 text-[11px]"
+              >
+                {audio.availableVoices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void audio.previewVoice(audio.voicePackId)}
+                disabled={audio.voiceLoading}
+                className="btn-secondary shrink-0 px-2 py-1 text-[10px] font-semibold"
+                title="Nghe thử giọng đọc đang chọn"
+              >
+                {audio.voiceLoading ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Mic className="h-3 w-3 text-violet-500" />
+                )}
+                <span>Thử</span>
+              </button>
             </div>
           </div>
         )}
@@ -296,7 +474,7 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
             onClick={onOpenFullPlayer}
             className="btn-secondary w-full py-1.5 text-[11px] font-semibold"
           >
-            Mở trình quản lý Playlist & Nhạc nền
+            Mở Trung tâm Âm thanh & Giọng đọc
           </button>
         )}
       </div>

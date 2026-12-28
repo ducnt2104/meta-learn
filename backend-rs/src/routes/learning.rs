@@ -24,7 +24,7 @@ use axum::http::header;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::{Json, RequestExt};
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use mongodb::bson::doc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1372,7 +1372,8 @@ pub async fn generate_modules_stream(
                 rx,
             )
         })
-    });
+    })
+    .fuse();
 
     Ok((
         [

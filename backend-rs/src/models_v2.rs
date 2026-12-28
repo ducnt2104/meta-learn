@@ -44,18 +44,24 @@ pub enum BountyPoolStatus {
     Refunded,
 }
 
+pub fn default_reward_mode() -> String {
+    "top_rank".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BountyPayoutRecord {
     pub user_id: String,
     pub display_name: String,
     pub rank: usize,
-    pub payout_type: String, // "TOP1_MILESTONE" | "FINAL_JACKPOT" | "CREATOR_REFUND"
+    pub payout_type: String, // "TOP1_MILESTONE" | "FINAL_JACKPOT" | "CREATOR_REFUND" | "COMPLETION_REWARD" | "SCORE_THRESHOLD_REWARD"
     pub amount_mlc: i64,
+    #[serde(default)]
+    pub amount_mld: i64,
     pub idempotency_key: String,
     pub paid_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ExamBountyPool {
     #[serde(default)]
     pub enabled: bool,
@@ -63,11 +69,31 @@ pub struct ExamBountyPool {
     pub total_funded: i64,
     #[serde(default)]
     pub remaining_balance: i64,
+    /// v6.0 Dual-currency MLD escrow fields
+    #[serde(default)]
+    pub total_funded_mld: i64,
+    #[serde(default)]
+    pub remaining_balance_mld: i64,
+    /// "top_rank" | "completion" | "score_threshold"
+    #[serde(default = "default_reward_mode")]
+    pub reward_mode: String,
+    #[serde(default)]
+    pub reward_mlc_per_winner: i64,
+    #[serde(default)]
+    pub reward_mld_per_winner: i64,
+    #[serde(default)]
+    pub min_score_percent: f64,
+    #[serde(default)]
+    pub max_winners: u32,
+    #[serde(default)]
+    pub winners_paid: u32,
     #[serde(default)]
     pub status: BountyPoolStatus,
     /// Instant reward when a logged-in student reaches Rank #1 (0 = disabled).
     #[serde(default)]
     pub top1_milestone_reward: i64,
+    #[serde(default)]
+    pub top1_milestone_reward_mld: i64,
     /// Default true: each user can claim Top 1 milestone at most once per exam.
     #[serde(default = "default_true_v2")]
     pub one_time_per_user: bool,
@@ -88,8 +114,17 @@ impl Default for ExamBountyPool {
             enabled: false,
             total_funded: 0,
             remaining_balance: 0,
+            total_funded_mld: 0,
+            remaining_balance_mld: 0,
+            reward_mode: default_reward_mode(),
+            reward_mlc_per_winner: 0,
+            reward_mld_per_winner: 0,
+            min_score_percent: 0.0,
+            max_winners: 0,
+            winners_paid: 0,
             status: BountyPoolStatus::None,
             top1_milestone_reward: 0,
+            top1_milestone_reward_mld: 0,
             one_time_per_user: true,
             jackpot_splits_pct: default_jackpot_splits_pct(),
             funded_by: None,

@@ -198,9 +198,10 @@ pub fn compute_jackpot_distribution(
     payouts
 }
 
-/// Validates a creator's Bounty Pool configuration (non-negative integers, splits sum to 100).
+/// Validates a creator's Dual-Currency (MLC + MLD) Bounty Pool configuration.
 pub fn validate_bounty_pool_config(pool: &ExamBountyPool) -> AppResult<()> {
-    if !pool.enabled && pool.total_funded == 0 {
+    let has_any_funding = pool.total_funded > 0 || pool.total_funded_mld > 0;
+    if !pool.enabled && !has_any_funding {
         return Ok(());
     }
     if pool.total_funded < 0 || pool.remaining_balance < 0 {
@@ -209,13 +210,38 @@ pub fn validate_bounty_pool_config(pool: &ExamBountyPool) -> AppResult<()> {
             "Số dư Quỹ thưởng MLC không được âm.",
         ));
     }
-    if pool.enabled && pool.total_funded < 50 {
+    if pool.total_funded_mld < 0 || pool.remaining_balance_mld < 0 {
         return Err(AppError::validation(
-            "BOUNTY_TOO_SMALL",
-            "Quỹ thưởng đề thi tối thiểu là 50 MLC.",
+            "INVALID_BOUNTY_MLD_AMOUNT",
+            "Số dư Quỹ thưởng MLD không được âm.",
         ));
     }
-    if pool.top1_milestone_reward < 0 {
+    if pool.enabled && pool.total_funded < 50 && pool.total_funded_mld < 1 {
+        return Err(AppError::validation(
+            "BOUNTY_TOO_SMALL",
+            "Quỹ thưởng đề thi tối thiểu là 50 MLC hoặc 1 MLD.",
+        ));
+    }
+    let mode = pool.reward_mode.trim().to_ascii_lowercase();
+    if !mode.is_empty() && !matches!(mode.as_str(), "top_rank" | "completion" | "score_threshold") {
+        return Err(AppError::validation(
+            "INVALID_REWARD_MODE",
+            "Chế độ trao thưởng phải là top_rank, completion hoặc score_threshold.",
+        ));
+    }
+    if pool.reward_mlc_per_winner < 0 || pool.reward_mld_per_winner < 0 {
+        return Err(AppError::validation(
+            "INVALID_WINNER_REWARD",
+            "Mức thưởng mỗi suất thắng không được âm.",
+        ));
+    }
+    if !pool.min_score_percent.is_finite() || !(0.0..=100.0).contains(&pool.min_score_percent) {
+        return Err(AppError::validation(
+            "INVALID_MIN_SCORE",
+            "Ngưỡng điểm tối thiểu phải từ 0% đến 100%.",
+        ));
+    }
+    if pool.top1_milestone_reward < 0 || pool.top1_milestone_reward_mld < 0 {
         return Err(AppError::validation(
             "INVALID_MILESTONE_REWARD",
             "Thưởng chạm Top 1 không được âm.",
@@ -224,8 +250,28 @@ pub fn validate_bounty_pool_config(pool: &ExamBountyPool) -> AppResult<()> {
     if pool.top1_milestone_reward > pool.total_funded && pool.total_funded > 0 {
         return Err(AppError::validation(
             "MILESTONE_EXCEEDS_POOL",
-            "Mức thưởng chạm Top 1 không được lớn hơn tổng Quỹ thưởng.",
+            "Mức thưởng chạm Top 1 (MLC) không được lớn hơn tổng Quỹ thưởng MLC.",
         ));
+    }
+    if pool.top1_milestone_reward_mld > pool.total_funded_mld && pool.total_funded_mld > 0 {
+        return Err(AppError::validation(
+            "MILESTONE_MLD_EXCEEDS_POOL",
+            "Mức thưởng chạm Top 1 (MLD) không được lớn hơn tổng Quỹ thưởng MLD.",
+        ));
+    }
+    if matches!(mode.as_str(), "completion" | "score_threshold") {
+        if pool.reward_mlc_per_winner > pool.total_funded && pool.reward_mlc_per_winner > 0 {
+            return Err(AppError::validation(
+                "WINNER_REWARD_EXCEEDS_POOL",
+                "Thưởng MLC mỗi suất không được lớn hơn tổng Quỹ MLC.",
+            ));
+        }
+        if pool.reward_mld_per_winner > pool.total_funded_mld && pool.reward_mld_per_winner > 0 {
+            return Err(AppError::validation(
+                "WINNER_REWARD_MLD_EXCEEDS_POOL",
+                "Thưởng MLD mỗi suất không được lớn hơn tổng Quỹ MLD.",
+            ));
+        }
     }
     let splits_sum: i64 = pool.jackpot_splits_pct.iter().sum();
     if pool.jackpot_splits_pct.iter().any(|&p| p < 0) || splits_sum != 100 {
@@ -552,7 +598,20 @@ pub async fn process_post_submit_top_rank_rewards(
         }
     }
 
-    // 2. Top 1 Milestone Bounty Pool payout
+    // 2. Completion / Score-Threshold Dual-Currency Bounty Pool payout (`exam_reward:{examId}:{userId}`)
+    let _ = try_award_exam_bounty_winner(
+        &state,
+        &db,
+        &exam,
+        &user_id,
+        &display_name,
+        &submission_id,
+        total_score_centi,
+        max_score_centi,
+    )
+    .await;
+
+    // 3. Top 1 Milestone Bounty Pool payout (MLC + MLD)
     if reached_rank == 1 {
         let _ = try_award_top1_milestone_bounty(
             &state,
@@ -780,8 +839,8 @@ fn is_dup_key(err: &mongodb::error::Error) -> bool {
     s.contains("E11000") || s.contains("duplicate key")
 }
 
-/// Atomically debits creator wallet (`balance >= delta_amount`) and locks funds into `exam.bounty_pool`
-/// using MongoDB ACID transaction (via `run_mlc_transaction` + exam pool update), rolling back if insufficient.
+/// Atomically debits creator wallet (`balance >= delta_mlc && mld_balance >= delta_mld`) and locks
+/// dual-currency funds into `exam.bounty_pool`, logging `EXAM_ESCROW_LOCK` in `wallet_ledger`/`mlc_ledger`.
 pub async fn fund_exam_bounty_escrow(
     state: &AppState,
     db: &Database,
@@ -798,27 +857,59 @@ pub async fn fund_exam_bounty_escrow(
         ));
     }
 
-    // Anti-tamper invariant: creator may NEVER reduce already-funded escrow below existing `total_funded`
+    // Anti-tamper invariant: creator may NEVER reduce already-funded escrow below existing totals
     if requested.total_funded < current.total_funded {
         return Err(AppError::validation(
             "BOUNTY_REDUCTION_FORBIDDEN",
             format!(
-                "Không thể giảm Quỹ thưởng đã nạp ({} MLC). Nếu đề chưa có thí sinh hợp lệ, phần dư sẽ được hoàn trả khi hủy/chốt đề.",
+                "Không thể giảm Quỹ thưởng đã nạp ({} MLC). Hãy dùng \"Thu hồi quỹ dư\" nếu muốn thu hồi số dư chưa phát.",
                 current.total_funded
             ),
         ));
     }
+    if requested.total_funded_mld < current.total_funded_mld {
+        return Err(AppError::validation(
+            "BOUNTY_MLD_REDUCTION_FORBIDDEN",
+            format!(
+                "Không thể giảm Quỹ Kim Cương đã nạp ({} MLD). Hãy dùng \"Thu hồi quỹ dư\" nếu muốn thu hồi số dư chưa phát.",
+                current.total_funded_mld
+            ),
+        ));
+    }
 
-    let delta = requested.total_funded - current.total_funded;
-    if !requested.enabled && current.total_funded == 0 {
+    let delta_mlc = requested.total_funded - current.total_funded;
+    let delta_mld = requested.total_funded_mld - current.total_funded_mld;
+    if !requested.enabled && current.total_funded == 0 && current.total_funded_mld == 0 {
         return Ok(ExamBountyPool::default());
     }
 
-    if delta > 0 {
+    if delta_mlc > 0 || delta_mld > 0 {
+        // Explicit upfront balance check for crisp 400 INSUFFICIENT_COINS / INSUFFICIENT_MLD errors
+        let creator_wallet = get_or_init_wallet(db, creator_id).await?;
+        if creator_wallet.balance < delta_mlc {
+            return Err(AppError::validation(
+                "INSUFFICIENT_COINS",
+                format!(
+                    "Số dư MetaLearn Coin không đủ để nạp quỹ thưởng (cần {delta_mlc} MLC, hiện có {} MLC).",
+                    creator_wallet.balance
+                ),
+            ));
+        }
+        if creator_wallet.mld_balance < delta_mld {
+            return Err(AppError::validation(
+                "INSUFFICIENT_MLD",
+                format!(
+                    "Số dư Kim Cương Tri Thức không đủ để nạp quỹ thưởng (cần {delta_mld} MLD, hiện có {} MLD).",
+                    creator_wallet.mld_balance
+                ),
+            ));
+        }
+
         let idemp = format!(
-            "bounty_fund:{}:{}:{}",
+            "bounty_fund:{}:{}:{}:{}",
             exam.id,
             requested.total_funded,
+            requested.total_funded_mld,
             Uuid::new_v4()
         );
         let outcome = run_mlc_transaction(
@@ -826,39 +917,63 @@ pub async fn fund_exam_bounty_escrow(
             MlcTxSpec {
                 user_id: creator_id.to_string(),
                 idempotency_key: idemp,
-                kind: "BOUNTY_FUND_ESCROW".to_string(),
-                delta_mlc: -delta,
+                kind: "EXAM_ESCROW_LOCK".to_string(),
+                delta_mlc: -delta_mlc,
+                delta_mld: -delta_mld,
                 flow_type: Some("transfer".to_string()),
                 metadata: json!({
                     "exam_id": exam.id,
                     "title_vi": format!("Nạp Quỹ thưởng cho đề thi \"{}\"", exam.title),
                     "total_funded": requested.total_funded,
-                    "delta_mlc": delta,
+                    "total_funded_mld": requested.total_funded_mld,
+                    "delta_mlc": delta_mlc,
+                    "delta_mld": delta_mld,
+                    "reward_mode": requested.reward_mode,
                 }),
                 ..Default::default()
             },
         )
         .await?;
 
-        let ws_patch = build_wallet_ws_patch(&outcome.wallet, "bounty_fund_escrow", &[]);
+        let ws_patch = build_wallet_ws_patch(&outcome.wallet, "exam_escrow_lock", &[]);
         state
             .realtime
             .push_user(creator_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
     }
 
-    let next_remaining = current.remaining_balance + delta;
-    let next_status = if next_remaining > 0 || requested.total_funded > 0 {
+    let next_remaining_mlc = current.remaining_balance + delta_mlc;
+    let next_remaining_mld = current.remaining_balance_mld + delta_mld;
+    let next_status = if next_remaining_mlc > 0
+        || next_remaining_mld > 0
+        || requested.total_funded > 0
+        || requested.total_funded_mld > 0
+    {
         BountyPoolStatus::Active
     } else {
         BountyPoolStatus::None
     };
 
+    let normalized_mode = match requested.reward_mode.trim().to_ascii_lowercase().as_str() {
+        "completion" => "completion".to_string(),
+        "score_threshold" => "score_threshold".to_string(),
+        _ => "top_rank".to_string(),
+    };
+
     let updated_pool = ExamBountyPool {
-        enabled: requested.enabled || requested.total_funded > 0,
+        enabled: requested.enabled || requested.total_funded > 0 || requested.total_funded_mld > 0,
         total_funded: requested.total_funded,
-        remaining_balance: next_remaining,
+        remaining_balance: next_remaining_mlc,
+        total_funded_mld: requested.total_funded_mld,
+        remaining_balance_mld: next_remaining_mld,
+        reward_mode: normalized_mode,
+        reward_mlc_per_winner: requested.reward_mlc_per_winner.max(0),
+        reward_mld_per_winner: requested.reward_mld_per_winner.max(0),
+        min_score_percent: requested.min_score_percent.clamp(0.0, 100.0),
+        max_winners: requested.max_winners,
+        winners_paid: current.winners_paid,
         status: next_status,
-        top1_milestone_reward: requested.top1_milestone_reward,
+        top1_milestone_reward: requested.top1_milestone_reward.max(0),
+        top1_milestone_reward_mld: requested.top1_milestone_reward_mld.max(0),
         one_time_per_user: requested.one_time_per_user,
         jackpot_splits_pct: requested.jackpot_splits_pct,
         funded_by: Some(
@@ -883,8 +998,8 @@ pub async fn fund_exam_bounty_escrow(
     Ok(updated_pool)
 }
 
-/// Refunds 100% remaining escrow back to creator if exam is deleted/cancelled with zero valid logged-in submissions.
-/// Forbids deleting an exam with an active bounty pool that already has valid logged-in participants (must settle first).
+/// Refunds 100% remaining dual-currency escrow (MLC + MLD) back to creator if exam is deleted/cancelled with zero valid logged-in submissions.
+/// Forbids deleting an exam with an active bounty pool that already has valid logged-in participants (must settle or refund first).
 pub async fn handle_bounty_on_exam_delete(
     state: &AppState,
     db: &Database,
@@ -893,7 +1008,9 @@ pub async fn handle_bounty_on_exam_delete(
     let Some(ref pool) = exam.bounty_pool else {
         return Ok(0);
     };
-    if pool.status != BountyPoolStatus::Active || pool.remaining_balance <= 0 {
+    if pool.status != BountyPoolStatus::Active
+        || (pool.remaining_balance <= 0 && pool.remaining_balance_mld <= 0)
+    {
         return Ok(0);
     }
 
@@ -906,11 +1023,11 @@ pub async fn handle_bounty_on_exam_delete(
         .await?;
     if valid_subs > 0 {
         return Err(AppError::conflict(
-            "Đề thi đang có Quỹ thưởng MLC và đã có thí sinh nộp bài. Vui lòng bấm \"Đóng đề & Chốt thưởng\" trước khi xóa đề.",
+            "Đề thi đang có Quỹ thưởng và đã có thí sinh nộp bài. Vui lòng bấm \"Đóng đề & Chốt thưởng\" hoặc \"Thu hồi quỹ dư\" trước khi xóa đề.",
         ));
     }
 
-    // Atomically claim ACTIVE -> REFUNDED so concurrent delete/settle cannot double-refund
+    // Atomically claim ACTIVE -> REFUNDED so concurrent delete/settle/refund cannot double-refund
     let locked = db
         .col::<Exam>("exams")
         .find_one_and_update(
@@ -919,6 +1036,7 @@ pub async fn handle_bounty_on_exam_delete(
                 "$set": {
                     "bounty_pool.status": "REFUNDED",
                     "bounty_pool.remaining_balance": 0_i64,
+                    "bounty_pool.remaining_balance_mld": 0_i64,
                     "bounty_pool.settled_at": now_iso(),
                     "updated_at": now_iso(),
                 }
@@ -935,7 +1053,12 @@ pub async fn handle_bounty_on_exam_delete(
         .as_ref()
         .map(|p| p.remaining_balance.max(0))
         .unwrap_or(0);
-    if refund_amt <= 0 {
+    let refund_mld = before_exam
+        .bounty_pool
+        .as_ref()
+        .map(|p| p.remaining_balance_mld.max(0))
+        .unwrap_or(0);
+    if refund_amt <= 0 && refund_mld <= 0 {
         return Ok(0);
     }
 
@@ -950,12 +1073,15 @@ pub async fn handle_bounty_on_exam_delete(
         MlcTxSpec {
             user_id: creator_id.to_string(),
             idempotency_key: format!("bounty_refund_delete:{}", exam.id),
-            kind: "BOUNTY_REFUND".to_string(),
+            kind: "EXAM_ESCROW_REFUND".to_string(),
             delta_mlc: refund_amt,
+            delta_mld: refund_mld,
             flow_type: Some("transfer".to_string()),
             metadata: json!({
                 "exam_id": exam.id,
                 "title_vi": format!("Hoàn trả Quỹ thưởng do hủy đề \"{}\"", exam.title),
+                "refunded_mlc": refund_amt,
+                "refunded_mld": refund_mld,
                 "reason": "exam_deleted_no_submissions",
             }),
             ..Default::default()
@@ -963,7 +1089,7 @@ pub async fn handle_bounty_on_exam_delete(
     )
     .await?;
 
-    let ws_patch = build_wallet_ws_patch(&tx.wallet, "bounty_refund", &[]);
+    let ws_patch = build_wallet_ws_patch(&tx.wallet, "exam_escrow_refund", &[]);
     state
         .realtime
         .push_user(creator_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
@@ -971,16 +1097,20 @@ pub async fn handle_bounty_on_exam_delete(
     Ok(refund_amt)
 }
 
-/// Mode 1: Instant Top 1 Milestone Bounty using unique `bounty_claims` + atomic `$gte` pool decrement.
-pub async fn try_award_top1_milestone_bounty(
+/// P0.3 Completion & Score-Threshold Dual-Currency Winner Payout from `exam.bounty_pool`.
+/// Idempotency Key: `exam_reward:{examId}:{userId}`. Atomically decrements remaining MLC & MLD
+/// and increments `winners_paid` when `< max_winners`.
+#[allow(clippy::too_many_arguments)]
+pub async fn try_award_exam_bounty_winner(
     state: &AppState,
     db: &Database,
     exam: &Exam,
     user_id: &str,
     display_name: &str,
     submission_id: &str,
+    total_score_centi: i64,
+    max_score_centi: i64,
 ) -> AppResult<Option<(i64, i64)>> {
-    // Reload latest pool state from DB to avoid stale cache reads
     let latest_exam = db
         .col::<Exam>("exams")
         .find_one(doc! { "id": &exam.id })
@@ -990,31 +1120,48 @@ pub async fn try_award_top1_milestone_bounty(
     let Some(pool) = latest_exam.bounty_pool.as_ref() else {
         return Ok(None);
     };
-    if !pool.enabled
-        || pool.status != BountyPoolStatus::Active
-        || pool.top1_milestone_reward <= 0
-        || pool.remaining_balance < pool.top1_milestone_reward
-    {
+    if !pool.enabled || pool.status != BountyPoolStatus::Active {
+        return Ok(None);
+    }
+    let mode = pool.reward_mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(), "completion" | "score_threshold") {
+        return Ok(None);
+    }
+    if mode == "score_threshold" {
+        let pct = if max_score_centi > 0 {
+            (total_score_centi as f64 / max_score_centi as f64) * 100.0
+        } else {
+            0.0
+        };
+        if pct + 1e-6 < pool.min_score_percent {
+            return Ok(None);
+        }
+    }
+
+    let pay_mlc = pool.reward_mlc_per_winner.max(0);
+    let pay_mld = pool.reward_mld_per_winner.max(0);
+    if pay_mlc == 0 && pay_mld == 0 {
+        return Ok(None);
+    }
+    if pool.remaining_balance < pay_mlc || pool.remaining_balance_mld < pay_mld {
+        return Ok(None);
+    }
+    if pool.max_winners > 0 && pool.winners_paid >= pool.max_winners {
         return Ok(None);
     }
 
-    let reward = pool.top1_milestone_reward;
-    let claim_type = if pool.one_time_per_user {
-        "TOP1_MILESTONE".to_string()
-    } else {
-        format!("TOP1_MILESTONE:{submission_id}")
-    };
-    let idemp = format!("bounty_top1:{}:{}:{}", exam.id, user_id, claim_type);
+    let idemp = format!("exam_reward:{}:{}", exam.id, user_id);
+    let claim_type = "EXAM_WINNER_REWARD".to_string();
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    // 1. Reserve unique claim (unique index `{ exam_id, user_id, claim_type }` blocks parallel double-claim!)
+    // 1. Reserve unique per-(exam, user) claim
     let claim_doc = BountyClaimDoc {
         id: Uuid::new_v4().to_string(),
         exam_id: exam.id.clone(),
         user_id: user_id.to_string(),
         claim_type: claim_type.clone(),
-        amount_mlc: reward,
+        amount_mlc: pay_mlc,
         submission_id: Some(submission_id.to_string()),
         idempotency_key: idemp.clone(),
         created_at: now.clone(),
@@ -1028,27 +1175,43 @@ pub async fn try_award_top1_milestone_bounty(
         return Err(AppError::from(err));
     }
 
-    // 2. Atomically decrement `remaining_balance` ONLY if `status == ACTIVE && remaining_balance >= reward`
+    // 2. Atomic conditional decrement of remaining MLC + MLD and winners_paid < max_winners
+    let mut filter = doc! {
+        "id": &exam.id,
+        "bounty_pool.status": "ACTIVE",
+        "bounty_pool.remaining_balance": { "$gte": pay_mlc },
+        "bounty_pool.remaining_balance_mld": { "$gte": pay_mld },
+    };
+    if pool.max_winners > 0 {
+        filter.insert("bounty_pool.winners_paid", doc! { "$lt": pool.max_winners as i64 });
+    }
+    let payout_type = if mode == "score_threshold" {
+        "SCORE_THRESHOLD_REWARD"
+    } else {
+        "COMPLETION_REWARD"
+    };
     let payout_rec = BountyPayoutRecord {
         user_id: user_id.to_string(),
         display_name: display_name.to_string(),
-        rank: 1,
-        payout_type: "TOP1_MILESTONE".to_string(),
-        amount_mlc: reward,
+        rank: 0,
+        payout_type: payout_type.to_string(),
+        amount_mlc: pay_mlc,
+        amount_mld: pay_mld,
         idempotency_key: idemp.clone(),
         paid_at: now.clone(),
     };
     let bson_rec = to_bson(&payout_rec).unwrap_or(mongodb::bson::Bson::Null);
+
     let decremented = db
         .col::<Exam>("exams")
         .find_one_and_update(
+            filter,
             doc! {
-                "id": &exam.id,
-                "bounty_pool.status": "ACTIVE",
-                "bounty_pool.remaining_balance": { "$gte": reward },
-            },
-            doc! {
-                "$inc": { "bounty_pool.remaining_balance": -reward },
+                "$inc": {
+                    "bounty_pool.remaining_balance": -pay_mlc,
+                    "bounty_pool.remaining_balance_mld": -pay_mld,
+                    "bounty_pool.winners_paid": 1_i32,
+                },
                 "$push": { "bounty_pool.settlement_summary": bson_rec },
                 "$set": { "updated_at": &now },
             },
@@ -1057,25 +1220,156 @@ pub async fn try_award_top1_milestone_bounty(
         .await?;
 
     if decremented.is_none() {
-        // Pool ran out concurrently — roll back claim reservation cleanly!
         let _ = claims_col.delete_one(doc! { "id": &claim_doc.id }).await;
         return Ok(None);
     }
 
-    // 3. Credit winner wallet & write `mlc_ledger`
+    // 3. Credit student wallet atomically with idempotency key `exam_reward:{examId}:{userId}`
+    let tx = run_mlc_transaction(
+        db,
+        MlcTxSpec {
+            user_id: user_id.to_string(),
+            idempotency_key: idemp,
+            kind: "EXAM_BOUNTY_WINNER".to_string(),
+            delta_mlc: pay_mlc,
+            delta_mld: pay_mld,
+            flow_type: Some("faucet".to_string()),
+            metadata: json!({
+                "exam_id": exam.id,
+                "submission_id": submission_id,
+                "reward_mode": mode,
+                "pay_mlc": pay_mlc,
+                "pay_mld": pay_mld,
+                "title_vi": format!("Nhận thưởng quỹ đề thi \"{}\"", exam.title),
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    let ws_patch = build_wallet_ws_patch(&tx.wallet, "exam_bounty_winner", &[]);
+    state
+        .realtime
+        .push_user(user_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
+    state.cache.invalidate_exam(&exam.share_code, &exam.id).await;
+
+    Ok(Some((pay_mlc, pay_mld)))
+}
+
+/// Mode 1: Instant Top 1 Milestone Bounty (MLC + MLD) using unique `bounty_claims` + atomic `$gte` pool decrement.
+pub async fn try_award_top1_milestone_bounty(
+    state: &AppState,
+    db: &Database,
+    exam: &Exam,
+    user_id: &str,
+    display_name: &str,
+    submission_id: &str,
+) -> AppResult<Option<(i64, i64)>> {
+    let latest_exam = db
+        .col::<Exam>("exams")
+        .find_one(doc! { "id": &exam.id })
+        .await?
+        .unwrap_or_else(|| exam.clone());
+
+    let Some(pool) = latest_exam.bounty_pool.as_ref() else {
+        return Ok(None);
+    };
+    let reward_mlc = pool.top1_milestone_reward.max(0);
+    let reward_mld = pool.top1_milestone_reward_mld.max(0);
+    if !pool.enabled
+        || pool.status != BountyPoolStatus::Active
+        || (reward_mlc == 0 && reward_mld == 0)
+        || pool.remaining_balance < reward_mlc
+        || pool.remaining_balance_mld < reward_mld
+    {
+        return Ok(None);
+    }
+
+    let claim_type = if pool.one_time_per_user {
+        "TOP1_MILESTONE".to_string()
+    } else {
+        format!("TOP1_MILESTONE:{submission_id}")
+    };
+    let idemp = format!("bounty_top1:{}:{}:{}", exam.id, user_id, claim_type);
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let claim_doc = BountyClaimDoc {
+        id: Uuid::new_v4().to_string(),
+        exam_id: exam.id.clone(),
+        user_id: user_id.to_string(),
+        claim_type: claim_type.clone(),
+        amount_mlc: reward_mlc,
+        submission_id: Some(submission_id.to_string()),
+        idempotency_key: idemp.clone(),
+        created_at: now.clone(),
+        created_at_ms: now_ms,
+    };
+    let claims_col = db.col::<BountyClaimDoc>("bounty_claims");
+    if let Err(err) = claims_col.insert_one(&claim_doc).await {
+        if is_dup_key(&err) {
+            return Ok(None);
+        }
+        return Err(AppError::from(err));
+    }
+
+    let payout_rec = BountyPayoutRecord {
+        user_id: user_id.to_string(),
+        display_name: display_name.to_string(),
+        rank: 1,
+        payout_type: "TOP1_MILESTONE".to_string(),
+        amount_mlc: reward_mlc,
+        amount_mld: reward_mld,
+        idempotency_key: idemp.clone(),
+        paid_at: now.clone(),
+    };
+    let bson_rec = to_bson(&payout_rec).unwrap_or(mongodb::bson::Bson::Null);
+    let mut filter = doc! {
+        "id": &exam.id,
+        "bounty_pool.status": "ACTIVE",
+        "bounty_pool.remaining_balance": { "$gte": reward_mlc },
+    };
+    if reward_mld > 0 {
+        filter.insert("bounty_pool.remaining_balance_mld", doc! { "$gte": reward_mld });
+    }
+    let decremented = db
+        .col::<Exam>("exams")
+        .find_one_and_update(
+            filter,
+            doc! {
+                "$inc": {
+                    "bounty_pool.remaining_balance": -reward_mlc,
+                    "bounty_pool.remaining_balance_mld": -reward_mld,
+                    "bounty_pool.winners_paid": 1_i32,
+                },
+                "$push": { "bounty_pool.settlement_summary": bson_rec },
+                "$set": { "updated_at": &now },
+            },
+        )
+        .return_document(ReturnDocument::After)
+        .await?;
+
+    if decremented.is_none() {
+        let _ = claims_col.delete_one(doc! { "id": &claim_doc.id }).await;
+        return Ok(None);
+    }
+
     let tx = run_mlc_transaction(
         db,
         MlcTxSpec {
             user_id: user_id.to_string(),
             idempotency_key: idemp,
             kind: "BOUNTY_TOP1_MILESTONE".to_string(),
-            delta_mlc: reward,
+            delta_mlc: reward_mlc,
+            delta_mld: reward_mld,
             flow_type: Some("faucet".to_string()),
             metadata: json!({
                 "exam_id": exam.id,
                 "submission_id": submission_id,
                 "title_vi": format!("Thưởng chạm Top 1 đề thi \"{}\"", exam.title),
                 "claim_type": claim_type,
+                "reward_mlc": reward_mlc,
+                "reward_mld": reward_mld,
             }),
             ..Default::default()
         },
@@ -1088,7 +1382,7 @@ pub async fn try_award_top1_milestone_bounty(
         .push_user(user_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
     state.cache.invalidate_exam(&exam.share_code, &exam.id).await;
 
-    Ok(Some((reward, tx.wallet.balance)))
+    Ok(Some((reward_mlc, tx.wallet.balance)))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1096,12 +1390,13 @@ pub struct BountySettlementResult {
     pub settled: bool,
     pub already_settled: bool,
     pub total_disbursed_mlc: i64,
+    pub total_disbursed_mld: i64,
     pub refunded_to_creator_mlc: i64,
+    pub refunded_to_creator_mld: i64,
     pub payouts: Vec<BountyPayoutRecord>,
 }
 
-/// Mode 2: Idempotent Atomic Final Jackpot Settlement (`ACTIVE -> SETTLING -> SETTLED`).
-/// Safe under concurrent triggers (sweeper + lazy access + manual button): ONLY ONE flow wins `SETTLING`.
+/// Mode 2: Idempotent Atomic Final Jackpot Settlement (`ACTIVE -> SETTLING -> SETTLED`) for BOTH MLC & MLD.
 pub async fn settle_exam_bounty_jackpot(
     state: &AppState,
     db: &Database,
@@ -1119,7 +1414,6 @@ pub async fn settle_exam_bounty_jackpot(
         lock_set.insert("available_to", &now);
     }
 
-    // Atomic state machine gate: ONLY ONE concurrent caller transitions ACTIVE -> SETTLING
     let locked_opt = exams_col
         .find_one_and_update(
             doc! {
@@ -1142,18 +1436,23 @@ pub async fn settle_exam_bounty_jackpot(
             settled: false,
             already_settled: true,
             total_disbursed_mlc: 0,
+            total_disbursed_mld: 0,
             refunded_to_creator_mlc: 0,
+            refunded_to_creator_mld: 0,
             payouts: existing_payouts,
         });
     };
 
     let pool = exam_before.bounty_pool.clone().unwrap_or_default();
     let remaining = pool.remaining_balance.max(0);
+    let remaining_mld = pool.remaining_balance_mld.max(0);
     let mut new_payouts: Vec<BountyPayoutRecord> = Vec::new();
     let mut total_disbursed = 0_i64;
+    let mut total_disbursed_mld = 0_i64;
     let mut refunded_to_creator = 0_i64;
+    let mut refunded_to_creator_mld = 0_i64;
 
-    if remaining > 0 {
+    if remaining > 0 || remaining_mld > 0 {
         let subs = db
             .col::<Submission>("submissions")
             .find(doc! { "exam_id": exam_id })
@@ -1175,7 +1474,6 @@ pub async fn settle_exam_bounty_jackpot(
             None,
         );
 
-        // Eligible logged-in distinct Top 1..3 participants
         let mut eligible_winners: Vec<(String, String, usize)> = Vec::new();
         let mut seen_uid: HashSet<String> = HashSet::new();
         for entry in &lb.entries {
@@ -1190,7 +1488,6 @@ pub async fn settle_exam_bounty_jackpot(
         }
 
         if eligible_winners.is_empty() {
-            // No eligible logged-in students: refund 100% remaining back to creator
             let creator_id = pool
                 .funded_by
                 .as_deref()
@@ -1201,41 +1498,51 @@ pub async fn settle_exam_bounty_jackpot(
                 MlcTxSpec {
                     user_id: creator_id.to_string(),
                     idempotency_key: idemp.clone(),
-                    kind: "BOUNTY_REFUND".to_string(),
+                    kind: "EXAM_ESCROW_REFUND".to_string(),
                     delta_mlc: remaining,
+                    delta_mld: remaining_mld,
                     flow_type: Some("transfer".to_string()),
                     metadata: json!({
                         "exam_id": exam_id,
                         "title_vi": format!("Hoàn trả Quỹ thưởng chung cuộc đề \"{}\" (chưa có thí sinh đăng nhập)", exam_before.title),
+                        "refunded_mlc": remaining,
+                        "refunded_mld": remaining_mld,
                     }),
                     ..Default::default()
                 },
             )
             .await?;
             refunded_to_creator = remaining;
+            refunded_to_creator_mld = remaining_mld;
             new_payouts.push(BountyPayoutRecord {
                 user_id: creator_id.to_string(),
                 display_name: exam_before.creator_name.clone(),
                 rank: 0,
                 payout_type: "CREATOR_REFUND".to_string(),
                 amount_mlc: remaining,
+                amount_mld: remaining_mld,
                 idempotency_key: idemp,
                 paid_at: now.clone(),
             });
-            let ws_patch = build_wallet_ws_patch(&tx.wallet, "bounty_refund", &[]);
+            let ws_patch = build_wallet_ws_patch(&tx.wallet, "exam_escrow_refund", &[]);
             state
                 .realtime
                 .push_user(creator_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
         } else {
-            let shares = compute_jackpot_distribution(
+            let shares_mlc = compute_jackpot_distribution(
                 remaining,
                 pool.jackpot_splits_pct,
                 eligible_winners.len(),
             );
-            for (idx, ((uid, name, rank), amount)) in
-                eligible_winners.into_iter().zip(shares.into_iter()).enumerate()
-            {
-                if amount <= 0 {
+            let shares_mld = compute_jackpot_distribution(
+                remaining_mld,
+                pool.jackpot_splits_pct,
+                eligible_winners.len(),
+            );
+            for (idx, (uid, name, rank)) in eligible_winners.into_iter().enumerate() {
+                let amt_mlc = shares_mlc.get(idx).copied().unwrap_or(0);
+                let amt_mld = shares_mld.get(idx).copied().unwrap_or(0);
+                if amt_mlc <= 0 && amt_mld <= 0 {
                     continue;
                 }
                 let idemp = format!("bounty_jackpot:{exam_id}:slot_{idx}:{uid}");
@@ -1245,24 +1552,29 @@ pub async fn settle_exam_bounty_jackpot(
                         user_id: uid.clone(),
                         idempotency_key: idemp.clone(),
                         kind: "BOUNTY_FINAL_JACKPOT".to_string(),
-                        delta_mlc: amount,
+                        delta_mlc: amt_mlc,
+                        delta_mld: amt_mld,
                         flow_type: Some("faucet".to_string()),
                         metadata: json!({
                             "exam_id": exam_id,
                             "rank": rank,
+                            "amount_mlc": amt_mlc,
+                            "amount_mld": amt_mld,
                             "title_vi": format!("Thưởng chung cuộc Hạng #{rank} đề thi \"{}\"", exam_before.title),
                         }),
                         ..Default::default()
                     },
                 )
                 .await?;
-                total_disbursed += amount;
+                total_disbursed += amt_mlc;
+                total_disbursed_mld += amt_mld;
                 new_payouts.push(BountyPayoutRecord {
                     user_id: uid.clone(),
                     display_name: name,
                     rank,
                     payout_type: "FINAL_JACKPOT".to_string(),
-                    amount_mlc: amount,
+                    amount_mlc: amt_mlc,
+                    amount_mld: amt_mld,
                     idempotency_key: idemp,
                     paid_at: now.clone(),
                 });
@@ -1285,6 +1597,7 @@ pub async fn settle_exam_bounty_jackpot(
                 "$set": {
                     "bounty_pool.status": "SETTLED",
                     "bounty_pool.remaining_balance": 0_i64,
+                    "bounty_pool.remaining_balance_mld": 0_i64,
                     "bounty_pool.settled_at": &now,
                     "bounty_pool.settlement_summary": bson_summary,
                     "updated_at": &now,
@@ -1302,7 +1615,9 @@ pub async fn settle_exam_bounty_jackpot(
         settled: true,
         already_settled: false,
         total_disbursed_mlc: total_disbursed,
+        total_disbursed_mld,
         refunded_to_creator_mlc: refunded_to_creator,
+        refunded_to_creator_mld,
         payouts: new_payouts,
     })
 }
@@ -1376,13 +1691,32 @@ pub fn spawn_bounty_settlement_sweeper(state: AppState) {
 
 #[derive(Deserialize)]
 pub struct FundBountyRequest {
+    #[serde(default)]
     pub total_funded: i64,
     #[serde(default)]
+    pub total_funded_mld: i64,
+    #[serde(default = "default_reward_mode_req")]
+    pub reward_mode: String,
+    #[serde(default)]
+    pub reward_mlc_per_winner: i64,
+    #[serde(default)]
+    pub reward_mld_per_winner: i64,
+    #[serde(default)]
+    pub min_score_percent: f64,
+    #[serde(default)]
+    pub max_winners: u32,
+    #[serde(default)]
     pub top1_milestone_reward: i64,
+    #[serde(default)]
+    pub top1_milestone_reward_mld: i64,
     #[serde(default = "default_true_bounty")]
     pub one_time_per_user: bool,
     #[serde(default = "default_splits")]
     pub jackpot_splits_pct: [i64; 3],
+}
+
+fn default_reward_mode_req() -> String {
+    "top_rank".to_string()
 }
 
 fn default_true_bounty() -> bool {
@@ -1393,7 +1727,7 @@ fn default_splits() -> [i64; 3] {
     [100, 0, 0]
 }
 
-/// `POST /api/exams/{id}/bounty/fund` — Creator funds or tops up Exam Bounty Pool atomically.
+/// `POST /api/exams/{id}/bounty/fund` — Creator funds or tops up Dual-Currency (MLC + MLD) Exam Bounty Pool atomically.
 pub async fn fund_exam_bounty_endpoint(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -1406,8 +1740,16 @@ pub async fn fund_exam_bounty_endpoint(
         enabled: true,
         total_funded: req.total_funded,
         remaining_balance: req.total_funded,
+        total_funded_mld: req.total_funded_mld,
+        remaining_balance_mld: req.total_funded_mld,
+        reward_mode: req.reward_mode,
+        reward_mlc_per_winner: req.reward_mlc_per_winner,
+        reward_mld_per_winner: req.reward_mld_per_winner,
+        min_score_percent: req.min_score_percent,
+        max_winners: req.max_winners,
         status: BountyPoolStatus::Active,
         top1_milestone_reward: req.top1_milestone_reward,
+        top1_milestone_reward_mld: req.top1_milestone_reward_mld,
         one_time_per_user: req.one_time_per_user,
         jackpot_splits_pct: req.jackpot_splits_pct,
         ..Default::default()
@@ -1418,6 +1760,123 @@ pub async fn fund_exam_bounty_endpoint(
         "ok": true,
         "bounty_pool": updated_pool,
         "wallet_balance": wallet.balance,
+        "wallet_mld_balance": wallet.mld_balance,
+    })))
+}
+
+/// `POST /api/exams/{id}/bounty/refund` — Teacher/Admin clicks "Thu hồi quỹ dư":
+/// Atomically zeroes remaining MLC & MLD balances, marks status `REFUNDED`, and credits exact
+/// remaining balances back to creator wallet (`EXAM_ESCROW_REFUND`).
+pub async fn refund_exam_bounty_endpoint(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let exam = find_owned_exam(&db, &id, &auth).await?;
+    let now = now_iso();
+
+    let locked = db
+        .col::<Exam>("exams")
+        .find_one_and_update(
+            doc! {
+                "id": &exam.id,
+                "bounty_pool.status": "ACTIVE",
+            },
+            doc! {
+                "$set": {
+                    "bounty_pool.status": "REFUNDED",
+                    "bounty_pool.remaining_balance": 0_i64,
+                    "bounty_pool.remaining_balance_mld": 0_i64,
+                    "bounty_pool.settled_at": &now,
+                    "updated_at": &now,
+                }
+            },
+        )
+        .return_document(ReturnDocument::Before)
+        .await?;
+
+    let Some(before_exam) = locked else {
+        let cur_exam = db.col::<Exam>("exams").find_one(doc! { "id": &exam.id }).await?;
+        let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+        return Ok(Json(json!({
+            "ok": true,
+            "already_refunded": true,
+            "refunded_mlc": 0,
+            "refunded_mld": 0,
+            "bounty_pool": cur_exam.and_then(|e| e.bounty_pool),
+            "wallet_balance": wallet.balance,
+            "wallet_mld_balance": wallet.mld_balance,
+        })));
+    };
+
+    let pool_before = before_exam.bounty_pool.clone().unwrap_or_default();
+    let refund_mlc = pool_before.remaining_balance.max(0);
+    let refund_mld = pool_before.remaining_balance_mld.max(0);
+    let beneficiary_id = pool_before
+        .funded_by
+        .as_deref()
+        .unwrap_or(&before_exam.creator_id)
+        .to_string();
+
+    let idemp = format!("exam_escrow_refund:{}", exam.id);
+    if refund_mlc > 0 || refund_mld > 0 {
+        let tx = run_mlc_transaction(
+            &db,
+            MlcTxSpec {
+                user_id: beneficiary_id.clone(),
+                idempotency_key: idemp.clone(),
+                kind: "EXAM_ESCROW_REFUND".to_string(),
+                delta_mlc: refund_mlc,
+                delta_mld: refund_mld,
+                flow_type: Some("transfer".to_string()),
+                metadata: json!({
+                    "exam_id": exam.id,
+                    "title_vi": format!("Thu hồi quỹ dư đề thi \"{}\"", exam.title),
+                    "refunded_mlc": refund_mlc,
+                    "refunded_mld": refund_mld,
+                }),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+        let payout_rec = BountyPayoutRecord {
+            user_id: beneficiary_id.clone(),
+            display_name: auth.user.full_name.clone(),
+            rank: 0,
+            payout_type: "CREATOR_REFUND".to_string(),
+            amount_mlc: refund_mlc,
+            amount_mld: refund_mld,
+            idempotency_key: idemp,
+            paid_at: now.clone(),
+        };
+        if let Ok(bson_rec) = to_bson(&payout_rec) {
+            let _ = db
+                .col::<Exam>("exams")
+                .update_one(
+                    doc! { "id": &exam.id },
+                    doc! { "$push": { "bounty_pool.settlement_summary": bson_rec } },
+                )
+                .await;
+        }
+
+        let ws_patch = build_wallet_ws_patch(&tx.wallet, "exam_escrow_refund", &[]);
+        state
+            .realtime
+            .push_user(&beneficiary_id, RealtimeEvent::new("wallet:updated", None, ws_patch));
+    }
+
+    state.cache.invalidate_exam(&exam.share_code, &exam.id).await;
+    let updated_exam = db.col::<Exam>("exams").find_one(doc! { "id": &exam.id }).await?;
+    let wallet = get_or_init_wallet(&db, &beneficiary_id).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "refunded_mlc": refund_mlc,
+        "refunded_mld": refund_mld,
+        "bounty_pool": updated_exam.and_then(|e| e.bounty_pool),
+        "wallet_balance": wallet.balance,
+        "wallet_mld_balance": wallet.mld_balance,
     })))
 }
 
@@ -2190,6 +2649,9 @@ pub fn build_mlc_ledger_doc(
 ) -> MlcLedgerDoc {
     let tx_type = match kind {
         "EXAM_SCORE_REWARD"
+        | "EXAM_ESCROW_LOCK"
+        | "EXAM_ESCROW_REFUND"
+        | "EXAM_BOUNTY_WINNER"
         | "BOUNTY_FUND_ESCROW"
         | "BOUNTY_TOP1_MILESTONE"
         | "BOUNTY_FINAL_JACKPOT"
@@ -2210,10 +2672,11 @@ pub fn build_mlc_ledger_doc(
         .map(str::to_string)
         .unwrap_or_else(|| match tx_type.as_str() {
             "EXAM_SCORE_REWARD" => "Thưởng điểm hoàn thành bài thi".to_string(),
-            "BOUNTY_FUND_ESCROW" => "Nạp Quỹ thưởng Đề thi".to_string(),
+            "EXAM_ESCROW_LOCK" | "BOUNTY_FUND_ESCROW" => "Nạp Quỹ thưởng Đề thi".to_string(),
+            "EXAM_ESCROW_REFUND" | "BOUNTY_REFUND" => "Thu hồi phần dư Quỹ thưởng".to_string(),
+            "EXAM_BOUNTY_WINNER" => "Nhận thưởng Quỹ đề thi".to_string(),
             "BOUNTY_TOP1_MILESTONE" => "Thưởng nóng chạm Top 1".to_string(),
             "BOUNTY_FINAL_JACKPOT" => "Thưởng chung cuộc Bảng xếp hạng".to_string(),
-            "BOUNTY_REFUND" => "Hoàn trả phần dư Quỹ thưởng".to_string(),
             "SHOP_PURCHASE" => "Mua sắm vật phẩm Cửa hàng".to_string(),
             _ => format!("Giao dịch Xu MLC ({kind})"),
         });
@@ -2504,5 +2967,53 @@ mod tests {
             ),
             "Chuyển khung câu hỏi trượt dọc êm ái, liền mạch."
         );
+    }
+
+    #[test]
+    fn v6_dual_currency_bounty_pool_validation_and_backward_compat_deserialization() {
+        // Legacy JSON missing all v6 fields deserializes cleanly with defaults
+        let legacy: ExamBountyPool = serde_json::from_value(json!({
+            "enabled": true,
+            "total_funded": 500,
+            "remaining_balance": 500,
+            "status": "ACTIVE",
+            "top1_milestone_reward": 100
+        }))
+        .expect("legacy bounty pool deserialization");
+        assert_eq!(legacy.total_funded_mld, 0);
+        assert_eq!(legacy.remaining_balance_mld, 0);
+        assert_eq!(legacy.reward_mode, "top_rank");
+        assert_eq!(legacy.max_winners, 0);
+        assert_eq!(legacy.winners_paid, 0);
+        assert!(validate_bounty_pool_config(&legacy).is_ok());
+
+        // MLD-only completion pool passes cleanly!
+        let mld_pool = ExamBountyPool {
+            enabled: true,
+            total_funded: 0,
+            remaining_balance: 0,
+            total_funded_mld: 20,
+            remaining_balance_mld: 20,
+            reward_mode: "score_threshold".to_string(),
+            reward_mlc_per_winner: 0,
+            reward_mld_per_winner: 2,
+            min_score_percent: 80.0,
+            max_winners: 10,
+            ..Default::default()
+        };
+        assert!(validate_bounty_pool_config(&mld_pool).is_ok());
+
+        // Invalid reward mode & out-of-range score rejected
+        let mut bad_mode = mld_pool.clone();
+        bad_mode.reward_mode = "hack_mode".to_string();
+        assert!(validate_bounty_pool_config(&bad_mode).is_err());
+
+        let mut bad_score = mld_pool.clone();
+        bad_score.min_score_percent = 120.0;
+        assert!(validate_bounty_pool_config(&bad_score).is_err());
+
+        let mut bad_mld = mld_pool.clone();
+        bad_mld.reward_mld_per_winner = 25; // exceeds total_funded_mld=20
+        assert!(validate_bounty_pool_config(&bad_mld).is_err());
     }
 }

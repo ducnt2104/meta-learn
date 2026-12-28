@@ -1,19 +1,21 @@
 use crate::db_collections::ConsolidatedDbExt;
 use crate::access::parse_public_register_role;
 use crate::auth::{
-    constant_time_eq, generate_otp_6, hash_otp, hash_password_async, is_valid_email,
-    normalize_email, normalize_username, sign_jwt, verify_password_async, AuthUser, ClientIp,
+    build_clear_refresh_cookie, build_refresh_cookie, constant_time_eq,
+    extract_refresh_token_from_headers, generate_otp_6, generate_refresh_token, hash_otp,
+    hash_password_async, hash_refresh_token, is_valid_email, normalize_email, normalize_username,
+    sign_jwt, verify_password_async, AuthUser, ClientIp, REFRESH_TOKEN_TTL_SECONDS,
 };
 use crate::email::OtpPurpose;
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::{now_iso, EmailOtpDoc, User, UserPublic};
-use crate::models_v3::{CanonicalExamLoadout, ExamEquippedLoadout};
+use crate::models_v3::{CanonicalExamLoadout, ExamEquippedLoadout, RefreshTokenDoc};
 use crate::routes::economy::load_user_exam_loadout_readonly;
 use crate::state::AppState;
 use axum::extract::State;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::{header, HeaderMap, HeaderValue};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use mongodb::bson::{doc, DateTime as BsonDateTime};
 use mongodb::Database;
@@ -347,8 +349,10 @@ pub async fn request_otp(
 /// `POST /api/auth/register` — Strictly requires verified Email OTP + education profile.
 pub async fn register(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Json(req): Json<RegisterRequest>,
-) -> AppResult<Json<AuthResponse>> {
+) -> AppResult<Response> {
     let username = normalize_username(&req.username);
     if username.len() < 3 || username.len() > 40 {
         return Err(AppError::validation(
@@ -445,10 +449,22 @@ pub async fn register(
 
     users.insert_one(&user).await?;
     let token = sign_jwt(&user, &state.config.jwt_secret)?;
-    Ok(Json(AuthResponse {
-        token,
-        user: UserPublic::from(user),
-    }))
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect::<String>();
+    let refresh_cookie =
+        issue_refresh_token_cookie(&state, &db, &user.id, None, &ua, &ip).await.ok();
+    Ok(auth_response_with_cookie(
+        AuthResponse {
+            token,
+            user: UserPublic::from(user),
+        },
+        refresh_cookie.as_deref(),
+    ))
 }
 
 /// `POST /api/auth/reset-password` — Real Email OTP password reset + JWT invalidation via `token_version`.
@@ -509,11 +525,60 @@ pub async fn reset_password(
         )
         .await?;
     state.cache.invalidate_user(&user.id).await;
+    let _ = db
+        .collection::<RefreshTokenDoc>("refresh_tokens")
+        .update_many(
+            doc! { "user_id": &user.id, "revoked": false },
+            doc! { "$set": { "revoked": true } },
+        )
+        .await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
         "message": "Đặt lại mật khẩu thành công. Các phiên đăng nhập cũ đã được đăng xuất để bảo vệ tài khoản của bạn."
     })))
+}
+
+/// Strips HTML/script/style/svg/img tags, inline `on*=` event handlers, and dangerous URI schemes
+/// from profile bio text so zero stored XSS can ever persist in MongoDB.
+pub fn sanitize_profile_bio(raw: &str) -> String {
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    static RE_BLOCKS: OnceLock<Regex> = OnceLock::new();
+    static RE_TAGS: OnceLock<Regex> = OnceLock::new();
+    static RE_HANDLERS: OnceLock<Regex> = OnceLock::new();
+    static RE_SCHEMES: OnceLock<Regex> = OnceLock::new();
+
+    let re_blocks = RE_BLOCKS.get_or_init(|| {
+        Regex::new(r"(?is)<\s*(script|style|iframe|object|embed|svg)[^>]*>.*?<\s*/\s*(script|style|iframe|object|embed|svg)\s*>")
+            .expect("valid block regex")
+    });
+    let re_tags = RE_TAGS.get_or_init(|| {
+        Regex::new(r"(?is)<[^>]*>").expect("valid tag regex")
+    });
+    let re_handlers = RE_HANDLERS.get_or_init(|| {
+        Regex::new(r"(?i)\bon[a-z]{2,20}\s*=\s*[^\s>]*").expect("valid handler regex")
+    });
+    let re_schemes = RE_SCHEMES.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:javascript|vbscript|data\s*:\s*text/html)\s*:?").expect("valid scheme regex")
+    });
+
+    let step1 = re_blocks.replace_all(raw, "");
+    let step2 = re_tags.replace_all(&step1, "");
+    let step3 = re_handlers.replace_all(&step2, "");
+    let step4 = re_schemes.replace_all(&step3, "");
+    let step5: String = step4
+        .chars()
+        .filter(|&c| !c.is_control() && c != '<' && c != '>')
+        .collect();
+    step5
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect()
 }
 
 /// `PATCH /api/auth/profile` — Update display name & education metadata.
@@ -579,13 +644,13 @@ pub async fn update_profile(
     // Persist social profile metadata (bio, privacy, 3-5 showcased badges) on user_wallets cleanly
     let mut wallet_set = doc! {};
     if let Some(bio) = req.bio {
-        let clean_bio: String = bio.trim().chars().take(240).collect();
+        let clean_bio = sanitize_profile_bio(&bio);
         wallet_set.insert("bio", clean_bio);
     }
     if let Some(privacy) = req.profile_privacy {
         let normalized = match privacy.trim().to_ascii_lowercase().as_str() {
-            "friends" => "friends",
-            "private" => "private",
+            "friends" | "friends_only" => "friends_only",
+            "private" | "hide_stats" => "hide_stats",
             _ => "public",
         };
         wallet_set.insert("profile_privacy", normalized);
@@ -618,10 +683,70 @@ pub async fn update_profile(
     Ok(Json(UserPublic::from(updated)))
 }
 
+fn is_https_cookie(state: &AppState) -> bool {
+    state
+        .config
+        .app_public_url
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("https://")
+}
+
+async fn issue_refresh_token_cookie(
+    state: &AppState,
+    db: &Database,
+    user_id: &str,
+    existing_family_id: Option<String>,
+    user_agent: &str,
+    ip: &str,
+) -> AppResult<String> {
+    let raw_token = generate_refresh_token();
+    let token_hash = hash_refresh_token(&raw_token, &state.config.jwt_secret);
+    let now_dt = chrono::Utc::now();
+    let now_ms = now_dt.timestamp_millis();
+    let exp_ms = now_ms + REFRESH_TOKEN_TTL_SECONDS * 1000;
+    let family_id = existing_family_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+
+    let rec = RefreshTokenDoc {
+        id: Uuid::new_v4().to_string(),
+        user_id: user_id.to_string(),
+        family_id,
+        token_hash,
+        user_agent: user_agent.to_string(),
+        ip: ip.to_string(),
+        revoked: false,
+        replaced_by: None,
+        created_at: now_dt.to_rfc3339(),
+        created_at_ms: now_ms,
+        expires_at: BsonDateTime::from_millis(exp_ms),
+        expires_at_ms: exp_ms,
+    };
+    db.collection::<RefreshTokenDoc>("refresh_tokens")
+        .insert_one(&rec)
+        .await?;
+    Ok(build_refresh_cookie(
+        &raw_token,
+        REFRESH_TOKEN_TTL_SECONDS,
+        is_https_cookie(state),
+    ))
+}
+
+fn auth_response_with_cookie(body: AuthResponse, cookie_val: Option<&str>) -> Response {
+    let mut resp = Json(body).into_response();
+    if let Some(c) = cookie_val {
+        if let Ok(hv) = HeaderValue::from_str(c) {
+            resp.headers_mut().append(header::SET_COOKIE, hv);
+        }
+    }
+    resp
+}
+
 pub async fn login(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
-) -> AppResult<Json<AuthResponse>> {
+) -> AppResult<Response> {
     let identifier = req.username.trim().to_ascii_lowercase();
     if identifier.is_empty() || req.password.is_empty() {
         return Err(AppError::bad_request(
@@ -652,10 +777,182 @@ pub async fn login(
     }
 
     let token = sign_jwt(&user, &state.config.jwt_secret)?;
-    Ok(Json(AuthResponse {
-        token,
-        user: UserPublic::from(user),
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect::<String>();
+    let refresh_cookie =
+        issue_refresh_token_cookie(&state, &db, &user.id, None, &ua, &ip).await.ok();
+
+    Ok(auth_response_with_cookie(
+        AuthResponse {
+            token,
+            user: UserPublic::from(user),
+        },
+        refresh_cookie.as_deref(),
+    ))
+}
+
+/// `POST /api/auth/refresh` — Rotates HttpOnly `SameSite=Lax` refresh token cookie with reuse revocation.
+pub async fn refresh_session(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let raw_token = extract_refresh_token_from_headers(&headers)
+        .ok_or_else(|| AppError::unauthorized("Không tìm thấy phiên làm mới đăng nhập."))?;
+
+    let db = state.db.get().await?;
+    let col = db.collection::<RefreshTokenDoc>("refresh_tokens");
+    let token_hash = hash_refresh_token(&raw_token, &state.config.jwt_secret);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let Some(existing) = col.find_one(doc! { "token_hash": &token_hash }).await? else {
+        return Err(AppError::unauthorized("Phiên đăng nhập không hợp lệ hoặc đã bị thu hồi."));
+    };
+
+    // Reuse detection: a previously rotated/revoked token was replayed -> revoke ENTIRE token family!
+    if existing.revoked {
+        let _ = col
+            .update_many(
+                doc! { "family_id": &existing.family_id },
+                doc! { "$set": { "revoked": true } },
+            )
+            .await;
+        tracing::warn!(
+            user_id = %existing.user_id,
+            family_id = %existing.family_id,
+            "Refresh token reuse detected; revoked entire session family"
+        );
+        return Err(AppError::unauthorized(
+            "Phát hiện tái sử dụng phiên đăng nhập. Toàn bộ phiên liên quan đã bị thu hồi để bảo vệ tài khoản.",
+        ));
+    }
+
+    if existing.expires_at_ms <= now_ms {
+        let _ = col
+            .update_one(
+                doc! { "id": &existing.id },
+                doc! { "$set": { "revoked": true } },
+            )
+            .await;
+        return Err(AppError::unauthorized("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."));
+    }
+
+    let new_token_id = Uuid::new_v4().to_string();
+    // Atomic rotation gate: ONLY ONE concurrent refresh wins
+    let rotated = col
+        .update_one(
+            doc! { "id": &existing.id, "revoked": false },
+            doc! {
+                "$set": {
+                    "revoked": true,
+                    "replaced_by": &new_token_id,
+                }
+            },
+        )
+        .await?;
+
+    if rotated.modified_count == 0 {
+        let _ = col
+            .update_many(
+                doc! { "family_id": &existing.family_id },
+                doc! { "$set": { "revoked": true } },
+            )
+            .await;
+        return Err(AppError::unauthorized(
+            "Phiên làm mới đã được sử dụng. Vui lòng đăng nhập lại.",
+        ));
+    }
+
+    let user = db
+        .col::<User>("users")
+        .find_one(doc! { "id": &existing.user_id })
+        .await?
+        .ok_or_else(|| AppError::unauthorized("Tài khoản không còn tồn tại."))?;
+    if !user.is_active {
+        return Err(AppError::forbidden(
+            "ACCOUNT_DISABLED",
+            "Tài khoản của bạn đã bị khóa.",
+        ));
+    }
+
+    let next_raw = generate_refresh_token();
+    let next_hash = hash_refresh_token(&next_raw, &state.config.jwt_secret);
+    let now_dt = chrono::Utc::now();
+    let next_exp_ms = now_dt.timestamp_millis() + REFRESH_TOKEN_TTL_SECONDS * 1000;
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect::<String>();
+
+    let next_doc = RefreshTokenDoc {
+        id: new_token_id,
+        user_id: user.id.clone(),
+        family_id: existing.family_id,
+        token_hash: next_hash,
+        user_agent: ua,
+        ip,
+        revoked: false,
+        replaced_by: None,
+        created_at: now_dt.to_rfc3339(),
+        created_at_ms: now_dt.timestamp_millis(),
+        expires_at: BsonDateTime::from_millis(next_exp_ms),
+        expires_at_ms: next_exp_ms,
+    };
+    col.insert_one(&next_doc).await?;
+
+    let access_token = sign_jwt(&user, &state.config.jwt_secret)?;
+    let cookie = build_refresh_cookie(&next_raw, REFRESH_TOKEN_TTL_SECONDS, is_https_cookie(&state));
+
+    let mut resp = Json(serde_json::json!({
+        "ok": true,
+        "token": access_token,
+        "user": UserPublic::from(user),
     }))
+    .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    Ok(resp)
+}
+
+/// `POST /api/auth/logout` — Revokes active refresh token family and clears HttpOnly refresh cookie.
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    if let Some(raw_token) = extract_refresh_token_from_headers(&headers) {
+        if let Ok(db) = state.db.get().await {
+            let token_hash = hash_refresh_token(&raw_token, &state.config.jwt_secret);
+            let col = db.collection::<RefreshTokenDoc>("refresh_tokens");
+            if let Ok(Some(rec)) = col.find_one(doc! { "token_hash": &token_hash }).await {
+                let _ = col
+                    .update_many(
+                        doc! { "family_id": &rec.family_id },
+                        doc! { "$set": { "revoked": true } },
+                    )
+                    .await;
+            }
+        }
+    }
+
+    let clear_cookie = build_clear_refresh_cookie(is_https_cookie(&state));
+    let mut resp = Json(serde_json::json!({
+        "ok": true,
+        "message": "Đã đăng xuất thành công.",
+    }))
+    .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    Ok(resp)
 }
 
 pub async fn me(
@@ -700,6 +997,13 @@ pub async fn change_password(
         )
         .await?;
     state.cache.invalidate_user(&auth.user.id).await;
+    let _ = db
+        .collection::<RefreshTokenDoc>("refresh_tokens")
+        .update_many(
+            doc! { "user_id": &auth.user.id, "revoked": false },
+            doc! { "$set": { "revoked": true } },
+        )
+        .await;
 
     Ok(Json(
         serde_json::json!({ "ok": true, "message": "Đổi mật khẩu thành công." }),
@@ -719,5 +1023,20 @@ mod tests {
         assert_eq!(validate_otp_format(" 012345 ").unwrap(), "012345");
         assert!(validate_otp_format("12345").is_err());
         assert!(validate_otp_format("12345a").is_err());
+    }
+
+    #[test]
+    fn sanitize_profile_bio_strips_scripts_img_onerror_and_javascript_uri() {
+        let dirty = "Xin chào <script>alert(1)</script><img src=x onerror=alert(2)> học sinh!";
+        let clean = sanitize_profile_bio(dirty);
+        assert!(!clean.to_ascii_lowercase().contains("<script"));
+        assert!(!clean.to_ascii_lowercase().contains("onerror"));
+        assert!(!clean.contains('<') && !clean.contains('>'));
+        assert!(clean.contains("Xin chào") && clean.contains("học sinh!"));
+
+        let js_uri = "Click javascript:alert(9) onmouseover=evil() ok";
+        let clean_js = sanitize_profile_bio(js_uri);
+        assert!(!clean_js.to_ascii_lowercase().contains("javascript:"));
+        assert!(!clean_js.to_ascii_lowercase().contains("onmouseover="));
     }
 }

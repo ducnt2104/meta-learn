@@ -665,6 +665,75 @@ pub fn extract_guest_token(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
+// =========================================================================
+// v6.0 REFRESH TOKEN ROTATION (HttpOnly SameSite=Lax Cookie + SHA-256 Hash)
+// =========================================================================
+
+pub const REFRESH_COOKIE_NAME: &str = "ml_refresh_token";
+pub const REFRESH_TOKEN_TTL_SECONDS: i64 = 30 * 24 * 60 * 60; // 30 days
+
+/// Generates a 256-bit CSPRNG URL-safe refresh token.
+pub fn generate_refresh_token() -> String {
+    use argon2::password_hash::rand_core::RngCore;
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Computes SHA-256 hex digest of a raw refresh token bound to server secret.
+pub fn hash_refresh_token(raw_token: &str, secret: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"metalearn-refresh-v6:");
+    hasher.update(raw_token.trim().as_bytes());
+    hasher.update(b":");
+    hasher.update(secret.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Extracts `ml_refresh_token` from incoming HTTP `Cookie` header safely.
+pub fn extract_refresh_token_from_headers(headers: &HeaderMap) -> Option<String> {
+    for val in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(raw_cookie) = val.to_str() else {
+            continue;
+        };
+        for pair in raw_cookie.split(';') {
+            let trimmed = pair.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == REFRESH_COOKIE_NAME {
+                    let tok = v.trim().trim_matches('"');
+                    if !tok.is_empty() && tok.len() <= 256 {
+                        return Some(tok.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Builds a hardened HttpOnly `SameSite=Lax` `Set-Cookie` header for refresh token rotation.
+pub fn build_refresh_cookie(raw_token: &str, max_age_secs: i64, secure: bool) -> String {
+    let mut cookie = format!(
+        "{REFRESH_COOKIE_NAME}={raw_token}; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age={}",
+        max_age_secs.max(0)
+    );
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+/// Builds an expired `Set-Cookie` header to clear the refresh cookie on logout or revocation.
+pub fn build_clear_refresh_cookie(secure: bool) -> String {
+    let mut cookie = format!(
+        "{REFRESH_COOKIE_NAME}=; Path=/api/auth; HttpOnly; SameSite=Lax; Max-Age=0"
+    );
+    if secure {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,5 +856,41 @@ mod tests {
 
         // 6. Wrong secret fails
         assert!(verify_guest_session(&token, Some("exam_sinh_12"), now + 100, "wrong-secret").is_err());
+    }
+
+    #[test]
+    fn v6_refresh_token_generation_hashing_and_httponly_cookie_parsing() {
+        let t1 = generate_refresh_token();
+        let t2 = generate_refresh_token();
+        assert_ne!(t1, t2);
+        assert!(t1.len() >= 40);
+
+        let h1 = hash_refresh_token(&t1, "secret-a");
+        let h2 = hash_refresh_token(&t1, "secret-a");
+        let h3 = hash_refresh_token(&t1, "secret-b");
+        assert_eq!(h1.len(), 64);
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h3);
+
+        let cookie_http = build_refresh_cookie(&t1, REFRESH_TOKEN_TTL_SECONDS, false);
+        assert!(cookie_http.contains("HttpOnly"));
+        assert!(cookie_http.contains("SameSite=Lax"));
+        assert!(!cookie_http.contains("; Secure"));
+
+        let cookie_https = build_refresh_cookie(&t1, REFRESH_TOKEN_TTL_SECONDS, true);
+        assert!(cookie_https.contains("; Secure"));
+
+        let cleared = build_clear_refresh_cookie(true);
+        assert!(cleared.contains("Max-Age=0"));
+        assert!(cleared.contains("HttpOnly"));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            format!("theme=dark; {REFRESH_COOKIE_NAME}={t1}; foo=bar")
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(extract_refresh_token_from_headers(&headers), Some(t1));
     }
 }

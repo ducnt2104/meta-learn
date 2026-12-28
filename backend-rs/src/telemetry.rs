@@ -9,12 +9,142 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
+use tokio::sync::broadcast;
 
 const RING_CAPACITY: usize = 512;
 const RATE_WINDOW_SECS: usize = 60;
+const AUDIT_RING_CAPACITY: usize = 64;
+const AUDIT_BROADCAST_CAPACITY: usize = 128;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveAuditEntry {
+    pub id: String,
+    pub actor_id: String,
+    pub actor_name: String,
+    pub action: String,
+    pub target_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    pub reason: String,
+    pub created_at: String,
+    pub created_at_ms: i64,
+}
+
+struct CpuSampleState {
+    last_wall: Instant,
+    last_cpu_secs: f64,
+    last_pct: f64,
+    initialized: bool,
+}
+
+impl CpuSampleState {
+    fn new() -> Self {
+        let cpu = read_raw_process_cpu_secs();
+        Self {
+            last_wall: Instant::now(),
+            last_cpu_secs: cpu,
+            last_pct: 0.0,
+            initialized: cpu > 0.0,
+        }
+    }
+
+    fn sample_pct(&mut self) -> f64 {
+        let now = Instant::now();
+        let wall_secs = now.duration_since(self.last_wall).as_secs_f64();
+        if wall_secs < 0.25 {
+            return self.last_pct;
+        }
+        let cur_cpu = read_raw_process_cpu_secs();
+        let num_cpus = std::thread::available_parallelism()
+            .map(|n| n.get() as f64)
+            .unwrap_or(1.0)
+            .max(1.0);
+        let pct = if self.initialized && cur_cpu >= self.last_cpu_secs {
+            let delta_cpu = cur_cpu - self.last_cpu_secs;
+            ((delta_cpu / (wall_secs * num_cpus)) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let rounded = (pct * 10.0).round() / 10.0;
+        self.last_wall = now;
+        self.last_cpu_secs = cur_cpu;
+        self.last_pct = rounded;
+        self.initialized = true;
+        rounded
+    }
+}
+
+/// Reads cumulative process CPU time (user + kernel) in seconds using real OS APIs.
+fn read_raw_process_cpu_secs() -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(content) = std::fs::read_to_string("/proc/self/stat") {
+            if let Some(rparen) = content.rfind(')') {
+                let after = content[rparen + 1..].trim();
+                let parts: Vec<&str> = after.split_whitespace().collect();
+                // After `(comm)`, index 0 is field 3 (`state`), so field 14 (`utime`) is index 11
+                // and field 15 (`stime`) is index 12.
+                if parts.len() > 12 {
+                    let utime = parts[11].parse::<u64>().unwrap_or(0);
+                    let stime = parts[12].parse::<u64>().unwrap_or(0);
+                    return (utime.saturating_add(stime)) as f64 / 100.0;
+                }
+            }
+        }
+        0.0
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct FileTime {
+            dw_low_date_time: u32,
+            dw_high_date_time: u32,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn GetProcessTimes(
+                h_process: *mut core::ffi::c_void,
+                lp_creation_time: *mut FileTime,
+                lp_exit_time: *mut FileTime,
+                lp_kernel_time: *mut FileTime,
+                lp_user_time: *mut FileTime,
+            ) -> i32;
+        }
+
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        // SAFETY: Valid current process handle and properly initialized out structs.
+        let ok = unsafe {
+            let h = GetCurrentProcess();
+            GetProcessTimes(h, &mut creation, &mut exit, &mut kernel, &mut user)
+        };
+        if ok != 0 {
+            let to_u64 = |ft: &FileTime| {
+                ((ft.dw_high_date_time as u64) << 32) | (ft.dw_low_date_time as u64)
+            };
+            let total_100ns = to_u64(&kernel).saturating_add(to_u64(&user));
+            total_100ns as f64 / 10_000_000.0
+        } else {
+            0.0
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        0.0
+    }
+}
 
 /// Lock-free 60-second sliding ring buffer measuring exact live REQ/s.
 struct RequestRateRing {
@@ -208,22 +338,31 @@ pub struct TelemetryTracker {
     rate_ring: RequestRateRing,
     in_flight_requests: AtomicU64,
     total_requests: AtomicU64,
+    error_4xx_count: AtomicU64,
     error_5xx_count: AtomicU64,
     rate_limited_429_count: AtomicU64,
     maintenance_blocked_503_count: AtomicU64,
+    cpu_sampler: Mutex<CpuSampleState>,
+    recent_audits: Mutex<VecDeque<LiveAuditEntry>>,
+    audit_tx: broadcast::Sender<LiveAuditEntry>,
 }
 
 impl TelemetryTracker {
     pub fn new() -> Self {
+        let (audit_tx, _) = broadcast::channel(AUDIT_BROADCAST_CAPACITY);
         Self {
             api_latency: LatencyRingBuffer::new(),
             exam_submit_latency: LatencyRingBuffer::new(),
             rate_ring: RequestRateRing::new(),
             in_flight_requests: AtomicU64::new(0),
             total_requests: AtomicU64::new(0),
+            error_4xx_count: AtomicU64::new(0),
             error_5xx_count: AtomicU64::new(0),
             rate_limited_429_count: AtomicU64::new(0),
             maintenance_blocked_503_count: AtomicU64::new(0),
+            cpu_sampler: Mutex::new(CpuSampleState::new()),
+            recent_audits: Mutex::new(VecDeque::with_capacity(AUDIT_RING_CAPACITY)),
+            audit_tx,
         }
     }
 
@@ -240,12 +379,61 @@ impl TelemetryTracker {
         self.total_requests.fetch_add(1, Ordering::Relaxed);
         if status == 429 {
             self.rate_limited_429_count.fetch_add(1, Ordering::Relaxed);
+            self.error_4xx_count.fetch_add(1, Ordering::Relaxed);
         } else if status == 503 {
             self.maintenance_blocked_503_count
                 .fetch_add(1, Ordering::Relaxed);
+            self.error_5xx_count.fetch_add(1, Ordering::Relaxed);
         } else if status >= 500 {
             self.error_5xx_count.fetch_add(1, Ordering::Relaxed);
+        } else if status >= 400 {
+            self.error_4xx_count.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    pub fn read_process_cpu_pct(&self) -> f64 {
+        let mut guard = match self.cpu_sampler.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.sample_pct()
+    }
+
+    /// Server error rate percentage (`5xx / total_requests * 100.0`, rounded to 2 decimals).
+    pub fn error_rate_pct(&self) -> f64 {
+        let total = self.total_requests.load(Ordering::Relaxed);
+        if total == 0 {
+            return 0.0;
+        }
+        let errs = self.error_5xx_count.load(Ordering::Relaxed);
+        (((errs as f64) / (total as f64)) * 10_000.0).round() / 100.0
+    }
+
+    /// Pushes a live admin audit log into the bounded 64-entry ring buffer and broadcasts to live WS listeners.
+    pub fn push_audit_log(&self, entry: LiveAuditEntry) {
+        {
+            let mut guard = match self.recent_audits.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if guard.len() >= AUDIT_RING_CAPACITY {
+                guard.pop_back();
+            }
+            guard.push_front(entry.clone());
+        }
+        let _ = self.audit_tx.send(entry);
+    }
+
+    pub fn recent_audit_logs(&self, limit: usize) -> Vec<LiveAuditEntry> {
+        let guard = match self.recent_audits.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.iter().take(limit.min(AUDIT_RING_CAPACITY)).cloned().collect()
+    }
+
+    pub fn subscribe_audit_logs(&self) -> broadcast::Receiver<LiveAuditEntry> {
+        self.audit_tx.subscribe()
     }
 
     pub fn in_flight_requests(&self) -> u64 {
@@ -267,6 +455,7 @@ impl TelemetryTracker {
     pub fn counters(&self) -> TelemetryCounters {
         TelemetryCounters {
             total_requests: self.total_requests.load(Ordering::Relaxed),
+            error_4xx_count: self.error_4xx_count.load(Ordering::Relaxed),
             error_5xx_count: self.error_5xx_count.load(Ordering::Relaxed),
             rate_limited_429_count: self.rate_limited_429_count.load(Ordering::Relaxed),
             maintenance_blocked_503_count: self
@@ -286,6 +475,7 @@ impl Default for TelemetryTracker {
 #[derive(Debug, Clone, Serialize)]
 pub struct TelemetryCounters {
     pub total_requests: u64,
+    pub error_4xx_count: u64,
     pub error_5xx_count: u64,
     pub rate_limited_429_count: u64,
     pub maintenance_blocked_503_count: u64,
@@ -445,4 +635,50 @@ pub async fn telemetry_middleware(
         resp.headers_mut().insert(timing_name, hv);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_tracks_latency_error_rate_cpu_and_audit_ring() {
+        let tracker = TelemetryTracker::new();
+        for ms in [10.0, 20.0, 30.0, 40.0, 100.0] {
+            tracker.record_api_ms(ms);
+        }
+        let snap = tracker.api_latency_snapshot();
+        assert_eq!(snap.count, 5);
+        assert_eq!(snap.p50_ms, 30.0);
+        assert_eq!(snap.p95_ms, 100.0);
+        assert_eq!(snap.max_ms, 100.0);
+
+        tracker.record_http_status(200);
+        tracker.record_http_status(200);
+        tracker.record_http_status(200);
+        tracker.record_http_status(500);
+        assert_eq!(tracker.error_rate_pct(), 25.0);
+
+        let cpu = tracker.read_process_cpu_pct();
+        assert!(cpu.is_finite() && (0.0..=100.0).contains(&cpu));
+
+        let mut rx = tracker.subscribe_audit_logs();
+        for i in 0..(AUDIT_RING_CAPACITY + 5) {
+            tracker.push_audit_log(LiveAuditEntry {
+                id: format!("a-{i}"),
+                actor_id: "admin-1".into(),
+                actor_name: "Admin".into(),
+                action: "TEST_ACTION".into(),
+                target_type: "system".into(),
+                target_id: None,
+                reason: "unit test".into(),
+                created_at: "2026-12-28T00:00:00Z".into(),
+                created_at_ms: i as i64,
+            });
+        }
+        let recent = tracker.recent_audit_logs(100);
+        assert_eq!(recent.len(), AUDIT_RING_CAPACITY);
+        assert_eq!(recent[0].id, format!("a-{}", AUDIT_RING_CAPACITY + 4));
+        assert!(rx.try_recv().is_ok());
+    }
 }

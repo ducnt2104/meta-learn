@@ -14,10 +14,13 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { RARITY_META } from '@/catalog';
+import { getRarityMeta, type Rarity } from '@/catalog/types';
 import { computeUpgradeTierCost } from '@/catalog/shopTaxonomy';
-import type { Rarity } from '@/catalog/types';
-import { VipArtworkPreview } from '@/effects/Shop3DPreview';
+import { useAuth } from '@/contexts/AuthContext';
+import { useEconomy } from '@/contexts/EconomyContext';
+import { useGraphics } from '@/contexts/GraphicsContext';
+import { useTheme } from '@/contexts/ThemeContext';
+import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
 import { resolveItemVisualStyle, type VisualShapeKind } from '@/effects/canvasEngine';
 import { playSfx, previewSoundPack } from '@/effects/soundEngine';
 import { focusBgmEngine } from '@/effects/bgmEngine';
@@ -114,6 +117,10 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
   onEquip,
   onUpgradeTier,
 }) => {
+  const { user } = useAuth();
+  const { wallet } = useEconomy();
+  const { tier: graphicsTier } = useGraphics();
+  const { effectiveReducedMotion } = useTheme();
   const [secondsLeft, setSecondsLeft] = useState<number>(PREVIEW_DURATION_SEC);
   const [paused, setPaused] = useState(false);
   const [selectedTier, setSelectedTier] = useState<number>(1);
@@ -455,7 +462,7 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
 
   if (!open || !item || typeof document === 'undefined') return null;
 
-  const rarityMeta = RARITY_META[item.rarity] ?? RARITY_META.common;
+  const rarityMeta = getRarityMeta(item.rarity);
   const pct = Math.max(0, Math.min(1, secondsLeft / PREVIEW_DURATION_SEC));
   const ringCircumference = 2 * Math.PI * 18;
   const ringOffset = ringCircumference * (1 - pct);
@@ -607,23 +614,34 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
             }}
           >
             {!isInteractiveCanvasCat && (
-              <VipArtworkPreview
-                itemId={item.id}
-                name={item.name}
-                colors={item.colors}
-                rarity={item.rarity}
-                tier={selectedTier}
-                active
-                badgeText={
-                  item.isBgm
-                    ? 'Đang phát thử nhạc nền'
-                    : item.isSfx
-                    ? 'Gói âm thanh tương tác'
-                    : selectedTier >= 4
-                    ? 'Hào quang Tối Thượng'
-                    : 'Xem thử trực tiếp'
-                }
-              />
+              <div className="flex h-full w-full items-center justify-center p-2">
+                <CategoryPreviewRenderer
+                  itemId={item.id}
+                  name={item.name}
+                  category={item.category}
+                  rarity={item.rarity}
+                  colors={item.colors}
+                  tier={selectedTier}
+                  active={!effectiveReducedMotion}
+                  reduceMotion={effectiveReducedMotion}
+                  graphicsTier={graphicsTier}
+                  currentUserAvatarId={wallet.equipped.avatar}
+                  currentUserCustomAvatarUrl={wallet.equipped.custom_avatar_url}
+                  currentUserDisplayName={user?.full_name || user?.username}
+                  isPlayingAudio={item.isBgm}
+                  size="modal"
+                  badgeLabel={
+                    item.isBgm
+                      ? 'Đang phát thử nhạc nền'
+                      : item.isSfx
+                      ? 'Gói âm thanh tương tác'
+                      : selectedTier >= 4
+                      ? 'Hào quang Tối Thượng'
+                      : 'Xem thử trực tiếp'
+                  }
+                  className="h-full border-0"
+                />
+              </div>
             )}
 
             {isInteractiveCanvasCat && (

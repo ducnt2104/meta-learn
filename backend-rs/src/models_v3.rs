@@ -292,6 +292,8 @@ pub struct EquippedLoadout {
     pub pet_id: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub bgm_pack: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub voice_pack: String,
     #[serde(default)]
     pub custom_avatar_url: Option<String>,
 }
@@ -1710,6 +1712,117 @@ pub struct GroupMiniQuizDoc {
     pub is_active: bool,
     pub created_at: String,
     pub created_at_ms: i64,
+}
+
+// =========================================================================
+// v6.0 ULTRA — LIMITED SHOP STOCK, SERVER EVENTS HUB & REFRESH TOKENS
+// =========================================================================
+
+/// Authoritative MongoDB stock counter for `limited` / `SSS` time-limited items (`shop_limited_stock`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShopLimitedStockDoc {
+    pub item_id: String,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    pub stock_total: u32,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    pub stock_remaining: u32,
+    #[serde(default)]
+    pub sale_ends_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    pub sale_ends_at_ms: i64,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Real MongoDB Server Event (`server_events`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerEventDoc {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub slug: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub title: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub description: String,
+    /// "multiplier" | "leaderboard_race" | "limited_drop" | "seasonal_quest" | "reward_gift"
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub event_type: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub banner_theme: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub badge_label: String,
+    #[serde(default = "default_event_multiplier", deserialize_with = "deserialize_f64_flex_one")]
+    pub mlc_multiplier: f64,
+    #[serde(default = "default_event_multiplier", deserialize_with = "deserialize_f64_flex_one")]
+    pub mld_multiplier: f64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    pub reward_mlc: i64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    pub reward_mld: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub reward_items: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub featured_item_ids: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub starts_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    pub starts_at_ms: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub ends_at: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    pub ends_at_ms: i64,
+    #[serde(default = "default_true_v3")]
+    pub is_active: bool,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub created_by: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub created_at: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub updated_at: String,
+}
+
+fn default_event_multiplier() -> f64 {
+    1.0
+}
+
+/// Idempotent per-user claim record for Server Events (`event_claims`, unique index on `{ event_id, user_id }`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventClaimDoc {
+    pub id: String,
+    pub event_id: String,
+    pub user_id: String,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    pub reward_mlc: i64,
+    #[serde(default, deserialize_with = "deserialize_i64_flex")]
+    pub reward_mld: i64,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub reward_items: Vec<String>,
+    pub claimed_at: String,
+    pub claimed_at_ms: i64,
+}
+
+/// SHA-256 hashed refresh token record for rotation & reuse detection (`refresh_tokens`, TTL on `expires_at`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshTokenDoc {
+    pub id: String,
+    pub user_id: String,
+    pub family_id: String,
+    pub token_hash: String,
+    #[serde(default)]
+    pub user_agent: String,
+    #[serde(default)]
+    pub ip: String,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub replaced_by: Option<String>,
+    pub created_at: String,
+    pub created_at_ms: i64,
+    pub expires_at: mongodb::bson::DateTime,
+    pub expires_at_ms: i64,
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ mod bounty;
 mod cache;
 mod catalog_phase2_data;
 mod catalog_registry;
+mod catalog_v6_data;
 mod chat_engine;
 mod classroom_insights_engine;
 mod config;
@@ -54,6 +55,7 @@ mod seed_labs;
 mod singleflight;
 mod state;
 mod telemetry;
+mod tts;
 #[cfg(test)]
 mod v4_verification_tests;
 #[cfg(test)]
@@ -90,12 +92,26 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
+/// Resolves Tokio worker thread count (2..=6 based on host CPUs, overridable via `TOKIO_WORKER_THREADS`)
+/// to handle 50+ CCU smoothly while keeping thread stack RSS low.
+pub fn resolve_tokio_worker_threads() -> usize {
+    if let Ok(raw) = std::env::var("TOKIO_WORKER_THREADS") {
+        if let Ok(n) = raw.trim().parse::<usize>() {
+            return n.clamp(2, 6);
+        }
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(2, 6)
+}
+
 fn main() {
-    // Explicit Tokio runtime tuned strictly for Render Free (`0.1 vCPU / 512 MB RAM`):
-    // 2 async workers + 4 blocking threads + 1 MB thread stacks prevent CFS thrashing & RSS bloat.
+    let workers = resolve_tokio_worker_threads();
+    let blocking = (workers * 2).clamp(4, 12);
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(4)
+        .worker_threads(workers)
+        .max_blocking_threads(blocking)
         .thread_stack_size(1024 * 1024)
         .enable_all()
         .build()
@@ -204,6 +220,8 @@ async fn async_main() {
         .route("/api/auth/register", post(routes::auth::register))
         .route("/api/auth/reset-password", post(routes::auth::reset_password))
         .route("/api/auth/login", post(routes::auth::login))
+        .route("/api/auth/refresh", post(routes::auth::refresh_session))
+        .route("/api/auth/logout", post(routes::auth::logout))
         .route("/api/auth/me", get(routes::auth::me))
         .route("/api/auth/profile", patch(routes::auth::update_profile))
         .route("/api/auth/dashboard-layout", put(routes::profile_radar::update_dashboard_layout))
@@ -258,6 +276,17 @@ async fn async_main() {
         .route("/api/system/status", get(routes::admin_v3::get_public_system_status))
         .route("/api/system/events", get(system_events_sse))
         .route("/api/admin/telemetry", get(routes::admin_v3::get_admin_telemetry))
+        .route("/api/ws/admin/telemetry", get(routes::admin_v3::admin_telemetry_ws))
+        .route(
+            "/api/admin/events",
+            get(routes::events::list_admin_events).post(routes::events::create_admin_event),
+        )
+        .route(
+            "/api/admin/events/{id}",
+            patch(routes::events::update_admin_event).delete(routes::events::delete_admin_event),
+        )
+        .route("/api/events", get(routes::events::list_events))
+        .route("/api/events/{id}/claim", post(routes::events::claim_event_reward))
         .route("/api/admin/cache/flush", post(routes::admin_v3::flush_l1_cache))
         .route(
             "/api/admin/shop/items",
@@ -548,6 +577,10 @@ async fn async_main() {
             "/api/exams/{id}/bounty/settle",
             post(bounty::settle_exam_bounty_endpoint),
         )
+        .route(
+            "/api/exams/{id}/bounty/refund",
+            post(bounty::refund_exam_bounty_endpoint),
+        )
         .route("/api/ws/proctor/{exam_id}", get(routes::exams::proctor_ws_handler))
         .route("/api/public/featured-exams", get(routes::exams::featured_exams))
         .route("/api/public/exams", get(routes::exam_studio::list_public_exams))
@@ -647,6 +680,10 @@ async fn async_main() {
         .route(
             "/api/ai/explain-question/stream",
             post(routes::exams::explain_question_stream),
+        )
+        .route(
+            "/api/ai/explain-wrong/stream",
+            post(routes::ai_stream::explain_wrong_answer_stream),
         )
         .route(
             "/api/ai/hint/stream",
@@ -756,7 +793,7 @@ async fn async_main() {
         .route("/api/friends/{user_id}", delete(routes::friends::unfriend_user))
         .route(
             "/api/users/by-username/{username}/public-profile",
-            get(routes::profile_radar::get_public_profile),
+            get(routes::profile_radar::get_public_profile_by_username),
         )
         .route(
             "/api/analytics/overview",
@@ -957,10 +994,19 @@ async fn async_main() {
             "/api/learning/paths/{path_id}/modules/{module_id}/complete",
             post(routes::learning::complete_module),
         )
-        // MetaLearn Coin Economy & Outbox Sync v3.0 Ultra + Unified Shop v4 Single Source of Truth
+        // MetaLearn Coin Economy & Outbox Sync v3.0 Ultra + Unified Shop v4/v6 Single Source of Truth
         .route("/api/shop/catalog", get(routes::economy::get_unified_shop_catalog))
+        .route("/api/shop/combos", get(routes::economy::list_shop_combos))
         .route("/api/shop/purchase", post(routes::economy::unified_shop_purchase))
         .route("/api/shop/equip", put(routes::economy::unified_shop_equip))
+        .route(
+            "/api/economy/combos/{id}/purchase",
+            post(routes::economy::purchase_shop_combo),
+        )
+        .route(
+            "/api/economy/combos/{id}/apply",
+            post(routes::economy::apply_shop_combo),
+        )
         .route("/api/economy/catalog", get(routes::economy::get_catalog))
         .route("/api/economy/info", get(routes::economy::get_economy_info))
         .route("/api/economy/rotation", get(routes::economy::get_weekly_rotation))
@@ -1016,6 +1062,12 @@ async fn async_main() {
         // Daily/Weekly Quest Engine & Unified Motivation Loop
         .route("/api/search/global", get(routes::search::global_search))
         .route("/api/quests", get(routes::quests::get_quests))
+        .route("/api/quests/study-pass", get(routes::quests::get_study_pass))
+        .route(
+            "/api/quests/study-pass/claim",
+            post(routes::quests::claim_study_pass_tier),
+        )
+        .route("/api/achievements/mine", get(routes::quests::get_my_achievements))
         .route(
             "/api/quests/motivation-summary",
             get(routes::quests::get_motivation_summary),
@@ -1086,9 +1138,11 @@ async fn async_main() {
         .route("/api/chat/users/search", get(routes::chat::search_chat_users))
         .route("/api/chat/report", post(routes::chat::report_message))
         .route("/api/chat/mute", post(routes::chat::mute_chat_user))
-        // SSRF-Safe Custom Audio URI Resolver & Range Proxy
+        // SSRF-Safe Custom Audio URI Resolver, Range Proxy & Neural TTS Engine
         .route("/api/audio/resolve", post(routes::audio::resolve_audio_uri))
         .route("/api/audio/proxy", get(routes::audio::proxy_audio_stream))
+        .route("/api/audio/voices", get(routes::audio::list_tts_voices))
+        .route("/api/audio/tts", post(routes::audio::synthesize_tts))
         // Return JSON 404 for unknown /api/* routes instead of SPA index.html
         .route("/api/{*rest}", any(api_not_found))
         // Dynamic JSON only: NEVER burn 0.1 vCPU on on-the-fly Brotli; use fastest Gzip for payloads > 1KB
@@ -1134,6 +1188,7 @@ async fn async_main() {
 
     let app = api_router
         .fallback_service(spa_with_cache)
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
@@ -1162,6 +1217,27 @@ async fn async_main() {
 
 async fn api_not_found() -> AppError {
     AppError::not_found("Không tìm thấy endpoint API yêu cầu.")
+}
+
+pub const SECURITY_CSP_HEADER: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
+
+/// Production security response headers middleware applied to every API & SPA response.
+pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| HeaderValue::from_static(SECURITY_CSP_HEADER));
+    resp
 }
 
 pub const STATIC_IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
@@ -1591,5 +1667,46 @@ mod static_asset_cache_tests {
             exam_spa.headers().get(header::CACHE_CONTROL).unwrap(),
             STATIC_NO_CACHE_CONTROL
         );
+    }
+
+    #[tokio::test]
+    async fn v6_security_headers_middleware_and_runtime_pool_scaling() {
+        let app = Router::new()
+            .route("/api/ping", get(|| async { "pong" }))
+            .layer(middleware::from_fn(security_headers_middleware));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ping")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        assert_eq!(resp.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(
+            resp.headers().get(header::REFERRER_POLICY).unwrap(),
+            "strict-origin-when-cross-origin"
+        );
+        let csp = resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("default-src 'self'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+
+        let workers = resolve_tokio_worker_threads();
+        assert!((2..=6).contains(&workers));
+
+        let (min_pool, max_pool) = crate::db::resolve_mongo_pool_bounds();
+        assert!(min_pool >= 1 && max_pool >= min_pool);
     }
 }

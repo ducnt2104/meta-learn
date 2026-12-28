@@ -18,12 +18,34 @@ export type AmbientDspMode =
   | 'binaural_alpha'
   | 'binaural_theta';
 
+export type BgmGenre =
+  | 'lofi'
+  | 'piano'
+  | 'synthwave'
+  | 'ambient'
+  | 'nature'
+  | 'epic'
+  | 'zen'
+  | 'traditional'
+  | 'binaural'
+  | 'jazz';
+
+export type BgmRarity =
+  | 'common'
+  | 'rare'
+  | 'epic'
+  | 'legendary'
+  | 'mythic'
+  | 'supreme'
+  | 'limited';
+
 export interface FocusBgmTrackMeta {
   id: string;
   name: string;
   description: string;
+  genre: BgmGenre;
   bpm: number;
-  rarity: 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
+  rarity: BgmRarity;
   price: number;
   accentColor: string;
   ambientHint: AmbientDspMode;
@@ -32,7 +54,25 @@ export interface FocusBgmTrackMeta {
   padWave: OscillatorType;
   filterFreq: number;
   moodLabel: string;
+  cachedAudioUrl?: string;
 }
+
+export const BGM_GENRE_META: ReadonlyArray<{
+  id: BgmGenre | 'all';
+  label: string;
+}> = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'lofi', label: 'Lo-fi Chill' },
+  { id: 'piano', label: 'Piano Cổ điển' },
+  { id: 'synthwave', label: 'Synthwave' },
+  { id: 'ambient', label: 'Không gian' },
+  { id: 'nature', label: 'Mưa & Thiên nhiên' },
+  { id: 'jazz', label: 'Quán Cà Phê' },
+  { id: 'epic', label: 'Hùng tráng' },
+  { id: 'zen', label: 'Thiền Zen' },
+  { id: 'traditional', label: 'Truyền thống' },
+  { id: 'binaural', label: 'Sóng Tập trung' },
+];
 
 export const AMBIENT_MODES_META: ReadonlyArray<{
   id: AmbientDspMode;
@@ -50,11 +90,15 @@ export const AMBIENT_MODES_META: ReadonlyArray<{
   { id: 'binaural_theta', label: 'Sóng Theta (6Hz)', description: 'Ghi nhớ sâu và tư duy sáng tạo' },
 ];
 
+/**
+ * Preserved 16 canonical tracks (exact length 16 for backward compatibility with existing tests).
+ */
 export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
   {
     id: 'bgm_lofi_hoc_tap',
     name: 'Lo-fi Học Tập Êm Dịu',
     description: 'Hợp âm ấm áp nhịp chậm giúp duy trì mạch tập trung bền bỉ nhiều giờ.',
+    genre: 'lofi',
     bpm: 78,
     rarity: 'common',
     price: 0,
@@ -63,13 +107,14 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     rootFreq: 220,
     scaleRatios: [1, 1.2, 1.5, 1.8, 2.0],
     padWave: 'triangle',
-    filterFreq: 760,
+    filterFreq: 780,
     moodLabel: 'Tập trung',
   },
   {
     id: 'bgm_mua_dem_thu_vien',
     name: 'Mưa Đêm Thư Viện',
     description: 'Tiếng mưa rơi bên cửa kính hòa cùng đệm đàn nhẹ giúp giải tỏa căng thẳng.',
+    genre: 'nature',
     bpm: 68,
     rarity: 'common',
     price: 0,
@@ -85,6 +130,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_piano_co_dien',
     name: 'Piano Cổ Điển Tập Trung',
     description: 'Âm sắc dương cầm mềm mại không lời tối ưu cho đọc hiểu và giải toán.',
+    genre: 'piano',
     bpm: 72,
     rarity: 'common',
     price: 0,
@@ -100,6 +146,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_song_bien_binh_minh',
     name: 'Sóng Biển Bình Minh',
     description: 'Sóng biển dập dìu hòa âm trong trẻo đánh thức tinh thần buổi sớm.',
+    genre: 'nature',
     bpm: 64,
     rarity: 'common',
     price: 0,
@@ -115,6 +162,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_lo_suoi_mua_dong',
     name: 'Lò Sưởi Mùa Đông',
     description: 'Tiếng củi tí tách ấm áp bên tách trà nóng cho những đêm ôn thi dài.',
+    genre: 'nature',
     bpm: 66,
     rarity: 'rare',
     price: 180,
@@ -130,6 +178,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_rung_nhiet_doi',
     name: 'Rừng Nhiệt Đới Sương Mai',
     description: 'Hương gió đại ngàn Cát Tiên thanh mát cùng giai điệu ngũ cung êm dịu.',
+    genre: 'nature',
     bpm: 70,
     rarity: 'rare',
     price: 180,
@@ -145,6 +194,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_cafe_sai_gon',
     name: 'Góc Cà Phê Sài Gòn',
     description: 'Nhịp jazz chill nhẹ nhàng tạo cảm giác như đang tự học ở quán quen.',
+    genre: 'jazz',
     bpm: 82,
     rarity: 'rare',
     price: 220,
@@ -160,6 +210,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_dan_tranh_tinh_tam',
     name: 'Đàn Tranh Tĩnh Tâm',
     description: 'Âm thanh đàn tranh truyền thống thanh tao giúp đầu óc nhẹ nhàng, sáng suốt.',
+    genre: 'traditional',
     bpm: 70,
     rarity: 'rare',
     price: 240,
@@ -175,6 +226,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_thien_zen_chuong_gio',
     name: 'Thiền Zen & Chuông Gió',
     description: 'Chuông gió ngân vang nhẹ kết hợp hơi thở tĩnh lặng cho phiên học sâu.',
+    genre: 'zen',
     bpm: 60,
     rarity: 'epic',
     price: 320,
@@ -190,6 +242,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_song_alpha_tap_trung',
     name: 'Sóng Alpha Tập Trung Sâu',
     description: 'Tần số sóng Alpha 10Hz dịu nhẹ hỗ trợ trạng thái tập trung tỉnh táo.',
+    genre: 'binaural',
     bpm: 74,
     rarity: 'epic',
     price: 360,
@@ -205,6 +258,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_song_theta_ghi_nho',
     name: 'Sóng Theta Ghi Nhớ Nhanh',
     description: 'Tần số sóng Theta 6Hz kết hợp nền ấm giúp hệ thống hóa và ghi nhớ công thức.',
+    genre: 'binaural',
     bpm: 62,
     rarity: 'epic',
     price: 380,
@@ -220,6 +274,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_synthwave_dem_khuya',
     name: 'Synthwave Đêm Khuya',
     description: 'Nhịp điện tử mượt mà tiếp thêm năng lượng cho những buổi luyện đề tăng tốc.',
+    genre: 'synthwave',
     bpm: 96,
     rarity: 'epic',
     price: 420,
@@ -228,13 +283,14 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     rootFreq: 220,
     scaleRatios: [1, 1.189, 1.335, 1.498, 1.782, 2.0],
     padWave: 'sawtooth',
-    filterFreq: 740,
+    filterFreq: 860,
     moodLabel: 'Năng lượng',
   },
   {
     id: 'bgm_cuc_quang_bac_cuc',
     name: 'Cực Quang Bắc Cực',
-    description: 'Dải hòa âm trong suốt như dải cực quang bắc cực giữa bầu trời đêm.',
+    description: 'Dải hòa âm trong suốt như dải cực quang giữa bầu trời đêm vùng cực.',
+    genre: 'ambient',
     bpm: 68,
     rarity: 'legendary',
     price: 550,
@@ -250,6 +306,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_vu_tru_tinh_van',
     name: 'Vũ Trụ Tinh Vân',
     description: 'Không gian tĩnh lặng vô tận giữa tinh vân giúp tách biệt hoàn toàn khỏi xao nhãng.',
+    genre: 'ambient',
     bpm: 60,
     rarity: 'legendary',
     price: 620,
@@ -265,6 +322,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_tieng_on_nau_tinh_lang',
     name: 'Tiếng Ồn Nâu Tĩnh Lặng',
     description: 'Âm trầm mượt mà lọc nhiễu cực tốt — đặc biệt phù hợp khi làm bài thi thử.',
+    genre: 'binaural',
     bpm: 56,
     rarity: 'rare',
     price: 160,
@@ -280,6 +338,7 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     id: 'bgm_giao_huong_thien_ha',
     name: 'Giao Hưởng Thiên Hà',
     description: 'Bản giao hưởng không lời hùng tráng truyền động lực chinh phục đỉnh cao.',
+    genre: 'epic',
     bpm: 84,
     rarity: 'mythic',
     price: 900,
@@ -289,34 +348,391 @@ export const FOCUS_BGM_CATALOG_16_FALLBACK: FocusBgmTrackMeta[] = [
     scaleRatios: [1, 1.122, 1.26, 1.498, 1.682, 1.888, 2.0],
     padWave: 'triangle',
     filterFreq: 1180,
-    moodLabel: 'Độc bản VIP',
+    moodLabel: 'Độc bản',
   },
 ];
 
-let cachedBgm16: FocusBgmTrackMeta[] | null = null;
+/**
+ * 20 additional v6.0 curated focus tracks -> 36 distinct tracks total!
+ */
+export const FOCUS_BGM_V6_EXPANSION: FocusBgmTrackMeta[] = [
+  {
+    id: 'bgm_anh_dao_mua_thi',
+    name: 'Gió Anh Đào Mùa Thi',
+    description: 'Cánh hoa anh đào rơi nhẹ cùng hợp âm dương cầm ngũ cung trong trẻo.',
+    genre: 'piano',
+    bpm: 74,
+    rarity: 'common',
+    price: 0,
+    accentColor: '#F472B6',
+    ambientHint: 'off',
+    rootFreq: 277.18,
+    scaleRatios: [1, 1.122, 1.335, 1.498, 1.782, 2.0],
+    padWave: 'sine',
+    filterFreq: 1020,
+    moodLabel: 'Nhẹ nhàng',
+  },
+  {
+    id: 'bgm_cyberpunk_mua_neon',
+    name: 'Mưa Neon Tokyo 2099',
+    description: 'Tiếng mưa thành phố hòa cùng âm trầm điện tử mượt mà và nhịp synth lấp lánh.',
+    genre: 'synthwave',
+    bpm: 92,
+    rarity: 'epic',
+    price: 380,
+    accentColor: '#EC4899',
+    ambientHint: 'rain',
+    rootFreq: 196,
+    scaleRatios: [1, 1.189, 1.335, 1.498, 1.782, 2.0],
+    padWave: 'sawtooth',
+    filterFreq: 920,
+    moodLabel: 'Tương lai',
+  },
+  {
+    id: 'bgm_hanh_khuc_chinh_phuc',
+    name: 'Hành Khúc Phòng Thi',
+    description: 'Nhịp trống rền vang có tiết chế và hòa âm mạnh mẽ giúp bật tinh thần quyết tâm.',
+    genre: 'epic',
+    bpm: 94,
+    rarity: 'epic',
+    price: 350,
+    accentColor: '#EF4444',
+    ambientHint: 'off',
+    rootFreq: 220,
+    scaleRatios: [1, 1.122, 1.25, 1.5, 1.782, 2.0],
+    padWave: 'triangle',
+    filterFreq: 1080,
+    moodLabel: 'Quyết tâm',
+  },
+  {
+    id: 'bgm_hoai_niem_bang_cassette',
+    name: 'Hoài Niệm Băng Cassette 90s',
+    description: 'Chất âm lo-fi ấm nồng hơi cổ điển với nhịp gõ nhẹ nhàng như buổi chiều mùa thu.',
+    genre: 'lofi',
+    bpm: 76,
+    rarity: 'common',
+    price: 0,
+    accentColor: '#FB923C',
+    ambientHint: 'pink',
+    rootFreq: 207.65,
+    scaleRatios: [1, 1.2, 1.498, 1.782, 2.0],
+    padWave: 'triangle',
+    filterFreq: 720,
+    moodLabel: 'Hoài niệm',
+  },
+  {
+    id: 'bgm_thu_vien_hoang_gia',
+    name: 'Thư Viện Hoàng Gia',
+    description: 'Hòa tấu đàn dây ấm áp trang nhã tạo không gian nghiên cứu quý tộc tĩnh lặng.',
+    genre: 'piano',
+    bpm: 66,
+    rarity: 'rare',
+    price: 220,
+    accentColor: '#CA8A04',
+    ambientHint: 'off',
+    rootFreq: 246.94,
+    scaleRatios: [1, 1.122, 1.26, 1.498, 1.682, 1.888, 2.0],
+    padWave: 'triangle',
+    filterFreq: 920,
+    moodLabel: 'Trang nhã',
+  },
+  {
+    id: 'bgm_sao_truc_suong_som',
+    name: 'Sáo Trúc Sương Sớm',
+    description: 'Âm sắc sáo trúc thanh thoát hòa cùng nhịp đàn tranh dân tộc nhẹ nhàng.',
+    genre: 'traditional',
+    bpm: 68,
+    rarity: 'rare',
+    price: 240,
+    accentColor: '#22C55E',
+    ambientHint: 'forest',
+    rootFreq: 329.63,
+    scaleRatios: [1, 1.122, 1.335, 1.498, 1.782, 2.0],
+    padWave: 'sine',
+    filterFreq: 1180,
+    moodLabel: 'Thanh thoát',
+  },
+  {
+    id: 'bgm_espresso_nua_dem',
+    name: 'Espresso Nửa Đêm',
+    description: 'Hợp âm jazz 7th sâu lắng cùng nhịp lofi êm cho các cú nước rút ôn thi.',
+    genre: 'jazz',
+    bpm: 84,
+    rarity: 'rare',
+    price: 200,
+    accentColor: '#92400E',
+    ambientHint: 'rain',
+    rootFreq: 185,
+    scaleRatios: [1, 1.189, 1.498, 1.782, 2.12],
+    padWave: 'triangle',
+    filterFreq: 840,
+    moodLabel: 'Tỉnh táo',
+  },
+  {
+    id: 'bgm_vuon_thien_kyoto',
+    name: 'Vườn Thiền Kyoto',
+    description: 'Chuông chùa ngân xa, nước suối róc rách giúp làm dịu mọi áp lực bài vở.',
+    genre: 'zen',
+    bpm: 58,
+    rarity: 'epic',
+    price: 300,
+    accentColor: '#0D9488',
+    ambientHint: 'forest',
+    rootFreq: 220,
+    scaleRatios: [1, 1.059, 1.335, 1.498, 1.587, 2.0],
+    padWave: 'sine',
+    filterFreq: 820,
+    moodLabel: 'An yên',
+  },
+  {
+    id: 'bgm_duong_cam_anh_trang',
+    name: 'Dương Cầm Ánh Trăng',
+    description: 'Giai điệu piano đêm khuya sâu lắng, chậm rãi hỗ trợ tư duy mạch lạc.',
+    genre: 'piano',
+    bpm: 62,
+    rarity: 'common',
+    price: 0,
+    accentColor: '#60A5FA',
+    ambientHint: 'off',
+    rootFreq: 233.08,
+    scaleRatios: [1, 1.189, 1.335, 1.498, 1.782, 2.0],
+    padWave: 'sine',
+    filterFreq: 900,
+    moodLabel: 'Sâu lắng',
+  },
+  {
+    id: 'bgm_luong_tu_khong_gian',
+    name: 'Lăng Kính Lượng Tử',
+    description: 'Âm thanh không gian hiện đại kết hợp nhịp đập tinh thể sắc nét đầy cảm hứng.',
+    genre: 'ambient',
+    bpm: 76,
+    rarity: 'legendary',
+    price: 560,
+    accentColor: '#06B6D4',
+    ambientHint: 'binaural_alpha',
+    rootFreq: 261.63,
+    scaleRatios: [1, 1.25, 1.498, 1.875, 2.25],
+    padWave: 'triangle',
+    filterFreq: 1040,
+    moodLabel: 'Sáng tạo',
+  },
+  {
+    id: 'bgm_hoang_hon_hoc_duong',
+    name: 'Hoàng Hôn Học Đường',
+    description: 'Nhịp lo-fi nắng chiều ấm áp mang lại cảm giác thân thuộc như giờ tự học sau tan trường.',
+    genre: 'lofi',
+    bpm: 80,
+    rarity: 'common',
+    price: 0,
+    accentColor: '#F59E0B',
+    ambientHint: 'off',
+    rootFreq: 246.94,
+    scaleRatios: [1, 1.122, 1.26, 1.498, 1.682, 2.0],
+    padWave: 'triangle',
+    filterFreq: 860,
+    moodLabel: 'Ấm áp',
+  },
+  {
+    id: 'bgm_bao_tuyet_bac_au',
+    name: 'Dương Cầm Tuyết Bắc Âu',
+    description: 'Tiếng phím đàn thanh mảnh trong không gian mùa đông yên tĩnh tuyệt đối.',
+    genre: 'piano',
+    bpm: 64,
+    rarity: 'rare',
+    price: 210,
+    accentColor: '#93C5FD',
+    ambientHint: 'pink',
+    rootFreq: 293.66,
+    scaleRatios: [1, 1.189, 1.335, 1.498, 1.682, 2.0],
+    padWave: 'sine',
+    filterFreq: 940,
+    moodLabel: 'Trong trẻo',
+  },
+  {
+    id: 'bgm_luot_song_synth_80s',
+    name: 'Đại Lộ Ánh Sao 80s',
+    description: 'Âm trầm điện tử căng tràn nhịp điệu đều giúp giữ tốc độ làm bài ổn định.',
+    genre: 'synthwave',
+    bpm: 102,
+    rarity: 'epic',
+    price: 400,
+    accentColor: '#A855F7',
+    ambientHint: 'off',
+    rootFreq: 174.61,
+    scaleRatios: [1, 1.189, 1.335, 1.498, 1.782, 2.0],
+    padWave: 'sawtooth',
+    filterFreq: 960,
+    moodLabel: 'Tăng tốc',
+  },
+  {
+    id: 'bgm_dai_duong_tham_tham',
+    name: 'Đại Dương Sâu Thẳm',
+    description: 'Tầng âm trầm đại dương êm dịu tách biệt mọi tiếng ồn xung quanh.',
+    genre: 'ambient',
+    bpm: 56,
+    rarity: 'rare',
+    price: 230,
+    accentColor: '#0284C7',
+    ambientHint: 'ocean',
+    rootFreq: 155.56,
+    scaleRatios: [1, 1.25, 1.5, 1.875, 2.0],
+    padWave: 'sine',
+    filterFreq: 540,
+    moodLabel: 'Sâu thẳm',
+  },
+  {
+    id: 'bgm_lua_phuong_hoang',
+    name: 'Khúc Khải Hoàn Phượng Hoàng',
+    description: 'Hòa âm rực lửa đầy khí thế cho những cột mốc nước rút về đích.',
+    genre: 'epic',
+    bpm: 98,
+    rarity: 'legendary',
+    price: 640,
+    accentColor: '#F97316',
+    ambientHint: 'fireplace',
+    rootFreq: 246.94,
+    scaleRatios: [1, 1.122, 1.26, 1.5, 1.782, 2.0],
+    padWave: 'sawtooth',
+    filterFreq: 1120,
+    moodLabel: 'Bùng nổ',
+  },
+  {
+    id: 'bgm_mua_rao_ban_cong',
+    name: 'Mưa Rào Ban Công',
+    description: 'Tiếng mưa chiều rả rích kết hợp nhịp lo-fi nhẹ nhàng đầy thư thái.',
+    genre: 'lofi',
+    bpm: 72,
+    rarity: 'rare',
+    price: 170,
+    accentColor: '#38BDF8',
+    ambientHint: 'rain',
+    rootFreq: 196,
+    scaleRatios: [1, 1.2, 1.5, 1.782, 2.0],
+    padWave: 'triangle',
+    filterFreq: 700,
+    moodLabel: 'Thư thái',
+  },
+  {
+    id: 'bgm_dan_bau_que_huong',
+    name: 'Đàn Bầu & Trăng Khuya',
+    description: 'Giai điệu dân tộc trầm bổng, ngân vang sâu lắng nuôi dưỡng cảm xúc học văn.',
+    genre: 'traditional',
+    bpm: 64,
+    rarity: 'epic',
+    price: 310,
+    accentColor: '#F43F5E',
+    ambientHint: 'off',
+    rootFreq: 261.63,
+    scaleRatios: [1, 1.122, 1.335, 1.498, 1.682, 2.0],
+    padWave: 'sine',
+    filterFreq: 1000,
+    moodLabel: 'Sâu sắc',
+  },
+  {
+    id: 'bgm_song_gamma_tu_duy',
+    name: 'Sóng Tập Trung Tư Duy Toán',
+    description: 'Hòa âm cân bằng sạch sẽ tối ưu cho tư duy logic, lập trình và giải đề khó.',
+    genre: 'binaural',
+    bpm: 78,
+    rarity: 'epic',
+    price: 390,
+    accentColor: '#10B981',
+    ambientHint: 'binaural_alpha',
+    rootFreq: 216,
+    scaleRatios: [1, 1.25, 1.5, 1.875, 2.0],
+    padWave: 'sine',
+    filterFreq: 740,
+    moodLabel: 'Tư duy sâu',
+  },
+  {
+    id: 'bgm_phong_tra_jazz_ha_noi',
+    name: 'Phòng Trà Jazz Hà Nội',
+    description: 'Nhịp bass điềm đạm và hợp âm phím ấm áp cho những buổi tối ôn luyện chill.',
+    genre: 'jazz',
+    bpm: 86,
+    rarity: 'rare',
+    price: 250,
+    accentColor: '#EAB308',
+    ambientHint: 'fireplace',
+    rootFreq: 220,
+    scaleRatios: [1, 1.189, 1.498, 1.782, 2.0, 2.245],
+    padWave: 'triangle',
+    filterFreq: 900,
+    moodLabel: 'Ấm cúng',
+  },
+  {
+    id: 'bgm_hac_long_chi_ton',
+    name: 'Hắc Long Chí Tôn',
+    description: 'Bản phối điện ảnh sâu thẳm uy lực dành riêng cho hành trình chinh phục đỉnh cao.',
+    genre: 'epic',
+    bpm: 88,
+    rarity: 'supreme',
+    price: 1200,
+    accentColor: '#FACC15',
+    ambientHint: 'brown',
+    rootFreq: 164.81,
+    scaleRatios: [1, 1.122, 1.25, 1.498, 1.682, 2.0],
+    padWave: 'sawtooth',
+    filterFreq: 1160,
+    moodLabel: 'Chí tôn',
+  },
+];
 
-export function getFocusBgmCatalog16(): FocusBgmTrackMeta[] {
-  if (cachedBgm16) return cachedBgm16;
+export const FOCUS_BGM_CATALOG_32: FocusBgmTrackMeta[] = [
+  ...FOCUS_BGM_CATALOG_16_FALLBACK,
+  ...FOCUS_BGM_V6_EXPANSION,
+];
+
+let cachedFullBgmCatalog: FocusBgmTrackMeta[] | null = null;
+
+function inferGenreFromId(id: string, ambientHint: AmbientDspMode): BgmGenre {
+  const s = id.toLowerCase();
+  if (s.includes('lofi') || s.includes('cassette')) return 'lofi';
+  if (s.includes('piano') || s.includes('duong_cam') || s.includes('hoang_gia')) return 'piano';
+  if (s.includes('synth') || s.includes('cyber') || s.includes('80s')) return 'synthwave';
+  if (s.includes('cafe') || s.includes('jazz') || s.includes('espresso')) return 'jazz';
+  if (s.includes('dan_tranh') || s.includes('dan_bau') || s.includes('sao_truc')) return 'traditional';
+  if (s.includes('zen') || s.includes('thien') || s.includes('kyoto')) return 'zen';
+  if (s.includes('giao_huong') || s.includes('hanh_khuc') || s.includes('phuong_hoang') || s.includes('hac_long')) return 'epic';
+  if (ambientHint === 'binaural_alpha' || ambientHint === 'binaural_theta' || s.includes('song_')) return 'binaural';
+  if (ambientHint === 'rain' || ambientHint === 'ocean' || ambientHint === 'forest' || ambientHint === 'fireplace') return 'nature';
+  return 'ambient';
+}
+
+/**
+ * Returns the complete expanded Focus BGM library (36+ curated tracks + legacy catalog IDs).
+ */
+export function getFocusBgmCatalog(): FocusBgmTrackMeta[] {
+  if (cachedFullBgmCatalog) return cachedFullBgmCatalog;
 
   const byId = new Map<string, FocusBgmTrackMeta>();
-  // Merge existing WASM catalog packs first (preserving any legacy IDs)
+
+  // 1. Seed all 36 curated v6 tracks first so rich genres & descriptions take precedence
+  for (const track of FOCUS_BGM_CATALOG_32) {
+    byId.set(track.id, track);
+  }
+
+  // 2. Merge existing WASM/legacy catalog packs (preserving 100% of legacy IDs)
   for (const p of BGM_PACKS_CATALOG) {
+    if (byId.has(p.id)) continue;
+    const ambientHint: AmbientDspMode =
+      p.config?.noiseType === 'ocean'
+        ? 'ocean'
+        : p.config?.noiseType === 'brown'
+        ? 'brown'
+        : p.config?.noiseType === 'pink'
+        ? 'pink'
+        : 'off';
     byId.set(p.id, {
       id: p.id,
       name: p.name,
       description: p.description,
+      genre: inferGenreFromId(p.id, ambientHint),
       bpm: p.config?.bpm ?? 72,
       rarity: p.rarity,
       price: p.price,
       accentColor: p.config?.accentColor ?? '#6366F1',
-      ambientHint:
-        p.config?.noiseType === 'ocean'
-          ? 'ocean'
-          : p.config?.noiseType === 'brown'
-          ? 'brown'
-          : p.config?.noiseType === 'pink'
-          ? 'pink'
-          : 'off',
+      ambientHint,
       rootFreq: p.config?.rootFreq ?? 220,
       scaleRatios: p.config?.scaleRatios?.length ? p.config.scaleRatios : [1, 1.25, 1.5, 2.0],
       padWave: p.config?.padWave ?? 'sine',
@@ -325,7 +741,7 @@ export function getFocusBgmCatalog16(): FocusBgmTrackMeta[] {
     });
   }
 
-  // Try v5 WASM catalog export if available
+  // 3. Merge any extra WASM catalog exports cleanly
   if (isWasmMainReady()) {
     try {
       const wasm = getWasmSync() as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
@@ -334,22 +750,23 @@ export function getFocusBgmCatalog16(): FocusBgmTrackMeta[] {
         const parsed = JSON.parse(raw) as Array<Partial<FocusBgmTrackMeta>>;
         if (Array.isArray(parsed)) {
           for (const item of parsed) {
-            if (!item.id || !item.name) continue;
-            const fb = FOCUS_BGM_CATALOG_16_FALLBACK.find((x) => x.id === item.id);
+            if (!item.id || !item.name || byId.has(item.id)) continue;
+            const ambientHint = (item.ambientHint as AmbientDspMode) || 'off';
             byId.set(item.id, {
               id: item.id,
               name: item.name,
-              description: item.description || fb?.description || 'Nhạc nền học tập tập trung.',
-              bpm: item.bpm ?? fb?.bpm ?? 72,
-              rarity: item.rarity || fb?.rarity || 'common',
-              price: typeof item.price === 'number' ? item.price : fb?.price ?? 0,
-              accentColor: item.accentColor || fb?.accentColor || '#6366F1',
-              ambientHint: (item.ambientHint as AmbientDspMode) || fb?.ambientHint || 'off',
-              rootFreq: item.rootFreq ?? fb?.rootFreq ?? 220,
-              scaleRatios: item.scaleRatios?.length ? item.scaleRatios : fb?.scaleRatios || [1, 1.25, 1.5, 2.0],
-              padWave: item.padWave || fb?.padWave || 'sine',
-              filterFreq: item.filterFreq ?? fb?.filterFreq ?? 760,
-              moodLabel: item.moodLabel || fb?.moodLabel || 'Tập trung',
+              description: item.description || 'Nhạc nền học tập tập trung.',
+              genre: item.genre || inferGenreFromId(item.id, ambientHint),
+              bpm: item.bpm ?? 72,
+              rarity: (item.rarity as BgmRarity) || 'common',
+              price: typeof item.price === 'number' ? item.price : 0,
+              accentColor: item.accentColor || '#6366F1',
+              ambientHint,
+              rootFreq: item.rootFreq ?? 220,
+              scaleRatios: item.scaleRatios?.length ? item.scaleRatios : [1, 1.25, 1.5, 2.0],
+              padWave: item.padWave || 'sine',
+              filterFreq: item.filterFreq ?? 760,
+              moodLabel: item.moodLabel || 'Tập trung',
             });
           }
         }
@@ -359,33 +776,40 @@ export function getFocusBgmCatalog16(): FocusBgmTrackMeta[] {
     }
   }
 
-  // Ensure all 16 canonical tracks are present
-  for (const fb of FOCUS_BGM_CATALOG_16_FALLBACK) {
-    if (!byId.has(fb.id)) {
-      byId.set(fb.id, fb);
-    }
-  }
+  cachedFullBgmCatalog = Array.from(byId.values());
+  return cachedFullBgmCatalog;
+}
 
-  cachedBgm16 = Array.from(byId.values()).slice(0, 16);
-  return cachedBgm16;
+/**
+ * Backward-compatible alias returning the expanded 36+ Focus BGM catalog.
+ */
+export function getFocusBgmCatalog16(): FocusBgmTrackMeta[] {
+  return getFocusBgmCatalog();
 }
 
 export function resolveFocusBgmMeta(packId?: string | null): FocusBgmTrackMeta {
-  const catalog = getFocusBgmCatalog16();
+  const catalog = getFocusBgmCatalog();
   if (packId) {
     const found = catalog.find((p) => p.id === packId);
     if (found) return found;
     const legacy = getBgmPackById(packId);
     if (legacy) {
+      const ambientHint: AmbientDspMode =
+        legacy.config.noiseType === 'ocean'
+          ? 'ocean'
+          : legacy.config.noiseType === 'brown'
+          ? 'brown'
+          : 'pink';
       return {
         id: legacy.id,
         name: legacy.name,
         description: legacy.description,
+        genre: inferGenreFromId(legacy.id, ambientHint),
         bpm: legacy.config.bpm,
         rarity: legacy.rarity,
         price: legacy.price,
         accentColor: legacy.config.accentColor,
-        ambientHint: legacy.config.noiseType === 'ocean' ? 'ocean' : legacy.config.noiseType === 'brown' ? 'brown' : 'pink',
+        ambientHint,
         rootFreq: legacy.config.rootFreq,
         scaleRatios: legacy.config.scaleRatios,
         padWave: legacy.config.padWave,
@@ -395,6 +819,46 @@ export function resolveFocusBgmMeta(packId?: string | null): FocusBgmTrackMeta {
     }
   }
   return catalog[0] || FOCUS_BGM_CATALOG_16_FALLBACK[0];
+}
+
+const BGM_TRACK_CACHE_NAME = 'metalearn-bgm-tracks-v1';
+
+/**
+ * Loads an optional audio track URL with Cache Storage persistence for seamless replay.
+ */
+export async function loadCachedBgmTrackBuffer(
+  ctx: AudioContext,
+  url: string,
+): Promise<AudioBuffer | null> {
+  try {
+    let raw: ArrayBuffer | null = null;
+    if (typeof caches !== 'undefined') {
+      try {
+        const cache = await caches.open(BGM_TRACK_CACHE_NAME);
+        const hit = await cache.match(url);
+        if (hit) {
+          raw = await hit.arrayBuffer();
+        } else {
+          const resp = await fetch(url);
+          if (resp.ok) {
+            await cache.put(url, resp.clone());
+            raw = await resp.arrayBuffer();
+          }
+        }
+      } catch {
+        // fall back to plain fetch
+      }
+    }
+    if (!raw) {
+      const resp = await fetch(url);
+      if (!resp.ok) return null;
+      raw = await resp.arrayBuffer();
+    }
+    if (!raw || raw.byteLength < 64) return null;
+    return await ctx.decodeAudioData(raw.slice(0));
+  } catch {
+    return null;
+  }
 }
 
 interface ActiveLayer {
@@ -440,7 +904,7 @@ function createEqualPowerCurve(fadeIn: boolean, steps = 32): Float32Array<ArrayB
 function generateFallbackNoiseChannel(
   mode: AmbientDspMode,
   length: number,
-  sampleRate: number
+  sampleRate: number,
 ): Float32Array {
   const out = new Float32Array(length);
   let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
@@ -480,11 +944,45 @@ function generateFallbackNoiseChannel(
   return out;
 }
 
+function createHiHatNoiseBuffer(ctx: AudioContext): AudioBuffer {
+  const length = Math.max(256, Math.floor(ctx.sampleRate * 0.06));
+  const buf = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  let seed = 987654321 >>> 0;
+  for (let i = 0; i < length; i += 1) {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    const white = ((seed >>> 0) / 4294967296) * 2 - 1;
+    const env = Math.pow(1 - i / length, 2.4);
+    data[i] = white * env;
+  }
+  return buf;
+}
+
+function createStereoPannerSafe(ctx: AudioContext, pan: number): AudioNode | null {
+  if (typeof ctx.createStereoPanner === 'function') {
+    try {
+      const p = ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      return p;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export class FocusBgmEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
   private ambientGain: GainNode | null = null;
   private currentLayer: ActiveLayer | null = null;
+  private pendingTimers = new Set<number>();
+  private hiHatBuffer: AudioBuffer | null = null;
+  private mediaElementSources = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
+
   private volume = 0.35;
   private muted = false;
 
@@ -505,14 +1003,20 @@ export class FocusBgmEngine {
     try {
       if (!this.ctx || this.ctx.state === 'closed') {
         this.ctx = new Ctor();
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 256;
+        this.analyser.smoothingTimeConstant = 0.78;
+        this.analyser.connect(this.ctx.destination);
+
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this.muted ? 0.0001 : this.effectiveGain();
-        this.masterGain.connect(this.ctx.destination);
+        this.masterGain.connect(this.analyser);
 
         this.ambientGain = this.ctx.createGain();
         this.ambientGain.gain.value = this.ambientMuted ? 0.0001 : this.effectiveAmbientGain();
         this.ambientGain.connect(this.ctx.destination);
 
+        this.hiHatBuffer = null;
         this.workletLoadPromise = null;
         this.workletReady = false;
         this.workletNode = null;
@@ -524,8 +1028,41 @@ export class FocusBgmEngine {
     }
   }
 
+  /**
+   * Returns the live master `AnalyserNode` (`fftSize = 256`, `smoothingTimeConstant = 0.78`)
+   * for Beat-Sync & Mini Audio Visualizer.
+   */
+  public getAnalyserNode(): AnalyserNode | null {
+    const ctx = this.getOrCreateContext();
+    if (!ctx) return null;
+    return this.analyser;
+  }
+
+  /**
+   * Connects an `HTMLAudioElement` (custom/streamed audio) into the shared master `AnalyserNode`
+   * so Beat-Sync & spectrum bars react to BOTH built-in BGM synth AND custom streams!
+   */
+  public attachHtmlAudioElement(el: HTMLAudioElement): AnalyserNode | null {
+    const ctx = this.getOrCreateContext();
+    if (!ctx || !this.analyser) return null;
+    // Only route CORS-compatible elements so cross-origin streams without ACAO never silence
+    if (el.crossOrigin !== 'anonymous') return this.analyser;
+
+    let src = this.mediaElementSources.get(el);
+    if (!src) {
+      try {
+        src = ctx.createMediaElementSource(el);
+        src.connect(this.analyser);
+        this.mediaElementSources.set(el, src);
+      } catch {
+        return this.analyser;
+      }
+    }
+    return this.analyser;
+  }
+
   private effectiveGain(): number {
-    return Math.max(0.0001, Math.min(0.42, this.volume * 0.32));
+    return Math.max(0.0001, Math.min(0.48, this.volume * 0.36));
   }
 
   private effectiveAmbientGain(): number {
@@ -668,7 +1205,7 @@ export class FocusBgmEngine {
     this.masterGain.gain.setTargetAtTime(
       this.muted ? 0.0001 : this.effectiveGain(),
       this.ctx.currentTime,
-      0.08
+      0.08,
     );
   }
 
@@ -680,7 +1217,10 @@ export class FocusBgmEngine {
       try {
         this.workletNode.port.postMessage({
           mode: this.ambientMode,
-          gain: this.ambientMuted || this.ambientMode === 'off' ? 0 : Math.max(0.08, this.ambientVolume * 0.55),
+          gain:
+            this.ambientMuted || this.ambientMode === 'off'
+              ? 0
+              : Math.max(0.08, this.ambientVolume * 0.55),
         });
       } catch {
         // ignore
@@ -696,8 +1236,17 @@ export class FocusBgmEngine {
     return this.currentLayer?.packId ?? null;
   }
 
+  private scheduleTimer(fn: () => void, ms: number): void {
+    const id = window.setTimeout(() => {
+      this.pendingTimers.delete(id);
+      fn();
+    }, ms);
+    this.pendingTimers.add(id);
+  }
+
   /**
    * Starts a focus BGM soundscape with a smooth 1.5s equal-power crossfade.
+   * Supports optional Cache Storage audio tracks (`meta.cachedAudioUrl`) or lush stereo synthesis.
    */
   public start(packId: string, crossfadeSec = 1.5): boolean {
     const ctx = this.getOrCreateContext();
@@ -725,7 +1274,7 @@ export class FocusBgmEngine {
           // ignore
         }
       }
-      window.setTimeout(() => {
+      this.scheduleTimer(() => {
         try {
           prev.cleanup();
           prev.gainNode.disconnect();
@@ -749,6 +1298,38 @@ export class FocusBgmEngine {
     const cleanup = this.buildSoundscape(ctx, layerGain, meta);
     this.currentLayer = { packId: resolvedId, gainNode: layerGain, cleanup };
     this.applyMasterGain();
+
+    // Optional cached audio track overlay (if track defines a Cache Storage audio URL)
+    if (meta.cachedAudioUrl) {
+      const targetLayer = this.currentLayer;
+      void loadCachedBgmTrackBuffer(ctx, meta.cachedAudioUrl).then((audioBuf) => {
+        if (!audioBuf || this.currentLayer !== targetLayer || ctx.state === 'closed') return;
+        try {
+          const src = ctx.createBufferSource();
+          src.buffer = audioBuf;
+          src.loop = true;
+          const fileGain = ctx.createGain();
+          fileGain.gain.value = 0.85;
+          src.connect(fileGain);
+          fileGain.connect(layerGain);
+          src.start();
+          const prevCleanup = targetLayer.cleanup;
+          targetLayer.cleanup = () => {
+            try {
+              src.stop();
+              src.disconnect();
+              fileGain.disconnect();
+            } catch {
+              // ignore
+            }
+            prevCleanup();
+          };
+        } catch {
+          // keep synthesized soundscape seamlessly
+        }
+      });
+    }
+
     return true;
   }
 
@@ -766,7 +1347,7 @@ export class FocusBgmEngine {
         // ignore
       }
     }
-    window.setTimeout(() => {
+    this.scheduleTimer(() => {
       try {
         prev.cleanup();
         prev.gainNode.disconnect();
@@ -777,7 +1358,19 @@ export class FocusBgmEngine {
   }
 
   public dispose(): void {
-    this.stop(0.05);
+    for (const id of this.pendingTimers) {
+      window.clearTimeout(id);
+    }
+    this.pendingTimers.clear();
+    if (this.currentLayer) {
+      try {
+        this.currentLayer.cleanup();
+        this.currentLayer.gainNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.currentLayer = null;
+    }
     this.stopAmbientFallback();
     if (this.workletNode) {
       try {
@@ -787,10 +1380,19 @@ export class FocusBgmEngine {
       }
       this.workletNode = null;
     }
+    if (this.analyser) {
+      try {
+        this.analyser.disconnect();
+      } catch {
+        // ignore
+      }
+      this.analyser = null;
+    }
     if (this.ctx && this.ctx.state !== 'closed') void this.ctx.close().catch(() => {});
     this.ctx = null;
     this.masterGain = null;
     this.ambientGain = null;
+    this.hiHatBuffer = null;
   }
 
   private compileStepSafe(meta: FocusBgmTrackMeta, step: number, sampleRate: number): BgmCompiledStep {
@@ -806,30 +1408,42 @@ export class FocusBgmEngine {
     }
 
     const ratios = meta.scaleRatios.length >= 3 ? meta.scaleRatios : [1, 1.25, 1.5, 2.0];
-    const chordIdx = step % 4;
-    const baseMult = [1, 0.89, 0.75, 0.84][chordIdx];
+    const progressions: Record<BgmGenre, number[]> = {
+      lofi: [1, 0.89, 0.75, 0.84],
+      jazz: [1, 0.89, 1.122, 0.84],
+      piano: [1, 0.75, 0.84, 0.89],
+      synthwave: [1, 0.84, 0.75, 0.944],
+      epic: [1, 0.794, 0.89, 0.75],
+      traditional: [1, 1.122, 0.89, 1],
+      zen: [1, 0.89, 0.75, 1],
+      ambient: [1, 0.84, 0.75, 0.89],
+      nature: [1, 0.89, 0.75, 0.84],
+      binaural: [1, 0.944, 0.89, 1],
+    };
+    const prog = progressions[meta.genre] ?? progressions.lofi;
+    const baseMult = prog[step % prog.length];
     const root = meta.rootFreq * baseMult;
-    const beatMs = Math.max(2200, Math.round((60000 / Math.max(50, meta.bpm)) * 4));
+    const beatMs = Math.max(1800, Math.round((60000 / Math.max(50, meta.bpm)) * 4));
     const decay = beatMs / 1000;
 
     const padNotes: BgmCompiledNote[] = [0, 1, 2].map((i) => ({
       freq: root * ratios[i % ratios.length] * (i === 0 ? 0.5 : 1),
       wave: i === 0 ? 'sine' : meta.padWave,
-      offset_sec: i * 0.08,
-      attack_sec: 0.45,
-      decay_sec: decay * 0.9,
-      peak_gain: i === 0 ? 0.11 : 0.075,
-      sustain_gain: 0.02,
+      offset_sec: i * 0.06,
+      attack_sec: meta.genre === 'piano' ? 0.04 : 0.35,
+      decay_sec: decay * 0.92,
+      peak_gain: i === 0 ? 0.13 : 0.085,
+      sustain_gain: 0.018,
     }));
 
     const melodyRatio = ratios[(step * 2 + 1) % ratios.length];
     const melodyNote: BgmCompiledNote = {
-      freq: root * melodyRatio * 2,
-      wave: 'sine',
-      offset_sec: 0.55,
-      attack_sec: 0.06,
-      decay_sec: Math.min(1.6, decay * 0.45),
-      peak_gain: 0.055,
+      freq: root * melodyRatio * (meta.genre === 'traditional' ? 2 : 1.5),
+      wave: meta.genre === 'synthwave' ? 'triangle' : 'sine',
+      offset_sec: meta.genre === 'piano' ? 0.25 : 0.5,
+      attack_sec: meta.genre === 'traditional' ? 0.012 : 0.045,
+      decay_sec: Math.min(1.6, decay * 0.48),
+      peak_gain: meta.genre === 'traditional' ? 0.095 : 0.068,
       sustain_gain: 0.002,
     };
 
@@ -846,8 +1460,8 @@ export class FocusBgmEngine {
           : 'none',
       filter_type: 'lowpass',
       filter_freq: meta.filterFreq,
-      filter_q: 0.9,
-      bed_gain: 0.14,
+      filter_q: meta.genre === 'synthwave' ? 1.8 : 0.95,
+      bed_gain: 0.12,
       beat_ms: beatMs,
       pad_notes: padNotes,
       melody_note: melodyNote,
@@ -855,9 +1469,29 @@ export class FocusBgmEngine {
   }
 
   private buildSoundscape(ctx: AudioContext, dest: GainNode, meta: FocusBgmTrackMeta): () => void {
+    let disposed = false;
     const disposers: Array<() => void> = [];
+    const liveNodes = new Set<AudioNode>();
+
+    const trackNode = <T extends AudioNode>(node: T): T => {
+      liveNodes.add(node);
+      return node;
+    };
+
+    const releaseNodes = (nodes: AudioNode[]) => {
+      for (const n of nodes) {
+        liveNodes.delete(n);
+        try {
+          n.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
     const initStep = this.compileStepSafe(meta, 0, ctx.sampleRate);
 
+    // 1. Optional atmospheric texture bed (rain / ocean / pink / brown / lo-fi warmth)
     if (initStep.noise_type !== 'none') {
       const dur = initStep.noise_type === 'ocean' ? 6 : 4;
       const len = ctx.sampleRate * dur;
@@ -866,7 +1500,7 @@ export class FocusBgmEngine {
       if (isWasmMainReady()) {
         try {
           buf.getChannelData(0).set(
-            getWasmSync().audio_generate_noise_bed_f32(initStep.noise_type, len, ctx.sampleRate, 42n)
+            getWasmSync().audio_generate_noise_bed_f32(initStep.noise_type, len, ctx.sampleRate, 42n),
           );
           filled = true;
         } catch {
@@ -875,100 +1509,334 @@ export class FocusBgmEngine {
       }
       if (!filled) {
         buf.getChannelData(0).set(
-          generateFallbackNoiseChannel(meta.ambientHint === 'off' ? 'pink' : meta.ambientHint, len, ctx.sampleRate)
+          generateFallbackNoiseChannel(
+            meta.ambientHint === 'off' ? 'pink' : meta.ambientHint,
+            len,
+            ctx.sampleRate,
+          ),
         );
       }
-      const src = ctx.createBufferSource();
+      const src = trackNode(ctx.createBufferSource());
       src.buffer = buf;
       src.loop = true;
-      const filter = ctx.createBiquadFilter();
+      const filter = trackNode(ctx.createBiquadFilter());
       filter.type = initStep.filter_type || 'lowpass';
       filter.frequency.value = initStep.filter_freq;
       filter.Q.value = initStep.filter_q;
-      const bedGain = ctx.createGain();
+      const bedGain = trackNode(ctx.createGain());
       bedGain.gain.value = initStep.bed_gain;
       src.connect(filter);
       filter.connect(bedGain);
       bedGain.connect(dest);
       src.start();
       disposers.push(() => {
-        src.stop();
-        src.disconnect();
-        filter.disconnect();
-        bedGain.disconnect();
-      });
-    }
-
-    if (initStep.pad_notes.length > 0 || initStep.melody_note) {
-      const padFilter = ctx.createBiquadFilter();
-      padFilter.type = 'lowpass';
-      padFilter.frequency.value = initStep.filter_freq;
-      padFilter.Q.value = 1.05;
-      padFilter.connect(dest);
-
-      let step = 0;
-      let activeOscs: Array<{ osc: OscillatorNode; g: GainNode }> = [];
-      const triggerChord = () => {
-        if (ctx.state !== 'running') return;
-        const now = ctx.currentTime;
-        activeOscs.forEach(({ osc, g }) => {
-          try {
-            g.gain.setTargetAtTime(0.0001, now, 0.14);
-            osc.stop(now + 0.5);
-          } catch {
-            // ignore
-          }
-        });
-        activeOscs = [];
-
-        const compiled = this.compileStepSafe(meta, step, ctx.sampleRate);
-        const allNotes = compiled.melody_note
-          ? [...compiled.pad_notes, compiled.melody_note]
-          : compiled.pad_notes;
-
-        for (const note of allNotes) {
-          const osc = ctx.createOscillator();
-          const g = ctx.createGain();
-          osc.type = note.wave || 'sine';
-          osc.frequency.value = Math.max(40, note.freq);
-          const start = now + Math.max(0, note.offset_sec);
-          g.gain.setValueAtTime(0.0001, start);
-          g.gain.linearRampToValueAtTime(
-            Math.max(0.0005, note.peak_gain),
-            start + Math.max(0.01, note.attack_sec)
-          );
-          g.gain.exponentialRampToValueAtTime(
-            Math.max(0.0001, note.sustain_gain),
-            start + Math.max(0.05, note.attack_sec + note.decay_sec)
-          );
-          osc.connect(g);
-          g.connect(padFilter);
-          osc.start(start);
-          if (note === compiled.melody_note) {
-            osc.stop(start + note.attack_sec + note.decay_sec + 0.1);
-          } else {
-            activeOscs.push({ osc, g });
-          }
+        try {
+          src.stop();
+        } catch {
+          // ignore
         }
-        step += 1;
-      };
-
-      triggerChord();
-      const timer = window.setInterval(triggerChord, Math.max(1500, initStep.beat_ms));
-      disposers.push(() => {
-        window.clearInterval(timer);
-        activeOscs.forEach(({ osc, g }) => {
-          try {
-            osc.stop();
-            osc.disconnect();
-            g.disconnect();
-          } catch {
-            // ignore
-          }
-        });
-        padFilter.disconnect();
+        releaseNodes([src, filter, bedGain]);
       });
     }
+
+    // 2. True stereo binaural carrier for Alpha (10Hz) / Theta (6Hz) tracks
+    if (meta.ambientHint === 'binaural_alpha' || meta.ambientHint === 'binaural_theta') {
+      const baseHz = meta.ambientHint === 'binaural_alpha' ? 200 : 180;
+      const offsetHz = meta.ambientHint === 'binaural_alpha' ? 10 : 6;
+      const oscL = trackNode(ctx.createOscillator());
+      const oscR = trackNode(ctx.createOscillator());
+      const gainL = trackNode(ctx.createGain());
+      const gainR = trackNode(ctx.createGain());
+      const panL = createStereoPannerSafe(ctx, -0.85);
+      const panR = createStereoPannerSafe(ctx, 0.85);
+      if (panL) trackNode(panL);
+      if (panR) trackNode(panR);
+
+      oscL.type = 'sine';
+      oscR.type = 'sine';
+      oscL.frequency.value = baseHz;
+      oscR.frequency.value = baseHz + offsetHz;
+      gainL.gain.value = 0.045;
+      gainR.gain.value = 0.045;
+
+      oscL.connect(gainL);
+      oscR.connect(gainR);
+      if (panL && panR) {
+        gainL.connect(panL);
+        panL.connect(dest);
+        gainR.connect(panR);
+        panR.connect(dest);
+      } else {
+        gainL.connect(dest);
+        gainR.connect(dest);
+      }
+      oscL.start();
+      oscR.start();
+      disposers.push(() => {
+        try {
+          oscL.stop();
+          oscR.stop();
+        } catch {
+          // ignore
+        }
+        releaseNodes([oscL, oscR, gainL, gainR, ...(panL ? [panL] : []), ...(panR ? [panR] : [])]);
+      });
+    }
+
+    // 3. Shared stereo bus filter for warm chords + arpeggio
+    const padFilter = trackNode(ctx.createBiquadFilter());
+    padFilter.type = 'lowpass';
+    padFilter.frequency.value = initStep.filter_freq;
+    padFilter.Q.value = meta.genre === 'synthwave' ? 2.1 : 1.05;
+    padFilter.connect(dest);
+
+    const bassBus = trackNode(ctx.createBiquadFilter());
+    bassBus.type = 'lowpass';
+    bassBus.frequency.value = 210;
+    bassBus.Q.value = 0.85;
+    bassBus.connect(dest);
+
+    if (!this.hiHatBuffer || this.hiHatBuffer.sampleRate !== ctx.sampleRate) {
+      this.hiHatBuffer = createHiHatNoiseBuffer(ctx);
+    }
+    const hatBuf = this.hiHatBuffer;
+
+    let step = 0;
+    const quarterMs = Math.max(420, Math.round(60000 / Math.max(52, meta.bpm)));
+    const barMs = quarterMs * 4;
+
+    const triggerSoftKick = (startTime: number, punch: number) => {
+      const osc = trackNode(ctx.createOscillator());
+      const g = trackNode(ctx.createGain());
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(118, startTime);
+      osc.frequency.exponentialRampToValueAtTime(44, startTime + 0.14);
+      g.gain.setValueAtTime(0.0001, startTime);
+      g.gain.linearRampToValueAtTime(punch, startTime + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.24);
+      osc.connect(g);
+      g.connect(bassBus);
+      osc.onended = () => releaseNodes([osc, g]);
+      osc.start(startTime);
+      osc.stop(startTime + 0.26);
+    };
+
+    const triggerSoftHat = (startTime: number, level: number) => {
+      if (!hatBuf) return;
+      const src = trackNode(ctx.createBufferSource());
+      src.buffer = hatBuf;
+      const hp = trackNode(ctx.createBiquadFilter());
+      hp.type = 'highpass';
+      hp.frequency.value = meta.genre === 'lofi' || meta.genre === 'jazz' ? 4800 : 6200;
+      const g = trackNode(ctx.createGain());
+      g.gain.setValueAtTime(0.0001, startTime);
+      g.gain.linearRampToValueAtTime(level, startTime + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.055);
+      src.connect(hp);
+      hp.connect(g);
+      g.connect(dest);
+      src.onended = () => releaseNodes([src, hp, g]);
+      src.start(startTime);
+      src.stop(startTime + 0.065);
+    };
+
+    const triggerPluckOrArp = (
+      startTime: number,
+      freq: number,
+      wave: OscillatorType,
+      peak: number,
+      decaySec: number,
+      panVal: number,
+    ) => {
+      const osc = trackNode(ctx.createOscillator());
+      const g = trackNode(ctx.createGain());
+      const pan = createStereoPannerSafe(ctx, panVal);
+      if (pan) trackNode(pan);
+
+      osc.type = wave;
+      osc.frequency.setValueAtTime(Math.max(60, freq), startTime);
+      g.gain.setValueAtTime(0.0001, startTime);
+      g.gain.linearRampToValueAtTime(peak, startTime + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, startTime + Math.max(0.12, decaySec));
+      osc.connect(g);
+      if (pan) {
+        g.connect(pan);
+        pan.connect(padFilter);
+      } else {
+        g.connect(padFilter);
+      }
+      osc.onended = () => releaseNodes([osc, g, ...(pan ? [pan] : [])]);
+      osc.start(startTime);
+      osc.stop(startTime + decaySec + 0.05);
+    };
+
+    const triggerBar = () => {
+      if (disposed || ctx.state !== 'running') return;
+      const now = ctx.currentTime + 0.015;
+      const compiled = this.compileStepSafe(meta, step, ctx.sampleRate);
+      const qSec = quarterMs / 1000;
+      const barSec = barMs / 1000;
+
+      // Subtle filter breathing for synthwave & cosmic ambient
+      if (meta.genre === 'synthwave' || meta.genre === 'ambient') {
+        try {
+          padFilter.frequency.setValueAtTime(meta.filterFreq * 0.85, now);
+          padFilter.frequency.linearRampToValueAtTime(meta.filterFreq * 1.35, now + barSec * 0.5);
+          padFilter.frequency.linearRampToValueAtTime(meta.filterFreq * 0.85, now + barSec);
+        } catch {
+          // ignore
+        }
+      }
+
+      // A. Warm stereo detuned pad chords (cleanly bounded stop time -> zero dangling nodes!)
+      compiled.pad_notes.forEach((note, idx) => {
+        const start = now + Math.max(0, note.offset_sec);
+        const dur = Math.min(barSec * 1.08, Math.max(0.4, note.attack_sec + note.decay_sec));
+        const panOffset = idx === 0 ? 0 : idx % 2 === 1 ? -0.35 : 0.35;
+        const osc = trackNode(ctx.createOscillator());
+        const g = trackNode(ctx.createGain());
+        const pan = createStereoPannerSafe(ctx, panOffset);
+        if (pan) trackNode(pan);
+
+        osc.type = note.wave || 'sine';
+        osc.frequency.setValueAtTime(Math.max(40, note.freq), start);
+        if (idx > 0) {
+          osc.detune.setValueAtTime(idx % 2 === 1 ? -4.5 : 4.5, start);
+        }
+        g.gain.setValueAtTime(0.0001, start);
+        g.gain.linearRampToValueAtTime(
+          Math.max(0.001, note.peak_gain),
+          start + Math.max(0.02, note.attack_sec),
+        );
+        g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+        osc.connect(g);
+        if (pan) {
+          g.connect(pan);
+          pan.connect(padFilter);
+        } else {
+          g.connect(padFilter);
+        }
+        osc.onended = () => releaseNodes([osc, g, ...(pan ? [pan] : [])]);
+        osc.start(start);
+        osc.stop(start + dur + 0.06);
+      });
+
+      // B. Warm bass pulse (drives rich musical feel AND authentic Beat-Sync bass energy)
+      const rootNote = compiled.pad_notes[0]?.freq ?? meta.rootFreq * 0.5;
+      const bassFreq = Math.max(48, Math.min(130, rootNote));
+      if (meta.genre === 'lofi' || meta.genre === 'jazz') {
+        triggerSoftKick(now, 0.28);
+        triggerSoftKick(now + qSec * 2, 0.22);
+        triggerSoftHat(now + qSec * 0.5, 0.055);
+        triggerSoftHat(now + qSec * 1.5, 0.048);
+        triggerSoftHat(now + qSec * 2.5, 0.055);
+        triggerSoftHat(now + qSec * 3.5, 0.052);
+      } else if (meta.genre === 'synthwave') {
+        for (let b = 0; b < 4; b += 1) {
+          triggerSoftKick(now + qSec * b, b % 2 === 0 ? 0.3 : 0.22);
+          triggerSoftHat(now + qSec * (b + 0.5), 0.06);
+        }
+        // Driving analog bass pulse
+        for (let e = 0; e < 8; e += 1) {
+          const osc = trackNode(ctx.createOscillator());
+          const g = trackNode(ctx.createGain());
+          const t = now + qSec * e * 0.5;
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(bassFreq * (e % 4 === 3 ? 1.122 : 1), t);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.linearRampToValueAtTime(0.11, t + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + qSec * 0.42);
+          osc.connect(g);
+          g.connect(bassBus);
+          osc.onended = () => releaseNodes([osc, g]);
+          osc.start(t);
+          osc.stop(t + qSec * 0.45);
+        }
+      } else if (meta.genre === 'epic') {
+        triggerSoftKick(now, 0.34);
+        triggerSoftKick(now + qSec * 1.5, 0.24);
+        triggerSoftKick(now + qSec * 2.5, 0.28);
+        triggerSoftHat(now + qSec * 1, 0.05);
+        triggerSoftHat(now + qSec * 3, 0.055);
+      } else {
+        // Gentle sub-bass heartbeat for piano, ambient, zen, traditional, binaural, nature
+        const osc = trackNode(ctx.createOscillator());
+        const g = trackNode(ctx.createGain());
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(bassFreq, now);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.15, now + 0.16);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + Math.min(2.2, barSec * 0.8));
+        osc.connect(g);
+        g.connect(bassBus);
+        osc.onended = () => releaseNodes([osc, g]);
+        osc.start(now);
+        osc.stop(now + Math.min(2.3, barSec * 0.85));
+      }
+
+      // C. Genre melody / arpeggio motif
+      const ratios = meta.scaleRatios.length >= 3 ? meta.scaleRatios : [1, 1.25, 1.5, 2.0];
+      if (meta.genre === 'piano' || meta.genre === 'traditional') {
+        for (let k = 0; k < 4; k += 1) {
+          const r = ratios[(step + k) % ratios.length];
+          const freq = meta.rootFreq * r * (k === 3 ? 2 : 1);
+          triggerPluckOrArp(
+            now + qSec * k * 0.85,
+            freq,
+            meta.genre === 'traditional' ? 'triangle' : 'sine',
+            meta.genre === 'traditional' ? 0.09 : 0.075,
+            meta.genre === 'traditional' ? 0.72 : 1.15,
+            (k % 2 === 0 ? -1 : 1) * 0.28,
+          );
+        }
+      } else if (meta.genre === 'synthwave') {
+        for (let k = 0; k < 4; k += 1) {
+          const r = ratios[(step * 2 + k) % ratios.length];
+          triggerPluckOrArp(
+            now + qSec * k * 0.75,
+            meta.rootFreq * r * 1.5,
+            'triangle',
+            0.065,
+            0.38,
+            (k % 2 === 0 ? -1 : 1) * 0.4,
+          );
+        }
+      } else if (compiled.melody_note) {
+        triggerPluckOrArp(
+          now + Math.max(0.1, compiled.melody_note.offset_sec),
+          compiled.melody_note.freq,
+          compiled.melody_note.wave || 'sine',
+          compiled.melody_note.peak_gain,
+          Math.max(0.5, compiled.melody_note.decay_sec),
+          step % 2 === 0 ? -0.25 : 0.25,
+        );
+      }
+
+      step += 1;
+    };
+
+    triggerBar();
+    const timer = window.setInterval(triggerBar, Math.max(1500, barMs));
+    disposers.push(() => {
+      disposed = true;
+      window.clearInterval(timer);
+      for (const node of Array.from(liveNodes)) {
+        try {
+          if ('stop' in node && typeof (node as AudioScheduledSourceNode).stop === 'function') {
+            (node as AudioScheduledSourceNode).stop();
+          }
+        } catch {
+          // ignore
+        }
+        try {
+          node.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      liveNodes.clear();
+    });
 
     return () => {
       for (const fn of disposers) {

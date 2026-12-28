@@ -714,8 +714,114 @@ pub async fn get_knowledge_radar(
 // 3. PUBLIC PROFILE CARD & 180-DAY HEATMAP (`GET /api/users/{id}/public-profile`)
 // =========================================================================
 
+/// `GET /api/users/by-username/{username}/public-profile` — Dedicated alias resolving by username.
+pub async fn get_public_profile_by_username(
+    state: State<AppState>,
+    opt_auth: OptionalAuthUser,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    get_public_profile(state, opt_auth, Path(username), headers).await
+}
+
+fn build_profile_achievements(
+    subs: &[Submission],
+    wallet_opt: Option<&UserWalletDoc>,
+    total_focus_minutes: u64,
+    mastered_mistakes: u64,
+) -> Vec<serde_json::Value> {
+    let streak = wallet_opt.map(|w| w.daily_streak).unwrap_or(0);
+    let owned_count = wallet_opt.map(|w| w.owned_items.len()).unwrap_or(0);
+    let exam_count = subs.len();
+    let perfect_ten_count = subs
+        .iter()
+        .filter(|s| {
+            let max_pts = s
+                .total_score_snapshot
+                .or_else(|| s.max_score_centi.map(|c| c as f64 / 100.0))
+                .unwrap_or(10.0);
+            max_pts > 0.0 && (s.score >= max_pts - 0.01 || s.score >= 9.99)
+        })
+        .count();
+
+    vec![
+        json!({
+            "id": "ach_streak_7",
+            "title": "Chuỗi 7 ngày bền bỉ",
+            "description": "Duy trì chuỗi học tập liên tục từ 7 ngày trở lên",
+            "icon": "flame",
+            "unlocked": streak >= 7,
+            "progress": streak.min(7),
+            "target": 7,
+        }),
+        json!({
+            "id": "ach_streak_30",
+            "title": "Huyền thoại 30 ngày",
+            "description": "Duy trì chuỗi học tập liên tục suốt 30 ngày",
+            "icon": "crown",
+            "unlocked": streak >= 30,
+            "progress": streak.min(30),
+            "target": 30,
+        }),
+        json!({
+            "id": "ach_perfect_10",
+            "title": "Điểm 10 tuyệt đối",
+            "description": "Đạt điểm tối đa trong ít nhất 1 đề thi",
+            "icon": "star",
+            "unlocked": perfect_ten_count >= 1,
+            "progress": perfect_ten_count.min(1),
+            "target": 1,
+        }),
+        json!({
+            "id": "ach_exams_10",
+            "title": "Chinh phục 10 đề thi",
+            "description": "Hoàn thành từ 10 đề thi trở lên",
+            "icon": "trophy",
+            "unlocked": exam_count >= 10,
+            "progress": exam_count.min(10),
+            "target": 10,
+        }),
+        json!({
+            "id": "ach_exams_50",
+            "title": "Bậc thầy luyện đề",
+            "description": "Hoàn thành 50 đề thi trên hệ thống",
+            "icon": "award",
+            "unlocked": exam_count >= 50,
+            "progress": exam_count.min(50),
+            "target": 50,
+        }),
+        json!({
+            "id": "ach_collector_20",
+            "title": "Nhà sưu tầm Cửa hàng",
+            "description": "Sở hữu từ 20 vật phẩm cá nhân hóa trở lên",
+            "icon": "sparkles",
+            "unlocked": owned_count >= 20,
+            "progress": owned_count.min(20),
+            "target": 20,
+        }),
+        json!({
+            "id": "ach_focus_300",
+            "title": "Tập trung sâu 5 giờ",
+            "description": "Tích lũy từ 300 phút học tập Pomodoro hiệu quả",
+            "icon": "clock",
+            "unlocked": total_focus_minutes >= 300,
+            "progress": total_focus_minutes.min(300),
+            "target": 300,
+        }),
+        json!({
+            "id": "ach_mistakes_10",
+            "title": "Khắc tinh câu sai",
+            "description": "Ôn tập thành thạo ít nhất 10 câu trong Sổ tay câu sai",
+            "icon": "check",
+            "unlocked": mastered_mistakes >= 10,
+            "progress": mastered_mistakes.min(10),
+            "target": 10,
+        }),
+    ]
+}
+
 /// `GET /api/users/{id}/public-profile` — Resolves by user ID OR username, includes bio, privacy,
-/// showcased badges (3-5), avg_score, weekly_rank, Elo, friendship status, live presence & Pet Level 1..50.
+/// showcased badges (3-5), avg_score, weekly_rank, Elo, friendship status, live presence, achievements & Pet Level 1..50.
 pub async fn get_public_profile(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
@@ -793,9 +899,14 @@ pub async fn get_public_profile(
         .map(|w| w.profile_privacy.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("public");
+    let normalized_privacy = match privacy {
+        "friends" | "friends_only" => "friends_only",
+        "private" | "hide_stats" => "hide_stats",
+        _ => "public",
+    };
     let can_view_details = is_self
-        || privacy == "public"
-        || (privacy == "friends" && friendship_status == "accepted")
+        || normalized_privacy == "public"
+        || (normalized_privacy == "friends_only" && friendship_status == "accepted")
         || opt_auth.0.as_ref().is_some_and(|u| u.role.is_admin());
 
     // Build 180-day activity heatmap keyed by YYYY-MM-DD
@@ -893,6 +1004,12 @@ pub async fn get_public_profile(
     let pet_level = crate::routes::economy_v3::pet_level_from_xp(pet_xp);
     let pet_evolution_tier = crate::routes::economy_v3::pet_evolution_tier_from_level(pet_level);
     let presence_status = state.realtime.get_activity(&user.id);
+    let presence_label = crate::routes::friends::presence_label_vi(&presence_status);
+    let achievements = if can_view_details {
+        build_profile_achievements(&subs, wallet_opt.as_ref(), total_focus_minutes, mastered_mistakes)
+    } else {
+        Vec::new()
+    };
     let showcased_badges: Vec<String> = wallet_opt
         .as_ref()
         .map(|w| {
@@ -917,10 +1034,14 @@ pub async fn get_public_profile(
         "education_level": user.education_level,
         "grade_level": user.grade_level,
         "school_name": user.school_name,
-        "bio": wallet_opt.as_ref().map(|w| w.bio.as_str()).unwrap_or(""),
+        "bio": crate::routes::chat::sanitize_chat_xss(
+            wallet_opt.as_ref().map(|w| w.bio.as_str()).unwrap_or("")
+        ),
         "profile_privacy": privacy,
+        "privacy_mode": normalized_privacy,
         "can_view_details": can_view_details,
         "showcased_badges": showcased_badges,
+        "achievements": achievements,
         "elo_rating": wallet_opt.as_ref().map(|w| w.elo_rating).unwrap_or(1000),
         "duel_wins": wallet_opt.as_ref().map(|w| w.duel_wins).unwrap_or(0),
         "duel_losses": wallet_opt.as_ref().map(|w| w.duel_losses).unwrap_or(0),
@@ -928,6 +1049,7 @@ pub async fn get_public_profile(
         "friendship_id": friendship_id,
         "online": presence_status != "offline",
         "presence_status": presence_status,
+        "presence_label": presence_label,
         "level": level_info.level,
         "xp": xp,
         "exp": xp,
@@ -936,6 +1058,7 @@ pub async fn get_public_profile(
         "joined_at": user.created_at,
         "created_at": user.created_at,
         "equipped": equipped,
+        "cosmetic_tiers": wallet_opt.as_ref().map(|w| &w.cosmetic_tiers),
         "pet_id": pet_id,
         "pet_state": wallet_opt.as_ref().and_then(|w| w.pet_state.as_ref()),
         "pet_level": pet_level,

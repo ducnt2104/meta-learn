@@ -1211,6 +1211,7 @@ mod tests {
             section_scores: vec![],
             question_results: vec![],
             cheat_logs: vec![],
+            variant_snapshot: None,
         };
         let updated = build_mistake_entry("u1", &review_sub, &detail, &q_snap, Some(&prev), 2_000_000, "2026-12-24T00:00:00Z");
         assert_eq!(updated.exam_id, "orig-exam");
@@ -1346,6 +1347,7 @@ mod tests {
             section_scores: vec![],
             question_results: vec![],
             cheat_logs: vec![],
+            variant_snapshot: None,
         };
 
         let entry = build_mistake_entry("u1", &sub, &detail, &q_snap, None, 1_000_000, "2026-12-24T00:00:00Z");

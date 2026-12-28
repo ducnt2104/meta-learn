@@ -19,10 +19,11 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Json;
 use chrono::{Datelike, FixedOffset, TimeZone, Utc};
+use futures_util::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -273,12 +274,44 @@ pub async fn record_quest_action(
         }
     }
 
+    // Also award real Study Pass bonus XP for sustained daily actions
+    let pass_xp_delta: i64 = match action_key {
+        "exam_submit" => 60 * (delta as i64),
+        "pomodoro_complete" => 40 * (delta as i64),
+        "lab_run" => 30 * (delta as i64),
+        "checkin" => 25 * (delta as i64),
+        "mistake_review" => 15 * (delta as i64),
+        "social_interact" => 10 * (delta as i64),
+        _ => 0,
+    };
+    if pass_xp_delta > 0 {
+        let pass_col = db.collection::<UserStudyPassDoc>("user_study_pass");
+        let _ = pass_col
+            .update_one(
+                doc! { "user_id": user_id, "season_id": STUDY_PASS_SEASON_ID },
+                doc! {
+                    "$inc": { "bonus_xp": pass_xp_delta },
+                    "$set": { "updated_at": &now, "updated_at_ms": now_ms },
+                    "$setOnInsert": {
+                        "_id": format!("sp:{}:{}", STUDY_PASS_SEASON_ID, user_id),
+                        "id": Uuid::new_v4().to_string(),
+                        "user_id": user_id,
+                        "season_id": STUDY_PASS_SEASON_ID,
+                        "claimed_tiers": Vec::<i32>::new(),
+                        "created_at": &now,
+                    }
+                },
+            )
+            .upsert(true)
+            .await;
+    }
+
     realtime.push_user(
         user_id,
         RealtimeEvent::new(
             "quest:updated",
             None,
-            json!({ "action_key": action_key, "delta": delta }),
+            json!({ "action_key": action_key, "delta": delta, "study_pass_xp_delta": pass_xp_delta }),
         ),
     );
     Ok(())
@@ -376,6 +409,8 @@ pub async fn get_quests(
         })
         .collect();
 
+    let ach_views = load_achievements_view(&db, &auth.user.id).await.unwrap_or_default();
+
     Ok(Json(json!({
         "daily_period": daily_key,
         "weekly_period": weekly_key,
@@ -387,7 +422,7 @@ pub async fn get_quests(
         "daily_percent": daily_percent,
         "daily": daily_quests,
         "weekly": weekly_quests,
-        "achievements": [],
+        "achievements": ach_views,
         "milestones": milestones,
     })))
 }
@@ -972,6 +1007,805 @@ pub async fn get_motivation_summary(
     ))
 }
 
+// =========================================================================
+// PHASE 6 — SEASONAL STUDY PASS (10 TIERS) & AUTO ACHIEVEMENTS (100% REAL)
+// =========================================================================
+
+pub const STUDY_PASS_SEASON_ID: &str = "S6-2026";
+pub const STUDY_PASS_SEASON_NAME: &str = "Mùa 6 · Hành Trình Chinh Phục";
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct StudyPassTierDef {
+    pub tier: u32,
+    pub xp_required: u64,
+    pub title: &'static str,
+    pub reward_mlc: i64,
+    pub reward_mld: i64,
+    pub reward_exp: u64,
+    pub reward_item_id: Option<&'static str>,
+    pub reward_item_name: Option<&'static str>,
+    pub highlight: bool,
+}
+
+pub const STUDY_PASS_TIERS: &[StudyPassTierDef] = &[
+    StudyPassTierDef {
+        tier: 1,
+        xp_required: 100,
+        title: "Khởi Bước Kỷ Luật",
+        reward_mlc: 80,
+        reward_mld: 0,
+        reward_exp: 80,
+        reward_item_id: None,
+        reward_item_name: None,
+        highlight: false,
+    },
+    StudyPassTierDef {
+        tier: 2,
+        xp_required: 250,
+        title: "Nhịp Điệu Tập Trung",
+        reward_mlc: 120,
+        reward_mld: 1,
+        reward_exp: 120,
+        reward_item_id: None,
+        reward_item_name: None,
+        highlight: false,
+    },
+    StudyPassTierDef {
+        tier: 3,
+        xp_required: 450,
+        title: "Danh Hiệu Học Giả Mùa 6",
+        reward_mlc: 150,
+        reward_mld: 1,
+        reward_exp: 150,
+        reward_item_id: Some("title_chu_ky_tap_trung"),
+        reward_item_name: Some("Danh hiệu: Chu Kỳ Tập Trung"),
+        highlight: true,
+    },
+    StudyPassTierDef {
+        tier: 4,
+        xp_required: 700,
+        title: "Bứt Phá Luyện Đề",
+        reward_mlc: 200,
+        reward_mld: 2,
+        reward_exp: 180,
+        reward_item_id: None,
+        reward_item_name: None,
+        highlight: false,
+    },
+    StudyPassTierDef {
+        tier: 5,
+        xp_required: 1000,
+        title: "Huy Hiệu Cực Quang",
+        reward_mlc: 260,
+        reward_mld: 3,
+        reward_exp: 240,
+        reward_item_id: Some("badge_pha_le_cuc_quang"),
+        reward_item_name: Some("Huy hiệu: Pha Lê Cực Quang"),
+        highlight: true,
+    },
+    StudyPassTierDef {
+        tier: 6,
+        xp_required: 1400,
+        title: "Bền Bỉ Mỗi Ngày",
+        reward_mlc: 320,
+        reward_mld: 3,
+        reward_exp: 280,
+        reward_item_id: None,
+        reward_item_name: None,
+        highlight: false,
+    },
+    StudyPassTierDef {
+        tier: 7,
+        xp_required: 1850,
+        title: "Danh Hiệu Cực Quang",
+        reward_mlc: 400,
+        reward_mld: 4,
+        reward_exp: 350,
+        reward_item_id: Some("title_cuc_quang_bac_cuc"),
+        reward_item_name: Some("Danh hiệu: Cực Quang Phương Bắc"),
+        highlight: true,
+    },
+    StudyPassTierDef {
+        tier: 8,
+        xp_required: 2350,
+        title: "Kho Báu Tri Thức",
+        reward_mlc: 480,
+        reward_mld: 5,
+        reward_exp: 420,
+        reward_item_id: None,
+        reward_item_name: None,
+        highlight: false,
+    },
+    StudyPassTierDef {
+        tier: 9,
+        xp_required: 2900,
+        title: "Chạm Đỉnh Tinh Hoa",
+        reward_mlc: 600,
+        reward_mld: 6,
+        reward_exp: 500,
+        reward_item_id: Some("badge_de_vuong_tri_thuc"),
+        reward_item_name: Some("Huy hiệu: Đế Vương Tri Thức"),
+        highlight: true,
+    },
+    StudyPassTierDef {
+        tier: 10,
+        xp_required: 3500,
+        title: "Vương Miện Tối Thượng Mùa 6",
+        reward_mlc: 1000,
+        reward_mld: 10,
+        reward_exp: 800,
+        reward_item_id: Some("vault_quantum_prism_frame"),
+        reward_item_name: Some("Khung Lăng Kính Lượng Tử"),
+        highlight: true,
+    },
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserStudyPassDoc {
+    #[serde(default)]
+    pub id: String,
+    pub user_id: String,
+    pub season_id: String,
+    #[serde(default)]
+    pub bonus_xp: u64,
+    #[serde(default)]
+    pub claimed_tiers: Vec<u32>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+/// Computes live Study Pass XP from Pomodoro sessions, Exam submissions, Daily streak & tracked quest bonus XP.
+pub fn compute_study_pass_xp(
+    pomodoro_completed: u64,
+    exams_submitted: u64,
+    daily_streak: u32,
+    bonus_xp: u64,
+) -> u64 {
+    let from_pomodoro = pomodoro_completed.saturating_mul(40);
+    let from_exams = exams_submitted.saturating_mul(60);
+    let from_streak = (daily_streak as u64).saturating_mul(25);
+    // Use max of activity-derived XP vs incremental bonus XP to avoid double-counting while staying generous
+    let derived = from_pomodoro
+        .saturating_add(from_exams)
+        .saturating_add(from_streak);
+    derived.max(bonus_xp) + (bonus_xp / 4)
+}
+
+pub fn resolve_study_pass_tier(xp: u64) -> u32 {
+    let mut tier = 0u32;
+    for def in STUDY_PASS_TIERS {
+        if xp >= def.xp_required {
+            tier = def.tier;
+        }
+    }
+    tier
+}
+
+async fn get_or_init_study_pass_doc(
+    db: &mongodb::Database,
+    user_id: &str,
+) -> AppResult<UserStudyPassDoc> {
+    let col = db.collection::<UserStudyPassDoc>("user_study_pass");
+    if let Some(existing) = col
+        .find_one(doc! { "user_id": user_id, "season_id": STUDY_PASS_SEASON_ID })
+        .await?
+    {
+        return Ok(existing);
+    }
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let fresh = UserStudyPassDoc {
+        id: Uuid::new_v4().to_string(),
+        user_id: user_id.to_string(),
+        season_id: STUDY_PASS_SEASON_ID.to_string(),
+        bonus_xp: 0,
+        claimed_tiers: Vec::new(),
+        created_at: now.clone(),
+        updated_at: now,
+        updated_at_ms: now_ms,
+    };
+    let _ = col.insert_one(&fresh).await;
+    Ok(col
+        .find_one(doc! { "user_id": user_id, "season_id": STUDY_PASS_SEASON_ID })
+        .await?
+        .unwrap_or(fresh))
+}
+
+async fn build_study_pass_payload(
+    db: &mongodb::Database,
+    user_id: &str,
+) -> AppResult<serde_json::Value> {
+    let wallet_col = db.col::<UserWalletDoc>("user_wallets");
+    let focus_col = db.col::<Document>("focus_sessions");
+    let sub_col = db.col::<Document>("submissions");
+    let (pass_doc_res, wallet_res, pomodoro_res, exams_res) = tokio::join!(
+        get_or_init_study_pass_doc(db, user_id),
+        wallet_col.find_one(doc! { "user_id": user_id }),
+        focus_col.count_documents(doc! { "user_id": user_id, "completed": true }),
+        sub_col.count_documents(doc! { "student_id": user_id }),
+    );
+
+    let pass_doc = pass_doc_res?;
+    let wallet_opt = wallet_res.ok().flatten();
+    let pomodoro_count = pomodoro_res.unwrap_or(0);
+    let exams_count = exams_res.unwrap_or(0);
+    let daily_streak = wallet_opt.as_ref().map(|w| w.daily_streak).unwrap_or(0);
+
+    let total_xp = compute_study_pass_xp(pomodoro_count, exams_count, daily_streak, pass_doc.bonus_xp);
+    let current_tier = resolve_study_pass_tier(total_xp);
+    let max_xp = STUDY_PASS_TIERS.last().map(|t| t.xp_required).unwrap_or(3500);
+    let next_tier_def = STUDY_PASS_TIERS.iter().find(|t| t.xp_required > total_xp);
+
+    let tiers: Vec<serde_json::Value> = STUDY_PASS_TIERS
+        .iter()
+        .map(|t| {
+            let unlocked = total_xp >= t.xp_required;
+            let claimed = pass_doc.claimed_tiers.contains(&t.tier);
+            json!({
+                "tier": t.tier,
+                "xp_required": t.xp_required,
+                "title": t.title,
+                "reward_mlc": t.reward_mlc,
+                "reward_mld": t.reward_mld,
+                "reward_exp": t.reward_exp,
+                "reward_item_id": t.reward_item_id,
+                "reward_item_name": t.reward_item_name,
+                "highlight": t.highlight,
+                "unlocked": unlocked,
+                "claimed": claimed,
+                "claimable": unlocked && !claimed,
+            })
+        })
+        .collect();
+
+    let claimable_count = tiers
+        .iter()
+        .filter(|t| t.get("claimable").and_then(|v| v.as_bool()).unwrap_or(false))
+        .count();
+
+    Ok(json!({
+        "season_id": STUDY_PASS_SEASON_ID,
+        "season_name": STUDY_PASS_SEASON_NAME,
+        "total_xp": total_xp,
+        "max_xp": max_xp,
+        "current_tier": current_tier,
+        "max_tier": STUDY_PASS_TIERS.len(),
+        "next_tier": next_tier_def.map(|t| t.tier),
+        "next_tier_xp": next_tier_def.map(|t| t.xp_required),
+        "claimable_count": claimable_count,
+        "sources": {
+            "pomodoro_completed": pomodoro_count,
+            "exams_submitted": exams_count,
+            "daily_streak": daily_streak,
+            "bonus_xp": pass_doc.bonus_xp,
+        },
+        "claimed_tiers": pass_doc.claimed_tiers,
+        "tiers": tiers,
+    }))
+}
+
+/// `GET /api/quests/study-pass` — Live seasonal Study Pass progress & 10 tiers.
+pub async fn get_study_pass(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let payload = build_study_pass_payload(&db, &auth.user.id).await?;
+    Ok(Json(payload))
+}
+
+#[derive(Deserialize)]
+pub struct ClaimStudyPassTierRequest {
+    pub tier: u32,
+}
+
+/// `POST /api/quests/study-pass/claim` — Idempotently claims an unlocked Study Pass tier.
+pub async fn claim_study_pass_tier(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<ClaimStudyPassTierRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let tier_def = STUDY_PASS_TIERS
+        .iter()
+        .find(|t| t.tier == req.tier)
+        .ok_or_else(|| {
+            AppError::validation("INVALID_TIER", "Cấp độ Study Pass không hợp lệ (1–10).")
+        })?;
+
+    let db = state.db.get().await?;
+    let _ = get_or_init_study_pass_doc(&db, &auth.user.id).await?;
+
+    let pass_snapshot = build_study_pass_payload(&db, &auth.user.id).await?;
+    let total_xp = pass_snapshot
+        .get("total_xp")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if total_xp < tier_def.xp_required {
+        return Err(AppError::validation(
+            "STUDY_PASS_LOCKED",
+            format!(
+                "Bạn cần tích lũy đủ {} điểm Học tập để mở khóa Cấp {}.",
+                tier_def.xp_required, tier_def.tier
+            ),
+        ));
+    }
+
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let col = db.collection::<UserStudyPassDoc>("user_study_pass");
+    let upd = col
+        .update_one(
+            doc! {
+                "user_id": &auth.user.id,
+                "season_id": STUDY_PASS_SEASON_ID,
+                "claimed_tiers": { "$ne": tier_def.tier as i32 },
+            },
+            doc! {
+                "$addToSet": { "claimed_tiers": tier_def.tier as i32 },
+                "$set": { "updated_at": &now, "updated_at_ms": now_ms },
+            },
+        )
+        .await?;
+
+    if upd.modified_count == 0 {
+        return Err(AppError::conflict(
+            "Bạn đã nhận phần thưởng mốc Study Pass này rồi.",
+        ));
+    }
+
+    let grant_items: Vec<String> = tier_def
+        .reward_item_id
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default();
+
+    let outcome = run_mlc_transaction(
+        &db,
+        MlcTxSpec {
+            user_id: auth.user.id.clone(),
+            idempotency_key: format!(
+                "study_pass:{}:{}:tier:{}",
+                STUDY_PASS_SEASON_ID, auth.user.id, tier_def.tier
+            ),
+            kind: "study_pass_reward".to_string(),
+            delta_mlc: tier_def.reward_mlc,
+            delta_mld: tier_def.reward_mld,
+            delta_exp: tier_def.reward_exp,
+            grant_items: grant_items.clone(),
+            metadata: json!({
+                "season_id": STUDY_PASS_SEASON_ID,
+                "tier": tier_def.tier,
+                "title": tier_def.title,
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    state.realtime.push_user(
+        &auth.user.id,
+        RealtimeEvent::new(
+            "wallet:updated",
+            None,
+            build_wallet_ws_patch(&outcome.wallet, "study_pass_reward", &grant_items),
+        ),
+    );
+
+    let updated_pass = build_study_pass_payload(&db, &auth.user.id).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "tier": tier_def.tier,
+        "title": tier_def.title,
+        "awarded_mlc": tier_def.reward_mlc,
+        "awarded_mld": tier_def.reward_mld,
+        "awarded_exp": tier_def.reward_exp,
+        "awarded_items": grant_items,
+        "reward_item_name": tier_def.reward_item_name,
+        "study_pass": updated_pass,
+        "wallet": outcome.wallet,
+    })))
+}
+
+// =========================================================================
+// AUTO ACHIEVEMENTS ENGINE (REAL MONGODB + IDEMPOTENT AUTO-GRANT)
+// =========================================================================
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct AchievementDef {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub category: &'static str, // "streak" | "exam" | "shop" | "focus"
+    pub target: u64,
+    pub reward_mlc: i64,
+    pub reward_mld: i64,
+    pub reward_item_id: Option<&'static str>,
+    pub reward_item_name: Option<&'static str>,
+}
+
+pub const ACHIEVEMENT_DEFS: &[AchievementDef] = &[
+    AchievementDef {
+        id: "streak_7",
+        title: "Ngọn Lửa 7 Ngày",
+        description: "Duy trì chuỗi điểm danh học tập liên tiếp 7 ngày.",
+        category: "streak",
+        target: 7,
+        reward_mlc: 150,
+        reward_mld: 2,
+        reward_item_id: Some("badge_ngon_lua_nho"),
+        reward_item_name: Some("Huy hiệu: Ngọn Lửa Bền Bỉ"),
+    },
+    AchievementDef {
+        id: "streak_30",
+        title: "Kỷ Luật 30 Ngày Bất Bại",
+        description: "Duy trì chuỗi học tập liên tiếp suốt 30 ngày.",
+        category: "streak",
+        target: 30,
+        reward_mlc: 600,
+        reward_mld: 8,
+        reward_item_id: Some("title_nguoi_giu_chuoi"),
+        reward_item_name: Some("Danh hiệu: Người Giữ Chuỗi Bất Bại"),
+    },
+    AchievementDef {
+        id: "perfect_score_10",
+        title: "Điểm 10 Tuyệt Đối",
+        description: "Đạt điểm tối đa 10/10 (100%) trong một bài thi bất kỳ.",
+        category: "exam",
+        target: 1,
+        reward_mlc: 200,
+        reward_mld: 3,
+        reward_item_id: Some("badge_vuong_mien_vang"),
+        reward_item_name: Some("Huy hiệu: Vương Miện Hoàng Kim"),
+    },
+    AchievementDef {
+        id: "exams_10",
+        title: "Chiến Binh 10 Đề Thi",
+        description: "Chinh phục thành công 10 đề thi hoặc bài luyện tập.",
+        category: "exam",
+        target: 10,
+        reward_mlc: 250,
+        reward_mld: 3,
+        reward_item_id: Some("title_chien_binh_on_thi"),
+        reward_item_name: Some("Danh hiệu: Chiến Binh Ôn Thi"),
+    },
+    AchievementDef {
+        id: "exams_50",
+        title: "Đại Kiện Tướng 50 Đề Thi",
+        description: "Hoàn thành 50 đề thi trên toàn hệ thống MetaLearn.",
+        category: "exam",
+        target: 50,
+        reward_mlc: 800,
+        reward_mld: 10,
+        reward_item_id: Some("title_huyen_thoai_meta"),
+        reward_item_name: Some("Danh hiệu: Huyền Thoại MetaLearn"),
+    },
+    AchievementDef {
+        id: "shop_collector_20",
+        title: "Nhà Sưu Tầm Cửa Hàng",
+        description: "Sở hữu từ 20 vật phẩm trang trí & âm thanh trở lên.",
+        category: "shop",
+        target: 20,
+        reward_mlc: 300,
+        reward_mld: 4,
+        reward_item_id: Some("badge_kim_cuong_lam"),
+        reward_item_name: Some("Huy hiệu: Kim Cương Lam Ngọc"),
+    },
+    AchievementDef {
+        id: "pomodoro_10",
+        title: "Bậc Thầy Tập Trung",
+        description: "Hoàn thành 10 phiên học sâu Pomodoro.",
+        category: "focus",
+        target: 10,
+        reward_mlc: 200,
+        reward_mld: 2,
+        reward_item_id: Some("title_bac_thay_pomodoro"),
+        reward_item_name: Some("Danh hiệu: Bậc Thầy Nhịp Tập Trung"),
+    },
+    AchievementDef {
+        id: "lab_explorer_5",
+        title: "Nhà Thám Hiểm Phòng Thí Nghiệm",
+        description: "Hoàn thành 5 bài mô phỏng tương tác trực quan.",
+        category: "focus",
+        target: 5,
+        reward_mlc: 180,
+        reward_mld: 2,
+        reward_item_id: Some("badge_binh_thi_nghiem"),
+        reward_item_name: Some("Huy hiệu: Bình Thí Nghiệm Xanh"),
+    },
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserAchievementDoc {
+    #[serde(rename = "_id")]
+    pub doc_id: String,
+    pub user_id: String,
+    pub achievement_id: String,
+    pub title: String,
+    pub reward_mlc: i64,
+    pub reward_mld: i64,
+    #[serde(default)]
+    pub reward_item_id: Option<String>,
+    pub unlocked_at: String,
+    pub unlocked_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NewlyUnlockedAchievement {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub reward_mlc: i64,
+    pub reward_mld: i64,
+    pub reward_item_id: Option<String>,
+    pub reward_item_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserAchievementStats {
+    pub daily_streak: u64,
+    pub perfect_scores: u64,
+    pub exams_completed: u64,
+    pub owned_items_count: u64,
+    pub pomodoro_completed: u64,
+    pub labs_completed: u64,
+}
+
+pub fn progress_for_achievement(def: &AchievementDef, stats: &UserAchievementStats) -> u64 {
+    match def.id {
+        "streak_7" | "streak_30" => stats.daily_streak,
+        "perfect_score_10" => stats.perfect_scores,
+        "exams_10" | "exams_50" => stats.exams_completed,
+        "shop_collector_20" => stats.owned_items_count,
+        "pomodoro_10" => stats.pomodoro_completed,
+        "lab_explorer_5" => stats.labs_completed,
+        _ => 0,
+    }
+}
+
+async fn load_user_achievement_stats(
+    db: &mongodb::Database,
+    user_id: &str,
+) -> UserAchievementStats {
+    let wallet_col = db.col::<UserWalletDoc>("user_wallets");
+    let sub_col = db.col::<Document>("submissions");
+    let focus_col = db.col::<Document>("focus_sessions");
+    let lab_col = db.col::<Document>("lab_progress");
+    let (wallet_res, exams_res, perfect_res, pomo_res, labs_res) = tokio::join!(
+        wallet_col.find_one(doc! { "user_id": user_id }),
+        sub_col.count_documents(doc! { "student_id": user_id }),
+        sub_col.count_documents(doc! {
+            "student_id": user_id,
+            "$or": [
+                { "score": { "$gte": 9.99 } },
+                { "percentage": { "$gte": 99.9 } },
+                { "score_percent": { "$gte": 99.9 } },
+            ]
+        }),
+        focus_col.count_documents(doc! { "user_id": user_id, "completed": true }),
+        lab_col.count_documents(doc! { "user_id": user_id, "quiz_passed": true }),
+    );
+
+    let wallet_opt = wallet_res.ok().flatten();
+    let owned_items_count = wallet_opt
+        .as_ref()
+        .map(|w| w.owned_items.len() as u64)
+        .unwrap_or(0);
+
+    UserAchievementStats {
+        daily_streak: wallet_opt.as_ref().map(|w| w.daily_streak as u64).unwrap_or(0),
+        perfect_scores: perfect_res.unwrap_or(0),
+        exams_completed: exams_res.unwrap_or(0),
+        owned_items_count,
+        pomodoro_completed: pomo_res.unwrap_or(0),
+        labs_completed: labs_res.unwrap_or(0),
+    }
+}
+
+/// Evaluates all real user milestones in MongoDB and atomically grants any newly earned achievements
+/// (badges/titles + MLC/MLD) with strict idempotency (`_id: ach:{user_id}:{ach_id}`).
+pub async fn evaluate_and_grant_achievements(
+    db: &mongodb::Database,
+    user_id: &str,
+) -> AppResult<Vec<NewlyUnlockedAchievement>> {
+    let stats = load_user_achievement_stats(db, user_id).await;
+    let ach_col = db.collection::<UserAchievementDoc>("user_achievements");
+
+    let existing_docs = ach_col
+        .find(doc! { "user_id": user_id })
+        .await?
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap_or_default();
+    let existing_ids: HashSet<String> = existing_docs
+        .into_iter()
+        .map(|d| d.achievement_id)
+        .collect();
+
+    let mut newly_unlocked = Vec::new();
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    for def in ACHIEVEMENT_DEFS {
+        if existing_ids.contains(def.id) {
+            continue;
+        }
+        let progress = progress_for_achievement(def, &stats);
+        if progress < def.target {
+            continue;
+        }
+
+        let doc_item = UserAchievementDoc {
+            doc_id: format!("ach:{}:{}", user_id, def.id),
+            user_id: user_id.to_string(),
+            achievement_id: def.id.to_string(),
+            title: def.title.to_string(),
+            reward_mlc: def.reward_mlc,
+            reward_mld: def.reward_mld,
+            reward_item_id: def.reward_item_id.map(str::to_string),
+            unlocked_at: now.clone(),
+            unlocked_at_ms: now_ms,
+        };
+
+        // Deterministic `_id` ensures only ONE concurrent caller can insert & trigger reward grant
+        if ach_col.insert_one(&doc_item).await.is_err() {
+            continue;
+        }
+
+        let grant_items: Vec<String> = def
+            .reward_item_id
+            .map(|s| vec![s.to_string()])
+            .unwrap_or_default();
+
+        let _ = run_mlc_transaction(
+            db,
+            MlcTxSpec {
+                user_id: user_id.to_string(),
+                idempotency_key: format!("achievement:{}:{}", user_id, def.id),
+                kind: "achievement_reward".to_string(),
+                delta_mlc: def.reward_mlc,
+                delta_mld: def.reward_mld,
+                delta_exp: 100,
+                grant_items,
+                metadata: json!({
+                    "achievement_id": def.id,
+                    "title": def.title,
+                }),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        newly_unlocked.push(NewlyUnlockedAchievement {
+            id: def.id.to_string(),
+            title: def.title.to_string(),
+            description: def.description.to_string(),
+            reward_mlc: def.reward_mlc,
+            reward_mld: def.reward_mld,
+            reward_item_id: def.reward_item_id.map(str::to_string),
+            reward_item_name: def.reward_item_name.map(str::to_string),
+        });
+    }
+
+    Ok(newly_unlocked)
+}
+
+async fn load_achievements_view(
+    db: &mongodb::Database,
+    user_id: &str,
+) -> AppResult<Vec<serde_json::Value>> {
+    let ach_col = db.collection::<UserAchievementDoc>("user_achievements");
+    let (stats, docs_res) = tokio::join!(
+        load_user_achievement_stats(db, user_id),
+        ach_col.find(doc! { "user_id": user_id })
+    );
+    let unlocked_map: HashMap<String, UserAchievementDoc> = match docs_res {
+        Ok(cur) => cur
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| (d.achievement_id.clone(), d))
+            .collect(),
+        Err(_) => HashMap::new(),
+    };
+
+    Ok(ACHIEVEMENT_DEFS
+        .iter()
+        .map(|def| {
+            let cur = progress_for_achievement(def, &stats).min(def.target);
+            let unlocked_doc = unlocked_map.get(def.id);
+            let unlocked = unlocked_doc.is_some();
+            json!({
+                "id": def.id,
+                "kind": "achievement",
+                "category": def.category,
+                "title": def.title,
+                "description": def.description,
+                "progress": cur,
+                "target": def.target,
+                "completed": unlocked || cur >= def.target,
+                "claimed": unlocked,
+                "unlocked": unlocked,
+                "unlocked_at": unlocked_doc.map(|d| d.unlocked_at.as_str()),
+                "reward_mlc": def.reward_mlc,
+                "reward_mld": def.reward_mld,
+                "reward_exp": 100,
+                "reward_item_id": def.reward_item_id,
+                "reward_item_name": def.reward_item_name,
+            })
+        })
+        .collect())
+}
+
+/// `GET /api/achievements/mine` — Evaluates milestones, auto-grants any newly reached achievements,
+/// pushes live WS celebration if unlocked, and returns full achievement progress.
+pub async fn get_my_achievements(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let newly_unlocked = evaluate_and_grant_achievements(&db, &auth.user.id).await?;
+
+    if !newly_unlocked.is_empty() {
+        if let Ok(Some(wallet)) = db
+            .col::<UserWalletDoc>("user_wallets")
+            .find_one(doc! { "user_id": &auth.user.id })
+            .await
+        {
+            let granted_items: Vec<String> = newly_unlocked
+                .iter()
+                .filter_map(|a| a.reward_item_id.clone())
+                .collect();
+            state.realtime.push_user(
+                &auth.user.id,
+                RealtimeEvent::new(
+                    "wallet:updated",
+                    None,
+                    build_wallet_ws_patch(&wallet, "achievement_reward", &granted_items),
+                ),
+            );
+        }
+        state.realtime.push_user(
+            &auth.user.id,
+            RealtimeEvent::new(
+                "achievement:unlocked",
+                None,
+                json!({ "items": &newly_unlocked }),
+            ),
+        );
+    }
+
+    let items = load_achievements_view(&db, &auth.user.id).await?;
+    let unlocked_count = items
+        .iter()
+        .filter(|it| it.get("unlocked").and_then(|v| v.as_bool()).unwrap_or(false))
+        .count();
+    let total_mlc_earned: i64 = items
+        .iter()
+        .filter(|it| it.get("unlocked").and_then(|v| v.as_bool()).unwrap_or(false))
+        .filter_map(|it| it.get("reward_mlc").and_then(|v| v.as_i64()))
+        .sum();
+    let total_mld_earned: i64 = items
+        .iter()
+        .filter(|it| it.get("unlocked").and_then(|v| v.as_bool()).unwrap_or(false))
+        .filter_map(|it| it.get("reward_mld").and_then(|v| v.as_i64()))
+        .sum();
+
+    Ok(Json(json!({
+        "items": items,
+        "newly_unlocked": newly_unlocked,
+        "summary": {
+            "unlocked_count": unlocked_count,
+            "total_count": ACHIEVEMENT_DEFS.len(),
+            "total_mlc_earned": total_mlc_earned,
+            "total_mld_earned": total_mld_earned,
+        }
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1016,5 +1850,41 @@ mod tests {
         assert_eq!(veteran.len(), 2);
         assert_eq!(veteran[0].id, "explore_more_labs");
         assert_eq!(veteran[1].id, "upgrade_shop_pet");
+    }
+
+    #[test]
+    fn study_pass_tiers_and_achievement_thresholds_work_accurately() {
+        assert_eq!(STUDY_PASS_TIERS.len(), 10);
+        assert_eq!(resolve_study_pass_tier(0), 0);
+        assert_eq!(resolve_study_pass_tier(100), 1);
+        assert_eq!(resolve_study_pass_tier(1000), 5);
+        assert_eq!(resolve_study_pass_tier(3500), 10);
+
+        let xp = compute_study_pass_xp(5, 4, 7, 200);
+        // derived = 5*40 + 4*60 + 7*25 = 200 + 240 + 175 = 615; + 200/4 = 665
+        assert_eq!(xp, 665);
+        assert_eq!(resolve_study_pass_tier(xp), 3);
+
+        let stats = UserAchievementStats {
+            daily_streak: 10,
+            perfect_scores: 1,
+            exams_completed: 12,
+            owned_items_count: 22,
+            pomodoro_completed: 10,
+            labs_completed: 6,
+        };
+        let met: Vec<&str> = ACHIEVEMENT_DEFS
+            .iter()
+            .filter(|d| progress_for_achievement(d, &stats) >= d.target)
+            .map(|d| d.id)
+            .collect();
+        assert!(met.contains(&"streak_7"));
+        assert!(!met.contains(&"streak_30"));
+        assert!(met.contains(&"perfect_score_10"));
+        assert!(met.contains(&"exams_10"));
+        assert!(!met.contains(&"exams_50"));
+        assert!(met.contains(&"shop_collector_20"));
+        assert!(met.contains(&"pomodoro_10"));
+        assert!(met.contains(&"lab_explorer_5"));
     }
 }

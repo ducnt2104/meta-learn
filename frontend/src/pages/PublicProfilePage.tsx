@@ -41,7 +41,8 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
-import { api, getPublicProfile } from '@/lib/api';
+import { api } from '@/lib/api';
+import { getPublicProfileV6, type PublicProfileV6 } from '@/lib/apiV6ExamAi';
 import {
   computeRpgLevel,
   formatCompactNumber,
@@ -49,25 +50,9 @@ import {
   formatExactNumber,
   roleLabel,
 } from '@/lib/format';
-import type { PublicProfileActivityDay, PublicProfileResponse } from '@/types';
+import type { PublicProfileActivityDay } from '@/types';
 
-type ProfileExtended = PublicProfileResponse & {
-  pet?: string | null;
-  bio?: string;
-  profile_privacy?: 'public' | 'friends' | 'private' | string;
-  can_view_details?: boolean;
-  showcased_badges?: string[];
-  elo_rating?: number;
-  duel_wins?: number;
-  duel_losses?: number;
-  avg_score?: number;
-  weekly_rank?: number | null;
-  friendship_status?: 'self' | 'none' | 'pending_sent' | 'pending_received' | 'accepted' | 'blocked' | string;
-  friendship_id?: string | null;
-  presence_status?: 'online' | 'in_exam' | 'pomodoro' | 'offline' | string;
-  pet_level?: number;
-  pet_evolution_tier?: number;
-};
+type ProfileExtended = PublicProfileV6;
 
 function build180DayGrid(raw: PublicProfileActivityDay[]): PublicProfileActivityDay[] {
   const map = new Map<string, PublicProfileActivityDay>();
@@ -107,13 +92,14 @@ const HEATMAP_CELL_CLASS: Record<0 | 1 | 2 | 3 | 4, string> = {
 };
 
 export function PublicProfilePage() {
-  const { userId, username } = useParams<{ userId?: string; username?: string }>();
+  const { id, userId, username } = useParams<{ id?: string; userId?: string; username?: string }>();
   const { user, isAuthenticated } = useAuth();
   const { wallet, effectToggles, isOwned } = useEconomy();
   const navigate = useNavigate();
   const toast = useToast();
 
-  const targetKey = username || userId || user?.id || '';
+  const resolvedUserId = id || userId;
+  const targetKey = username || resolvedUserId || user?.id || '';
 
   const [profile, setProfile] = useState<ProfileExtended | null>(null);
   const [loading, setLoading] = useState(true);
@@ -131,8 +117,8 @@ export function PublicProfilePage() {
   const isSelf = Boolean(
     user?.id &&
       (profile?.id === user.id ||
-        (!username && !userId) ||
-        userId === user.id ||
+        (!username && !resolvedUserId) ||
+        resolvedUserId === user.id ||
         (username && username.toLowerCase() === user.username.toLowerCase()))
   );
 
@@ -143,11 +129,17 @@ export function PublicProfilePage() {
     }
     setLoading(true);
     try {
-      const res = (await getPublicProfile(targetKey)) as ProfileExtended;
+      const res = await getPublicProfileV6(targetKey);
       setProfile(res);
       setBioDraft(res.bio || '');
-      const priv = res.profile_privacy;
-      setPrivacyDraft(priv === 'friends' || priv === 'private' ? priv : 'public');
+      const priv = res.privacy_mode || res.profile_privacy;
+      setPrivacyDraft(
+        priv === 'friends' || priv === 'friends_only'
+          ? 'friends'
+          : priv === 'private' || priv === 'hide_stats'
+          ? 'private'
+          : 'public'
+      );
       setBadgesDraft(Array.isArray(res.showcased_badges) ? res.showcased_badges.slice(0, 5) : []);
     } catch {
       if (isSelf && user) {
@@ -660,7 +652,7 @@ export function PublicProfilePage() {
             <Lock className="mx-auto h-8 w-8 text-ink-muted" />
             <p className="text-sm font-bold text-ink">Hồ sơ chi tiết đang ở chế độ riêng tư</p>
             <p className="text-xs text-ink-muted">
-              {profile.profile_privacy === 'friends'
+              {profile.profile_privacy === 'friends' || profile.privacy_mode === 'friends_only'
                 ? 'Hãy kết bạn để xem thống kê học tập và biểu đồ chăm chỉ của người dùng này.'
                 : 'Người dùng này đang ẩn thống kê học tập chi tiết.'}
             </p>
@@ -744,6 +736,61 @@ export function PublicProfilePage() {
                 onOpenPetShop={isSelf ? () => navigate('/shop?tab=pets') : undefined}
               />
             </div>
+
+            {/* Real Achievements Showcase */}
+            {profile.achievements && profile.achievements.length > 0 && (
+              <section className="card space-y-3 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+                    <Trophy className="h-4 w-4 text-amber-500" />
+                    Thành tựu học tập ({profile.achievements.filter((a) => a.unlocked).length}/
+                    {profile.achievements.length})
+                  </h2>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {profile.achievements.map((ach) => {
+                    const pct = Math.min(
+                      100,
+                      Math.round((ach.progress / Math.max(1, ach.target)) * 100)
+                    );
+                    return (
+                      <div
+                        key={ach.id}
+                        className={`rounded-xl border p-3 transition-colors ${
+                          ach.unlocked
+                            ? 'border-amber-400/50 bg-amber-50/45 dark:border-amber-800/60 dark:bg-amber-950/25'
+                            : 'border-line bg-surface-muted/35 opacity-80'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-xs font-bold text-ink">{ach.title}</p>
+                          {ach.unlocked ? (
+                            <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                              Đạt
+                            </span>
+                          ) : (
+                            <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                              {ach.progress}/{ach.target}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-snug text-ink-muted">
+                          {ach.description}
+                        </p>
+                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                          <div
+                            className={`h-full rounded-full ${
+                              ach.unlocked ? 'bg-amber-500' : 'bg-accent-500/60'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {/* 180-Day GitHub-style Study Activity Heatmap */}
             <section className="card space-y-3 p-5">

@@ -124,7 +124,7 @@ export const CustomAudioUriModal: React.FC<CustomAudioUriModalProps> = ({
               <Radio className="h-4.5 w-4.5" />
             </span>
             <div>
-              <h3 className="text-base font-bold text-ink">Thêm nguồn âm thanh (Custom URI)</h3>
+              <h3 className="text-base font-bold text-ink">Thêm nguồn nhạc cá nhân</h3>
               <p className="text-xs text-ink-muted">
                 Hỗ trợ link trực tiếp (.mp3, .ogg, .m4a, .wav), radio học tập hoặc liên kết nhạc công khai.
               </p>
@@ -143,7 +143,7 @@ export const CustomAudioUriModal: React.FC<CustomAudioUriModalProps> = ({
         <form onSubmit={(e) => void handleSubmit(e, true)} className="space-y-3.5">
           <div className="space-y-1.5">
             <label className="label text-xs" htmlFor="custom-audio-uri-input">
-              Đường dẫn âm thanh (URL)
+              Đường dẫn nhạc trực tuyến
             </label>
             <div className="flex gap-2">
               <div className="relative flex-1">
@@ -199,7 +199,7 @@ export const CustomAudioUriModal: React.FC<CustomAudioUriModalProps> = ({
               <span>
                 Kết nối luồng thành công (
                 {resolvedPreview.sourceKind === 'proxy'
-                  ? 'Proxy an toàn'
+                  ? 'Luồng phát an toàn'
                   : resolvedPreview.sourceKind === 'radio'
                   ? 'Radio trực tuyến'
                   : 'Âm thanh trực tiếp'}
@@ -264,7 +264,7 @@ export const CustomAudioUriModal: React.FC<CustomAudioUriModalProps> = ({
               className="btn-secondary text-xs font-semibold"
             >
               <Plus className="h-3.5 w-3.5" />
-              Lưu vào Playlist
+              Lưu vào danh sách
             </button>
             <button
               type="submit"

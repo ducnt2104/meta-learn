@@ -2,13 +2,15 @@ use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::bounty;
 use crate::catalog_registry::{self, CatalogFilterOptions};
+use crate::catalog_v6_data::{self, ThemeComboPack, COMBO_PACKS};
 use crate::economy_tx::{build_wallet_ws_patch, capture_profile_snapshot, run_mlc_transaction, MlcTxSpec};
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::now_iso;
 use crate::models_v3::{
     CanonicalExamLoadout, CoinLedgerEntry, EquippedLoadout, ExamEquippedLoadout, ExamShopItemDoc,
-    LoadoutPreset, RewardLedgerDoc, ShopItemOverrideDoc, SyncOutboxMutation, UserWalletDoc,
+    LoadoutPreset, RewardLedgerDoc, ShopItemOverrideDoc, ShopLimitedStockDoc, SyncOutboxMutation,
+    UserWalletDoc,
 };
 use crate::pagination::compute_total_pages;
 use crate::routes::profile_radar::{apply_bonus_pct_i64, compute_pet_buffs_for_wallet};
@@ -146,23 +148,44 @@ fn extract_diminishing_target_key(reason: &str, metadata: &serde_json::Value) ->
 
 const VALID_SHOP_CATEGORIES: &[&str] = &[
     "titles",
+    "title",
     "badges",
+    "badge",
     "ui_effects",
+    "border_effect",
     "sound_packs",
+    "sound_pack",
     "backgrounds",
+    "background",
+    "bg_effect",
     "task_effects",
     "cursor_trails",
     "click_effects",
     "avatars",
+    "avatar",
     "avatar_frames",
+    "avatar_frame",
     "theme",
     "themes",
     "animated_themes",
     "banners",
+    "banner",
+    "cover",
+    "covers",
     "chat_bubbles",
+    "chat_frame",
     "stickers",
+    "sticker",
     "pets",
+    "pet",
     "bgm_packs",
+    "music_pack",
+    "voice_packs",
+    "voice_pack",
+    "limited",
+    "limited_event",
+    "combos",
+    "combo_pack",
     "evolution_stones",
     "mld_perks",
 ];
@@ -508,7 +531,7 @@ pub fn validate_loadout_ownership(
     wallet: &UserWalletDoc,
     loadout: &EquippedLoadout,
 ) -> AppResult<()> {
-    let single_slots: [&str; 16] = [
+    let single_slots: [&str; 17] = [
         &loadout.theme,
         &loadout.animated_theme,
         &loadout.title,
@@ -525,11 +548,12 @@ pub fn validate_loadout_ownership(
         &loadout.chat_bubble,
         &loadout.pet_id,
         &loadout.bgm_pack,
+        &loadout.voice_pack,
     ];
 
     for slot_id in single_slots {
         let trimmed = slot_id.trim();
-        if !trimmed.is_empty() && !catalog_registry::is_item_owned(&wallet.owned_items, trimmed) {
+        if !trimmed.is_empty() && !catalog_registry::has_ownership(wallet, trimmed, &[]) {
             return Err(AppError::item_not_owned(
                 trimmed.to_string(),
                 format!("Bạn chưa sở hữu vật phẩm '{trimmed}' nên không thể trang bị."),
@@ -539,7 +563,7 @@ pub fn validate_loadout_ownership(
 
     for sticker_id in &loadout.stickers {
         let trimmed = sticker_id.trim();
-        if !trimmed.is_empty() && !catalog_registry::is_item_owned(&wallet.owned_items, trimmed) {
+        if !trimmed.is_empty() && !catalog_registry::has_ownership(wallet, trimmed, &[]) {
             return Err(AppError::item_not_owned(
                 trimmed.to_string(),
                 format!("Bạn chưa sở hữu bộ nhãn dán '{trimmed}' nên không thể trang bị."),
@@ -663,6 +687,7 @@ pub fn sanitize_equipped_loadout(input: &EquippedLoadout) -> AppResult<EquippedL
         stickers,
         pet_id: clean_id_field(&input.pet_id),
         bgm_pack: clean_id_field(&input.bgm_pack),
+        voice_pack: clean_id_field(&input.voice_pack),
         custom_avatar_url,
     })
 }
@@ -802,9 +827,12 @@ pub struct PurchaseRequest {
     #[serde(default)]
     pub idempotency_key: String,
     pub item_id: String,
+    #[serde(default)]
     pub category: String,
     #[serde(default)]
     pub price: i64,
+    #[serde(default)]
+    pub use_weekly_rotation: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -911,6 +939,7 @@ pub struct CatalogQuery {
     pub rarity: Option<String>,
     pub style: Option<String>,
     pub status: Option<String>,
+    pub currency: Option<String>,
     pub q: Option<String>,
     pub sort: Option<String>,
     pub page: Option<u64>,
@@ -2040,12 +2069,14 @@ pub async fn get_catalog(
             rarity: q.rarity.as_deref(),
             style: q.style.as_deref(),
             status: status_norm.as_deref(),
+            currency: q.currency.as_deref(),
             query: q.q.as_deref(),
             sort: q.sort.as_deref(),
             page: q.page,
             limit: q.limit,
             owned_items: Some(&owned_items),
             equipped_ids: Some(&equipped_ids),
+            limited_stocks: None,
         });
         return Ok(json_response_with_etag(
             &headers,
@@ -2086,8 +2117,13 @@ pub async fn get_catalog(
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
+    let cur_key = q
+        .currency
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
     let cache_key = format!(
-        "mg={mg_key}|c={cat_key}|r={rarity_key}|st={style_key}|q={q_key}|s={sort_key}|p={:?}|l={:?}",
+        "v6cat|mg={mg_key}|c={cat_key}|r={rarity_key}|st={style_key}|cur={cur_key}|q={q_key}|s={sort_key}|p={:?}|l={:?}",
         q.page, q.limit
     );
     let (payload, hit) = if let Some(cached) = state.cache.shop_catalog.get(&cache_key).await {
@@ -2103,12 +2139,14 @@ pub async fn get_catalog(
             rarity: q.rarity.as_deref(),
             style: q.style.as_deref(),
             status: None,
+            currency: q.currency.as_deref(),
             query: q.q.as_deref(),
             sort: q.sort.as_deref(),
             page: q.page,
             limit: q.limit,
             owned_items: None,
             equipped_ids: None,
+            limited_stocks: None,
         });
         state.cache.shop_catalog.insert(cache_key, built.clone()).await;
         (built, false)
@@ -2140,6 +2178,7 @@ fn collect_equipped_ids(eq: &EquippedLoadout) -> HashSet<String> {
         &eq.chat_bubble,
         &eq.pet_id,
         &eq.bgm_pack,
+        &eq.voice_pack,
     ] {
         if !s.trim().is_empty() {
             set.insert(s.trim().to_string());
@@ -2426,16 +2465,20 @@ pub async fn daily_checkin(
     Ok(Json(resp))
 }
 
-/// `POST /api/economy/purchase`
+/// `POST /api/economy/purchase` — Unified v6 atomic purchase handling MLC, MLD, and Limited stock decrement with rollback.
 pub async fn purchase_item(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(req): Json<PurchaseRequest>,
-) -> AppResult<Json<PurchaseResponse>> {
-    let db = state.db.get().await?;
-    let resp = process_purchase(&db, &auth.user.id, &req).await?;
-    state.cache.invalidate_user(&auth.user.id).await;
-    Ok(Json(resp))
+) -> AppResult<Json<serde_json::Value>> {
+    let unified = UnifiedShopPurchaseRequest {
+        item_id: req.item_id,
+        category: (!req.category.trim().is_empty()).then_some(req.category),
+        price: Some(req.price),
+        idempotency_key: (!req.idempotency_key.trim().is_empty()).then_some(req.idempotency_key),
+        use_weekly_rotation: req.use_weekly_rotation,
+    };
+    unified_shop_purchase(State(state), auth, Json(unified)).await
 }
 
 /// `PUT /api/economy/equip`
@@ -2894,10 +2937,13 @@ pub struct UnifiedShopCatalogQuery {
     pub rarity: Option<String>,
     pub style: Option<String>,
     pub status: Option<String>,
+    pub currency: Option<String>,
     pub q: Option<String>,
     pub sort: Option<String>,
     pub page: Option<u64>,
     pub limit: Option<u64>,
+    #[serde(default)]
+    pub all: Option<bool>,
 }
 
 fn filter_exam_items_for_unified_catalog(
@@ -3033,6 +3079,17 @@ pub fn build_unified_shop_catalog_payload_with_overrides(
     wallet: Option<&UserWalletDoc>,
     now_ms: i64,
 ) -> serde_json::Value {
+    build_unified_shop_catalog_payload_full(q, all_exam_items, overrides, None, wallet, now_ms)
+}
+
+pub fn build_unified_shop_catalog_payload_full(
+    q: &UnifiedShopCatalogQuery,
+    all_exam_items: &[ExamShopItemDoc],
+    overrides: &[ShopItemOverrideDoc],
+    limited_stocks: Option<&HashMap<String, ShopLimitedStockDoc>>,
+    wallet: Option<&UserWalletDoc>,
+    now_ms: i64,
+) -> serde_json::Value {
     let owned_slice = wallet.map(|w| w.owned_items.as_slice());
     let owned_set: Option<HashSet<String>> =
         wallet.map(|w| w.owned_items.iter().cloned().collect());
@@ -3048,12 +3105,14 @@ pub fn build_unified_shop_catalog_payload_with_overrides(
             rarity: q.rarity.as_deref(),
             style: q.style.as_deref(),
             status: q.status.as_deref(),
+            currency: q.currency.as_deref(),
             query: q.q.as_deref(),
             sort: q.sort.as_deref(),
             page: q.page,
             limit: q.limit,
             owned_items: owned_slice,
             equipped_ids: equipped_ids.as_ref(),
+            limited_stocks,
         },
         overrides,
     );
@@ -3119,27 +3178,61 @@ pub fn build_unified_shop_catalog_payload_with_overrides(
     base
 }
 
-/// `GET /api/shop/catalog` — Unified Shop & Exam Room Single Source of Truth (Moka cached + live overrides + Weak ETag 304).
+/// Loads live Limited Shop stock counters from MongoDB `shop_limited_stock`.
+pub async fn load_limited_stocks_map(db: &Database) -> HashMap<String, ShopLimitedStockDoc> {
+    let mut map = HashMap::new();
+    if let Ok(mut cur) = db
+        .collection::<ShopLimitedStockDoc>("shop_limited_stock")
+        .find(doc! {})
+        .await
+    {
+        while let Ok(Some(stock)) = cur.try_next().await {
+            map.insert(stock.item_id.clone(), stock);
+        }
+    }
+    map
+}
+
+/// `GET /api/shop/catalog` — Unified Shop & Exam Room Single Source of Truth (Moka cached + live overrides + live limited stock + Weak ETag 304).
 pub async fn get_unified_shop_catalog(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
     headers: HeaderMap,
-    Query(q): Query<UnifiedShopCatalogQuery>,
+    Query(mut q): Query<UnifiedShopCatalogQuery>,
 ) -> AppResult<Response> {
+    // Default pagination to 24 items/page unless `all=true` is explicitly requested
+    if !q.all.unwrap_or(false) {
+        if q.page.is_none() && q.limit.is_none() {
+            q.page = Some(1);
+            q.limit = Some(24);
+        } else if q.page.is_some() && q.limit.is_none() {
+            q.limit = Some(24);
+        } else if q.page.is_none() && q.limit.is_some() {
+            q.page = Some(1);
+        }
+    }
+
     let now_ms = chrono::Utc::now().timestamp_millis();
     let all_exam_items = bounty::all_exam_shop_items();
-    let overrides = match state.db.get().await {
-        Ok(db) => crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await,
-        Err(_) => std::sync::Arc::new(Vec::new()),
+    let (overrides, limited_stocks) = match state.db.get().await {
+        Ok(db) => {
+            let (ov, stocks) = tokio::join!(
+                crate::routes::admin_v3::load_shop_overrides_cached(&state, &db),
+                load_limited_stocks_map(&db)
+            );
+            (ov, stocks)
+        }
+        Err(_) => (std::sync::Arc::new(Vec::new()), HashMap::new()),
     };
 
     if let Some(ref user) = opt_auth.0 {
         let db = state.db.get().await?;
         let wallet = get_or_init_wallet(&db, &user.id).await?;
-        let payload = build_unified_shop_catalog_payload_with_overrides(
+        let payload = build_unified_shop_catalog_payload_full(
             &q,
             all_exam_items,
             &overrides,
+            Some(&limited_stocks),
             Some(&wallet),
             now_ms,
         );
@@ -3187,6 +3280,11 @@ pub async fn get_unified_shop_catalog(
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
+    let cur_key = q
+        .currency
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
     let q_key = q
         .q
         .as_deref()
@@ -3197,8 +3295,12 @@ pub async fn get_unified_shop_catalog(
         .as_deref()
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
+    let stock_sig: u64 = limited_stocks
+        .values()
+        .map(|s| s.stock_remaining as u64)
+        .sum();
     let cache_key = format!(
-        "v5shop|wk={week_key}|ov={}|t={tab_key}|sec={sec_key}|mg={mg_key}|c={cat_key}|r={rarity_key}|st={style_key}|s={status_key}|q={q_key}|o={sort_key}|p={:?}|l={:?}",
+        "v6shop|wk={week_key}|ov={}|stk={stock_sig}|t={tab_key}|sec={sec_key}|mg={mg_key}|c={cat_key}|r={rarity_key}|st={style_key}|s={status_key}|cur={cur_key}|q={q_key}|o={sort_key}|p={:?}|l={:?}",
         overrides.len(), q.page, q.limit
     );
 
@@ -3207,10 +3309,11 @@ pub async fn get_unified_shop_catalog(
         (cached, true)
     } else {
         state.cache.record_miss();
-        let built = build_unified_shop_catalog_payload_with_overrides(
+        let built = build_unified_shop_catalog_payload_full(
             &q,
             all_exam_items,
             &overrides,
+            Some(&limited_stocks),
             None,
             now_ms,
         );
@@ -3539,9 +3642,12 @@ pub async fn unified_shop_purchase(
                 "balance": wallet.balance,
                 "mld_balance": wallet.mld_balance,
                 "owned_items": wallet.owned_items,
+                "inventoryDelta": Vec::<String>::new(),
                 "equipped": wallet.equipped,
                 "exam_equipped": wallet.exam_equipped,
                 "equipped_exam_loadout": canonical,
+                "cosmetic_tiers": wallet.cosmetic_tiers,
+                "wallet": wallet,
             })));
         }
         UnifiedPurchaseValidation::InsufficientCoins { balance, price } => {
@@ -3614,6 +3720,40 @@ pub async fn unified_shop_purchase(
         format!("Mua vật phẩm cửa hàng \"{item_name}\"")
     };
 
+    let is_limited = catalog_registry::is_limited_item(&item_id);
+    let mut limited_reserved_remaining: Option<u32> = None;
+    if is_limited {
+        let stock_col = db.collection::<ShopLimitedStockDoc>("shop_limited_stock");
+        let reserved_stock = stock_col
+            .find_one_and_update(
+                doc! {
+                    "item_id": &item_id,
+                    "stock_remaining": { "$gt": 0_i64 },
+                    "$or": [
+                        { "sale_ends_at_ms": { "$lte": 0_i64 } },
+                        { "sale_ends_at_ms": { "$gt": now_ms } },
+                    ]
+                },
+                doc! {
+                    "$inc": { "stock_remaining": -1_i64 },
+                    "$set": { "updated_at": now_iso() }
+                },
+            )
+            .return_document(ReturnDocument::After)
+            .await?;
+        match reserved_stock {
+            Some(doc_after) => {
+                limited_reserved_remaining = Some(doc_after.stock_remaining);
+            }
+            None => {
+                return Err(AppError::conflict_code(
+                    "OUT_OF_STOCK",
+                    "Vật phẩm hữu hạn này đã hết số lượng mở bán hoặc đã kết thúc thời gian sự kiện.",
+                ));
+            }
+        }
+    }
+
     let is_streak_shield = item_id.eq_ignore_ascii_case("perk_streak_shield");
     let month_key = utc7_month_from_ms(now_ms);
     if is_streak_shield {
@@ -3672,6 +3812,7 @@ pub async fn unified_shop_purchase(
                 "price_mld": authoritative_price_mld,
                 "item_keys": &item_keys,
                 "is_consumable": is_consumable,
+                "is_limited": is_limited,
                 "title_vi": title_vi,
             }),
             ..Default::default()
@@ -3680,8 +3821,31 @@ pub async fn unified_shop_purchase(
     .await;
 
     let outcome = match tx_res {
-        Ok(o) => o,
+        Ok(o) => {
+            if is_limited && o.duplicate {
+                // Roll back reserved limited stock on idempotent duplicate!
+                let _ = db
+                    .collection::<ShopLimitedStockDoc>("shop_limited_stock")
+                    .update_one(
+                        doc! { "item_id": &item_id },
+                        doc! { "$inc": { "stock_remaining": 1_i64 }, "$set": { "updated_at": now_iso() } },
+                    )
+                    .await;
+                limited_reserved_remaining = limited_reserved_remaining.map(|r| r.saturating_add(1));
+            }
+            o
+        }
         Err(err) => {
+            if is_limited {
+                // Atomic rollback of limited stock when wallet debit fails!
+                let _ = db
+                    .collection::<ShopLimitedStockDoc>("shop_limited_stock")
+                    .update_one(
+                        doc! { "item_id": &item_id },
+                        doc! { "$inc": { "stock_remaining": 1_i64 }, "$set": { "updated_at": now_iso() } },
+                    )
+                    .await;
+            }
             if is_streak_shield {
                 // Compensate monthly shield counter on transaction failure
                 let _ = db
@@ -3702,6 +3866,9 @@ pub async fn unified_shop_purchase(
 
     if !outcome.duplicate {
         state.cache.invalidate_user(&auth.user.id).await;
+        if is_limited {
+            state.cache.shop_catalog.invalidate_all();
+        }
         let ws_patch = build_wallet_ws_patch(&outcome.wallet, "shop_purchase", &item_keys);
         state.realtime.push_user(
             &auth.user.id,
@@ -3709,6 +3876,11 @@ pub async fn unified_shop_purchase(
         );
     }
 
+    let inventory_delta = if outcome.duplicate {
+        Vec::new()
+    } else {
+        item_keys.clone()
+    };
     let canonical = outcome.wallet.exam_equipped.to_canonical();
     Ok(Json(json!({
         "ok": true,
@@ -3724,9 +3896,13 @@ pub async fn unified_shop_purchase(
         "streak_freezes": outcome.wallet.streak_freezes,
         "streak_shields_bought_this_month": outcome.wallet.streak_shields_bought_this_month,
         "owned_items": outcome.wallet.owned_items,
+        "inventoryDelta": inventory_delta,
         "equipped": outcome.wallet.equipped,
         "exam_equipped": outcome.wallet.exam_equipped,
         "equipped_exam_loadout": canonical,
+        "cosmetic_tiers": outcome.wallet.cosmetic_tiers,
+        "stock_remaining": limited_reserved_remaining,
+        "wallet": outcome.wallet,
     })))
 }
 
@@ -3836,7 +4012,7 @@ pub fn validate_single_item_equip(
 
     // 2. Main Shop Catalog item?
     if let Some(cat_item) = catalog_registry::lookup_item(trimmed) {
-        if !catalog_registry::is_item_owned(&wallet.owned_items, cat_item.id) {
+        if !catalog_registry::has_ownership(wallet, cat_item.id, &[]) {
             return Err(AppError::item_not_owned(
                 cat_item.id.to_string(),
                 format!(
@@ -3851,7 +4027,8 @@ pub fn validate_single_item_equip(
             .strip_prefix("theme:")
             .unwrap_or(cat_item.id)
             .to_string();
-        match cat_item.category {
+        let slot_cat = catalog_registry::equip_slot_for_item(cat_item);
+        match slot_cat {
             "titles" => next_eq.title = val,
             "badges" => next_eq.badge = val,
             "ui_effects" => next_eq.ui_effect = val,
@@ -3868,6 +4045,7 @@ pub fn validate_single_item_equip(
             "chat_bubbles" => next_eq.chat_bubble = val,
             "pets" => next_eq.pet_id = val,
             "bgm_packs" => next_eq.bgm_pack = val,
+            "voice_packs" => next_eq.voice_pack = val,
             "stickers" => {
                 if !next_eq.stickers.iter().any(|s| s == &val) && next_eq.stickers.len() < MAX_STICKERS
                 {
@@ -3989,6 +4167,7 @@ pub async fn unified_shop_equip(
 pub struct UpgradeCosmeticRequest {
     pub item_id: String,
     #[serde(default)]
+    #[allow(dead_code)]
     pub idempotency_key: Option<String>,
 }
 
@@ -4010,22 +4189,53 @@ pub fn cosmetic_upgrade_cost(current_tier: u8) -> AppResult<(u8, i64, i64, &'sta
     }
 }
 
-/// Validates ownership, current tier (< 4), and dual-currency balance (`balance >= cost_mlc && mld_balance >= cost_mld`).
+/// Validates ownership (`has_ownership`), current tier (< 4), and dual-currency balance (`balance >= cost_mlc && mld_balance >= cost_mld`).
+#[allow(dead_code)]
 pub fn validate_cosmetic_upgrade(
     wallet: &UserWalletDoc,
     item_id: &str,
+) -> AppResult<(u8, u8, i64, i64, &'static str)> {
+    validate_cosmetic_upgrade_with_overrides(wallet, item_id, &[])
+}
+
+/// Server-authoritative deterministic idempotency key for a cosmetic tier transition.
+/// NEVER trusts arbitrary client-supplied keys so concurrent requests with distinct client keys
+/// can NEVER double-charge the same tier upgrade!
+pub fn canonical_upgrade_idempotency_key(user_id: &str, item_id: &str, next_tier: u8) -> String {
+    format!(
+        "upgrade:{}:{}:t{}",
+        user_id.trim(),
+        item_id.trim().to_ascii_lowercase(),
+        next_tier
+    )
+}
+
+pub fn validate_cosmetic_upgrade_with_overrides(
+    wallet: &UserWalletDoc,
+    item_id: &str,
+    overrides: &[ShopItemOverrideDoc],
 ) -> AppResult<(u8, u8, i64, i64, &'static str)> {
     let trimmed = item_id.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_ITEM_ID_LEN {
         return Err(AppError::validation("INVALID_ITEM_ID", "Mã vật phẩm không hợp lệ."));
     }
-    if !catalog_registry::is_item_owned(&wallet.owned_items, trimmed) {
+    if !catalog_registry::has_ownership(wallet, trimmed, overrides) {
         return Err(AppError::validation(
             "ITEM_NOT_OWNED",
             "Bạn cần sở hữu vật phẩm này trước khi tiến hóa bậc hiệu ứng.",
         ));
     }
-    let current_tier = wallet.cosmetic_tiers.get(trimmed).copied().unwrap_or(1).max(1);
+    let current_tier = wallet
+        .cosmetic_tiers
+        .get(trimmed)
+        .or_else(|| {
+            trimmed
+                .strip_prefix("theme:")
+                .and_then(|b| wallet.cosmetic_tiers.get(b))
+        })
+        .copied()
+        .unwrap_or(1)
+        .max(1);
     let (next_tier, cost_mlc, cost_mld, label) = cosmetic_upgrade_cost(current_tier)?;
     if wallet.balance < cost_mlc {
         return Err(AppError::payment_required(
@@ -4048,7 +4258,8 @@ pub fn validate_cosmetic_upgrade(
     Ok((current_tier, next_tier, cost_mlc, cost_mld, label))
 }
 
-/// `POST /api/economy/upgrade-cosmetic` — Hard Sink: evolves an owned cosmetic Tier 1 -> 2 -> 3 -> 4 Tối Thượng.
+/// `POST /api/economy/upgrade-cosmetic` — Hard Sink: evolves an owned/free/equipped cosmetic Tier 1 -> 2 -> 3 -> 4 Tối Thượng.
+/// Atomically backfills missing `owned_items` entry for free/equipped items via `$addToSet`, NEVER clears `equipped`.
 pub async fn upgrade_cosmetic_tier(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -4057,13 +4268,19 @@ pub async fn upgrade_cosmetic_tier(
     let item_id = req.item_id.trim();
     let db = state.db.get().await?;
     let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
     let (current_tier, next_tier, cost_mlc, cost_mld, tier_label) =
-        validate_cosmetic_upgrade(&wallet, item_id)?;
+        validate_cosmetic_upgrade_with_overrides(&wallet, item_id, &overrides)?;
 
-    let idemp = req
-        .idempotency_key
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("upgrade:{}:{}:t{}", auth.user.id, item_id, next_tier));
+    // P0.2: If item is free or already equipped and missing from `owned_items`, atomically `$addToSet` it!
+    let backfill_keys = if !catalog_registry::wallet_explicitly_lists_item(&wallet.owned_items, item_id) {
+        catalog_registry::canonical_keys_for_raw_id(item_id)
+    } else {
+        Vec::new()
+    };
+
+    // ALWAYS use server-derived deterministic idempotency key (prevents concurrent race with distinct client keys!)
+    let idemp = canonical_upgrade_idempotency_key(&auth.user.id, item_id, next_tier);
 
     let outcome = run_mlc_transaction(
         &db,
@@ -4074,6 +4291,8 @@ pub async fn upgrade_cosmetic_tier(
             delta_mlc: -cost_mlc,
             delta_mld: -cost_mld,
             cosmetic_tier_upgrade: Some((item_id.to_string(), next_tier)),
+            grant_items: backfill_keys.clone(),
+            require_unowned_grant_items: false,
             flow_type: Some("sink".to_string()),
             metadata: json!({
                 "item_id": item_id,
@@ -4088,26 +4307,439 @@ pub async fn upgrade_cosmetic_tier(
     .await?;
 
     let updated = outcome.wallet;
+    let effective_tier = updated
+        .cosmetic_tiers
+        .get(item_id)
+        .copied()
+        .unwrap_or(next_tier);
+    if !outcome.duplicate {
+        state.cache.invalidate_user(&auth.user.id).await;
+        state.cache.invalidate_admin_caches().await;
+        state.realtime.push_user(
+            &auth.user.id,
+            crate::realtime::RealtimeEvent::new(
+                "wallet:updated",
+                None,
+                build_wallet_ws_patch(&updated, "cosmetic_upgrade", &backfill_keys),
+            ),
+        );
+    }
+
+    let delta = if outcome.duplicate {
+        Vec::new()
+    } else {
+        backfill_keys
+    };
+
+    Ok(Json(json!({
+        "ok": true,
+        "upgraded": !outcome.duplicate,
+        "duplicate": outcome.duplicate,
+        "item_id": item_id,
+        "tier": effective_tier,
+        "tier_label": tier_label,
+        "cost_mlc": if outcome.duplicate { 0 } else { cost_mlc },
+        "cost_mld": if outcome.duplicate { 0 } else { cost_mld },
+        "balance": updated.balance,
+        "mld_balance": updated.mld_balance,
+        "owned_items": updated.owned_items,
+        "inventoryDelta": delta,
+        "equipped": updated.equipped,
+        "exam_equipped": updated.exam_equipped,
+        "cosmetic_tiers": updated.cosmetic_tiers,
+        "wallet": updated,
+    })))
+}
+
+// =========================================================================
+// v6.0 THEME COMBO PACKS (/api/shop/combos, /purchase, /apply)
+// =========================================================================
+
+pub fn compute_combo_pricing(
+    combo: &ThemeComboPack,
+    wallet: Option<&UserWalletDoc>,
+    overrides: &[ShopItemOverrideDoc],
+) -> (i64, i64, i64, i64, Vec<String>, usize, usize) {
+    let slot_ids = combo.slots.all_item_ids();
+    let total_count = slot_ids.len();
+    let mut original_mlc = 0_i64;
+    let mut unowned_orig_mlc = 0_i64;
+    let mut unowned_ids: Vec<String> = Vec::new();
+    let mut owned_count = 0usize;
+
+    for id in &slot_ids {
+        let item_mlc = overrides
+            .iter()
+            .find(|ov| ov.is_active && !ov.is_deleted && ov.id.eq_ignore_ascii_case(id))
+            .map(|ov| ov.price_mlc.max(0))
+            .or_else(|| catalog_registry::lookup_item(id).map(|it| it.price))
+            .unwrap_or(0);
+        original_mlc += item_mlc;
+        let owned = wallet
+            .map(|w| catalog_registry::has_ownership(w, id, overrides))
+            .unwrap_or(false);
+        if owned {
+            owned_count += 1;
+        } else {
+            unowned_orig_mlc += item_mlc;
+            unowned_ids.push((*id).to_string());
+        }
+    }
+
+    let discount_factor = (100_i64 - combo.discount_percent.min(80) as i64).max(20);
+    let full_bundle_mlc = ((original_mlc * discount_factor) / 1000) * 10;
+    let effective_mlc = if unowned_ids.is_empty() {
+        0
+    } else if owned_count == 0 {
+        full_bundle_mlc
+    } else {
+        (((unowned_orig_mlc * discount_factor) / 1000) * 10).max(10)
+    };
+
+    let full_bundle_mld = combo.bundle_price_mld.max(0);
+    let effective_mld = if unowned_ids.is_empty() || full_bundle_mld == 0 {
+        0
+    } else if owned_count == 0 || total_count == 0 {
+        full_bundle_mld
+    } else {
+        let ratio = (unowned_ids.len() as f64) / (total_count as f64);
+        ((full_bundle_mld as f64) * ratio).ceil() as i64
+    };
+
+    (
+        original_mlc,
+        full_bundle_mlc,
+        effective_mlc,
+        effective_mld,
+        unowned_ids,
+        owned_count,
+        total_count,
+    )
+}
+
+pub fn build_combo_dto(
+    combo: &ThemeComboPack,
+    wallet: Option<&UserWalletDoc>,
+    overrides: &[ShopItemOverrideDoc],
+) -> serde_json::Value {
+    let (original_mlc, bundle_mlc, effective_mlc, effective_mld, _unowned, owned_count, total_count) =
+        compute_combo_pricing(combo, wallet, overrides);
+
+    let items_detail: Vec<serde_json::Value> = combo
+        .slots
+        .all_item_ids()
+        .into_iter()
+        .map(|id| {
+            let cat_it = catalog_registry::lookup_item(id);
+            let owned = wallet
+                .map(|w| catalog_registry::has_ownership(w, id, overrides))
+                .unwrap_or(false);
+            json!({
+                "id": id,
+                "name": cat_it.map(|i| i.name).unwrap_or(id),
+                "category": cat_it.map(|i| i.category).unwrap_or("other"),
+                "rarity": cat_it.map(|i| i.rarity).unwrap_or(combo.rarity),
+                "rarity_code": cat_it.map(|i| catalog_registry::rarity_code(i.rarity)).unwrap_or("S"),
+                "price_mlc": cat_it.map(|i| i.price).unwrap_or(0),
+                "price_mld": catalog_registry::price_mld_for_item(id),
+                "vfx_preset": cat_it.map(|i| catalog_v6_data::resolve_vfx_preset(i.id, i.category, i.rarity, i.styles)).unwrap_or_else(|| combo.vfx_preset.to_string()),
+                "owned": owned,
+            })
+        })
+        .collect();
+
+    json!({
+        "id": combo.id,
+        "name": combo.name,
+        "tagline": combo.tagline,
+        "description": combo.description,
+        "rarity": combo.rarity,
+        "rarity_code": catalog_registry::rarity_code(combo.rarity),
+        "vfx_preset": combo.vfx_preset,
+        "beat_sync_preset": combo.beat_sync_preset,
+        "accent_colors": combo.accent_colors,
+        "discount_percent": combo.discount_percent,
+        "original_price_mlc": original_mlc,
+        "bundle_price_mlc": bundle_mlc,
+        "bundle_price_mld": combo.bundle_price_mld,
+        "effective_price_mlc": effective_mlc,
+        "effective_price_mld": effective_mld,
+        "owned_count": owned_count,
+        "total_count": total_count,
+        "all_owned": total_count > 0 && owned_count >= total_count,
+        "slots": combo.slots,
+        "items": items_detail,
+    })
+}
+
+/// `GET /api/shop/combos` — Lists all 12 curated v6 Theme Combo Packs with live ownership & pro-rated pricing.
+pub async fn list_shop_combos(
+    State(state): State<AppState>,
+    opt_auth: OptionalAuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let (overrides, wallet) = match state.db.get().await {
+        Ok(db) => {
+            let ov = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
+            let w = if let Some(ref user) = opt_auth.0 {
+                get_or_init_wallet(&db, &user.id).await.ok()
+            } else {
+                None
+            };
+            (ov, w)
+        }
+        Err(_) => (std::sync::Arc::new(Vec::new()), None),
+    };
+
+    let items: Vec<serde_json::Value> = COMBO_PACKS
+        .iter()
+        .map(|c| build_combo_dto(c, wallet.as_ref(), &overrides))
+        .collect();
+
+    Ok(Json(json!({
+        "items": items,
+        "total": COMBO_PACKS.len(),
+    })))
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ComboPurchaseRequest {
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+/// `POST /api/economy/combos/{id}/purchase` — Atomically purchases all unowned items in a Theme Combo Pack at bundle discount.
+pub async fn purchase_shop_combo(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(combo_id): Path<String>,
+    body: Bytes,
+) -> AppResult<Json<serde_json::Value>> {
+    let req: ComboPurchaseRequest = if body.is_empty() {
+        ComboPurchaseRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    let combo = catalog_v6_data::lookup_combo_pack(&combo_id).ok_or_else(|| {
+        AppError::not_found("Không tìm thấy gói Combo giao diện yêu cầu.")
+    })?;
+
+    let db = state.db.get().await?;
+    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
+
+    let (_orig_mlc, _bundle_mlc, eff_mlc, eff_mld, unowned_ids, _owned_cnt, _tot_cnt) =
+        compute_combo_pricing(combo, Some(&wallet), &overrides);
+
+    if unowned_ids.is_empty() {
+        return Ok(Json(json!({
+            "ok": true,
+            "purchased": false,
+            "already_owned": true,
+            "combo_id": combo.id,
+            "price_paid_mlc": 0,
+            "price_paid_mld": 0,
+            "granted_items": Vec::<String>::new(),
+            "balance": wallet.balance,
+            "mld_balance": wallet.mld_balance,
+            "owned_items": wallet.owned_items,
+            "inventoryDelta": Vec::<String>::new(),
+            "equipped": wallet.equipped,
+            "cosmetic_tiers": wallet.cosmetic_tiers,
+            "wallet": wallet,
+        })));
+    }
+
+    if wallet.balance < eff_mlc {
+        return Err(AppError::validation(
+            "INSUFFICIENT_COINS",
+            format!(
+                "Số dư MetaLearn Coin không đủ để mua gói \"{}\" (cần {eff_mlc} MLC, hiện có {} MLC).",
+                combo.name, wallet.balance
+            ),
+        ));
+    }
+    if wallet.mld_balance < eff_mld {
+        return Err(AppError::payment_required(
+            "INSUFFICIENT_MLD",
+            format!(
+                "Số dư Kim Cương Tri Thức không đủ để mua gói \"{}\" (cần {eff_mld} MLD, hiện có {} MLD).",
+                combo.name, wallet.mld_balance
+            ),
+        ));
+    }
+
+    let mut grant_keys: Vec<String> = Vec::new();
+    for id in &unowned_ids {
+        for k in catalog_registry::canonical_keys_for_raw_id(id) {
+            if !grant_keys.contains(&k) {
+                grant_keys.push(k);
+            }
+        }
+    }
+
+    let idemp = req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("combo_buy:{}:{}:{}", auth.user.id, combo.id, unowned_ids.len()));
+
+    let outcome = run_mlc_transaction(
+        &db,
+        MlcTxSpec {
+            user_id: auth.user.id.clone(),
+            idempotency_key: idemp,
+            kind: "COMBO_PURCHASE".to_string(),
+            delta_mlc: -eff_mlc,
+            delta_mld: -eff_mld,
+            grant_items: grant_keys.clone(),
+            require_unowned_grant_items: false,
+            flow_type: Some("sink".to_string()),
+            metadata: json!({
+                "combo_id": combo.id,
+                "combo_name": combo.name,
+                "granted_items": &unowned_ids,
+                "price_mlc": eff_mlc,
+                "price_mld": eff_mld,
+                "title_vi": format!("Mua gói Combo \"{}\"", combo.name),
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    let updated = outcome.wallet;
+    if !outcome.duplicate {
+        state.cache.invalidate_user(&auth.user.id).await;
+        let ws_patch = build_wallet_ws_patch(&updated, "combo_purchase", &grant_keys);
+        state.realtime.push_user(
+            &auth.user.id,
+            crate::realtime::RealtimeEvent::new("wallet:updated", None, ws_patch),
+        );
+    }
+
+    let delta = if outcome.duplicate { Vec::new() } else { grant_keys };
+    Ok(Json(json!({
+        "ok": true,
+        "purchased": !outcome.duplicate,
+        "already_owned": outcome.duplicate,
+        "combo_id": combo.id,
+        "price_paid_mlc": if outcome.duplicate { 0 } else { eff_mlc },
+        "price_paid_mld": if outcome.duplicate { 0 } else { eff_mld },
+        "granted_items": unowned_ids,
+        "balance": updated.balance,
+        "mld_balance": updated.mld_balance,
+        "owned_items": updated.owned_items,
+        "inventoryDelta": delta,
+        "equipped": updated.equipped,
+        "cosmetic_tiers": updated.cosmetic_tiers,
+        "wallet": updated,
+    })))
+}
+
+/// Pure helper applying owned slots of a `ThemeComboPack` onto a wallet's `EquippedLoadout`
+/// WITHOUT wiping any unrelated slots.
+pub fn apply_combo_to_loadout(
+    wallet: &UserWalletDoc,
+    combo: &ThemeComboPack,
+    overrides: &[ShopItemOverrideDoc],
+) -> (EquippedLoadout, Vec<String>, Vec<String>) {
+    let mut next = wallet.equipped.clone();
+    let mut applied_slots: Vec<String> = Vec::new();
+    let mut skipped_unowned: Vec<String> = Vec::new();
+
+    let s = combo.slots;
+    let mut try_slot = |slot_name: &str, item_id: &str, target: &mut String| {
+        if item_id.is_empty() {
+            return;
+        }
+        if catalog_registry::has_ownership(wallet, item_id, overrides) {
+            *target = item_id.strip_prefix("theme:").unwrap_or(item_id).to_string();
+            applied_slots.push(slot_name.to_string());
+        } else {
+            skipped_unowned.push(item_id.to_string());
+        }
+    };
+
+    try_slot("animated_theme", s.animated_theme, &mut next.animated_theme);
+    try_slot("theme", s.theme, &mut next.theme);
+    try_slot("avatar_frame", s.avatar_frame, &mut next.avatar_frame);
+    try_slot("banner", s.banner, &mut next.banner);
+    try_slot("title", s.title, &mut next.title);
+    try_slot("chat_bubble", s.chat_bubble, &mut next.chat_bubble);
+    try_slot("bgm_pack", s.bgm_pack, &mut next.bgm_pack);
+    try_slot("badge", s.badge, &mut next.badge);
+    try_slot("pet_id", s.pet_id, &mut next.pet_id);
+
+    (next, applied_slots, skipped_unowned)
+}
+
+/// `POST /api/economy/combos/{id}/apply` — 1-click equips all owned items in a combo WITHOUT wiping unrelated slots.
+pub async fn apply_shop_combo(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(combo_id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let combo = catalog_v6_data::lookup_combo_pack(&combo_id).ok_or_else(|| {
+        AppError::not_found("Không tìm thấy gói Combo giao diện yêu cầu.")
+    })?;
+
+    let db = state.db.get().await?;
+    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
+
+    let (next_equipped, applied_slots, skipped_unowned) =
+        apply_combo_to_loadout(&wallet, combo, &overrides);
+
+    if applied_slots.is_empty() {
+        return Err(AppError::item_not_owned(
+            combo.id.to_string(),
+            format!(
+                "Bạn chưa sở hữu vật phẩm nào trong gói \"{}\". Hãy mở khóa gói trước khi áp dụng.",
+                combo.name
+            ),
+        ));
+    }
+
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let bson_eq = to_bson(&next_equipped)
+        .map_err(|_| AppError::internal("Không thể mã hóa cấu hình trang bị."))?;
+
+    let updated = db
+        .col::<UserWalletDoc>("user_wallets")
+        .find_one_and_update(
+            doc! { "user_id": &auth.user.id },
+            doc! {
+                "$set": {
+                    "equipped": bson_eq,
+                    "updated_at": &now,
+                    "updated_at_ms": now_ms.max(wallet.updated_at_ms),
+                },
+                "$inc": { "version": 1_i64 }
+            },
+        )
+        .return_document(ReturnDocument::After)
+        .await?
+        .ok_or_else(|| AppError::not_found("Không tìm thấy ví người dùng."))?;
+
     state.cache.invalidate_user(&auth.user.id).await;
-    state.cache.invalidate_admin_caches().await;
     state.realtime.push_user(
         &auth.user.id,
         crate::realtime::RealtimeEvent::new(
             "wallet:updated",
             None,
-            build_wallet_ws_patch(&updated, "cosmetic_upgrade", &[]),
+            build_wallet_ws_patch(&updated, "combo_apply", &[]),
         ),
     );
 
     Ok(Json(json!({
         "ok": true,
-        "item_id": item_id,
-        "tier": next_tier,
-        "tier_label": tier_label,
-        "cost_mlc": cost_mlc,
-        "cost_mld": cost_mld,
-        "balance": updated.balance,
-        "mld_balance": updated.mld_balance,
+        "combo_id": combo.id,
+        "applied_slots": applied_slots,
+        "skipped_unowned": skipped_unowned,
+        "equipped": updated.equipped,
         "wallet": updated,
     })))
 }
@@ -4768,5 +5400,94 @@ mod tests {
             Some("HIT"),
         );
         assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    #[test]
+    fn v6_p02_upgrade_accepts_equipped_or_free_and_combo_apply_preserves_unrelated_slots() {
+        // 1. P0.2: Item already equipped in `wallet.equipped` (even if absent from `owned_items`) MUST pass upgrade validation!
+        let mut wallet = sample_wallet(3000, vec![]);
+        wallet.mld_balance = 20;
+        wallet.equipped.avatar_frame = "v6_frame_ngan_ha_vo_cuc".to_string();
+        wallet.equipped.avatar = "v6_ava_chi_ton_ngan_ha".to_string();
+        wallet.equipped.custom_avatar_url = Some("/api/media/user_custom.png".to_string());
+        wallet.equipped.stickers = vec!["sticker_hoc_tap_co_ban".to_string()];
+        wallet.equipped.voice_pack = "voice_vi_hoaimy".to_string();
+
+        let (cur, next, c_mlc, c_mld, _) =
+            validate_cosmetic_upgrade(&wallet, "v6_frame_ngan_ha_vo_cuc")
+                .expect("equipped item must pass P0.2 upgrade check");
+        assert_eq!((cur, next, c_mlc, c_mld), (1, 2, 350, 2));
+
+        // Free item absent from owned_items also passes upgrade check
+        assert!(validate_cosmetic_upgrade(&wallet, "title_hoc_gia_tre").is_ok());
+        // Paid unowned unequipped item still rejected
+        assert_eq!(
+            validate_cosmetic_upgrade(&wallet, "v6_pet_hac_long_chi_ton")
+                .unwrap_err()
+                .code_str(),
+            "ITEM_NOT_OWNED"
+        );
+
+        // 2. Equipping voice_packs & limited items maps to exact target slots!
+        let mut voice_wallet = sample_wallet(0, vec!["lim_v6_frame_hac_long_chi_ton"]);
+        let (eq_voice, _) = validate_single_item_equip(&voice_wallet, "voice_vi_hoaimy")
+            .expect("free voice pack equips");
+        assert_eq!(eq_voice.unwrap().voice_pack, "voice_vi_hoaimy");
+
+        let (eq_lim, _) =
+            validate_single_item_equip(&voice_wallet, "lim_v6_frame_hac_long_chi_ton")
+                .expect("owned limited frame equips into avatar_frame slot");
+        assert_eq!(eq_lim.unwrap().avatar_frame, "lim_v6_frame_hac_long_chi_ton");
+        voice_wallet.owned_items.clear();
+        assert!(validate_single_item_equip(&voice_wallet, "lim_v6_frame_hac_long_chi_ton").is_err());
+
+        // 3. Theme Combo Pack pricing & 1-click Apply preserves unrelated slots!
+        let combo = catalog_v6_data::lookup_combo_pack("combo_ngan_ha_vo_cuc").unwrap();
+        let (orig_mlc, bundle_mlc, eff_mlc, eff_mld, unowned, owned_cnt, tot_cnt) =
+            compute_combo_pricing(combo, Some(&wallet), &[]);
+        assert!(orig_mlc > bundle_mlc && bundle_mlc > 0);
+        assert_eq!(owned_cnt, 1); // wallet has v6_frame_ngan_ha_vo_cuc equipped!
+        assert_eq!(unowned.len(), tot_cnt - 1);
+        assert!(eff_mlc < bundle_mlc && eff_mlc > 0);
+        assert!(eff_mld <= combo.bundle_price_mld);
+
+        // Grant all items in combo and verify 1-click apply keeps unrelated slots intact
+        for id in combo.slots.all_item_ids() {
+            wallet.owned_items.push(id.to_string());
+        }
+        let (_, _, eff_after, eff_mld_after, unowned_after, _, _) =
+            compute_combo_pricing(combo, Some(&wallet), &[]);
+        assert_eq!((eff_after, eff_mld_after, unowned_after.len()), (0, 0, 0));
+
+        let (next_eq, applied, skipped) = apply_combo_to_loadout(&wallet, combo, &[]);
+        assert!(skipped.is_empty());
+        assert_eq!(applied.len(), 9);
+        assert_eq!(next_eq.animated_theme, "v6_anim_ngan_ha_vo_cuc");
+        assert_eq!(next_eq.theme, "v6_ngan_ha_vo_cuc");
+        assert_eq!(next_eq.avatar_frame, "v6_frame_ngan_ha_vo_cuc");
+        assert_eq!(next_eq.banner, "v6_ban_ngan_ha_vo_cuc");
+        assert_eq!(next_eq.title, "v6_title_chu_te_ngan_ha");
+        assert_eq!(next_eq.chat_bubble, "v6_bub_ngan_ha_vo_cuc");
+        assert_eq!(next_eq.bgm_pack, "v6_bgm_ngan_ha_vo_cuc");
+        assert_eq!(next_eq.badge, "v6_badge_ngan_ha_chi_ton");
+        assert_eq!(next_eq.pet_id, "v6_pet_thien_nga_ngan_ha");
+        // Unrelated slots MUST be 100% preserved!
+        assert_eq!(next_eq.avatar, "v6_ava_chi_ton_ngan_ha");
+        assert_eq!(
+            next_eq.custom_avatar_url.as_deref(),
+            Some("/api/media/user_custom.png")
+        );
+        assert_eq!(next_eq.stickers, vec!["sticker_hoc_tap_co_ban"]);
+        assert_eq!(next_eq.voice_pack, "voice_vi_hoaimy");
+
+        // 4. Server-authoritative upgrade idempotency key is deterministic regardless of case/client key
+        assert_eq!(
+            canonical_upgrade_idempotency_key("u-1", "Avatar_Hoc_Gia_Lam", 2),
+            "upgrade:u-1:avatar_hoc_gia_lam:t2"
+        );
+        assert_eq!(
+            canonical_upgrade_idempotency_key("u-1", "avatar_hoc_gia_lam", 2),
+            "upgrade:u-1:avatar_hoc_gia_lam:t2"
+        );
     }
 }

@@ -25,6 +25,22 @@ pub struct DbManager {
     healthy: Arc<AtomicBool>,
 }
 
+/// Resolves MongoDB connection pool bounds for 50+ CCU: defaults to `min_pool_size = 5`, `max_pool_size = 40`
+/// (overridable via `MONGODB_MIN_POOL_SIZE` / `MONGODB_MAX_POOL_SIZE`).
+pub fn resolve_mongo_pool_bounds() -> (u32, u32) {
+    let min_pool = std::env::var("MONGODB_MIN_POOL_SIZE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(5)
+        .clamp(1, 50);
+    let max_pool = std::env::var("MONGODB_MAX_POOL_SIZE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(40)
+        .clamp(min_pool, 200);
+    (min_pool, max_pool)
+}
+
 impl DbManager {
     pub fn new(config: Arc<AppConfig>) -> Self {
         Self {
@@ -130,11 +146,12 @@ impl DbManager {
             "MONGODB_URI is not configured; running without database persistence.".to_string()
         })?;
 
+        let (min_pool, max_pool) = resolve_mongo_pool_bounds();
         let mut opts = ClientOptions::parse(uri)
             .await
             .map_err(|e| format!("Invalid MONGODB_URI: {e}"))?;
-        opts.max_pool_size = Some(self.config.mongodb_max_pool_size);
-        opts.min_pool_size = Some(self.config.mongodb_min_pool_size);
+        opts.max_pool_size = Some(max_pool);
+        opts.min_pool_size = Some(min_pool);
         opts.max_idle_time = Some(Duration::from_secs(self.config.mongodb_max_idle_secs));
         opts.compressors = Some(vec![
             Compressor::Zstd { level: None },
@@ -165,8 +182,8 @@ impl DbManager {
 
         tracing::info!(
             db = %self.config.mongodb_db_name,
-            min_pool_size = self.config.mongodb_min_pool_size,
-            max_pool_size = self.config.mongodb_max_pool_size,
+            min_pool_size = min_pool,
+            max_pool_size = max_pool,
             connect_timeout_secs = 10,
             server_selection_timeout_secs = 10,
             "Connected to MongoDB singleton client successfully"

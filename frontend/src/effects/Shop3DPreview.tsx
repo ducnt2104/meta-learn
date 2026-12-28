@@ -313,7 +313,13 @@ export const VipArtworkPreview: React.FC<{
 }) => {
   const [c0, c1, c2] = colors;
   const kind = useMemo(() => detectVipArtworkKind(itemId, name), [itemId, name]);
-  const isHighRarity = rarity === 'epic' || rarity === 'legendary' || rarity === 'mythic' || tier >= 2;
+  const isHighRarity =
+    rarity === 'epic' ||
+    rarity === 'legendary' ||
+    rarity === 'mythic' ||
+    rarity === 'supreme' ||
+    rarity === 'limited' ||
+    tier >= 2;
 
   const svgMarkup = useMemo(() => {
     // Guard optional v5 WASM SVG previewer with clean multi-style procedural fallback
@@ -354,8 +360,8 @@ export const VipArtworkPreview: React.FC<{
 };
 
 /**
- * Lightweight GPU-only VIP Pro Shop Previewer (zero per-card WebGL/Canvas loops).
- * Renders rich multi-layer procedural SVG/CSS artwork tailored to each theme/style.
+ * Lightweight GPU-only VIP Pro Shop Previewer.
+ * Renders rich multi-layer procedural artwork tailored to each theme/style.
  */
 export const Shop3DPreview: React.FC<Shop3DPreviewProps> = ({
   itemId,

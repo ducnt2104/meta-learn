@@ -42,6 +42,7 @@ pub struct AppCache {
     pub public_classes_list: Cache<String, serde_json::Value>,
     pub global_search: Cache<String, serde_json::Value>,
     pub exams_by_code: Cache<String, Exam>,
+    pub exam_definitions: Cache<String, Exam>,
     pub leaderboards: Cache<String, Vec<LeaderboardEntry>>,
     pub exam_submissions_lb: Cache<String, Arc<Vec<Submission>>>,
     pub public_banks: Cache<String, serde_json::Value>,
@@ -54,6 +55,7 @@ pub struct AppCache {
     pub ai_diagnostic_cache: Cache<String, String>,
     pub shop_catalog: Cache<String, serde_json::Value>,
     pub shop_overrides: Cache<String, Arc<Vec<ShopItemOverrideDoc>>>,
+    pub active_events: Cache<String, serde_json::Value>,
     pub active_global_mails: Cache<String, Vec<MailDoc>>,
     pub system_config: Cache<String, serde_json::Value>,
     pub public_profiles: Cache<String, serde_json::Value>,
@@ -113,6 +115,10 @@ impl AppCache {
                 .max_capacity(64)
                 .time_to_live(Duration::from_secs(300))
                 .build(),
+            exam_definitions: Cache::builder()
+                .max_capacity(96)
+                .time_to_live(Duration::from_secs(180))
+                .build(),
             leaderboards: Cache::builder()
                 .max_capacity(96)
                 .time_to_live(Duration::from_secs(15))
@@ -154,12 +160,16 @@ impl AppCache {
                 .time_to_live(Duration::from_secs(1800))
                 .build(),
             shop_catalog: Cache::builder()
-                .max_capacity(32)
-                .time_to_live(Duration::from_secs(600))
+                .max_capacity(128)
+                .time_to_live(Duration::from_secs(180))
                 .build(),
             shop_overrides: Cache::builder()
                 .max_capacity(4)
                 .time_to_live(Duration::from_secs(120))
+                .build(),
+            active_events: Cache::builder()
+                .max_capacity(16)
+                .time_to_live(Duration::from_secs(30))
                 .build(),
             active_global_mails: Cache::builder()
                 .max_capacity(4)
@@ -170,8 +180,8 @@ impl AppCache {
                 .time_to_live(Duration::from_secs(120))
                 .build(),
             public_profiles: Cache::builder()
-                .max_capacity(128)
-                .time_to_live(Duration::from_secs(60))
+                .max_capacity(256)
+                .time_to_live(Duration::from_secs(45))
                 .build(),
             economy_config: Cache::builder()
                 .max_capacity(8)
@@ -182,8 +192,8 @@ impl AppCache {
                 .time_to_live(Duration::from_secs(30))
                 .build(),
             global_leaderboard: Cache::builder()
-                .max_capacity(16)
-                .time_to_live(Duration::from_secs(30))
+                .max_capacity(32)
+                .time_to_live(Duration::from_secs(20))
                 .build(),
             admin_stats: Cache::builder()
                 .max_capacity(4)
@@ -223,11 +233,25 @@ impl AppCache {
     }
 
     pub async fn invalidate_user(&self, user_id: &str) {
-        self.user_sessions.invalidate(user_id).await;
-        self.user_mini_profiles.invalidate(user_id).await;
-        self.user_chat_mutes.invalidate(user_id).await;
-        self.bootstrap_cache.invalidate(user_id).await;
-        self.public_profiles.invalidate(user_id).await;
+        let uid = user_id.trim();
+        self.user_sessions.invalidate(uid).await;
+        self.user_mini_profiles.invalidate(uid).await;
+        self.user_chat_mutes.invalidate(uid).await;
+        self.bootstrap_cache.invalidate(uid).await;
+        self.public_profiles.invalidate(uid).await;
+        self.public_profiles.invalidate(&format!("id:{uid}")).await;
+        self.public_profiles.invalidate(&uid.to_ascii_lowercase()).await;
+    }
+
+    #[allow(dead_code)]
+    pub async fn invalidate_user_with_username(&self, user_id: &str, username: Option<&str>) {
+        self.invalidate_user(user_id).await;
+        if let Some(un) = username.map(str::trim).filter(|s| !s.is_empty()) {
+            let lower = un.to_ascii_lowercase();
+            self.public_profiles.invalidate(un).await;
+            self.public_profiles.invalidate(&lower).await;
+            self.public_profiles.invalidate(&format!("u:{lower}")).await;
+        }
     }
 
     pub async fn invalidate_chat_channel(&self, channel_id: &str) {
@@ -268,6 +292,10 @@ impl AppCache {
         self.exams_by_code.invalidate(&upper).await;
         self.exams_by_code.invalidate(&lower).await;
         self.exams_by_code.invalidate(&normalized).await;
+        self.exam_definitions.invalidate(exam_id).await;
+        self.exam_definitions.invalidate(&upper).await;
+        self.exam_definitions.invalidate(&lower).await;
+        self.exam_definitions.invalidate(&normalized).await;
         self.leaderboards.invalidate(exam_id).await;
         self.exam_submissions_lb.invalidate(exam_id).await;
         self.invalidate_public_exams().await;
@@ -285,9 +313,23 @@ impl AppCache {
         self.global_search.invalidate_all();
     }
 
-    pub async fn invalidate_shop_catalog(&self) {
+    /// Active write invalidation for Shop Catalog pages, overrides, and economy config.
+    #[allow(dead_code)]
+    pub async fn invalidate_catalog(&self) {
         self.shop_catalog.invalidate_all();
         self.shop_overrides.invalidate_all();
+        self.economy_config.invalidate_all();
+    }
+
+    pub async fn invalidate_shop_catalog(&self) {
+        self.invalidate_catalog().await;
+    }
+
+    /// Active write invalidation for Live Server Events & broadcast banners.
+    #[allow(dead_code)]
+    pub async fn invalidate_events(&self) {
+        self.active_events.invalidate_all();
+        self.active_broadcasts.invalidate_all();
     }
 
     pub async fn invalidate_leaderboard(&self, exam_id: &str) {
@@ -332,6 +374,7 @@ impl AppCache {
         self.public_classes_list.invalidate_all();
         self.global_search.invalidate_all();
         self.exams_by_code.invalidate_all();
+        self.exam_definitions.invalidate_all();
         self.leaderboards.invalidate_all();
         self.exam_submissions_lb.invalidate_all();
         self.public_banks.invalidate_all();
@@ -344,6 +387,7 @@ impl AppCache {
         self.ai_diagnostic_cache.invalidate_all();
         self.shop_catalog.invalidate_all();
         self.shop_overrides.invalidate_all();
+        self.active_events.invalidate_all();
         self.active_global_mails.invalidate_all();
         self.system_config.invalidate_all();
         self.public_profiles.invalidate_all();
@@ -385,5 +429,38 @@ mod tests {
 
         cache.invalidate_leaderboard("exam-1").await;
         assert!(cache.leaderboards.get("exam-1").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn v6_active_write_invalidation_clears_catalog_events_and_profiles() {
+        let cache = AppCache::new();
+        cache
+            .shop_catalog
+            .insert("page:1".to_string(), serde_json::json!({ "items": [] }))
+            .await;
+        cache
+            .active_events
+            .insert("active".to_string(), serde_json::json!({ "events": [] }))
+            .await;
+        cache
+            .public_profiles
+            .insert("u:alice".to_string(), serde_json::json!({ "username": "alice" }))
+            .await;
+        cache
+            .public_profiles
+            .insert("user-1".to_string(), serde_json::json!({ "id": "user-1" }))
+            .await;
+
+        cache.invalidate_catalog().await;
+        assert!(cache.shop_catalog.get("page:1").await.is_none());
+
+        cache.invalidate_events().await;
+        assert!(cache.active_events.get("active").await.is_none());
+
+        cache
+            .invalidate_user_with_username("user-1", Some("Alice"))
+            .await;
+        assert!(cache.public_profiles.get("user-1").await.is_none());
+        assert!(cache.public_profiles.get("u:alice").await.is_none());
     }
 }

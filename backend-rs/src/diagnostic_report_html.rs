@@ -310,6 +310,7 @@ mod tests {
                 make_detail("q3", "Hình học", true),
             ],
             cheat_logs: Vec::new(),
+            variant_snapshot: None,
         };
 
         let rep = build_attempt_diagnostic_report(&sub, None, None, None);

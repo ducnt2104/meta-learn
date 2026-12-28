@@ -202,6 +202,8 @@ export const CATALOG_STATS: {
     epic: 0,
     legendary: 0,
     mythic: 0,
+    supreme: 0,
+    limited: 0,
   };
   for (const item of ALL_SHOP_ITEMS) byRarity[item.rarity] += 1;
   return {
@@ -365,3 +367,12 @@ export const getAnimatedThemeById = (id?: string | null) =>
   id ? ANIMATED_THEME_MAP.get(id) : undefined;
 export const getAnyCatalogItemById = (id?: string | null) =>
   id ? ALL_CATALOG_ITEM_MAP.get(id) : undefined;
+
+export {
+  V6_LIMITED_SHOWCASE,
+  V6_THEME_COMBO_PACKS,
+  V6_VOICE_PACKS,
+  type LimitedShopShowcaseItem,
+  type ThemeComboPack,
+  type VoicePackCatalogItem,
+} from './v6CatalogData';

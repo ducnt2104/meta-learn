@@ -49,6 +49,8 @@ import { RoomModerationModal } from '@/components/chat/RoomModerationModal';
 import { StickerPicker } from '@/components/chat/StickerPicker';
 import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
 import { getChatBubbleById } from '@/catalog';
+import { isPhase2ItemId, resolvePhase2VisualMeta } from '@/catalog/phase2ExpansionLoader';
+import { QuickProfileDrawer } from '@/components/social/QuickProfileDrawer';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
@@ -281,6 +283,7 @@ interface ChatMessageRowProps {
   onGift: (target: { id: string; name: string }) => void;
   onReport: (target: { id: string; senderName: string }) => void;
   onRestrict: (target: { id: string; name: string }) => void;
+  onOpenProfile: (userId: string) => void;
 }
 
 const ChatMessageRow = memo(function ChatMessageRow({
@@ -297,6 +300,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onGift,
   onReport,
   onRestrict,
+  onOpenProfile,
 }: ChatMessageRowProps) {
   const isOwn = msg.sender_id === currentUserId;
   const senderName =
@@ -306,20 +310,32 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const titleId = msg.sender?.title ?? msg.sender_title ?? undefined;
   const bubbleId = msg.sender?.chat_bubble ?? msg.sender_chat_bubble ?? undefined;
   const bubbleMeta = bubbleId ? getChatBubbleById(bubbleId) : undefined;
+  const p2Bubble =
+    !bubbleMeta && bubbleId && isPhase2ItemId(bubbleId)
+      ? resolvePhase2VisualMeta(bubbleId)
+      : undefined;
   const reactions = msg.reactions || {};
   const sticker = msg.sticker_id ? resolveStickerDisplay(msg.sticker_id) : null;
   const delivery = msg._deliveryStatus || 'sent';
   const canDelete = (isOwn || isGlobalMod || canManageActiveRoom) && delivery === 'sent';
   const canRestrictSender = !isOwn && (canManageActiveRoom || isGlobalMod);
 
+  const hasAnimatedBubble = Boolean(bubbleMeta || p2Bubble);
   const bubbleStyle: React.CSSProperties | undefined = bubbleMeta
     ? {
         backgroundImage: `linear-gradient(135deg, ${bubbleMeta.config.bgGradient[0]}, ${bubbleMeta.config.bgGradient[1]})`,
         borderColor: bubbleMeta.config.borderColor,
         color: bubbleMeta.config.textColor,
         boxShadow: bubbleMeta.config.glowColor
-          ? `0 0 14px ${bubbleMeta.config.glowColor}33`
+          ? `0 0 16px ${bubbleMeta.config.glowColor}44, inset 0 1px 0 rgba(255,255,255,0.22)`
           : undefined,
+      }
+    : p2Bubble
+    ? {
+        backgroundImage: `linear-gradient(135deg, ${p2Bubble.colors[0]}, ${p2Bubble.colors[1]})`,
+        borderColor: `${p2Bubble.colors[2] || p2Bubble.colors[0]}99`,
+        color: '#FFFFFF',
+        boxShadow: `0 0 16px ${p2Bubble.colors[1]}44, inset 0 1px 0 rgba(255,255,255,0.22)`,
       }
     : undefined;
 
@@ -329,10 +345,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
         delivery === 'sending' ? 'opacity-75' : ''
       }`}
     >
-      <Link
-        to={`/profile/${encodeURIComponent(msg.sender_id)}`}
-        className="shrink-0"
-        title={`Xem hồ sơ ${senderName}`}
+      <button
+        type="button"
+        onClick={() => onOpenProfile(msg.sender_id)}
+        className="shrink-0 rounded-full transition-transform hover:scale-105"
+        title={`Xem hồ sơ nhanh ${senderName}`}
       >
         <AvatarRenderer
           size={36}
@@ -342,7 +359,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           showFrame={showAvatarFrames}
           alt={senderName}
         />
-      </Link>
+      </button>
 
       <div
         className={`flex min-w-0 max-w-[82%] flex-col sm:max-w-[72%] ${
@@ -354,12 +371,13 @@ const ChatMessageRow = memo(function ChatMessageRow({
             isOwn ? 'flex-row-reverse' : ''
           }`}
         >
-          <Link
-            to={`/profile/${encodeURIComponent(msg.sender_id)}`}
-            className="font-semibold text-ink hover:underline"
+          <button
+            type="button"
+            onClick={() => onOpenProfile(msg.sender_id)}
+            className="font-semibold text-ink hover:text-accent-600 hover:underline"
           >
             {senderName}
-          </Link>
+          </button>
           {msg.sender?.badge && <BadgeRenderer badgeId={msg.sender.badge} size={15} />}
           {titleId && <TitleRenderer titleId={titleId} size="xs" />}
           <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
@@ -373,16 +391,19 @@ const ChatMessageRow = memo(function ChatMessageRow({
           </span>
         </div>
 
-        {/* Sticker Bubble vs Text Bubble */}
+        {/* Animated Sticker Bubble vs Equipped Animated Chat Bubble */}
         {sticker ? (
           <div
             style={{
               backgroundColor: sticker.bg,
-              borderColor: `${sticker.accent}55`,
+              borderColor: `${sticker.accent}66`,
+              boxShadow: `0 6px 18px ${sticker.accent}25`,
             }}
-            className="flex flex-col items-center gap-1 rounded-2xl border px-5 py-3 text-center shadow-sm"
+            className="flex flex-col items-center gap-1 rounded-2xl border px-5 py-3 text-center shadow-sm transition-transform duration-200 hover:scale-105"
           >
-            <span className="text-4xl leading-none">{sticker.glyph}</span>
+            <span className="animate-bounce text-4xl leading-none" style={{ animationDuration: '2.6s' }}>
+              {sticker.glyph}
+            </span>
             <span className="text-xs font-bold" style={{ color: sticker.accent }}>
               {sticker.label}
             </span>
@@ -390,14 +411,24 @@ const ChatMessageRow = memo(function ChatMessageRow({
         ) : (
           <div
             style={bubbleStyle}
-            className={`max-w-full overflow-x-auto break-words rounded-2xl border px-3.5 py-2.5 text-sm leading-relaxed shadow-sm ${
-              bubbleStyle
-                ? ''
+            className={`relative max-w-full overflow-x-auto break-words rounded-2xl border px-3.5 py-2.5 text-sm leading-relaxed shadow-sm transition-shadow ${
+              hasAnimatedBubble
+                ? 'ring-1 ring-white/15'
                 : isOwn
                 ? 'border-accent-500/40 bg-accent-600 text-white'
                 : 'border-line bg-surface-muted/60 text-ink'
             }`}
           >
+            {hasAnimatedBubble && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-2xl opacity-25"
+                style={{
+                  backgroundImage:
+                    'linear-gradient(110deg, transparent 25%, rgba(255,255,255,0.45) 50%, transparent 75%)',
+                }}
+              />
+            )}
             <MathText text={msg.content} block />
 
             {/* Share Card */}
@@ -597,6 +628,7 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
   const [reportTarget, setReportTarget] = useState<{ id: string; senderName: string } | null>(null);
   const [restrictTarget, setRestrictTarget] = useState<{ id: string; name: string } | null>(null);
   const [reactPickerMsgId, setReactPickerMsgId] = useState<string | null>(null);
+  const [quickProfileUserId, setQuickProfileUserId] = useState<string | null>(null);
 
   // Slow-mode & Admin Mute live countdown
   const [slowModeUntilMs, setSlowModeUntilMs] = useState<number | null>(null);
@@ -1868,12 +1900,13 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
                     </span>
                   )}
                   {activeChannel?.kind === 'dm' && activeChannel.peer_user_id && (
-                    <Link
-                      to={`/profile/${encodeURIComponent(activeChannel.peer_user_id)}`}
+                    <button
+                      type="button"
+                      onClick={() => setQuickProfileUserId(activeChannel.peer_user_id!)}
                       className="text-[11px] font-semibold text-accent-600 hover:underline"
                     >
                       Xem hồ sơ
-                    </Link>
+                    </button>
                   )}
                 </div>
                 <p className="truncate text-[11px] text-ink-muted">
@@ -1996,6 +2029,7 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
                         onGift={handleGiftTarget}
                         onReport={handleReportTarget}
                         onRestrict={handleRestrictTarget}
+                        onOpenProfile={setQuickProfileUserId}
                       />
                     </div>
                   );
@@ -2004,8 +2038,13 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
             )}
 
             {typingList.length > 0 && (
-              <p className="mt-2 text-xs italic text-ink-muted">
-                {typingList.join(', ')} đang soạn tin...
+              <p className="mt-2 inline-flex items-center gap-1.5 text-xs italic text-ink-muted">
+                <span className="inline-flex gap-0.5">
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-accent-500" />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-accent-500" style={{ animationDelay: '150ms' }} />
+                  <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-accent-500" style={{ animationDelay: '300ms' }} />
+                </span>
+                {typingList.join(', ')} đang nhập...
               </p>
             )}
             <div ref={scrollEndRef} />
@@ -2163,6 +2202,16 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
           onClose={() => setGiftTarget(null)}
         />
       )}
+
+      <QuickProfileDrawer
+        open={Boolean(quickProfileUserId)}
+        userIdOrUsername={quickProfileUserId}
+        onClose={() => setQuickProfileUserId(null)}
+        onOpenDmChannel={(cid) => {
+          setActiveChannelId(cid);
+          void loadChannels();
+        }}
+      />
     </div>
   );
 

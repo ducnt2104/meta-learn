@@ -667,10 +667,44 @@ pub async fn get_submission_review(
         .as_ref()
         .map(|e| e.questions.iter().map(|q| (q.id.as_str(), q)).collect())
         .unwrap_or_default();
+    let orig_q_pos_map: HashMap<&str, usize> = exam_opt
+        .as_ref()
+        .map(|e| {
+            e.questions
+                .iter()
+                .enumerate()
+                .map(|(i, q)| (q.id.as_str(), i))
+                .collect()
+        })
+        .unwrap_or_default();
+    let original_question_order: Vec<String> = exam_opt
+        .as_ref()
+        .map(|e| e.questions.iter().map(|q| q.id.clone()).collect())
+        .unwrap_or_default();
     let snap_q_map: HashMap<&str, &crate::models::QuestionSnapshot> = snap_opt
         .as_ref()
         .map(|s| s.questions.iter().map(|q| (q.id.as_str(), q)).collect())
         .unwrap_or_default();
+
+    // Resolve immutable variant_snapshot (persisted on Submission before pruning, with graceful AttemptSnapshot fallback for legacy rows)
+    let effective_variant_snapshot: Option<crate::models::SubmissionVariantSnapshot> =
+        sub.variant_snapshot.clone().or_else(|| {
+            snap_opt.as_ref().map(|snap| {
+                let eqs = exam_opt
+                    .as_ref()
+                    .map(|e| e.questions.as_slice())
+                    .unwrap_or(&[]);
+                let sh_q = exam_opt.as_ref().map(|e| e.shuffle_questions).unwrap_or(false);
+                let sh_o = exam_opt.as_ref().map(|e| e.shuffle_options).unwrap_or(false);
+                crate::routes::exams::build_submission_variant_snapshot(
+                    eqs,
+                    sh_q,
+                    sh_o,
+                    snap,
+                    &sub.question_results,
+                )
+            })
+        });
 
     let mut hydrated_details: Vec<crate::models::SubmissionDetail> =
         Vec::with_capacity(sub.question_results.len());
@@ -709,9 +743,93 @@ pub async fn get_submission_review(
             }
             let (user_ans_str, correct_ans_str) =
                 crate::routes::exam_studio::format_detail_answer_pair(&hydrated);
+
+            let display_question_number = effective_variant_snapshot
+                .as_ref()
+                .and_then(|vs| {
+                    vs.question_order
+                        .iter()
+                        .position(|qid| qid == &hydrated.question_id)
+                })
+                .map(|p| p + 1)
+                .unwrap_or(idx + 1);
+            let orig_question_number = orig_q_pos_map
+                .get(hydrated.question_id.as_str())
+                .map(|p| p + 1)
+                .unwrap_or(display_question_number);
+            let display_option_order: Vec<usize> = effective_variant_snapshot
+                .as_ref()
+                .and_then(|vs| vs.option_order_map.get(&hydrated.question_id).cloned())
+                .unwrap_or_else(|| {
+                    if hydrated.question_type == crate::models::QuestionType::McqSingle {
+                        (0..hydrated.options.len()).collect()
+                    } else {
+                        Vec::new()
+                    }
+                });
+
+            let is_mcq = hydrated.question_type == crate::models::QuestionType::McqSingle;
+            let selected_orig_index = if is_mcq { hydrated.selected_index } else { None };
+            let correct_orig_index = if is_mcq && !hydrated.options.is_empty() {
+                Some(hydrated.correct_index)
+            } else {
+                None
+            };
+            let selected_display_index = selected_orig_index.and_then(|orig_i| {
+                if !display_option_order.is_empty() {
+                    display_option_order.iter().position(|&o| o == orig_i)
+                } else {
+                    Some(orig_i)
+                }
+            });
+            let correct_display_index = correct_orig_index.and_then(|orig_i| {
+                if !display_option_order.is_empty() {
+                    display_option_order.iter().position(|&o| o == orig_i)
+                } else {
+                    Some(orig_i)
+                }
+            });
+            let selected_display_label =
+                selected_display_index.map(crate::routes::exams::option_index_to_letter);
+            let correct_display_label =
+                correct_display_index.map(crate::routes::exams::option_index_to_letter);
+            let selected_orig_label =
+                selected_orig_index.map(crate::routes::exams::option_index_to_letter);
+            let correct_orig_label =
+                correct_orig_index.map(crate::routes::exams::option_index_to_letter);
+
             let mut obj = serialize_rich_submission_detail(&hydrated);
             if let Some(map) = obj.as_object_mut() {
                 map.insert("question_index".to_string(), json!(idx));
+                map.insert(
+                    "display_question_number".to_string(),
+                    json!(display_question_number),
+                );
+                map.insert("orig_question_number".to_string(), json!(orig_question_number));
+                map.insert(
+                    "display_option_order".to_string(),
+                    json!(display_option_order),
+                );
+                map.insert("selected_orig_index".to_string(), json!(selected_orig_index));
+                map.insert("correct_orig_index".to_string(), json!(correct_orig_index));
+                map.insert(
+                    "selected_display_index".to_string(),
+                    json!(selected_display_index),
+                );
+                map.insert(
+                    "correct_display_index".to_string(),
+                    json!(correct_display_index),
+                );
+                map.insert(
+                    "selected_display_label".to_string(),
+                    json!(selected_display_label),
+                );
+                map.insert(
+                    "correct_display_label".to_string(),
+                    json!(correct_display_label),
+                );
+                map.insert("selected_orig_label".to_string(), json!(selected_orig_label));
+                map.insert("correct_orig_label".to_string(), json!(correct_orig_label));
                 map.insert("user_answer".to_string(), json!(user_ans_str));
                 map.insert("correct_answer".to_string(), json!(correct_ans_str));
                 map.insert(
@@ -748,6 +866,9 @@ pub async fn get_submission_review(
         if let Some(m) = sub_val.as_object_mut() {
             m.insert("details".to_string(), json!(rich_details));
             m.insert("question_results".to_string(), json!(rich_details));
+            if let Some(ref vs) = effective_variant_snapshot {
+                m.insert("variant_snapshot".to_string(), json!(vs));
+            }
         }
         return Ok(Json(json!({
             "review_access": "FULL",
@@ -755,12 +876,15 @@ pub async fn get_submission_review(
             "submission_id": sub.id,
             "exam_id": sub.exam_id,
             "exam_title": sub.exam_title,
+            "subject": sub.subject,
             "exam_code": exam_code,
             "score": sub.score,
             "max_score": max_score,
             "correct_count": sub.correct_count,
             "total_questions": sub.total_questions,
             "submitted_at": sub.submitted_at,
+            "variant_snapshot": effective_variant_snapshot,
+            "original_question_order": original_question_order,
             "question_results": rich_details,
             "details": rich_details,
             "diagnostic_report": diagnostic_report,
@@ -788,6 +912,9 @@ pub async fn get_submission_review(
             if let Some(m) = sub_val.as_object_mut() {
                 m.insert("details".to_string(), json!(rich_details));
                 m.insert("question_results".to_string(), json!(rich_details));
+                if let Some(ref vs) = effective_variant_snapshot {
+                    m.insert("variant_snapshot".to_string(), json!(vs));
+                }
             }
             Ok(Json(json!({
                 "review_access": "FULL",
@@ -796,12 +923,15 @@ pub async fn get_submission_review(
                 "submission_id": sub.id,
                 "exam_id": sub.exam_id,
                 "exam_title": sub.exam_title,
+                "subject": sub.subject,
                 "exam_code": exam_code,
                 "score": sub.score,
                 "max_score": max_score,
                 "correct_count": sub.correct_count,
                 "total_questions": sub.total_questions,
                 "submitted_at": sub.submitted_at,
+                "variant_snapshot": effective_variant_snapshot,
+                "original_question_order": original_question_order,
                 "question_results": rich_details,
                 "details": rich_details,
                 "diagnostic_report": diagnostic_report,
@@ -4644,6 +4774,7 @@ mod tests {
             section_scores: vec![],
             question_results: vec![],
             cheat_logs: vec![],
+            variant_snapshot: None,
         };
 
         assert!(ensure_submission_remedial_owner(&sub, &make_user("stu-owner", Role::Student)).is_ok());

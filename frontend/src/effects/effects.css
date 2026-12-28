@@ -556,11 +556,293 @@ html[data-ui-effect='cyber-scan'] .card::before {
 }
 
 /* =====================================================================
-   6. REDUCE MOTION & LOW-SPEC SAFETY OVERRIDES
+   6. v6.0 PROCEDURAL VFX KEYFRAMES, RARITY S/SS/SSS/LIMITED & BEAT-SYNC
+   ===================================================================== */
+@keyframes ml-vfx-orbit-kf {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ml-vfx-orbit-rev-kf {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes ml-vfx-float-kf {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(4px, -7px, 0) scale(1.15);
+    opacity: 1;
+  }
+}
+
+@keyframes ml-vfx-aurora-kf {
+  0%,
+  100% {
+    transform: translate3d(-4px, 0, 0) scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translate3d(6px, -3px, 0) scale(1.04);
+    opacity: 1;
+  }
+}
+
+@keyframes ml-vfx-lightning-kf {
+  0%,
+  78%,
+  100% {
+    opacity: 0.35;
+  }
+  82%,
+  90% {
+    opacity: 1;
+    filter: drop-shadow(0 0 6px #67e8f9);
+  }
+  86% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes ml-vfx-shooting-kf {
+  0% {
+    transform: translate3d(-24px, -12px, 0);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.95;
+  }
+  70% {
+    transform: translate3d(38px, 18px, 0);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(38px, 18px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes ml-vfx-wing-kf {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.045, 0.97);
+  }
+}
+
+@keyframes ml-vfx-twinkle-kf {
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes ml-vfx-eq-kf {
+  0%,
+  100% {
+    transform: scaleY(0.45);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes ml-vfx-ripple-kf {
+  0% {
+    transform: scale(0.45);
+    opacity: 0.92;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+.ml-vfx-orbit-slow {
+  animation: ml-vfx-orbit-kf 12s linear infinite;
+}
+.ml-vfx-orbit-rev {
+  animation: ml-vfx-orbit-rev-kf 9s linear infinite;
+}
+.ml-vfx-orbit-svg {
+  animation: ml-vfx-orbit-kf 11s linear infinite;
+}
+.ml-vfx-orbit-rev-svg {
+  animation: ml-vfx-orbit-rev-kf 8.5s linear infinite;
+}
+.ml-vfx-sheen-sweep {
+  animation: ml-shimmer-sweep 4.2s ease-in-out infinite;
+}
+.ml-vfx-float-a {
+  animation: ml-vfx-float-kf 3.4s ease-in-out infinite;
+}
+.ml-vfx-float-b {
+  animation: ml-vfx-float-kf 4.2s ease-in-out 1.1s infinite;
+}
+.ml-vfx-aurora-svg {
+  animation: ml-vfx-aurora-kf 6.5s ease-in-out infinite;
+}
+.ml-vfx-lightning-svg {
+  animation: ml-vfx-lightning-kf 3.2s ease-in-out infinite;
+}
+.ml-vfx-shooting-svg {
+  animation: ml-vfx-shooting-kf 3.6s ease-out infinite;
+}
+.ml-vfx-breathe-svg {
+  animation: ml-frame-pulse 3.2s ease-in-out infinite;
+}
+.ml-vfx-wing-svg {
+  animation: ml-vfx-wing-kf 3.4s ease-in-out infinite;
+}
+.ml-vfx-spark-twinkle {
+  animation: ml-vfx-twinkle-kf 2.2s ease-in-out infinite;
+}
+.ml-vfx-spark-twinkle-delay {
+  animation: ml-vfx-twinkle-kf 2.6s ease-in-out 0.9s infinite;
+}
+.ml-vfx-eq-bar {
+  transform-origin: bottom center;
+  animation: ml-vfx-eq-kf 1.2s ease-in-out infinite;
+}
+.ml-vfx-ripple-ring {
+  animation: ml-vfx-ripple-kf 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.ml-vfx-vinyl-spin {
+  animation: ml-vfx-orbit-kf 7s linear infinite;
+}
+
+/* Rarity AAA Styles (S / SS / SSS / LIMITED) */
+.ml-rarity-badge-sss {
+  background: linear-gradient(110deg, #f59e0b, #fde047, #38bdf8, #c084fc, #f59e0b);
+  background-size: 260% 100%;
+  color: #090d1a;
+  animation: ml-gradient-flow 2.8s ease infinite;
+  box-shadow: 0 0 12px -2px rgba(250, 204, 21, 0.65);
+}
+
+.ml-rarity-badge-limited {
+  background: linear-gradient(110deg, #e11d48, #fb7185, #f59e0b, #e11d48);
+  background-size: 240% 100%;
+  color: #ffffff;
+  animation: ml-gradient-flow 2.6s ease infinite;
+  box-shadow: 0 0 12px -2px rgba(244, 63, 94, 0.6);
+}
+
+.ml-rarity-card-supreme {
+  box-shadow: 0 0 0 1.5px rgba(250, 204, 21, 0.58), 0 12px 28px -12px rgba(56, 189, 248, 0.45);
+}
+
+.ml-rarity-card-limited {
+  box-shadow: 0 0 0 1.5px rgba(251, 113, 133, 0.62), 0 12px 28px -12px rgba(244, 63, 94, 0.48);
+}
+
+/* Content Visibility & Offscreen Pause for Zero-Lag Shop Grid */
+.ml-virtual-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 260px 330px;
+}
+
+.ml-offscreen-paused *,
+.ml-offscreen-paused *::before,
+.ml-offscreen-paused *::after {
+  animation-play-state: paused !important;
+}
+
+/* Beat-Sync Audio-Reactive GPU Glow (--ml-beat-bass, --ml-beat-pulse, --ml-beat-hue) */
+.ml-beat-reactive-bg {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 280ms ease;
+  will-change: transform, opacity, filter;
+}
+
+html[data-beat-sync='on'] .ml-beat-reactive-bg {
+  opacity: calc(0.12 + var(--ml-beat-bass, 0) * 0.24);
+  transform: scale(calc(1 + var(--ml-beat-pulse, 0) * 0.035));
+  filter: hue-rotate(calc(var(--ml-beat-hue, 0) * 140deg));
+}
+
+html[data-beat-sync='on'] .ml-bg-effects-canvas {
+  filter: brightness(calc(1 + var(--ml-beat-bass, 0) * 0.28))
+    saturate(calc(1 + var(--ml-beat-pulse, 0) * 0.35));
+}
+
+html[data-beat-sync='on'] .ml-avatar-shell {
+  transform: scale(calc(1 + var(--ml-beat-pulse, 0) * 0.04));
+  filter: drop-shadow(
+    0 0 calc(4px + var(--ml-beat-bass, 0) * 12px)
+      hsla(calc(210 + var(--ml-beat-hue, 0) * 150), 90%, 62%, calc(0.35 + var(--ml-beat-bass, 0) * 0.45))
+  );
+}
+
+/* =====================================================================
+   7. REDUCE MOTION & LOW-SPEC SAFETY OVERRIDES
    ===================================================================== */
 html[data-reduce-motion='true'] .ml-effects-canvas,
-html[data-low-spec='true'] .ml-effects-canvas {
+html[data-low-spec='true'] .ml-effects-canvas,
+html[data-reduce-motion='true'] .ml-beat-reactive-bg,
+html[data-low-spec='true'] .ml-beat-reactive-bg {
   display: none !important;
+}
+
+html[data-reduce-motion='true'] .ml-vfx-orbit-slow,
+html[data-reduce-motion='true'] .ml-vfx-orbit-rev,
+html[data-reduce-motion='true'] .ml-vfx-orbit-svg,
+html[data-reduce-motion='true'] .ml-vfx-orbit-rev-svg,
+html[data-reduce-motion='true'] .ml-vfx-sheen-sweep,
+html[data-reduce-motion='true'] .ml-vfx-float-a,
+html[data-reduce-motion='true'] .ml-vfx-float-b,
+html[data-reduce-motion='true'] .ml-vfx-aurora-svg,
+html[data-reduce-motion='true'] .ml-vfx-lightning-svg,
+html[data-reduce-motion='true'] .ml-vfx-shooting-svg,
+html[data-reduce-motion='true'] .ml-vfx-breathe-svg,
+html[data-reduce-motion='true'] .ml-vfx-wing-svg,
+html[data-reduce-motion='true'] .ml-vfx-spark-twinkle,
+html[data-reduce-motion='true'] .ml-vfx-spark-twinkle-delay,
+html[data-reduce-motion='true'] .ml-vfx-eq-bar,
+html[data-reduce-motion='true'] .ml-vfx-ripple-ring,
+html[data-reduce-motion='true'] .ml-vfx-vinyl-spin,
+html[data-reduce-motion='true'] .ml-rarity-badge-sss,
+html[data-reduce-motion='true'] .ml-rarity-badge-limited,
+html[data-low-spec='true'] .ml-vfx-orbit-slow,
+html[data-low-spec='true'] .ml-vfx-orbit-rev,
+html[data-low-spec='true'] .ml-vfx-orbit-svg,
+html[data-low-spec='true'] .ml-vfx-orbit-rev-svg,
+html[data-low-spec='true'] .ml-vfx-sheen-sweep,
+html[data-low-spec='true'] .ml-vfx-float-a,
+html[data-low-spec='true'] .ml-vfx-float-b,
+html[data-low-spec='true'] .ml-vfx-aurora-svg,
+html[data-low-spec='true'] .ml-vfx-lightning-svg,
+html[data-low-spec='true'] .ml-vfx-shooting-svg,
+html[data-low-spec='true'] .ml-vfx-breathe-svg,
+html[data-low-spec='true'] .ml-vfx-wing-svg,
+html[data-low-spec='true'] .ml-vfx-spark-twinkle,
+html[data-low-spec='true'] .ml-vfx-spark-twinkle-delay,
+html[data-low-spec='true'] .ml-vfx-eq-bar,
+html[data-low-spec='true'] .ml-vfx-ripple-ring,
+html[data-low-spec='true'] .ml-vfx-vinyl-spin,
+html[data-low-spec='true'] .ml-rarity-badge-sss,
+html[data-low-spec='true'] .ml-rarity-badge-limited {
+  animation: none !important;
 }
 
 html[data-reduce-motion='true'] .ml-card-3d-tilt:hover,

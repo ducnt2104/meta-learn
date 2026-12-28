@@ -71,6 +71,13 @@ export const GROUP_LABELS: Record<PaletteGroupId, string> = {
 
 const EXTRA_QUICK_NAV: PaletteNavDestination[] = [
   {
+    id: 'nav_events',
+    label: 'Sự kiện & Ưu đãi',
+    to: '/events',
+    keywords: 'su kien event 2x mlc mld qua tang dua top uu dai',
+    iconKey: 'quests',
+  },
+  {
     id: 'nav_duel',
     label: 'Đấu trường Tri thức 1v1',
     to: '/duel',

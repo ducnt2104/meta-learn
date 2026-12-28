@@ -10,9 +10,14 @@ import React, {
 import { BGM_PACKS_CATALOG, getBgmPackById } from '@/catalog';
 import {
   focusBgmEngine,
-  getFocusBgmCatalog16,
+  getFocusBgmCatalog,
   type AmbientDspMode,
 } from '@/effects/bgmEngine';
+import {
+  beatSyncEngine,
+  type BeatSyncFrame,
+  type BeatSyncSubscriber,
+} from '@/effects/beatSyncEngine';
 import {
   ensureAudioUnlocked,
   playSfx as triggerSoundEngineSfx,
@@ -21,6 +26,13 @@ import {
   type SfxEventName,
 } from '@/effects/soundEngine';
 import { api, getAuthToken } from '@/lib/api';
+import {
+  clampVoiceRate,
+  DEFAULT_NEURAL_VOICE_PACKS,
+  fetchNeuralVoices,
+  synthesizeNeuralTts,
+  type NeuralVoicePack,
+} from '@/lib/apiV6Audio';
 import { audioValidateUriWasm } from '@/lib/wasm';
 
 export const AUDIO_PREFS_STORAGE_KEY = 'metalearn_audio_prefs_v3';
@@ -28,6 +40,13 @@ export const DEFAULT_MAX_PLAYLISTS = 3;
 
 export type AudioSourceMode = 'bgm' | 'custom_uri';
 export type RepeatMode = 'none' | 'one' | 'all';
+
+export interface SpeakVoiceOptions {
+  voiceId?: string;
+  rate?: number;
+  pitch?: number;
+  lang?: string;
+}
 
 export interface CustomAudioTrack {
   id: string;
@@ -58,6 +77,9 @@ export interface AudioPrefsSnapshot {
   voiceMuted: boolean;
   ambientMode: AmbientDspMode;
   activeBgmPackId: string;
+  voicePackId: string;
+  voiceRate: number;
+  beatSyncEnabled: boolean;
   sourceMode: AudioSourceMode;
   repeatMode: RepeatMode;
   shuffle: boolean;
@@ -78,7 +100,7 @@ export interface ResolvedAudioUriResult {
 }
 
 export interface AudioContextValue {
-  // Independent multi-channel volume & mute controls (BGM, SFX, Ambient DSP, Voice/IPA)
+  // Independent 4-channel volume & mute controls (BGM, SFX, Ambient, Voice)
   bgmVolume: number;
   sfxVolume: number;
   ambientVolume: number;
@@ -121,7 +143,7 @@ export interface AudioContextValue {
   clearError: () => void;
   fallbackToBgm: () => void;
 
-  // Custom Audio URI Streamer & Personal Playlists
+  // Custom Audio Streamer & Personal Playlists
   playlists: AudioPlaylist[];
   activePlaylistId: string;
   activeTrackId: string | null;
@@ -139,12 +161,32 @@ export interface AudioContextValue {
   resolveCustomUri: (rawUrl: string) => Promise<ResolvedAudioUriResult>;
   expandPlaylistSlots: (extraSlots: number) => void;
 
-  // SFX & Voice (Web Speech / IPA)
+  // Pro SFX & Neural TTS Voice Studio
   playSfx: (event: SfxEventName, packId?: string) => void;
-  speakVoice: (text: string, lang?: string) => boolean;
+  speakVoice: (text: string, langOrOpts?: string | SpeakVoiceOptions) => boolean;
   stopVoice: () => void;
   voiceSpeaking: boolean;
+  voiceLoading: boolean;
+  voicePackId: string;
+  setVoicePackId: (voiceId: string) => void;
+  voiceRate: number;
+  setVoiceRate: (rate: number) => void;
+  availableVoices: NeuralVoicePack[];
+  previewVoice: (voiceId: string) => Promise<boolean>;
+
+  // Audio-Reactive Beat-Sync & Live Spectrum Visualizer
+  beatSyncEnabled: boolean;
+  setBeatSyncEnabled: (enabled: boolean) => void;
+  toggleBeatSync: () => void;
+  subscribeSpectrum: (cb: BeatSyncSubscriber, barCount?: number) => () => void;
+  getLatestBeatFrame: () => BeatSyncFrame;
 }
+
+type WebkitAudioWindow = Window &
+  typeof globalThis & {
+    AudioContext?: typeof AudioContext;
+    webkitAudioContext?: typeof AudioContext;
+  };
 
 export function validateAudioUriFormat(rawUrl: string): {
   valid: boolean;
@@ -163,6 +205,15 @@ export function validateAudioUriFormat(rawUrl: string): {
   };
 }
 
+function prefersReducedMotionDefault(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
 function createDefaultPrefs(): AudioPrefsSnapshot {
   const defaultPlaylist: AudioPlaylist = {
     id: 'pl_focus_default',
@@ -174,13 +225,16 @@ function createDefaultPrefs(): AudioPrefsSnapshot {
     bgmVolume: 0.35,
     sfxVolume: 0.45,
     ambientVolume: 0.3,
-    voiceVolume: 0.85,
+    voiceVolume: 0.88,
     bgmMuted: false,
     sfxMuted: false,
     ambientMuted: false,
     voiceMuted: false,
     ambientMode: 'off',
     activeBgmPackId: BGM_PACKS_CATALOG[2]?.id ?? BGM_PACKS_CATALOG[0]?.id ?? 'bgm_lofi_hoc_tap',
+    voicePackId: DEFAULT_NEURAL_VOICE_PACKS[0].id,
+    voiceRate: 1.0,
+    beatSyncEnabled: !prefersReducedMotionDefault(),
     sourceMode: 'bgm',
     repeatMode: 'all',
     shuffle: false,
@@ -194,7 +248,18 @@ function createDefaultPrefs(): AudioPrefsSnapshot {
 function isKnownBgmId(id?: string): boolean {
   if (!id) return false;
   if (getBgmPackById(id)) return true;
-  return getFocusBgmCatalog16().some((b) => b.id === id);
+  return getFocusBgmCatalog().some((b) => b.id === id);
+}
+
+function isKnownVoiceId(id?: string): boolean {
+  if (!id) return false;
+  return DEFAULT_NEURAL_VOICE_PACKS.some((v) => v.id === id);
+}
+
+function clamp01(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(1, n));
 }
 
 function loadSavedPrefs(): AudioPrefsSnapshot {
@@ -225,6 +290,15 @@ function loadSavedPrefs(): AudioPrefsSnapshot {
         parsed.activeBgmPackId && isKnownBgmId(parsed.activeBgmPackId)
           ? parsed.activeBgmPackId
           : fallback.activeBgmPackId,
+      voicePackId:
+        parsed.voicePackId && isKnownVoiceId(parsed.voicePackId)
+          ? parsed.voicePackId
+          : fallback.voicePackId,
+      voiceRate: clampVoiceRate(parsed.voiceRate),
+      beatSyncEnabled:
+        typeof parsed.beatSyncEnabled === 'boolean'
+          ? parsed.beatSyncEnabled
+          : fallback.beatSyncEnabled,
       sourceMode: parsed.sourceMode === 'custom_uri' ? 'custom_uri' : 'bgm',
       repeatMode:
         parsed.repeatMode === 'none' || parsed.repeatMode === 'one' || parsed.repeatMode === 'all'
@@ -241,18 +315,17 @@ function loadSavedPrefs(): AudioPrefsSnapshot {
   }
 }
 
-function clamp01(val: unknown, fallback: number): number {
-  const n = typeof val === 'number' ? val : Number(val);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(0, Math.min(1, n));
-}
-
 function inferTitleFromUrl(url: string): string {
   try {
     const parsed = new URL(url);
     const seg = parsed.pathname.split('/').filter(Boolean).pop();
     if (seg) {
-      return decodeURIComponent(seg).replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[-_]+/g, ' ').trim() || parsed.hostname;
+      return (
+        decodeURIComponent(seg)
+          .replace(/\.[a-z0-9]{2,5}$/i, '')
+          .replace(/[-_]+/g, ' ')
+          .trim() || parsed.hostname
+      );
     }
     return parsed.hostname;
   } catch {
@@ -270,15 +343,37 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [durationSec, setDurationSec] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [voiceSpeaking, setVoiceSpeaking] = useState(false);
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [availableVoices, setAvailableVoices] = useState<NeuralVoicePack[]>(() => [
+    ...DEFAULT_NEURAL_VOICE_PACKS,
+  ]);
 
   const htmlAudioRef = useRef<HTMLAudioElement | null>(null);
   const syncTimerRef = useRef<number | null>(null);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
+  const voicesRef = useRef(availableVoices);
+  voicesRef.current = availableVoices;
 
-  // Ensure Web Audio unlocks on first user gesture
+  // Dedicated Neural TTS playback refs (Web Audio GainNode + HTMLAudioElement fallback)
+  const voiceCtxRef = useRef<AudioContext | null>(null);
+  const voiceGainRef = useRef<GainNode | null>(null);
+  const voiceSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const voiceElRef = useRef<HTMLAudioElement | null>(null);
+  const voiceBlobUrlRef = useRef<string | null>(null);
+  const voiceAbortRef = useRef<AbortController | null>(null);
+  const voiceReqIdRef = useRef(0);
+
+  // Ensure Web Audio unlocks on first user gesture & fetch live voice catalog
   useEffect(() => {
     ensureAudioUnlocked();
+    const ac = new AbortController();
+    void fetchNeuralVoices(ac.signal).then((voices) => {
+      if (!ac.signal.aborted && voices.length > 0) {
+        setAvailableVoices(voices);
+      }
+    });
+    return () => ac.abort();
   }, []);
 
   // Sync SFX volume & mute to soundEngine
@@ -297,11 +392,32 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [prefs.bgmVolume, prefs.bgmMuted]);
 
-  // Sync Ambient DSP channel (off-main-thread AudioWorklet)
+  // Sync Ambient channel
   useEffect(() => {
     focusBgmEngine.setAmbientVolume(prefs.ambientVolume);
     focusBgmEngine.setAmbientMuted(prefs.ambientMuted);
   }, [prefs.ambientVolume, prefs.ambientMuted]);
+
+  // Sync Voice channel gain live
+  useEffect(() => {
+    const vol = prefs.voiceMuted ? 0 : clamp01(prefs.voiceVolume, 0.88);
+    if (voiceGainRef.current && voiceCtxRef.current && voiceCtxRef.current.state !== 'closed') {
+      try {
+        voiceGainRef.current.gain.setTargetAtTime(vol, voiceCtxRef.current.currentTime, 0.03);
+      } catch {
+        voiceGainRef.current.gain.value = vol;
+      }
+    }
+    if (voiceElRef.current) {
+      voiceElRef.current.volume = vol;
+      voiceElRef.current.muted = prefs.voiceMuted;
+    }
+  }, [prefs.voiceVolume, prefs.voiceMuted]);
+
+  // Sync Audio-Reactive Beat-Sync loop with play state & toggle
+  useEffect(() => {
+    beatSyncEngine.setState(isPlaying, prefs.beatSyncEnabled);
+  }, [isPlaying, prefs.beatSyncEnabled]);
 
   // Persist locally + debounced sync to backend when authenticated
   useEffect(() => {
@@ -341,7 +457,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             })),
           })
           .catch(() => {
-            // Keep local persistence intact if backend endpoint unavailable or offline
+            // Keep local persistence intact if backend unavailable or offline
           });
       }, 1200);
     }
@@ -384,9 +500,12 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         sourceMode: 'bgm',
       }));
       const started = focusBgmEngine.start(targetId, 1.5);
+      if (started) {
+        beatSyncEngine.attachAnalyser(focusBgmEngine.getAnalyserNode());
+      }
       setIsPlaying(started);
     },
-    [stopHtmlAudio]
+    [stopHtmlAudio],
   );
 
   const setAmbientMode = useCallback((mode: AmbientDspMode) => {
@@ -407,7 +526,6 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, error: check.error || 'Đường dẫn âm thanh không hợp lệ.' };
     }
 
-    // Attempt backend resolver first (handles proxy streaming, Range headers, CORS & SSRF checks)
     try {
       const res = await api.post<{
         stream_url?: string;
@@ -435,7 +553,6 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
       }
     } catch (err) {
-      // If backend explicitly rejected for security/unsupported URL, surface message unless direct audio works
       if (!check.isDirectAudio) {
         const msg =
           err instanceof Error && err.message
@@ -445,7 +562,6 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    // Direct audio URL fallback for public direct MP3/OGG/WAV/M4A streams
     if (check.isDirectAudio) {
       return {
         ok: true,
@@ -529,7 +645,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const audioEl = ensureHtmlAudio();
       if (!audioEl) {
         setIsLoadingStream(false);
-        setErrorMessage('Trình duyệt không hỗ trợ phát âm thanh HTML5.');
+        setErrorMessage('Trình duyệt hiện tại không hỗ trợ phát luồng âm thanh này.');
         return false;
       }
 
@@ -537,6 +653,13 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         audioEl.src = streamUrl;
         audioEl.volume = prefsRef.current.bgmMuted ? 0 : prefsRef.current.bgmVolume;
         audioEl.muted = prefsRef.current.bgmMuted;
+
+        // Attach HTMLAudioElement to shared AnalyserNode so Beat-Sync reacts to custom streams too!
+        const analyser = focusBgmEngine.attachHtmlAudioElement(audioEl);
+        if (analyser) {
+          beatSyncEngine.attachAnalyser(analyser);
+        }
+
         await audioEl.play();
         setIsPlaying(true);
         setIsLoadingStream(false);
@@ -545,11 +668,11 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           try {
             navigator.mediaSession.metadata = new MediaMetadata({
               title: track.title,
-              artist: track.artist || 'MetaLearn AI Study Audio',
+              artist: track.artist || 'MetaLearn AI',
               album: pl.name,
             });
           } catch {
-            // MediaMetadata optional in some environments
+            // MediaMetadata optional
           }
         }
         return true;
@@ -634,24 +757,329 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [ensureHtmlAudio, nextTrack]);
 
+  // ---- Neural TTS Voice Engine (Primary: /api/audio/tts + Client Cache; Offline-only silent fallback) ----
+  const revokeVoiceBlobUrl = useCallback(() => {
+    if (voiceBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(voiceBlobUrlRef.current);
+      } catch {
+        // ignore
+      }
+      voiceBlobUrlRef.current = null;
+    }
+  }, []);
+
+  const stopVoice = useCallback(() => {
+    voiceReqIdRef.current += 1;
+    if (voiceAbortRef.current) {
+      voiceAbortRef.current.abort();
+      voiceAbortRef.current = null;
+    }
+    if (voiceSourceRef.current) {
+      try {
+        voiceSourceRef.current.onended = null;
+        voiceSourceRef.current.stop();
+        voiceSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      voiceSourceRef.current = null;
+    }
+    if (voiceElRef.current) {
+      try {
+        voiceElRef.current.pause();
+        voiceElRef.current.src = '';
+      } catch {
+        // ignore
+      }
+    }
+    revokeVoiceBlobUrl();
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // ignore
+    }
+    setVoiceLoading(false);
+    setVoiceSpeaking(false);
+  }, [revokeVoiceBlobUrl]);
+
+  const ensureVoiceAudioGraph = useCallback((): {
+    ctx: AudioContext;
+    gain: GainNode;
+  } | null => {
+    if (typeof window === 'undefined') return null;
+    const w = window as WebkitAudioWindow;
+    const Ctor = w.AudioContext ?? w.webkitAudioContext;
+    if (!Ctor) return null;
+    try {
+      if (!voiceCtxRef.current || voiceCtxRef.current.state === 'closed') {
+        const ctx = new Ctor();
+        const gain = ctx.createGain();
+        gain.gain.value = prefsRef.current.voiceMuted
+          ? 0
+          : clamp01(prefsRef.current.voiceVolume, 0.88);
+        gain.connect(ctx.destination);
+        voiceCtxRef.current = ctx;
+        voiceGainRef.current = gain;
+      }
+      if (voiceCtxRef.current.state === 'suspended') {
+        void voiceCtxRef.current.resume().catch(() => {});
+      }
+      return voiceGainRef.current
+        ? { ctx: voiceCtxRef.current, gain: voiceGainRef.current }
+        : null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const playVoiceMp3Buffer = useCallback(
+    async (buffer: ArrayBuffer, reqId: number): Promise<boolean> => {
+      if (reqId !== voiceReqIdRef.current) return false;
+      const vol = prefsRef.current.voiceMuted ? 0 : clamp01(prefsRef.current.voiceVolume, 0.88);
+
+      // 1. Primary playback via Web Audio GainNode (precise volume control + instant start)
+      const graph = ensureVoiceAudioGraph();
+      if (graph) {
+        try {
+          if (graph.ctx.state === 'suspended') {
+            await graph.ctx.resume().catch(() => {});
+          }
+          const decoded = await graph.ctx.decodeAudioData(buffer.slice(0));
+          if (reqId !== voiceReqIdRef.current) return false;
+          graph.gain.gain.value = vol;
+          const src = graph.ctx.createBufferSource();
+          src.buffer = decoded;
+          src.connect(graph.gain);
+          voiceSourceRef.current = src;
+          setVoiceLoading(false);
+          setVoiceSpeaking(true);
+          src.onended = () => {
+            try {
+              src.disconnect();
+            } catch {
+              // ignore
+            }
+            if (voiceSourceRef.current === src) {
+              voiceSourceRef.current = null;
+            }
+            if (reqId === voiceReqIdRef.current) {
+              setVoiceSpeaking(false);
+            }
+          };
+          src.start(0);
+          return true;
+        } catch {
+          // Fall through cleanly to HTMLAudioElement playback
+        }
+      }
+
+      // 2. Fallback via HTMLAudioElement Blob URL (revoked cleanly on finish/stop)
+      if (typeof Audio === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) {
+        return false;
+      }
+      try {
+        if (reqId !== voiceReqIdRef.current) return false;
+        revokeVoiceBlobUrl();
+        const blob = new Blob([buffer], { type: 'audio/mpeg' });
+        const objectUrl = URL.createObjectURL(blob);
+        voiceBlobUrlRef.current = objectUrl;
+        const el = voiceElRef.current ?? new Audio();
+        voiceElRef.current = el;
+        el.src = objectUrl;
+        el.volume = vol;
+        el.muted = prefsRef.current.voiceMuted;
+        el.onended = () => {
+          revokeVoiceBlobUrl();
+          if (reqId === voiceReqIdRef.current) setVoiceSpeaking(false);
+        };
+        el.onerror = () => {
+          revokeVoiceBlobUrl();
+          if (reqId === voiceReqIdRef.current) {
+            setVoiceLoading(false);
+            setVoiceSpeaking(false);
+          }
+        };
+        await el.play();
+        if (reqId !== voiceReqIdRef.current) {
+          el.pause();
+          revokeVoiceBlobUrl();
+          return false;
+        }
+        setVoiceLoading(false);
+        setVoiceSpeaking(true);
+        return true;
+      } catch {
+        revokeVoiceBlobUrl();
+        return false;
+      }
+    },
+    [ensureVoiceAudioGraph, revokeVoiceBlobUrl],
+  );
+
+  const speakOfflineFallbackSilent = useCallback((text: string, lang: string, rate: number): boolean => {
+    if (
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      typeof SpeechSynthesisUtterance === 'undefined'
+    ) {
+      return false;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = lang;
+      utter.volume = clamp01(prefsRef.current.voiceVolume, 0.88);
+      utter.rate = clampVoiceRate(rate);
+      utter.onstart = () => setVoiceSpeaking(true);
+      utter.onend = () => setVoiceSpeaking(false);
+      utter.onerror = () => setVoiceSpeaking(false);
+      window.speechSynthesis.speak(utter);
+      return true;
+    } catch {
+      setVoiceSpeaking(false);
+      return false;
+    }
+  }, []);
+
+  const triggerNeuralSpeech = useCallback(
+    async (text: string, opts: SpeakVoiceOptions = {}): Promise<boolean> => {
+      const clean = text.trim();
+      if (!clean || prefsRef.current.voiceMuted || prefsRef.current.voiceVolume <= 0.01) {
+        return false;
+      }
+
+      stopVoice();
+      const reqId = voiceReqIdRef.current;
+      const ac = new AbortController();
+      voiceAbortRef.current = ac;
+
+      const selectedVoiceId = (() => {
+        if (opts.voiceId) return opts.voiceId;
+        const currentPack =
+          voicesRef.current.find((v) => v.id === prefsRef.current.voicePackId) ??
+          DEFAULT_NEURAL_VOICE_PACKS[0];
+        if (
+          opts.lang &&
+          opts.lang.toLowerCase().startsWith('en') &&
+          !currentPack.locale.toLowerCase().startsWith('en')
+        ) {
+          return 'voice_en_aria';
+        }
+        if (
+          opts.lang &&
+          opts.lang.toLowerCase().startsWith('vi') &&
+          !currentPack.locale.toLowerCase().startsWith('vi')
+        ) {
+          return 'voice_vi_hoaimy';
+        }
+        return currentPack.id;
+      })();
+
+      const rate = clampVoiceRate(opts.rate ?? prefsRef.current.voiceRate);
+      const pitch = typeof opts.pitch === 'number' ? opts.pitch : 0;
+      const voiceMeta =
+        voicesRef.current.find((v) => v.id === selectedVoiceId) ?? DEFAULT_NEURAL_VOICE_PACKS[0];
+      const effectiveLang = opts.lang || voiceMeta.locale || 'vi-VN';
+
+      setVoiceLoading(true);
+
+      try {
+        const result = await synthesizeNeuralTts({
+          text: clean,
+          voiceId: selectedVoiceId,
+          rate,
+          pitch,
+          lang: effectiveLang,
+          signal: ac.signal,
+        });
+        if (reqId !== voiceReqIdRef.current || ac.signal.aborted) {
+          return false;
+        }
+        const played = await playVoiceMp3Buffer(result.buffer, reqId);
+        if (!played && reqId === voiceReqIdRef.current) {
+          setVoiceLoading(false);
+          setVoiceSpeaking(false);
+        }
+        return played;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return false;
+        }
+        if (reqId !== voiceReqIdRef.current) {
+          return false;
+        }
+        setVoiceLoading(false);
+        // Silent graceful fallback ONLY when completely offline / uncached
+        return speakOfflineFallbackSilent(clean, effectiveLang, rate);
+      }
+    },
+    [playVoiceMp3Buffer, speakOfflineFallbackSilent, stopVoice],
+  );
+
+  const speakVoice = useCallback(
+    (text: string, langOrOpts?: string | SpeakVoiceOptions): boolean => {
+      const clean = text.trim();
+      if (!clean || prefsRef.current.voiceMuted || prefsRef.current.voiceVolume <= 0.01) {
+        return false;
+      }
+      const opts: SpeakVoiceOptions =
+        typeof langOrOpts === 'string' ? { lang: langOrOpts } : langOrOpts ?? {};
+      void triggerNeuralSpeech(clean, opts);
+      return true;
+    },
+    [triggerNeuralSpeech],
+  );
+
+  const previewVoice = useCallback(
+    async (voiceId: string): Promise<boolean> => {
+      const voice =
+        voicesRef.current.find((v) => v.id === voiceId) ??
+        DEFAULT_NEURAL_VOICE_PACKS.find((v) => v.id === voiceId) ??
+        DEFAULT_NEURAL_VOICE_PACKS[0];
+      if (prefsRef.current.voiceMuted) {
+        setPrefs((p) => ({ ...p, voiceMuted: false }));
+      }
+      return triggerNeuralSpeech(voice.sample_text, {
+        voiceId: voice.id,
+        rate: prefsRef.current.voiceRate,
+        lang: voice.locale,
+      });
+    },
+    [triggerNeuralSpeech],
+  );
+
   useEffect(() => {
     return () => {
+      stopVoice();
+      beatSyncEngine.dispose();
       focusBgmEngine.dispose();
+      if (voiceCtxRef.current && voiceCtxRef.current.state !== 'closed') {
+        void voiceCtxRef.current.close().catch(() => {});
+      }
       if (htmlAudioRef.current) {
         htmlAudioRef.current.pause();
         htmlAudioRef.current.src = '';
       }
     };
-  }, []);
+  }, [stopVoice]);
 
   const togglePlay = useCallback(() => {
     if (isPlaying) {
       pauseAudio();
       return;
     }
-    if (prefsRef.current.sourceMode === 'custom_uri' && activePlaylist && prefsRef.current.activeTrackId) {
+    if (
+      prefsRef.current.sourceMode === 'custom_uri' &&
+      activePlaylist &&
+      prefsRef.current.activeTrackId
+    ) {
       const audioEl = htmlAudioRef.current;
       if (audioEl && audioEl.src) {
+        const analyser = focusBgmEngine.attachHtmlAudioElement(audioEl);
+        if (analyser) beatSyncEngine.attachAnalyser(analyser);
         audioEl
           .play()
           .then(() => setIsPlaying(true))
@@ -727,7 +1155,10 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const addTrackToPlaylist = useCallback(
-    (playlistId: string, track: Omit<CustomAudioTrack, 'id' | 'addedAt'>): CustomAudioTrack | null => {
+    (
+      playlistId: string,
+      track: Omit<CustomAudioTrack, 'id' | 'addedAt'>,
+    ): CustomAudioTrack | null => {
       const check = validateAudioUriFormat(track.url);
       if (!check.valid || !check.normalized) return null;
       const created: CustomAudioTrack = {
@@ -771,44 +1202,28 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     triggerSoundEngineSfx(event, { packId, volume: prefsRef.current.sfxVolume });
   }, []);
 
-  const stopVoice = useCallback(() => {
-    try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    } catch {
-      // speechSynthesis unavailable
-    }
-    setVoiceSpeaking(false);
+  const setVoicePackId = useCallback((voiceId: string) => {
+    if (!voiceId) return;
+    setPrefs((p) => ({ ...p, voicePackId: voiceId }));
   }, []);
 
-  const speakVoice = useCallback(
-    (text: string, lang = 'en-US'): boolean => {
-      const clean = text.trim();
-      if (!clean || prefsRef.current.voiceMuted || prefsRef.current.voiceVolume <= 0.01) {
-        return false;
-      }
-      if (typeof window === 'undefined' || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
-        return false;
-      }
-      try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(clean);
-        utter.lang = lang;
-        utter.volume = clamp01(prefsRef.current.voiceVolume, 0.85);
-        utter.rate = 0.96;
-        utter.onstart = () => setVoiceSpeaking(true);
-        utter.onend = () => setVoiceSpeaking(false);
-        utter.onerror = () => setVoiceSpeaking(false);
-        window.speechSynthesis.speak(utter);
-        return true;
-      } catch {
-        setVoiceSpeaking(false);
-        return false;
-      }
-    },
-    [],
-  );
+  const setVoiceRate = useCallback((rate: number) => {
+    setPrefs((p) => ({ ...p, voiceRate: clampVoiceRate(rate) }));
+  }, []);
+
+  const setBeatSyncEnabled = useCallback((enabled: boolean) => {
+    setPrefs((p) => ({ ...p, beatSyncEnabled: Boolean(enabled) }));
+  }, []);
+
+  const toggleBeatSync = useCallback(() => {
+    setPrefs((p) => ({ ...p, beatSyncEnabled: !p.beatSyncEnabled }));
+  }, []);
+
+  const subscribeSpectrum = useCallback((cb: BeatSyncSubscriber, barCount = 16) => {
+    return beatSyncEngine.subscribe(cb, barCount);
+  }, []);
+
+  const getLatestBeatFrame = useCallback(() => beatSyncEngine.getLatestFrame(), []);
 
   const value = useMemo<AudioContextValue>(
     () => ({
@@ -871,6 +1286,18 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       speakVoice,
       stopVoice,
       voiceSpeaking,
+      voiceLoading,
+      voicePackId: prefs.voicePackId,
+      setVoicePackId,
+      voiceRate: prefs.voiceRate,
+      setVoiceRate,
+      availableVoices,
+      previewVoice,
+      beatSyncEnabled: prefs.beatSyncEnabled,
+      setBeatSyncEnabled,
+      toggleBeatSync,
+      subscribeSpectrum,
+      getLatestBeatFrame,
     }),
     [
       prefs,
@@ -900,6 +1327,15 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       speakVoice,
       stopVoice,
       voiceSpeaking,
+      voiceLoading,
+      setVoicePackId,
+      setVoiceRate,
+      availableVoices,
+      previewVoice,
+      setBeatSyncEnabled,
+      toggleBeatSync,
+      subscribeSpectrum,
+      getLatestBeatFrame,
     ],
   );
 

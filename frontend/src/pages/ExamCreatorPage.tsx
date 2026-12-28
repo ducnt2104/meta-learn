@@ -43,6 +43,7 @@ import {
   DEFAULT_EXAM_BOUNTY_POOL,
   ExamBountyPoolPanel,
 } from '@/components/exams/ExamBountyPoolPanel';
+import type { ExamBountyPoolV6 } from '@/lib/apiV6ExamAi';
 import { LoadingSpinner } from '@/components/EmptyState';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
@@ -69,7 +70,6 @@ import {
   type CodeAvailabilityResponse,
   type Difficulty,
   type Exam,
-  type ExamBountyPool,
   type ExamParseV2Metadata,
   type Question,
   type QuestionType,
@@ -185,8 +185,9 @@ export function ExamCreatorPage() {
   const [questions, setQuestions] = useState<Question[]>([]);
   const [passages, setPassages] = useState<ReadingPassage[]>([]);
   const [banks, setBanks] = useState<QuestionBank[]>([]);
-  const [bountyPool, setBountyPool] = useState<ExamBountyPool>(DEFAULT_EXAM_BOUNTY_POOL);
+  const [bountyPool, setBountyPool] = useState<ExamBountyPoolV6>(DEFAULT_EXAM_BOUNTY_POOL);
   const [lockedBountyFunded, setLockedBountyFunded] = useState<number>(0);
+  const [lockedBountyFundedMld, setLockedBountyFundedMld] = useState<number>(0);
   const [examThemeId, setExamThemeId] = useState<string>('exam_theme_default');
   const [allowStudentTheme, setAllowStudentTheme] = useState<boolean>(true);
 
@@ -304,14 +305,17 @@ export function ExamCreatorPage() {
         setExamThemeId(res.exam_theme_id || 'exam_theme_default');
         setAllowStudentTheme(res.allow_student_theme !== false);
         if (res.bounty_pool) {
+          const bp = res.bounty_pool as ExamBountyPoolV6;
           setBountyPool({
             ...DEFAULT_EXAM_BOUNTY_POOL,
-            ...res.bounty_pool,
+            ...bp,
           });
-          setLockedBountyFunded(res.bounty_pool.total_funded || 0);
+          setLockedBountyFunded(bp.total_funded || 0);
+          setLockedBountyFundedMld(bp.total_funded_mld || 0);
         } else {
           setBountyPool(DEFAULT_EXAM_BOUNTY_POOL);
           setLockedBountyFunded(0);
+          setLockedBountyFundedMld(0);
         }
         if (res.anti_cheat_config) setAntiCheat(res.anti_cheat_config);
         if (res.scoring_rule) setScoringRule(res.scoring_rule);
@@ -831,15 +835,18 @@ export function ExamCreatorPage() {
       if (accessPassword.trim()) {
         payload.access_password = accessPassword.trim();
       }
-      if (bountyPool.enabled || lockedBountyFunded > 0) {
-        const splitSum =
-          bountyPool.jackpot_splits_pct[0] +
-          bountyPool.jackpot_splits_pct[1] +
-          bountyPool.jackpot_splits_pct[2];
-        if (splitSum !== 100) {
-          toast.warning('Tổng tỷ lệ chia thưởng chung cuộc Top 1/2/3 phải đúng bằng 100%.');
-          setSaving(false);
-          return;
+      if (bountyPool.enabled || lockedBountyFunded > 0 || lockedBountyFundedMld > 0) {
+        const mode = bountyPool.reward_mode || 'top_rank';
+        if (mode === 'top_rank') {
+          const splitSum =
+            bountyPool.jackpot_splits_pct[0] +
+            bountyPool.jackpot_splits_pct[1] +
+            bountyPool.jackpot_splits_pct[2];
+          if (splitSum !== 100) {
+            toast.warning('Tổng tỷ lệ chia thưởng chung cuộc Top 1/2/3 phải đúng bằng 100%.');
+            setSaving(false);
+            return;
+          }
         }
         payload.bounty_pool = bountyPool;
       }
@@ -1706,6 +1713,7 @@ export function ExamCreatorPage() {
             examId={isEditing ? id : undefined}
             value={bountyPool}
             lockedFunded={lockedBountyFunded}
+            lockedFundedMld={lockedBountyFundedMld}
             onChange={setBountyPool}
           />
         </div>

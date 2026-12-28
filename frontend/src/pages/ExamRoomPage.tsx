@@ -30,6 +30,7 @@ import {
   Sigma,
   Sparkles,
   Trash2,
+  Trophy,
   WifiOff,
   X,
   XCircle,
@@ -50,6 +51,8 @@ import {
 } from '@/components/exams/PreExamThemePicker';
 import { DiagnosticGapReportCard } from '@/components/exams/DiagnosticGapReportCard';
 import { PostExamSectionAnalytics } from '@/components/exams/PostExamSectionAnalytics';
+import { AiWrongExplainStreamPanel } from '@/components/exams/AiWrongExplainStreamPanel';
+import { formatBountyPrizeSummary, optionIndexToLetter } from '@/lib/apiV6ExamAi';
 import { EmptyState, LoadingSpinner } from '@/components/EmptyState';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import { useAuth } from '@/contexts/AuthContext';
@@ -63,6 +66,7 @@ import {
   ApiError,
   buildExamGuestHeaders,
   buildProctorWsUrl,
+  createRemedialExamFromSubmission,
   explainQuestion,
   explainQuestionStream,
   getSocraticHint,
@@ -706,6 +710,9 @@ export function ExamRoomPage() {
   // Result state
   const [result, setResult] = useState<SubmissionResult | null>(null);
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('all');
+  const [submittedTab, setSubmittedTab] = useState<'overview' | 'leaderboard'>('overview');
+  const [arenaLeaderboardOpen, setArenaLeaderboardOpen] = useState(false);
+  const [creatingRemedial, setCreatingRemedial] = useState(false);
   const [syncedMistakeIndices, setSyncedMistakeIndices] = useState<Record<number, boolean>>({});
   const [syncingAllMistakes, setSyncingAllMistakes] = useState(false);
   const [syncingSingleMistakeIdx, setSyncingSingleMistakeIdx] = useState<number | null>(null);
@@ -1275,6 +1282,60 @@ export function ExamRoomPage() {
       flushServerAutosaveNow,
     ]
   );
+
+  // Guaranteed 5-second IndexedDB auto-save draft + background sync (zero answer loss on offline/F5!)
+  useEffect(() => {
+    if (phase !== 'taking' || !attemptId) return;
+    const persistDraftTick = () => {
+      const s = snapshotRefs.current;
+      if (!s.attemptId) return;
+      void saveExamDraft({
+        share_code: draftKey,
+        attempt_id: s.attemptId,
+        student_name: s.studentName,
+        class_name: s.className,
+        answers: s.answerState.mcq,
+        tf_answers: s.answerState.tf,
+        short_answers: s.answerState.short,
+        essay_texts: s.answerState.essayText,
+        essay_media: s.answerState.essayMedia,
+        question_timings: s.timingsMs,
+        tab_switch_count: s.tabSwitches,
+        updated_at: Date.now(),
+      }).then(() => setLastSavedAt(Date.now()));
+
+      persistSessionSnapshot(
+        {
+          answers: s.answerState,
+          tab_switch_count: s.tabSwitches,
+          dirty_sync: dirtySyncRef.current,
+        },
+        { silent: true }
+      );
+
+      if (
+        dirtySyncRef.current &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine &&
+        Date.now() - lastServerAutosaveAtRef.current >= SERVER_AUTOSAVE_MIN_INTERVAL_MS
+      ) {
+        flushServerAutosaveNow(s.answerState, s.tabSwitches);
+      }
+    };
+
+    const intervalId = window.setInterval(persistDraftTick, 5_000);
+    const onReconnect = () => {
+      const s = snapshotRefs.current;
+      if (s.attemptId && dirtySyncRef.current) {
+        flushServerAutosaveNow(s.answerState, s.tabSwitches);
+      }
+    };
+    window.addEventListener('online', onReconnect);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', onReconnect);
+    };
+  }, [phase, attemptId, draftKey, persistSessionSnapshot, flushServerAutosaveNow]);
 
   // Global keyboard shortcuts during exam taking (`1`-`4` select option A-D, `ArrowLeft`/`ArrowRight` navigate)
   // Strictly ignores focused inputs, textareas, selects, math-fields, and contenteditable elements!
@@ -2127,6 +2188,7 @@ export function ExamRoomPage() {
     const requireClass = shouldShowRequiredClassField(exam);
     const isEnded = exam.available_to ? Date.now() > new Date(exam.available_to).getTime() : false;
     const durationVal = exam.duration_minutes ?? 45;
+    const lobbyBountyPill = formatBountyPrizeSummary(exam.bounty_pool);
 
     return (
       <Layout>
@@ -2155,6 +2217,19 @@ export function ExamRoomPage() {
               {exam.has_password && (
                 <span className="badge-warning">
                   <Lock className="h-3 w-3" /> Có mật khẩu
+                </span>
+              )}
+              {lobbyBountyPill && (
+                <span
+                  title={lobbyBountyPill.detail}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                    lobbyBountyPill.active
+                      ? 'border-amber-400/60 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'border-line bg-surface-muted text-ink-muted'
+                  }`}
+                >
+                  <Coins className="h-3 w-3 text-amber-500" />
+                  {lobbyBountyPill.label}
                 </span>
               )}
             </div>
@@ -2253,7 +2328,7 @@ export function ExamRoomPage() {
             )}
           </div>
 
-          {exam.leaderboard_public && (
+          {submittedTab === 'overview' && exam.leaderboard_public && (
             <LeaderboardPanel
               shareCode={exam.share_code}
               initialMode={exam.leaderboard_mode}
@@ -2563,6 +2638,42 @@ export function ExamRoomPage() {
               {wrongTotal > 0 && isAuthenticated && submissionServerId && (
                 <button
                   type="button"
+                  disabled={creatingRemedial}
+                  onClick={() => {
+                    if (!submissionServerId) return;
+                    setCreatingRemedial(true);
+                    void createRemedialExamFromSubmission(submissionServerId)
+                      .then((res) => {
+                        const code = res.share_code || res.exam_id;
+                        toast.success(
+                          `Đã tạo bộ đề ôn tập ${res.question_count} câu sai dành riêng cho bạn!`
+                        );
+                        if (code) {
+                          navigate(`/exam/${encodeURIComponent(code)}`);
+                        }
+                      })
+                      .catch((err) => {
+                        toast.error(
+                          err instanceof Error
+                            ? err.message
+                            : 'Không thể tạo bộ đề ôn câu sai lúc này.'
+                        );
+                      })
+                      .finally(() => setCreatingRemedial(false));
+                  }}
+                  className="btn-accent text-xs font-semibold"
+                >
+                  {creatingRemedial ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Ôn lại các câu sai bằng AI
+                </button>
+              )}
+              {wrongTotal > 0 && isAuthenticated && submissionServerId && (
+                <button
+                  type="button"
                   disabled={syncingAllMistakes}
                   onClick={() => void handleSyncAllWrongToNotebook()}
                   className="btn-secondary text-xs"
@@ -2580,7 +2691,7 @@ export function ExamRoomPage() {
                   type="button"
                   disabled={syncingAllMistakes}
                   onClick={() => void handleReviewWrongOnly()}
-                  className="btn-accent text-xs"
+                  className="btn-secondary text-xs"
                 >
                   <Brain className="h-3.5 w-3.5" />
                   Ôn lại chỉ các câu sai
@@ -2595,8 +2706,107 @@ export function ExamRoomPage() {
             </div>
           </div>
 
+          {/* Post-Submit Navigation Tabs (Overview & Analysis vs Live Arena Leaderboard) */}
+          {exam.leaderboard_public && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-xl border border-line bg-surface-muted p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setSubmittedTab('overview')}
+                  className={`rounded-lg px-3.5 py-1.5 transition-colors ${
+                    submittedTab === 'overview'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  Phân tích & Chi tiết bài làm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubmittedTab('leaderboard')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 transition-colors ${
+                    submittedTab === 'leaderboard'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <Trophy className="h-3.5 w-3.5 text-amber-500" />
+                  Bảng xếp hạng Đấu trường
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Topic Strength / Weakness Breakdown */}
+          {submittedTab === 'overview' && access !== 'DISABLED' && rawDetails.length > 0 && (() => {
+            const bucketMap = new Map<string, { label: string; correct: number; total: number }>();
+            for (const item of rawDetails) {
+              const srcQ = questionById.get(item.question_id);
+              const rawTag = (item.topic_tag || srcQ?.topic_tag || srcQ?.chapter || '').trim();
+              const label = rawTag || SECTION_LABELS[item.section || srcQ?.section || 'PART_I'] || 'Kiến thức chung';
+              const entry = bucketMap.get(label) || { label, correct: 0, total: 0 };
+              entry.total += 1;
+              if (item.is_correct) entry.correct += 1;
+              bucketMap.set(label, entry);
+            }
+            const topicRows = Array.from(bucketMap.values())
+              .map((r) => ({ ...r, pct: Math.round((r.correct / Math.max(1, r.total)) * 100) }))
+              .sort((a, b) => a.pct - b.pct);
+            if (topicRows.length === 0) return null;
+            return (
+              <section className="card space-y-3 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-ink">
+                      Phân tích Điểm mạnh & Điểm yếu theo chuyên đề
+                    </h2>
+                    <p className="text-[11px] text-ink-muted">
+                      Xếp hạng từ chuyên đề cần củng cố ưu tiên đến chuyên đề bạn nắm vững nhất.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {topicRows.map((row) => {
+                    const tier =
+                      row.pct >= 80
+                        ? { label: 'Điểm mạnh', bar: 'bg-emerald-500', pill: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' }
+                        : row.pct >= 50
+                        ? { label: 'Cần củng cố', bar: 'bg-amber-500', pill: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' }
+                        : { label: 'Ưu tiên ôn lại', bar: 'bg-rose-500', pill: 'bg-rose-500/15 text-rose-700 dark:text-rose-300' };
+                    return (
+                      <div key={row.label} className="rounded-xl border border-line bg-surface-muted/35 p-3">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate font-semibold text-ink">{row.label}</span>
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${tier.pill}`}>
+                            {tier.label} · {row.pct}%
+                          </span>
+                        </div>
+                        <div className="mt-2 flex items-center gap-2">
+                          <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-muted">
+                            <div className={`h-full rounded-full ${tier.bar}`} style={{ width: `${row.pct}%` }} />
+                          </div>
+                          <span className="font-mono text-[11px] text-ink-muted">
+                            {row.correct}/{row.total}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })()}
+
+          {submittedTab === 'leaderboard' && exam.leaderboard_public && (
+            <LeaderboardPanel
+              shareCode={exam.share_code}
+              initialMode={exam.leaderboard_mode}
+              bountyPool={exam.bounty_pool}
+            />
+          )}
+
           {/* Instant Lightweight SVG Speed & Accuracy Analytics by Part (I-IV) + 1-Click Save Mistakes */}
-          {access !== 'DISABLED' && rawDetails.length > 0 && (
+          {submittedTab === 'overview' && access !== 'DISABLED' && rawDetails.length > 0 && (
             <PostExamSectionAnalytics
               details={rawDetails}
               questions={questions}
@@ -2609,7 +2819,7 @@ export function ExamRoomPage() {
           )}
 
           {/* Post-Exam Diagnostic Gap Analysis & 1-Click Practice */}
-          {access !== 'DISABLED' && (
+          {submittedTab === 'overview' && access !== 'DISABLED' && (
             <DiagnosticGapReportCard
               report={result.diagnostic_report}
               fallbackItems={rawDetails.map((d, idx) => {
@@ -2632,7 +2842,7 @@ export function ExamRoomPage() {
           )}
 
           {/* Instant Per-Question Answer Diff */}
-          {canShowFull && (
+          {submittedTab === 'overview' && canShowFull && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -2989,28 +3199,9 @@ export function ExamRoomPage() {
                       </div>
                     )}
 
-                    {/* OPT-IN ON-DEMAND AI EXPLANATION (ALL 4 TYPES — NEVER AUTO-CALLED) */}
+                    {/* OPT-IN ON-DEMAND AI EXPLANATION (v6 SSE Streaming + Stop + Continuation + Follow-up) */}
                     <div className="pt-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleExplainQuestion(d, mergedContent, mergedOptions, mergedStatements)
-                          }
-                          className="btn-secondary px-3 py-1.5 text-xs"
-                        >
-                          {isStreaming ? (
-                            <>
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-600" />
-                              Đang giải thích... (nhấn để dừng)
-                            </>
-                          ) : (
-                            <>
-                              <Sparkles className="h-3.5 w-3.5 text-accent-600 dark:text-accent-400" />
-                              Hỏi AI giải thích câu này
-                            </>
-                          )}
-                        </button>
                         {!d.is_correct && qt !== 'ESSAY' && isAuthenticated && submissionServerId && (
                           <button
                             type="button"
@@ -3033,6 +3224,27 @@ export function ExamRoomPage() {
                               : 'Lưu câu sai vào Sổ tay'}
                           </button>
                         )}
+                        {d.is_correct && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleExplainQuestion(d, mergedContent, mergedOptions, mergedStatements)
+                            }
+                            className="btn-secondary px-3 py-1.5 text-xs"
+                          >
+                            {isStreaming ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-600" />
+                                Đang giải thích... (nhấn để dừng)
+                              </>
+                            ) : (
+                              <>
+                                <Sparkles className="h-3.5 w-3.5 text-accent-600 dark:text-accent-400" />
+                                Hỏi AI giải thích thêm
+                              </>
+                            )}
+                          </button>
+                        )}
                         <Link
                           to="/shop?tab=utilities"
                           className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface-muted/50 px-2.5 py-1.5 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent-500 hover:text-accent-600"
@@ -3043,7 +3255,44 @@ export function ExamRoomPage() {
                         </Link>
                       </div>
 
-                      {aiExplanations[d.question_id] !== undefined && (
+                      {!d.is_correct && (
+                        <AiWrongExplainStreamPanel
+                          examCode={exam.share_code}
+                          buttonLabel="AI Giải thích câu sai"
+                          requestPayload={{
+                            exam_id: exam.id,
+                            question_id: d.question_id,
+                            wrong_option_id:
+                              qt === 'MCQ_SINGLE'
+                                ? typeof d.selected_index === 'number'
+                                  ? `opt_${d.selected_index}`
+                                  : 'unanswered'
+                                : d.short_answer || 'wrong',
+                            subject: exam.subject || '',
+                            question_content: mergedContent,
+                            question_type: qt,
+                            options: mergedOptions,
+                            selected_index: d.selected_index ?? null,
+                            correct_index: d.correct_index ?? null,
+                            selected_display_label:
+                              typeof d.selected_index === 'number'
+                                ? optionIndexToLetter(d.selected_index)
+                                : null,
+                            correct_display_label:
+                              typeof d.correct_index === 'number'
+                                ? optionIndexToLetter(d.correct_index)
+                                : null,
+                            true_false_items: mergedStatements,
+                            tf_answers: d.tf_answers,
+                            short_answer: d.short_answer,
+                            accepted_answers: d.accepted_answers,
+                            essay_text: d.essay_text,
+                            sample_answer: d.sample_answer,
+                          }}
+                        />
+                      )}
+
+                      {d.is_correct && aiExplanations[d.question_id] !== undefined && (
                         <div className="mt-3 rounded-xl border border-accent-300/70 bg-accent-50/60 p-4 dark:border-accent-800 dark:bg-accent-950/35">
                           <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-accent-700 dark:text-accent-300">
                             <Sparkles className="h-3.5 w-3.5" />
@@ -3066,7 +3315,7 @@ export function ExamRoomPage() {
             </div>
           )}
 
-          {exam.leaderboard_public && (
+          {submittedTab === 'overview' && exam.leaderboard_public && (
             <LeaderboardPanel
               shareCode={exam.share_code}
               initialMode={exam.leaderboard_mode}
@@ -3134,6 +3383,19 @@ export function ExamRoomPage() {
                   Tổng: <strong className="text-ink">{formatCenti(totalScoreCenti)}đ</strong>
                 </span>
               )}
+              {(() => {
+                const pill = formatBountyPrizeSummary(exam.bounty_pool);
+                if (!pill || !pill.active) return null;
+                return (
+                  <span
+                    title={pill.detail}
+                    className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300"
+                  >
+                    <Coins className="h-3 w-3 text-amber-500" />
+                    {pill.label}
+                  </span>
+                );
+              })()}
               {!isOnline ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                   <WifiOff className="h-3 w-3 shrink-0" /> Đang lưu cục bộ trên máy — Tự đồng bộ khi có mạng
@@ -3182,6 +3444,19 @@ export function ExamRoomPage() {
                 {focusMode ? 'Thoát tập trung' : 'Tập trung'}
               </span>
             </button>
+            {exam.leaderboard_public && (
+              <button
+                type="button"
+                onClick={() => setArenaLeaderboardOpen((v) => !v)}
+                className={`px-2.5 py-1.5 text-xs ${
+                  arenaLeaderboardOpen ? 'btn-accent' : 'btn-secondary'
+                }`}
+                title="Xem Bảng xếp hạng Đấu trường trực tiếp"
+              >
+                <Trophy className="h-3.5 w-3.5 text-amber-500" />
+                <span className="hidden md:inline">BXH</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setScratchpadOpen(true)}
@@ -3243,6 +3518,24 @@ export function ExamRoomPage() {
             </button>
           </div>
         </div>
+
+        {/* Collapsible Live Arena Leaderboard Panel during Exam Taking */}
+        {arenaLeaderboardOpen && exam.leaderboard_public && (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setArenaLeaderboardOpen(false)}
+              className="absolute right-3 top-3 z-10 rounded-lg border border-line bg-surface px-2 py-1 text-xs font-semibold text-ink-muted hover:text-ink"
+            >
+              Ẩn BXH
+            </button>
+            <LeaderboardPanel
+              shareCode={exam.share_code}
+              initialMode={exam.leaderboard_mode}
+              bountyPool={exam.bounty_pool}
+            />
+          </div>
+        )}
 
         {submitError && (
           <div

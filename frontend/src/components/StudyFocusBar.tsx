@@ -10,9 +10,12 @@ import {
   RotateCcw,
   Timer,
   TreePine,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { CoStudyRoomModal } from '@/components/CoStudyRoomModal';
+import type { CoStudyRoomV6 } from '@/lib/apiV6Admin';
 import { api, getAuthToken } from '@/lib/api';
 import { realtimeWs } from '@/lib/ws';
 import { useToast } from '@/contexts/ToastContext';
@@ -94,14 +97,6 @@ export interface StudyFocusBarProps {
   className?: string;
 }
 
-interface CoStudyRoomView {
-  room_code: string;
-  title: string;
-  duration_minutes: number;
-  ends_at_ms: number;
-  participants: Array<{ user_id: string; username: string; full_name: string }>;
-}
-
 interface StudyFocusPanelBodyProps {
   cycles: number;
   goalTopic: string;
@@ -110,13 +105,14 @@ interface StudyFocusPanelBodyProps {
   track: AmbientTrack;
   volume: number;
   zenMode: boolean;
-  coStudyRoom: CoStudyRoomView | null;
+  coStudyRoom: CoStudyRoomV6 | null;
   coStudyJoinCode: string;
   coStudyBusy: boolean;
   onCoStudyJoinCodeChange: (val: string) => void;
   onCreateCoStudyRoom: () => void;
   onJoinCoStudyRoom: () => void;
   onLeaveCoStudyRoom: () => void;
+  onOpenCoStudyModal: () => void;
   onResetTimer: () => void;
   onGoalTopicChange: (val: string) => void;
   onApplyPreset: (p: FocusPreset) => void;
@@ -141,6 +137,7 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
   onCreateCoStudyRoom,
   onJoinCoStudyRoom,
   onLeaveCoStudyRoom,
+  onOpenCoStudyModal,
   onResetTimer,
   onGoalTopicChange,
   onApplyPreset,
@@ -214,7 +211,7 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-bold text-ink">Phòng Học Chung Pomodoro</span>
           <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-            +25 MLC · +50 EXP Pet
+            +30 MLC · +50 EXP Linh thú
           </span>
         </div>
         {coStudyRoom ? (
@@ -233,12 +230,10 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
             <div className="flex gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(coStudyRoom.room_code).catch(() => {});
-                }}
-                className="btn-secondary h-7 flex-1 px-2 text-[10px]"
+                onClick={onOpenCoStudyModal}
+                className="btn-accent h-7 flex-1 px-2 text-[10px]"
               >
-                Chép mã mời
+                <Users className="h-3 w-3" /> Mở phòng lớn
               </button>
               <button
                 type="button"
@@ -253,11 +248,10 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
           <div className="space-y-1.5">
             <button
               type="button"
-              disabled={coStudyBusy}
-              onClick={onCreateCoStudyRoom}
+              onClick={onOpenCoStudyModal}
               className="btn-accent h-8 w-full px-2.5 text-[11px] font-semibold"
             >
-              {coStudyBusy ? 'Đang tạo...' : 'Tạo phòng học chung cùng bạn bè'}
+              <Users className="h-3.5 w-3.5" /> Mở Phòng Học Chung & Mời bạn bè
             </button>
             <div className="flex gap-1.5">
               <input
@@ -277,6 +271,14 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
                 Vào
               </button>
             </div>
+            <button
+              type="button"
+              disabled={coStudyBusy}
+              onClick={onCreateCoStudyRoom}
+              className="btn-ghost h-7 w-full text-[10px] text-accent-700 dark:text-accent-300"
+            >
+              {coStudyBusy ? 'Đang tạo nhanh...' : 'Tạo nhanh phòng ngay tại đây'}
+            </button>
           </div>
         )}
       </div>
@@ -503,9 +505,10 @@ export const StudyFocusBar = memo(function StudyFocusBar({
   const [effectiveFocusSec, setEffectiveFocusSec] = useState<number>(0);
   const [totalElapsedSec, setTotalElapsedSec] = useState<number>(0);
   const [distractions, setDistractions] = useState<DistractionEvent[]>([]);
-  const [coStudyRoom, setCoStudyRoom] = useState<CoStudyRoomView | null>(null);
+  const [coStudyRoom, setCoStudyRoom] = useState<CoStudyRoomV6 | null>(null);
   const [coStudyJoinCode, setCoStudyJoinCode] = useState<string>('');
   const [coStudyBusy, setCoStudyBusy] = useState<boolean>(false);
+  const [coStudyModalOpen, setCoStudyModalOpen] = useState<boolean>(false);
 
   // Broadcast real presence activity (`pomodoro` vs `online`) over WebSocket
   useEffect(() => {
@@ -518,7 +521,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
 
   // Listen for live Co-Study room participant updates
   useEffect(() => {
-    const unsub = realtimeWs.on<{ room?: CoStudyRoomView }>('costudy:update', (payload) => {
+    const unsub = realtimeWs.on<{ room?: CoStudyRoomV6 }>('costudy:update', (payload) => {
       if (payload?.room && coStudyRoom && payload.room.room_code === coStudyRoom.room_code) {
         setCoStudyRoom(payload.room);
       }
@@ -533,7 +536,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
     }
     setCoStudyBusy(true);
     try {
-      const res = await api.post<{ room: CoStudyRoomView }>('/api/focus/rooms', {
+      const res = await api.post<{ room: CoStudyRoomV6 }>('/api/focus/rooms', {
         title: goalTopic.trim() || undefined,
         duration_minutes: focusMinutes,
       });
@@ -562,7 +565,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
     }
     setCoStudyBusy(true);
     try {
-      const res = await api.post<{ room: CoStudyRoomView }>(
+      const res = await api.post<{ room: CoStudyRoomV6 }>(
         `/api/focus/rooms/${encodeURIComponent(code)}/join`,
         {}
       );
@@ -1040,6 +1043,26 @@ export const StudyFocusBar = memo(function StudyFocusBar({
     setSecondsLeft(nextSec);
   }, [mode, focusMinutes, breakMinutes, persistSession]);
 
+  const handleSyncCoStudyRoom = useCallback((room: CoStudyRoomV6) => {
+    setCoStudyRoom(room);
+    setMode('focus');
+    const remain = Math.max(60, Math.ceil((room.ends_at_ms - Date.now()) / 1000));
+    secondsLeftRef.current = remain;
+    setSecondsLeft(remain);
+    endTimeRef.current = Date.now() + remain * 1000;
+    setRunning(true);
+  }, []);
+
+  const handleSyncGroupPomodoro = useCallback((endsAtMs: number, topic: string) => {
+    setMode('focus');
+    if (topic) setGoalTopic(topic);
+    const remain = Math.max(60, Math.ceil((endsAtMs - Date.now()) / 1000));
+    secondsLeftRef.current = remain;
+    setSecondsLeft(remain);
+    endTimeRef.current = Date.now() + remain * 1000;
+    setRunning(true);
+  }, []);
+
   const panelBody = (
     <StudyFocusPanelBody
       cycles={cycles}
@@ -1056,6 +1079,10 @@ export const StudyFocusBar = memo(function StudyFocusBar({
       onCreateCoStudyRoom={() => void handleCreateCoStudyRoom()}
       onJoinCoStudyRoom={() => void handleJoinCoStudyRoom()}
       onLeaveCoStudyRoom={() => setCoStudyRoom(null)}
+      onOpenCoStudyModal={() => {
+        setExpanded(false);
+        setCoStudyModalOpen(true);
+      }}
       onResetTimer={resetTimer}
       onGoalTopicChange={setGoalTopic}
       onApplyPreset={applyPreset}
@@ -1063,6 +1090,23 @@ export const StudyFocusBar = memo(function StudyFocusBar({
       onToggleZen={onToggleZen}
       onSelectTrack={selectTrack}
       onVolumeChange={setVolume}
+    />
+  );
+
+  const coStudyModalEl = (
+    <CoStudyRoomModal
+      open={coStudyModalOpen}
+      onClose={() => setCoStudyModalOpen(false)}
+      activeRoom={coStudyRoom}
+      secondsLeft={secondsLeft}
+      running={running}
+      mode={mode}
+      focusMinutes={focusMinutes}
+      goalTopic={goalTopic}
+      onRoomJoined={handleSyncCoStudyRoom}
+      onLeaveRoom={() => setCoStudyRoom(null)}
+      onToggleRunning={toggleRunning}
+      onSyncFromGroupPomodoro={handleSyncGroupPomodoro}
     />
   );
 
@@ -1108,6 +1152,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
           </button>
         </div>
         {panelBody}
+        {coStudyModalEl}
       </div>
     );
   }
@@ -1147,8 +1192,23 @@ export const StudyFocusBar = memo(function StudyFocusBar({
               <ChevronDown className="h-3 w-3 text-ink-muted" />
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setCoStudyModalOpen(true)}
+            className="flex h-6 items-center gap-1 rounded-full bg-accent-500/15 px-2 text-[10px] font-bold text-accent-700 hover:bg-accent-500/25 dark:text-accent-300"
+            title="Mở Phòng Học Chung cùng bạn bè"
+            aria-label="Mở Phòng Học Chung"
+          >
+            <Users className="h-3 w-3" />
+            {coStudyRoom ? (
+              <span className="font-mono">{coStudyRoom.participants.length}</span>
+            ) : (
+              <span className="hidden xl:inline">Học chung</span>
+            )}
+          </button>
         </div>
         {popoverPanel}
+        {coStudyModalEl}
       </div>
     );
   }
@@ -1188,6 +1248,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
           </button>
         </div>
         {popoverPanel}
+        {coStudyModalEl}
       </div>
     );
   }
@@ -1202,6 +1263,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
       data-no-print="true"
     >
       {popoverPanel}
+      {coStudyModalEl}
       <div className="flex items-center gap-2 rounded-full border border-line bg-surface/95 px-2.5 py-1.5 shadow-md">
         <button
           type="button"

@@ -1229,6 +1229,7 @@ mod tests {
                 timestamp_ms: 1_000,
                 timestamp_iso: "2026-12-26T09:58:00Z".into(),
             }],
+            variant_snapshot: None,
         };
 
         let report = build_attempt_diagnostic_report(&sub, None, None, None);

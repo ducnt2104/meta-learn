@@ -44,6 +44,7 @@ import {
   setSoundMuted as applyEngineSoundMuted,
 } from '@/effects/soundEngine';
 import {
+  ApiError,
   createEconomyPreset,
   deleteEconomyPreset as apiDeleteEconomyPreset,
   equipEconomyPreset,
@@ -53,6 +54,11 @@ import {
   getEconomyWallet,
   updateEconomyPreset,
 } from '@/lib/api';
+import {
+  purchaseEconomyItemV6,
+  upgradeCosmeticTierV6,
+  type AtomicEconomyMutationResponse,
+} from '@/lib/apiV6Shop';
 import { fetchAppBootstrap } from '@/lib/bootstrap';
 import { realtimeWs } from '@/lib/ws';
 import {
@@ -224,10 +230,16 @@ export interface EconomyContextValue {
   dailyCheckin: (origin?: { x?: number; y?: number }) => CheckinActionResult;
   purchaseItem: (
     itemId: string,
-    category: ShopCategoryId | 'themes',
-    price: number
+    category: ShopCategoryId | 'themes' | string,
+    price: number,
+    opts?: { priceMld?: number }
   ) => PurchaseActionResult;
   purchaseTheme: (themeId: CanonicalThemeId | string, price: number) => PurchaseActionResult;
+  upgradeCosmeticItem: (
+    itemId: string,
+    targetTier?: number
+  ) => Promise<AtomicEconomyMutationResponse>;
+  applyWalletReconciliation: (payload: AtomicEconomyMutationResponse) => void;
   equipItem: (category: ShopCategoryId | 'themes', itemId: string) => boolean;
   unequipCategory: (category: ShopCategoryId) => void;
   shuffleLoadout: () => EquippedLoadout;
@@ -373,11 +385,37 @@ function syncMldFields(w: UserWallet, incoming?: Partial<UserWallet> | null): Us
   };
 }
 
+function mergeEquippedWithoutClobber(
+  prevEq: EquippedLoadout,
+  incomingEq?: Partial<EquippedLoadout> | null
+): EquippedLoadout {
+  if (!incomingEq) return prevEq;
+  const merged: EquippedLoadout = { ...prevEq };
+  const keys = Object.keys(incomingEq) as Array<keyof EquippedLoadout>;
+  for (const key of keys) {
+    const val = incomingEq[key];
+    if (val === undefined) continue;
+    if (key === 'stickers') {
+      if (Array.isArray(val) && (val.length > 0 || !Array.isArray(prevEq.stickers) || prevEq.stickers.length === 0)) {
+        merged.stickers = val;
+      }
+      continue;
+    }
+    if (val !== null && val !== '') {
+      (merged as unknown as Record<string, unknown>)[key] = val;
+    } else if (val === null && (prevEq[key] === undefined || prevEq[key] === null)) {
+      (merged as unknown as Record<string, unknown>)[key] = null;
+    }
+  }
+  return merged;
+}
+
 export function mergeWalletPatch(
   prev: UserWallet,
   incoming: Partial<UserWallet> & {
     patch_only?: boolean;
     items_granted?: string[];
+    inventoryDelta?: string[];
   }
 ): UserWallet {
   const isPartialPatch =
@@ -385,7 +423,34 @@ export function mergeWalletPatch(
     !Array.isArray(incoming.owned_items) ||
     !incoming.equipped;
   if (!isPartialPatch) {
-    return normalizeWallet(incoming);
+    const norm = normalizeWallet(incoming);
+    return syncMldFields(
+      {
+        ...norm,
+        equipped: mergeEquippedWithoutClobber(prev.equipped, norm.equipped),
+        owned_items: Array.from(
+          new Set([
+            ...(prev.owned_items || []),
+            ...(norm.owned_items || []),
+            ...(incoming.items_granted || []),
+            ...(incoming.inventoryDelta || []),
+          ])
+        ),
+        cosmetic_tiers: {
+          ...(prev.cosmetic_tiers || {}),
+          ...(norm.cosmetic_tiers || {}),
+        },
+        presets:
+          Array.isArray(norm.presets) && norm.presets.length > 0
+            ? norm.presets
+            : prev.presets,
+        exam_equipped:
+          norm.exam_equipped || prev.exam_equipped
+            ? { ...(prev.exam_equipped || {}), ...(norm.exam_equipped || {}) }
+            : undefined,
+      },
+      incoming
+    );
   }
   if (isWasmMainReady()) {
     try {
@@ -395,6 +460,25 @@ export function mergeWalletPatch(
       return syncMldFields(
         {
           ...merged,
+          equipped: mergeEquippedWithoutClobber(prev.equipped, incoming.equipped ?? merged.equipped),
+          owned_items: Array.from(
+            new Set([
+              ...(prev.owned_items || []),
+              ...(merged.owned_items || []),
+              ...(incoming.owned_items || []),
+              ...(incoming.items_granted || []),
+              ...(incoming.inventoryDelta || []),
+            ])
+          ),
+          cosmetic_tiers: {
+            ...(prev.cosmetic_tiers || {}),
+            ...(merged.cosmetic_tiers || {}),
+            ...(incoming.cosmetic_tiers || {}),
+          },
+          presets:
+            Array.isArray(incoming.presets) && incoming.presets.length > 0
+              ? incoming.presets
+              : prev.presets,
           updated_at_ms: Math.max(prev.updated_at_ms, merged.updated_at_ms || 0, Date.now()),
         },
         incoming
@@ -407,14 +491,23 @@ export function mergeWalletPatch(
     {
       ...prev,
       ...incoming,
-      equipped: { ...prev.equipped, ...(incoming.equipped || {}) },
+      equipped: mergeEquippedWithoutClobber(prev.equipped, incoming.equipped),
       owned_items: Array.from(
         new Set([
           ...(prev.owned_items || []),
           ...(incoming.owned_items || []),
           ...(incoming.items_granted || []),
+          ...(incoming.inventoryDelta || []),
         ])
       ),
+      cosmetic_tiers: {
+        ...(prev.cosmetic_tiers || {}),
+        ...(incoming.cosmetic_tiers || {}),
+      },
+      presets:
+        Array.isArray(incoming.presets) && incoming.presets.length > 0
+          ? incoming.presets
+          : prev.presets,
       updated_at_ms: Math.max(prev.updated_at_ms, incoming.updated_at_ms || 0, Date.now()),
     },
     incoming
@@ -690,6 +783,7 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
   const ledgerRef = useRef<CoinLedgerEntry[]>(ledger);
   ledgerRef.current = ledger;
   const seenIdempotencyKeysRef = useRef<Set<string>>(new Set());
+  const pendingPurchasesRef = useRef<Map<string, Promise<void>>>(new Map());
   const prevUserIdRef = useRef<string | null>(null);
   const [serverHydrated, setServerHydrated] = useState<boolean>(() => !getAuthToken());
 
@@ -753,9 +847,10 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       setPendingCount(snap.pendingCount);
     });
     const unsubWallet = onOutboxWalletReconciled((serverWallet) => {
-      const normalized = normalizeWallet(serverWallet);
-      walletRef.current = normalized;
-      setWallet(normalized);
+      const merged = mergeWalletPatch(walletRef.current, serverWallet);
+      walletRef.current = merged;
+      setWallet(merged);
+      void saveLocalWalletState(merged, 'current');
     });
     const unsubError = onOutboxError((ev) => {
       if (ev.code === 'ITEM_NOT_OWNED') {
@@ -933,15 +1028,51 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
   );
   const nextCheckinReward = Math.round(COIN_REWARD_RULES.daily_checkin.baseAmount * streakMultiplier);
 
-  // Ownership & equip helpers
-  const ownedSet = useMemo(() => new Set<string>(wallet.owned_items || []), [wallet.owned_items]);
+  // Ownership & equip helpers (canonical case-insensitive + equipped fallback mirroring backend has_ownership)
+  const ownedSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const id of wallet.owned_items || []) {
+      if (!id) continue;
+      s.add(id);
+      s.add(id.toLowerCase());
+      if (id.startsWith('theme:')) {
+        s.add(id.slice(6));
+        s.add(id.slice(6).toLowerCase());
+      }
+    }
+    const eq = wallet.equipped;
+    if (eq) {
+      for (const val of Object.values(eq)) {
+        if (typeof val === 'string' && val) {
+          s.add(val);
+          s.add(val.toLowerCase());
+        } else if (Array.isArray(val)) {
+          for (const st of val) {
+            if (typeof st === 'string' && st) {
+              s.add(st);
+              s.add(st.toLowerCase());
+            }
+          }
+        }
+      }
+    }
+    if (wallet.exam_equipped) {
+      for (const val of Object.values(wallet.exam_equipped)) {
+        if (typeof val === 'string' && val) {
+          s.add(val);
+          s.add(val.toLowerCase());
+        }
+      }
+    }
+    return s;
+  }, [wallet.owned_items, wallet.equipped, wallet.exam_equipped]);
 
   const isThemeOwned = useCallback(
     (themeId: CanonicalThemeId | ThemeId | string): boolean => {
       if (!themeId) return false;
       const bare = themeId.startsWith('theme:') ? themeId.slice(6) : themeId;
       if (isPhase2ThemeId(themeId)) {
-        return ownedSet.has(`theme:${bare}`) || ownedSet.has(bare);
+        return ownedSet.has(`theme:${bare}`) || ownedSet.has(bare) || ownedSet.has(bare.toLowerCase());
       }
       const canonical = resolveCanonicalThemeId(themeId as ThemeId);
       if (FREE_THEME_IDS.has(canonical)) return true;
@@ -965,14 +1096,15 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
   const isOwned = useCallback(
     (itemId: string): boolean => {
       if (!itemId) return false;
+      const lower = itemId.toLowerCase();
       if (FREE_STARTER_SET.has(itemId)) return true;
       if (itemId.startsWith('theme:')) {
         const bare = itemId.slice(6) as CanonicalThemeId;
         if (FREE_THEME_IDS.has(bare)) return true;
-        return ownedSet.has(itemId) || ownedSet.has(bare);
+        return ownedSet.has(itemId) || ownedSet.has(bare) || ownedSet.has(lower);
       }
       if (FREE_THEME_IDS.has(itemId as CanonicalThemeId)) return true;
-      return ownedSet.has(itemId);
+      return ownedSet.has(itemId) || ownedSet.has(lower) || ownedSet.has(`theme:${itemId}`);
     },
     [ownedSet]
   );
@@ -1304,15 +1436,76 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
     [commitWalletOptimistically, dailyCheckin, toast, triggerTaskCelebration]
   );
 
-  // ── Purchase Item / Theme (Optimistic <16ms + Outbox) ─────────────────────
+  const applyWalletReconciliation = useCallback(
+    (payload: AtomicEconomyMutationResponse) => {
+      if (!payload) return;
+      const prev = walletRef.current;
+      const incomingWallet = payload.wallet ?? {};
+      const deltaItems = [
+        ...(Array.isArray(payload.owned_items) ? payload.owned_items : []),
+        ...(Array.isArray(payload.inventoryDelta) ? payload.inventoryDelta : []),
+        ...(Array.isArray(payload.granted_items) ? payload.granted_items : []),
+        ...(Array.isArray(payload.reward_items) ? payload.reward_items : []),
+        ...(Array.isArray(incomingWallet.owned_items) ? incomingWallet.owned_items : []),
+      ];
+      const nextCosmeticTiers: Record<string, number> = {
+        ...(prev.cosmetic_tiers || {}),
+        ...(incomingWallet.cosmetic_tiers || {}),
+        ...(payload.cosmetic_tiers || {}),
+      };
+      if (payload.item_id && typeof payload.tier === 'number' && payload.tier >= 1) {
+        nextCosmeticTiers[payload.item_id] = payload.tier;
+      }
+
+      const nextMld =
+        typeof payload.mld_balance === 'number'
+          ? payload.mld_balance
+          : typeof payload.mlg_balance === 'number'
+          ? payload.mlg_balance
+          : typeof incomingWallet.mld_balance === 'number'
+          ? incomingWallet.mld_balance
+          : typeof incomingWallet.mlg_balance === 'number'
+          ? incomingWallet.mlg_balance
+          : prev.mld_balance ?? prev.mlg_balance ?? 0;
+
+      const nextBalance =
+        typeof payload.balance === 'number'
+          ? payload.balance
+          : typeof incomingWallet.balance === 'number'
+          ? incomingWallet.balance
+          : prev.balance;
+
+      const merged = mergeWalletPatch(prev, {
+        ...incomingWallet,
+        patch_only: true,
+        balance: nextBalance,
+        mld_balance: nextMld,
+        mlg_balance: nextMld,
+        owned_items: Array.from(new Set([...(prev.owned_items || []), ...deltaItems])),
+        equipped: payload.equipped ?? incomingWallet.equipped,
+        cosmetic_tiers: nextCosmeticTiers,
+        updated_at_ms: Date.now(),
+      });
+
+      walletRef.current = merged;
+      setWallet(merged);
+      void saveLocalWalletState(merged, 'current');
+    },
+    []
+  );
+
+  // ── Purchase Item / Theme (Optimistic <16ms + Immediate Server Persist — ZERO Outbox Lag!) ──
   const purchaseItem = useCallback(
     (
       itemId: string,
-      category: ShopCategoryId | 'themes',
-      price: number
+      category: ShopCategoryId | 'themes' | string,
+      price: number,
+      opts?: { priceMld?: number }
     ): PurchaseActionResult => {
       const current = walletRef.current;
       const safePrice = Math.max(0, Math.round(price));
+      const safePriceMld = Math.max(0, Math.round(opts?.priceMld || 0));
+      const currentMld = current.mld_balance ?? current.mlg_balance ?? 0;
       const normalizedItemId =
         category === 'themes' && !itemId.startsWith('theme:') ? `theme:${itemId}` : itemId;
 
@@ -1340,6 +1533,20 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      if (safePriceMld > 0 && currentMld < safePriceMld) {
+        playSound('error');
+        toast.warning(
+          `Bạn cần ${safePriceMld} MLD (hiện có ${currentMld} MLD) để mở khóa vật phẩm này.`
+        );
+        return {
+          purchased: false,
+          alreadyOwned: false,
+          insufficientCoins: true,
+          balance: current.balance,
+          itemId: normalizedItemId,
+        };
+      }
+
       const nowMs = Date.now();
       const idempotencyKey = generateUuidV7();
       const nextOwned = new Set(current.owned_items);
@@ -1348,9 +1555,12 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
         nextOwned.add(normalizedItemId.slice(6));
       }
 
+      const nextMldBalance = Math.max(0, currentMld - safePriceMld);
       const nextWallet: UserWallet = {
         ...current,
         balance: current.balance - safePrice,
+        mld_balance: nextMldBalance,
+        mlg_balance: nextMldBalance,
         owned_items: Array.from(nextOwned),
         version: current.version + 1,
         updated_at_ms: nowMs,
@@ -1362,24 +1572,70 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
         reason: 'shop_purchase',
         amount: -safePrice,
         balance_after: nextWallet.balance,
-        metadata: { item_id: normalizedItemId, category },
+        metadata: { item_id: normalizedItemId, category, price_mld: safePriceMld },
         created_at: new Date(nowMs).toISOString(),
         created_at_ms: nowMs,
       };
 
-      enqueuePurchaseMutation(
-        {
+      // 1. Instant Optimistic UI Update (<16ms)
+      commitWalletOptimistically(nextWallet, entry);
+
+      // 2. Immediate synchronous server persistence when authenticated (prevents "Chưa sở hữu" on instant Upgrade!)
+      if (getAuthToken()) {
+        const persistPromise = purchaseEconomyItemV6({
           idempotency_key: idempotencyKey,
           item_id: normalizedItemId,
           category,
           price: safePrice,
-        },
-        {
-          optimisticApply: () => {
-            commitWalletOptimistically(nextWallet, entry);
-          },
-        }
-      );
+          price_mld: safePriceMld,
+        })
+          .then((res) => {
+            applyWalletReconciliation({
+              ...res,
+              inventoryDelta: Array.from(
+                new Set([
+                  normalizedItemId,
+                  ...(res.inventoryDelta || []),
+                  ...(res.owned_items || []),
+                ])
+              ),
+            });
+          })
+          .catch((err) => {
+            const isNetworkOffline =
+              !(err instanceof ApiError) || err.status === 0 || err.status >= 502;
+            if (isNetworkOffline) {
+              // Offline-first fallback: queue into outbox so purchase syncs once back online
+              enqueuePurchaseMutation({
+                idempotency_key: idempotencyKey,
+                item_id: normalizedItemId,
+                category: category as ShopCategoryId | 'themes',
+                price: safePrice,
+              });
+            } else {
+              // Authoritative server rejection (e.g. out of stock / insufficient server balance) -> reconcile cleanly
+              playSound('error');
+              toast.error(
+                err instanceof Error && err.message
+                  ? err.message
+                  : 'Giao dịch chưa được xác nhận — đang đồng bộ lại ví.'
+              );
+              void refreshWallet();
+            }
+          })
+          .finally(() => {
+            pendingPurchasesRef.current.delete(normalizedItemId);
+          });
+
+        pendingPurchasesRef.current.set(normalizedItemId, persistPromise);
+      } else {
+        enqueuePurchaseMutation({
+          idempotency_key: idempotencyKey,
+          item_id: normalizedItemId,
+          category: category as ShopCategoryId | 'themes',
+          price: safePrice,
+        });
+      }
 
       playSound('unlock');
       triggerTaskCelebration();
@@ -1392,7 +1648,36 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
         itemId: normalizedItemId,
       };
     },
-    [commitWalletOptimistically, isOwned, toast, triggerTaskCelebration]
+    [
+      applyWalletReconciliation,
+      commitWalletOptimistically,
+      isOwned,
+      refreshWallet,
+      toast,
+      triggerTaskCelebration,
+    ]
+  );
+
+  const upgradeCosmeticItem = useCallback(
+    async (itemId: string, targetTier?: number): Promise<AtomicEconomyMutationResponse> => {
+      // Step 1: Await any in-flight purchase for this item (or others) so MongoDB has the purchase
+      const inflightForItem = pendingPurchasesRef.current.get(itemId);
+      if (inflightForItem) {
+        await inflightForItem.catch(() => {});
+      }
+      if (pendingPurchasesRef.current.size > 0) {
+        await Promise.allSettled(Array.from(pendingPurchasesRef.current.values()));
+      }
+      // Step 2: Flush any pending outbox mutations BEFORE hitting /api/economy/upgrade-cosmetic
+      if (getOutboxSnapshot().pendingCount > 0) {
+        await flushOutbox({ force: true }).catch(() => {});
+      }
+      // Step 3: Execute authoritative tier upgrade and reconcile atomically WITHOUT clobbering equipped!
+      const res = await upgradeCosmeticTierV6(itemId, targetTier);
+      applyWalletReconciliation(res);
+      return res;
+    },
+    [applyWalletReconciliation]
   );
 
   const purchaseTheme = useCallback(
@@ -2010,6 +2295,8 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       dailyCheckin,
       purchaseItem,
       purchaseTheme,
+      upgradeCosmeticItem,
+      applyWalletReconciliation,
       equipItem,
       unequipCategory,
       shuffleLoadout,
@@ -2055,6 +2342,8 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       dailyCheckin,
       purchaseItem,
       purchaseTheme,
+      upgradeCosmeticItem,
+      applyWalletReconciliation,
       equipItem,
       unequipCategory,
       shuffleLoadout,

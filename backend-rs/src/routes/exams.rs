@@ -43,7 +43,8 @@ use crate::models::{
     PublicTrueFalseSubItem, Question, QuestionBankItem, QuestionSnapshot, QuestionTiming,
     QuestionType,
     ReadingPassage, ReviewPolicy, Role, ScoringRule, SectionScoreSummary, SubExamConfig,
-    SubExamMode, Submission, SubmissionDetail, TrueFalseSubItem, User, Visibility,
+    SubExamMode, Submission, SubmissionDetail, SubmissionVariantSelection,
+    SubmissionVariantSnapshot, TrueFalseSubItem, User, Visibility,
 };
 use crate::pagination::{compute_total_pages, PageResponse};
 use crate::scoring::{build_cognitive_and_topic_breakdown, centi_to_points, grade_snapshot};
@@ -53,7 +54,6 @@ use axum::body::to_bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Multipart, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, RequestExt};
 use futures_util::{SinkExt, StreamExt, TryStreamExt};
@@ -61,9 +61,7 @@ use mongodb::bson::{doc, DateTime as BsonDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::time::Duration;
-use tokio::sync::mpsc;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1231,13 +1229,13 @@ pub async fn create_exam(
 
     let mut final_exam = exam;
     if let Some(ref pool_req) = req.bounty_pool {
-        if pool_req.enabled || pool_req.total_funded > 0 {
+        if pool_req.enabled || pool_req.total_funded > 0 || pool_req.total_funded_mld > 0 {
             match fund_exam_bounty_escrow(&state, &db, &auth.user.id, &final_exam, pool_req).await {
                 Ok(pool) => {
                     final_exam.bounty_pool = Some(pool);
                 }
                 Err(err) => {
-                    // Rollback exam creation cleanly if escrow funding fails (e.g. insufficient MLC)
+                    // Rollback exam creation cleanly if escrow funding fails (e.g. insufficient MLC/MLD)
                     let _ = col.delete_one(doc! { "id": &final_exam.id }).await;
                     return Err(err);
                 }
@@ -1789,11 +1787,12 @@ pub async fn update_exam(
 
     if let Some(ref pool_req) = req.bounty_pool {
         let pool = fund_exam_bounty_escrow(&state, &db, &auth.user.id, &updated, pool_req).await?;
-        updated.bounty_pool = if pool.enabled || pool.total_funded > 0 {
-            Some(pool)
-        } else {
-            updated.bounty_pool
-        };
+        updated.bounty_pool =
+            if pool.enabled || pool.total_funded > 0 || pool.total_funded_mld > 0 {
+                Some(pool)
+            } else {
+                updated.bounty_pool
+            };
     }
 
     state.cache.invalidate_exam(&existing.share_code, &existing.id).await;
@@ -2935,6 +2934,94 @@ fn build_submit_response_from_existing(
     resp
 }
 
+pub fn option_index_to_letter(idx: usize) -> String {
+    if idx < 26 {
+        ((b'A' + idx as u8) as char).to_string()
+    } else {
+        format!("#{}", idx + 1)
+    }
+}
+
+/// Builds an immutable `SubmissionVariantSnapshot` from the attempt's `AttemptSnapshot`
+/// and graded `SubmissionDetail`s BEFORE any `PruneAttemptSnapshot` job runs.
+pub fn build_submission_variant_snapshot(
+    exam_questions: &[Question],
+    shuffle_questions_flag: bool,
+    shuffle_options_flag: bool,
+    snapshot: &AttemptSnapshot,
+    details: &[SubmissionDetail],
+) -> SubmissionVariantSnapshot {
+    let question_order: Vec<String> = snapshot.questions.iter().map(|q| q.id.clone()).collect();
+    let mut option_order_map: HashMap<String, Vec<usize>> =
+        HashMap::with_capacity(snapshot.questions.len());
+    let mut selections: HashMap<String, SubmissionVariantSelection> =
+        HashMap::with_capacity(details.len());
+
+    let detail_map: HashMap<&str, &SubmissionDetail> = details
+        .iter()
+        .map(|d| (d.question_id.as_str(), d))
+        .collect();
+
+    let mut any_option_shuffled = false;
+    for q in &snapshot.questions {
+        let opt_order = if !q.option_order.is_empty() {
+            q.option_order.clone()
+        } else if q.question_type == QuestionType::McqSingle {
+            (0..q.options.len()).collect()
+        } else {
+            Vec::new()
+        };
+        if opt_order.iter().enumerate().any(|(di, &oi)| di != oi) {
+            any_option_shuffled = true;
+        }
+        if !opt_order.is_empty() {
+            option_order_map.insert(q.id.clone(), opt_order.clone());
+        }
+
+        if let Some(det) = detail_map.get(q.id.as_str()) {
+            let selected_orig_index = det.selected_index;
+            let display_index = selected_orig_index.and_then(|orig_i| {
+                if !opt_order.is_empty() {
+                    opt_order.iter().position(|&o| o == orig_i)
+                } else {
+                    Some(orig_i)
+                }
+            });
+            selections.insert(
+                q.id.clone(),
+                SubmissionVariantSelection {
+                    selected_orig_index,
+                    display_index,
+                    display_label: display_index.map(option_index_to_letter),
+                    orig_label: selected_orig_index.map(option_index_to_letter),
+                },
+            );
+        }
+    }
+
+    let orig_ids_filtered: Vec<&str> = exam_questions
+        .iter()
+        .map(|q| q.id.as_str())
+        .filter(|id| question_order.iter().any(|qid| qid == id))
+        .collect();
+    let order_changed = orig_ids_filtered.len() == question_order.len()
+        && orig_ids_filtered
+            .iter()
+            .zip(question_order.iter())
+            .any(|(a, b)| *a != b.as_str());
+
+    let is_shuffled = order_changed
+        || any_option_shuffled
+        || ((shuffle_questions_flag || shuffle_options_flag) && !snapshot.questions.is_empty());
+
+    SubmissionVariantSnapshot {
+        is_shuffled,
+        question_order,
+        option_order_map,
+        selections,
+    }
+}
+
 pub async fn submit_public_exam(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
@@ -3144,6 +3231,14 @@ pub async fn submit_public_exam(
         attempt.class_name.clone()
     };
 
+    let variant_snapshot = build_submission_variant_snapshot(
+        &exam.questions,
+        exam.shuffle_questions,
+        exam.shuffle_options,
+        &snapshot,
+        &graded.details,
+    );
+
     let submission_id = Uuid::new_v4().to_string();
     let submission = Submission {
         id: submission_id.clone(),
@@ -3182,6 +3277,7 @@ pub async fn submit_public_exam(
         question_results: graded.details.clone(),
         // Patched asynchronously post-response so hot submit path NEVER blocks on cheat_logs scan!
         cheat_logs: Vec::new(),
+        variant_snapshot: Some(variant_snapshot),
     };
 
     // Resilient Write (Stage 1): ALWAYS persist the graded submission FIRST before any reward/ledger work!
@@ -3933,99 +4029,14 @@ pub async fn explain_question(
 }
 
 /// Opt-in SSE streaming AI question explanation (`POST /api/ai/explain-question/stream`)
-/// supporting ALL 4 question types via `state.gemini.stream_generate_sse`.
+/// sharing the v6 4096-token, cached, auto-continuing wrong-answer explanation engine.
 pub async fn explain_question_stream(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
     headers: axum::http::HeaderMap,
-    Json(req): Json<ExplainQuestionRequest>,
+    Json(req): Json<crate::routes::ai_stream::ExplainWrongAnswerRequest>,
 ) -> AppResult<impl IntoResponse> {
-    if opt_auth.0.is_none() && extract_guest_token(&headers).is_none() {
-        return Err(AppError::unauthorized(
-            "Vui lòng đăng nhập hoặc bắt đầu phiên thi để xem giải thích chi tiết.",
-        ));
-    }
-    if req.question_content.trim().is_empty() {
-        return Err(AppError::bad_request("Thiếu nội dung câu hỏi cần giải thích."));
-    }
-    let (prompt, cache_key, fallback) = build_explain_prompt_and_cache_key(&req);
-    let subject = req.subject.clone();
-    let (tx, rx) = mpsc::channel::<Result<SseEvent, Infallible>>(64);
-
-    tokio::spawn(async move {
-        if let Some((cached, source)) = crate::ai_cache::get_cached_ai(&state, &cache_key).await {
-            let _ = tx
-                .send(Ok(SseEvent::default()
-                    .event("chunk")
-                    .data(json!({ "delta": cached, "source": source }).to_string())))
-                .await;
-            let _ = tx
-                .send(Ok(SseEvent::default()
-                    .event("done")
-                    .data(json!({ "source": source, "cached": true }).to_string())))
-                .await;
-            return;
-        }
-
-        let tx_chunk = tx.clone();
-        let stream_res = state
-            .gemini
-            .stream_generate_sse(
-                ModelTier::Fast,
-                SYS_PROMPT_EXPLAIN,
-                &prompt,
-                Some(1200),
-                move |delta| {
-                    let payload = json!({ "delta": delta }).to_string();
-                    let _ = tx_chunk.try_send(Ok(SseEvent::default().event("chunk").data(payload)));
-                },
-            )
-            .await;
-
-        match stream_res {
-            Ok(full_text) => {
-                let clean = full_text.trim().to_string();
-                crate::ai_cache::put_cached_ai(
-                    &state,
-                    &cache_key,
-                    &subject,
-                    "explain",
-                    "stream",
-                    &clean,
-                )
-                .await;
-                let _ = tx
-                    .send(Ok(SseEvent::default()
-                        .event("done")
-                        .data(json!({ "source": "ai", "cached": false }).to_string())))
-                    .await;
-            }
-            Err(_) => {
-                let _ = tx
-                    .send(Ok(SseEvent::default()
-                        .event("chunk")
-                        .data(json!({ "delta": fallback, "source": "template_fallback" }).to_string())))
-                    .await;
-                let _ = tx
-                    .send(Ok(SseEvent::default()
-                        .event("done")
-                        .data(json!({ "source": "template_fallback", "cached": false }).to_string())))
-                    .await;
-            }
-        }
-    });
-
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|ev| (ev, rx))
-    });
-
-    Ok((
-        [
-            (header::CACHE_CONTROL, "no-cache"),
-            (header::HeaderName::from_static("x-accel-buffering"), "no"),
-        ],
-        Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))),
-    ))
+    crate::routes::ai_stream::stream_explain_wrong_inner(state, opt_auth, headers, req).await
 }
 
 // =========================================================================
@@ -6024,5 +6035,42 @@ mod tests {
         assert_eq!(sanitize_exam_lookup_code("/abq6jb/#section"), "abq6jb");
         assert_eq!(sanitize_exam_lookup_code("qp3wcu?utm_source=messenger"), "qp3wcu");
         assert_eq!(sanitize_exam_lookup_code("   "), "");
+    }
+
+    #[test]
+    fn variant_snapshot_captures_shuffled_question_and_option_mappings() {
+        let mut exam = rich_exam_with_secrets();
+        exam.shuffle_questions = true;
+        exam.shuffle_options = true;
+        let snap = build_attempt_snapshot_seeded(
+            "att-shuffle-1",
+            &exam,
+            &exam.questions,
+            None,
+            None,
+            1_700_000_000_000,
+            "seed-shuffle-xyz",
+        );
+        let q1 = snap.questions.iter().find(|q| q.id == "q1").unwrap();
+        let chosen_disp = 2usize.min(q1.option_order.len().saturating_sub(1));
+        let chosen_orig = q1.option_order[chosen_disp];
+        let answers = vec![AnswerEntry::mcq("q1".into(), Some(chosen_orig))];
+        let graded = grade_snapshot(&snap, &answers, &HashMap::new(), false);
+
+        let vs = build_submission_variant_snapshot(
+            &exam.questions,
+            exam.shuffle_questions,
+            exam.shuffle_options,
+            &snap,
+            &graded.details,
+        );
+        assert!(vs.is_shuffled);
+        assert_eq!(vs.question_order.len(), snap.questions.len());
+        assert_eq!(vs.option_order_map.get("q1"), Some(&q1.option_order));
+        let sel = vs.selections.get("q1").expect("q1 selection recorded");
+        assert_eq!(sel.selected_orig_index, Some(chosen_orig));
+        assert_eq!(sel.display_index, Some(chosen_disp));
+        assert_eq!(sel.display_label, Some(option_index_to_letter(chosen_disp)));
+        assert_eq!(sel.orig_label, Some(option_index_to_letter(chosen_orig)));
     }
 }

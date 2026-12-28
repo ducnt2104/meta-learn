@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
+  CalendarHeart,
   ChevronUp,
   ClipboardCheck,
   Flame,
@@ -14,6 +15,8 @@ import {
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
+  Sparkles,
+  Target,
   TreePine,
   User as UserIcon,
   UserPlus,
@@ -46,18 +49,19 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
 import { AvatarRenderer, BadgeRenderer } from '@/effects/AvatarRenderer';
 import { flushSubmissionQueue, subscribeQueueCount } from '@/lib/offlineQueue';
-import { prefetchRoute } from '@/lib/routePrefetch';
+import { routePrefetchHandlers } from '@/lib/routePrefetch';
 import { roleLabel } from '@/lib/format';
 
 interface PrimaryNavGroup {
-  id: 'overview' | 'learn' | 'exam' | 'classes' | 'settings';
-  tourId: 'nav-overview' | 'nav-learn' | 'nav-exam' | 'nav-classes' | 'nav-settings';
+  id: 'overview' | 'learn' | 'exam' | 'classes' | 'events' | 'settings';
+  tourId: 'nav-overview' | 'nav-learn' | 'nav-exam' | 'nav-classes' | 'nav-events' | 'nav-settings';
   to: string;
   label: string;
   mobileLabel: string;
   icon: React.ComponentType<{ className?: string }>;
   matchPrefixes: string[];
   badge?: number;
+  highlight?: boolean;
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -199,6 +203,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
       badge: isAuthenticated ? pendingCommunityRequestCount : 0,
     },
     {
+      id: 'events',
+      tourId: 'nav-events',
+      to: '/events',
+      label: 'Sự kiện',
+      mobileLabel: 'Sự kiện',
+      icon: Sparkles,
+      matchPrefixes: ['/events'],
+      highlight: true,
+    },
+    {
       id: 'settings',
       tourId: 'nav-settings',
       to: '/shop',
@@ -208,6 +222,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       matchPrefixes: ['/shop'],
     },
   ];
+
+  // Mobile 5-item bottom bar stays clean & ergonomic; Sự kiện is prominent in Mobile Topbar + Sidebar!
+  const mobileBottomNav = primaryNav.filter((g) => g.id !== 'events');
 
   const isGroupActive = (group: PrimaryNavGroup) => {
     if (group.id === 'overview' && location.pathname === '/' && !isAuthenticated) return true;
@@ -268,7 +285,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                       ? 'Đang kết nối lại máy chủ thời gian thực...'
                       : queuedCount > 0
                       ? `${queuedCount} bài nộp đang chờ đồng bộ`
-                      : 'Đang trực tuyến (WebSocket ổn định)'
+                      : 'Đang trực tuyến (Kết nối thời gian thực ổn định)'
                   }
                 >
                   {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
@@ -299,12 +316,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   key={group.id}
                   to={group.to}
                   data-tour-id={group.tourId}
-                  onPointerEnter={() => prefetchRoute(group.to)}
-                  onTouchStart={() => prefetchRoute(group.to)}
-                  onFocus={() => prefetchRoute(group.to)}
+                  {...routePrefetchHandlers(group.to)}
                   className={`flex min-h-[44px] items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
                     active
                       ? 'bg-accent-600 text-white shadow-sm'
+                      : group.highlight
+                      ? 'bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'
                       : 'text-ink-secondary hover:bg-surface-muted hover:text-ink'
                   }`}
                 >
@@ -312,6 +329,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     <Icon className="h-4 w-4 shrink-0" />
                     <span className="min-w-0 truncate">{group.label}</span>
                   </span>
+                  {group.highlight && !active && (
+                    <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-200">
+                      Mới
+                    </span>
+                  )}
                   {Boolean(group.badge && group.badge > 0) && (
                     <span
                       className={`inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
@@ -324,6 +346,25 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 </NavLink>
               );
             })}
+
+            {isAuthenticated && (
+              <div className="mt-2 border-t border-line pt-2.5">
+                <NavLink
+                  to="/quests"
+                  {...routePrefetchHandlers('/quests')}
+                  className={({ isActive }) =>
+                    `flex min-h-[40px] items-center gap-3 rounded-xl px-3.5 py-2 text-xs font-medium transition-colors ${
+                      isActive
+                        ? 'bg-accent-600/15 text-accent-700 dark:text-accent-300'
+                        : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                    }`
+                  }
+                >
+                  <Target className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Nhiệm vụ & Study Pass</span>
+                </NavLink>
+              </div>
+            )}
           </nav>
 
           {/* Minimal Sidebar Footer: Single Compact Profile Card -> Popover Menu */}
@@ -339,8 +380,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     <Link
                       to="/profile"
                       role="menuitem"
-                      onPointerEnter={() => prefetchRoute('/profile')}
-                      onTouchStart={() => prefetchRoute('/profile')}
+                      {...routePrefetchHandlers('/profile')}
                       onClick={() => setProfileMenuOpen(false)}
                       className="flex min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 font-medium text-ink transition-colors hover:bg-surface-muted"
                     >
@@ -350,8 +390,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     <Link
                       to="/settings"
                       role="menuitem"
-                      onPointerEnter={() => prefetchRoute('/settings')}
-                      onTouchStart={() => prefetchRoute('/settings')}
+                      {...routePrefetchHandlers('/settings')}
                       onClick={() => setProfileMenuOpen(false)}
                       className="flex min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 font-medium text-ink transition-colors hover:bg-surface-muted"
                     >
@@ -362,8 +401,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                       <Link
                         to="/admin"
                         role="menuitem"
-                        onPointerEnter={() => prefetchRoute('/admin')}
-                        onTouchStart={() => prefetchRoute('/admin')}
+                        {...routePrefetchHandlers('/admin')}
                         onClick={() => setProfileMenuOpen(false)}
                         className="flex min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 font-medium text-ink transition-colors hover:bg-surface-muted"
                       >
@@ -500,6 +538,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </span>
             </Link>
             <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+              <Link
+                to="/events"
+                {...routePrefetchHandlers('/events')}
+                className="flex h-10 items-center gap-1 rounded-full bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                aria-label="Sự kiện"
+                title="Sự kiện & Ưu đãi"
+              >
+                <CalendarHeart className="h-3.5 w-3.5" />
+                <span className="hidden min-[390px]:inline">Sự kiện</span>
+              </Link>
               <CoinWalletBadge compact align="right" />
               <NotificationBell />
               <button
@@ -597,7 +645,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden"
         >
           <div className="grid h-16 grid-cols-5">
-            {primaryNav.map((group) => {
+            {mobileBottomNav.map((group) => {
               const Icon = group.icon;
               const active = isGroupActive(group);
               return (
@@ -605,9 +653,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   key={group.id}
                   to={group.to}
                   data-tour-id={group.tourId}
-                  onPointerEnter={() => prefetchRoute(group.to)}
-                  onTouchStart={() => prefetchRoute(group.to)}
-                  onFocus={() => prefetchRoute(group.to)}
+                  {...routePrefetchHandlers(group.to)}
                   className={`relative flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-1 px-1 text-[11px] font-medium transition-colors ${
                     active ? 'font-semibold text-accent-600' : 'text-ink-muted hover:text-ink'
                   }`}

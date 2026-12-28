@@ -118,6 +118,15 @@ async fn load_users_and_wallets_map(
     Ok((u_map, w_map))
 }
 
+pub fn presence_label_vi(activity: &str) -> &'static str {
+    match activity {
+        "in_exam" => "Đang làm đề thi",
+        "pomodoro" => "Đang học Pomodoro",
+        "online" => "Đang online",
+        _ => "Ngoại tuyến",
+    }
+}
+
 fn format_friend_card(
     state: &AppState,
     user: &User,
@@ -140,6 +149,7 @@ fn format_friend_card(
         "school_name": user.school_name,
         "online": online,
         "presence_status": activity,
+        "presence_label": presence_label_vi(&activity),
         "friendship_status": status,
         "level": lvl.level,
         "daily_streak": wallet.map(|w| w.daily_streak).unwrap_or(0),

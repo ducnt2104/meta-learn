@@ -2,8 +2,12 @@
 //! Strictly allows `https://` public hosts only, resolves DNS via `tokio::net::lookup_host` and blocks
 //! ALL loopback, private, link-local, CGNAT, multicast, and IPv6 ULA addresses on every redirect hop (max 3).
 
+use crate::auth::OptionalAuthUser;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
+use crate::tts::{
+    list_voice_packs, resolve_tts_cache_dir, synthesize_speech_cached, TtsRequest,
+};
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -377,6 +381,48 @@ pub async fn proxy_audio_stream(
     resp_builder
         .body(body)
         .map_err(|_| AppError::internal("Không thể truyền luồng âm thanh."))
+        .map(IntoResponse::into_response)
+}
+
+/// `GET /api/audio/voices` — Returns the curated Neural TTS Voice Packs catalog.
+pub async fn list_tts_voices() -> Json<serde_json::Value> {
+    Json(json!({
+        "ok": true,
+        "voices": list_voice_packs(),
+    }))
+}
+
+/// `POST /api/audio/tts` — Synthesizes natural Neural speech (MP3) with L1 RAM + L2 Disk caching.
+pub async fn synthesize_tts(
+    State(state): State<AppState>,
+    auth: OptionalAuthUser,
+    Json(req): Json<TtsRequest>,
+) -> AppResult<Response> {
+    let cache_dir = resolve_tts_cache_dir(state.config.media_storage_dir.as_deref());
+    let output = synthesize_speech_cached(&req, &cache_dir).await?;
+
+    if let Some(ref user) = auth.0 {
+        tracing::debug!(
+            user_id = %user.id,
+            voice_id = output.voice_id,
+            cache = output.cache_kind.header_value(),
+            tier = output.cache_kind.tier_value(),
+            bytes = output.audio_mp3.len(),
+            "Served Neural TTS audio"
+        );
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "audio/mpeg")
+        .header(header::CONTENT_LENGTH, output.audio_mp3.len().to_string())
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .header("X-TTS-Cache", output.cache_kind.header_value())
+        .header("X-TTS-Cache-Tier", output.cache_kind.tier_value())
+        .header("X-TTS-Voice", output.voice_id)
+        .header("X-TTS-Cache-Key", &output.cache_key[..16.min(output.cache_key.len())])
+        .body(Body::from(output.audio_mp3))
+        .map_err(|_| AppError::internal("Không thể tạo phản hồi âm thanh giọng đọc."))
         .map(IntoResponse::into_response)
 }
 

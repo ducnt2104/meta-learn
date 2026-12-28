@@ -846,6 +846,30 @@ pub struct SubmissionDetail {
     pub explanation_media_blocks: Vec<QuestionMediaBlock>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubmissionVariantSelection {
+    #[serde(default)]
+    pub selected_orig_index: Option<usize>,
+    #[serde(default)]
+    pub display_index: Option<usize>,
+    #[serde(default)]
+    pub display_label: Option<String>,
+    #[serde(default)]
+    pub orig_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SubmissionVariantSnapshot {
+    #[serde(default)]
+    pub is_shuffled: bool,
+    #[serde(default)]
+    pub question_order: Vec<String>,
+    #[serde(default)]
+    pub option_order_map: HashMap<String, Vec<usize>>,
+    #[serde(default)]
+    pub selections: HashMap<String, SubmissionVariantSelection>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Submission {
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -921,6 +945,9 @@ pub struct Submission {
     pub question_results: Vec<SubmissionDetail>,
     #[serde(default)]
     pub cheat_logs: Vec<CheatLogEntry>,
+    /// v6.0 Immutable snapshot of shuffled question/option variant & student display selections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_snapshot: Option<SubmissionVariantSnapshot>,
 }
 
 impl Submission {

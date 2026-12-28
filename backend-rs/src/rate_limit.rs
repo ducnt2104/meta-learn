@@ -4,8 +4,13 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use dashmap::DashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const PRUNE_INTERVAL_SECS: u64 = 60;
+const STALE_BUCKET_SECS: u64 = 300;
 
 #[derive(Clone)]
 struct Bucket {
@@ -13,12 +18,21 @@ struct Bucket {
     last_refill: Instant,
 }
 
-/// Lock-free sharded per-(IP + User ID) token-bucket rate limiter backed by `DashMap`.
+fn current_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Lock-free sharded per-(IP + User ID) token-bucket rate limiter backed by `DashMap`,
+/// with periodic stale-entry pruning & bounded memory cap (zero memory leaks).
 #[derive(Clone)]
 pub struct RateLimiter {
     buckets: Arc<DashMap<String, Bucket>>,
     max_entries: usize,
     jwt_secret: Arc<String>,
+    last_prune_epoch_sec: Arc<AtomicU64>,
 }
 
 impl RateLimiter {
@@ -31,6 +45,49 @@ impl RateLimiter {
             buckets: Arc::new(DashMap::new()),
             max_entries: 8192,
             jwt_secret: Arc::new(jwt_secret),
+            last_prune_epoch_sec: Arc::new(AtomicU64::new(current_epoch_secs())),
+        }
+    }
+
+    /// Periodically prunes expired buckets and enforces hard memory cap without wiping active throttled abusers.
+    pub fn prune_if_needed(&self, now: Instant) {
+        let now_sec = current_epoch_secs();
+        let last_prune = self.last_prune_epoch_sec.load(Ordering::Relaxed);
+        let over_cap = self.buckets.len() > self.max_entries;
+        let due_periodic =
+            now_sec.saturating_sub(last_prune) >= PRUNE_INTERVAL_SECS && self.buckets.len() > 256;
+
+        if !over_cap && !due_periodic {
+            return;
+        }
+        if !over_cap
+            && self
+                .last_prune_epoch_sec
+                .compare_exchange(last_prune, now_sec, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        if over_cap {
+            self.last_prune_epoch_sec.store(now_sec, Ordering::Relaxed);
+        }
+
+        let cutoff = Duration::from_secs(STALE_BUCKET_SECS);
+        self.buckets
+            .retain(|_, b| now.duration_since(b.last_refill) < cutoff);
+
+        // If still over hard cap under DDoS flood, evict the oldest half instead of wiping all keys
+        if self.buckets.len() > self.max_entries {
+            let mut entries: Vec<(String, Instant)> = self
+                .buckets
+                .iter()
+                .map(|e| (e.key().clone(), e.value().last_refill))
+                .collect();
+            entries.sort_by_key(|(_, ts)| *ts);
+            let remove_count = entries.len().saturating_sub(self.max_entries / 2);
+            for (k, _) in entries.into_iter().take(remove_count) {
+                self.buckets.remove(&k);
+            }
         }
     }
 
@@ -42,15 +99,7 @@ impl RateLimiter {
         refill_per_sec: f64,
     ) -> Result<(), u64> {
         let now = Instant::now();
-
-        if self.buckets.len() > self.max_entries {
-            let cutoff = Duration::from_secs(300);
-            self.buckets
-                .retain(|_, b| now.duration_since(b.last_refill) < cutoff);
-            if self.buckets.len() > self.max_entries {
-                self.buckets.clear();
-            }
-        }
+        self.prune_if_needed(now);
 
         let mut bucket = self.buckets.entry(key.to_string()).or_insert(Bucket {
             tokens: capacity,
@@ -166,10 +215,38 @@ impl OtpRateLimiter {
         let hour = Duration::from_secs(3600);
 
         if self.email_hits.len() > self.max_entries {
-            self.email_hits.clear();
+            self.email_hits.retain(|_, hits| {
+                hits.retain(|t| now.duration_since(*t) < hour);
+                !hits.is_empty()
+            });
+            if self.email_hits.len() > self.max_entries {
+                let mut oldest: Vec<(String, Instant)> = self
+                    .email_hits
+                    .iter()
+                    .map(|e| (e.key().clone(), e.value().last().copied().unwrap_or(now)))
+                    .collect();
+                oldest.sort_by_key(|(_, ts)| *ts);
+                for (k, _) in oldest.into_iter().take(self.max_entries / 2) {
+                    self.email_hits.remove(&k);
+                }
+            }
         }
         if self.ip_hits.len() > self.max_entries {
-            self.ip_hits.clear();
+            self.ip_hits.retain(|_, hits| {
+                hits.retain(|t| now.duration_since(*t) < hour);
+                !hits.is_empty()
+            });
+            if self.ip_hits.len() > self.max_entries {
+                let mut oldest: Vec<(String, Instant)> = self
+                    .ip_hits
+                    .iter()
+                    .map(|e| (e.key().clone(), e.value().last().copied().unwrap_or(now)))
+                    .collect();
+                oldest.sort_by_key(|(_, ts)| *ts);
+                for (k, _) in oldest.into_iter().take(self.max_entries / 2) {
+                    self.ip_hits.remove(&k);
+                }
+            }
         }
 
         let mut eh = self.email_hits.entry(email.to_string()).or_default();
@@ -188,21 +265,53 @@ impl Default for OtpRateLimiter {
     }
 }
 
-fn client_ip(req: &Request) -> String {
-    if let Some(xff) = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
-            return first.to_string();
-        }
+/// Validates and normalizes a raw IP header token (`IPv4`, `IPv6`, or `IP:port`),
+/// rejecting arbitrary spoofed strings to prevent key-space poisoning and injection.
+pub fn parse_valid_client_ip(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
     }
-    if let Some(xri) = req.headers().get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let trimmed = xri.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        return Some(sa.ip().to_string());
+    }
+    let unbracketed = trimmed.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        return Some(ip.to_string());
+    }
+    None
+}
+
+fn client_ip(req: &Request) -> String {
+    if let Some(cf) = req
+        .headers()
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_valid_client_ip)
+    {
+        return cf;
+    }
+    if let Some(xri) = req
+        .headers()
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_valid_client_ip)
+    {
+        return xri;
+    }
+    if let Some(xff) = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        for part in xff.split(',').take(8) {
+            if let Some(valid) = parse_valid_client_ip(part) {
+                return valid;
+            }
         }
     }
     if let Some(connect_info) = req
         .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
     {
         return connect_info.0.ip().to_string();
     }
@@ -215,6 +324,8 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
     // Explicit tight per-(IP + User ID) Token-Bucket limits on high-sensitivity endpoints
     if method == "POST" && path == "/api/auth/login" {
         Some(("auth_login", 8.0, 0.2))
+    } else if method == "POST" && path == "/api/auth/refresh" {
+        Some(("auth_refresh", 20.0, 0.5))
     } else if method == "POST" && path.starts_with("/api/auth/") {
         Some(("auth", 20.0, 0.5))
     } else if method == "POST"
@@ -229,9 +340,15 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
     } else if method == "POST"
         && (path == "/api/shop/purchase"
             || path == "/api/economy/purchase"
-            || path == "/api/economy/exam-shop/purchase")
+            || path == "/api/economy/exam-shop/purchase"
+            || (path.starts_with("/api/economy/combos/")
+                && (path.ends_with("/purchase") || path.ends_with("/apply"))))
     {
         Some(("shop_purchase", 10.0, 0.5))
+    } else if method == "POST" && path.starts_with("/api/events/") && path.ends_with("/claim") {
+        Some(("event_claim", 8.0, 0.25))
+    } else if method == "POST" && path == "/api/audio/tts" {
+        Some(("tts", 25.0, 1.5))
     } else if method == "POST"
         && (path.starts_with("/api/ai/")
             || path == "/api/exams/generate-ai"
@@ -259,6 +376,10 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
             || path == "/api/chat/mute")
     {
         Some(("chat_write", 20.0, 1.5))
+    } else if matches!(method, "POST" | "DELETE")
+        && (path.starts_with("/api/friends") || path.starts_with("/api/focus/rooms"))
+    {
+        Some(("social_write", 20.0, 1.0))
     } else if matches!(method, "POST" | "PATCH" | "DELETE")
         && (path == "/api/classes"
             || path == "/api/classes/join"
@@ -279,6 +400,10 @@ pub fn classify_rate_limit_rule(method: &str, path: &str) -> Option<(&'static st
     } else if matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") && path.starts_with("/api/admin/")
     {
         Some(("admin_write", 30.0, 2.0))
+    } else if method == "GET" && path == "/api/ws/admin/telemetry" {
+        Some(("admin_ws", 10.0, 0.5))
+    } else if method == "GET" && path.starts_with("/api/admin/") {
+        Some(("admin_read", 90.0, 5.0))
     } else if matches!(method, "POST" | "PUT")
         && (path.starts_with("/api/economy/mystery-box")
             || path.starts_with("/api/economy/utility")
@@ -565,5 +690,46 @@ mod tests {
         assert!(otp.check_allowed("u99@b.com", "1.1.1.1", 60, 5).is_err());
         // Different IP still allowed
         assert!(otp.check_allowed("u99@b.com", "2.2.2.2", 60, 5).is_ok());
+    }
+
+    #[test]
+    fn v6_rate_limit_rules_and_safe_ip_validation() {
+        assert_eq!(parse_valid_client_ip("203.0.113.42"), Some("203.0.113.42".to_string()));
+        assert_eq!(parse_valid_client_ip("203.0.113.42:54321"), Some("203.0.113.42".to_string()));
+        assert_eq!(parse_valid_client_ip("[2001:db8::1]:443"), Some("2001:db8::1".to_string()));
+        assert_eq!(parse_valid_client_ip("evil-spoofed-header\r\nX: 1"), None);
+
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/ai/explain-wrong/stream").map(|r| r.0),
+            Some("ai")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/economy/combos/galaxy/purchase").map(|r| r.0),
+            Some("shop_purchase")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/events/ev1/claim").map(|r| r.0),
+            Some("event_claim")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/quests/study-pass/claim").map(|r| r.0),
+            Some("shop_action")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/admin/events").map(|r| r.0),
+            Some("admin_write")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("GET", "/api/ws/admin/telemetry").map(|r| r.0),
+            Some("admin_ws")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/audio/tts").map(|r| r.0),
+            Some("tts")
+        );
+        assert_eq!(
+            classify_rate_limit_rule("POST", "/api/auth/refresh").map(|r| r.0),
+            Some("auth_refresh")
+        );
     }
 }

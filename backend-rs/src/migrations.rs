@@ -27,6 +27,7 @@ use std::time::Duration;
 pub const MIGRATION_V4_2_ID: &str = "v4_2_consolidated_12";
 pub const MIGRATION_V5_0_ID: &str = "v5_0_mlg_to_mld_and_shop";
 pub const MIGRATION_V5_0_1_ID: &str = "v5_0_1_cleanup_duplicate_mlg_keys";
+pub const MIGRATION_V6_0_ID: &str = "v6_0_catalog_events_indexes";
 
 fn read_bson_i64(d: &Document, key: &str) -> i64 {
     match d.get(key) {
@@ -461,6 +462,7 @@ pub async fn run_startup_migrations(db: &Database) {
         ensure_consolidated_indexes(db).await;
         run_v5_0_mlg_to_mld_migration(db).await;
         run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
+        run_v6_0_catalog_events_indexes(db).await;
         tracing::debug!(
             migration = MIGRATION_V4_2_ID,
             "MongoDB 12-collection schema already migrated; indexes verified"
@@ -686,6 +688,290 @@ pub async fn run_startup_migrations(db: &Database) {
 
     run_v5_0_mlg_to_mld_migration(db).await;
     run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
+    run_v6_0_catalog_events_indexes(db).await;
+}
+
+/// Builds all v6.0 dedicated collection indexes (`shop_limited_stock`, `server_events`, `event_claims`,
+/// `refresh_tokens`, `ai_explanation_cache`) cleanly with TTL and uniqueness guarantees.
+pub fn build_v6_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> {
+    vec![
+        (
+            "shop_limited_stock",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "item_id": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "sale_ends_at_ms": 1, "stock_remaining": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "server_events",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "id": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "slug": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "is_active": 1, "starts_at_ms": 1, "ends_at_ms": 1, "priority": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "event_claims",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "event_id": 1, "user_id": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "user_id": 1, "claimed_at_ms": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "refresh_tokens",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "token_hash": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "user_id": 1, "revoked": 1, "created_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "family_id": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "expires_at": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .expire_after(Duration::from_secs(0))
+                            .build(),
+                    )
+                    .build(),
+            ],
+        ),
+        (
+            "ai_explanation_cache",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "cache_key": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "expires_at": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .expire_after(Duration::from_secs(0))
+                            .build(),
+                    )
+                    .build(),
+            ],
+        ),
+    ]
+}
+
+/// Idempotent Zero-Data-Loss migration `v6_0_catalog_events_indexes`:
+/// - NEVER touches or resets `user_wallets.equipped`, `owned_items`, or balances!
+/// - Ensures all v6 unique/compound/TTL indexes (`shop_limited_stock`, `server_events`, `event_claims`,
+///   `refresh_tokens`, `ai_explanation_cache`, plus consolidated `exam_attempts`/`submissions`/`friendships`/`messages`/`wallet_ledger`/`audit_logs`).
+/// - Seeds initial `shop_limited_stock` and default `server_events` with `$setOnInsert` ONLY.
+pub async fn run_v6_0_catalog_events_indexes(db: &Database) {
+    // Always verify v6 indexes on startup (idempotent & fast)
+    for (col_name, indexes) in build_v6_index_specs() {
+        create_indexes_resilient(db, col_name, indexes).await;
+    }
+
+    let mig_col = db.collection::<Document>("schema_migrations");
+    let now_dt = chrono::Utc::now();
+    let now = now_dt.to_rfc3339();
+    let now_ms = now_dt.timestamp_millis();
+
+    // 1. Seed initial `shop_limited_stock` for all 8 v6 limited items with `$setOnInsert` ONLY
+    let stock_col = db.collection::<Document>("shop_limited_stock");
+    let mut seeded_stocks = 0i64;
+    for meta in crate::catalog_v6_data::V6_LIMITED_ITEMS {
+        let total = meta.stock_total.unwrap_or(50) as i64;
+        let duration_days = meta.sale_duration_days.unwrap_or(21);
+        let ends_ms = now_ms + duration_days * 86_400_000;
+        let ends_iso = chrono::DateTime::from_timestamp_millis(ends_ms)
+            .map(|d| d.to_rfc3339())
+            .unwrap_or_else(|| now.clone());
+        if let Ok(res) = stock_col
+            .update_one(
+                doc! { "item_id": meta.item.id },
+                doc! {
+                    "$setOnInsert": {
+                        "item_id": meta.item.id,
+                        "stock_total": total,
+                        "stock_remaining": total,
+                        "sale_ends_at": ends_iso,
+                        "sale_ends_at_ms": ends_ms,
+                        "updated_at": &now,
+                    }
+                },
+            )
+            .upsert(true)
+            .await
+        {
+            if res.upserted_id.is_some() {
+                seeded_stocks += 1;
+            }
+        }
+    }
+
+    // 2. Seed 4 rich default `server_events` with `$setOnInsert` ONLY (NEVER overwrites admin edits)
+    let events_col = db.collection::<Document>("server_events");
+    let default_events = vec![
+        doc! {
+            "id": "ev_v6_weekend_x2",
+            "slug": "cuoi-tuan-x2-mlc-mld",
+            "title": "Lễ Hội Nhân Đôi MLC & MLD",
+            "description": "Nhân đôi toàn bộ Xu MetaLearn (MLC) và Kim Cương Tri Thức (MLD) khi hoàn thành đề thi, phiên học tập trung và nhiệm vụ hàng ngày!",
+            "event_type": "multiplier",
+            "banner_theme": "galaxy",
+            "badge_label": "x2 MLC & MLD",
+            "mlc_multiplier": 2.0_f64,
+            "mld_multiplier": 2.0_f64,
+            "reward_mlc": 150_i64,
+            "reward_mld": 2_i64,
+            "reward_items": [],
+            "featured_item_ids": ["v6_anim_ngan_ha_vo_cuc", "v6_frame_ngan_ha_vo_cuc"],
+            "starts_at": &now,
+            "starts_at_ms": now_ms,
+            "ends_at": chrono::DateTime::from_timestamp_millis(now_ms + 14 * 86_400_000).map(|d| d.to_rfc3339()).unwrap_or_else(|| now.clone()),
+            "ends_at_ms": now_ms + 14 * 86_400_000,
+            "is_active": true,
+            "priority": 100_i32,
+            "created_by": "MetaLearn AI",
+            "created_at": &now,
+            "updated_at": &now,
+        },
+        doc! {
+            "id": "ev_v6_limited_sss_drop",
+            "slug": "kho-bau-huu-han-chi-ton",
+            "title": "Kho Báu Hữu Hạn Chí Tôn (SSS)",
+            "description": "8 siêu phẩm Chí Tôn mở bán giới hạn số lượng toàn máy chủ: Khung Hắc Long, Thiên Hà Khởi Nguyên, Rồng Thiên Hà Omega và nhiều hơn nữa!",
+            "event_type": "limited_drop",
+            "banner_theme": "phoenix",
+            "badge_label": "Hữu Hạn SSS",
+            "mlc_multiplier": 1.0_f64,
+            "mld_multiplier": 1.0_f64,
+            "reward_mlc": 120_i64,
+            "reward_mld": 2_i64,
+            "reward_items": [],
+            "featured_item_ids": [
+                "lim_v6_frame_hac_long_chi_ton",
+                "lim_v6_theme_ngan_ha_khoi_nguyen",
+                "lim_v6_pet_rong_thien_ha_omega",
+                "lim_v6_banner_phuong_hoang_tai_sinh"
+            ],
+            "starts_at": &now,
+            "starts_at_ms": now_ms,
+            "ends_at": chrono::DateTime::from_timestamp_millis(now_ms + 30 * 86_400_000).map(|d| d.to_rfc3339()).unwrap_or_else(|| now.clone()),
+            "ends_at_ms": now_ms + 30 * 86_400_000,
+            "is_active": true,
+            "priority": 90_i32,
+            "created_by": "MetaLearn AI",
+            "created_at": &now,
+            "updated_at": &now,
+        },
+        doc! {
+            "id": "ev_v6_exam_leaderboard_race",
+            "slug": "dua-top-chinh-phuc-de-thi",
+            "title": "Đua Top Chinh Phục Đề Thi Mùa Giải Mới",
+            "description": "Tham gia các đề thi có Quỹ thưởng MLC & MLD từ giáo viên, lọt Top 1–3 để rinh ngay Kim Cương Tri Thức và vinh danh trên bảng vàng.",
+            "event_type": "leaderboard_race",
+            "banner_theme": "cyberpunk",
+            "badge_label": "Đua Top",
+            "mlc_multiplier": 1.5_f64,
+            "mld_multiplier": 1.0_f64,
+            "reward_mlc": 200_i64,
+            "reward_mld": 3_i64,
+            "reward_items": [],
+            "featured_item_ids": ["v6_title_chu_te_ngan_ha", "v6_badge_an_rong_hoang_kim"],
+            "starts_at": &now,
+            "starts_at_ms": now_ms,
+            "ends_at": chrono::DateTime::from_timestamp_millis(now_ms + 21 * 86_400_000).map(|d| d.to_rfc3339()).unwrap_or_else(|| now.clone()),
+            "ends_at_ms": now_ms + 21 * 86_400_000,
+            "is_active": true,
+            "priority": 80_i32,
+            "created_by": "MetaLearn AI",
+            "created_at": &now,
+            "updated_at": &now,
+        },
+        doc! {
+            "id": "ev_v6_welcome_gift",
+            "slug": "qua-tri-an-hoc-gia-mua-moi",
+            "title": "Quà Tri Ân Học Giả Mùa Giải Mới",
+            "description": "Nhận ngay túi quà khởi động gồm 300 MLC và 5 Kim Cương Tri Thức (MLD) để mở khóa giao diện và nâng cấp hiệu ứng yêu thích!",
+            "event_type": "reward_gift",
+            "banner_theme": "aurora",
+            "badge_label": "Quà Tặng",
+            "mlc_multiplier": 1.0_f64,
+            "mld_multiplier": 1.0_f64,
+            "reward_mlc": 300_i64,
+            "reward_mld": 5_i64,
+            "reward_items": [],
+            "featured_item_ids": [],
+            "starts_at": &now,
+            "starts_at_ms": now_ms,
+            "ends_at": chrono::DateTime::from_timestamp_millis(now_ms + 45 * 86_400_000).map(|d| d.to_rfc3339()).unwrap_or_else(|| now.clone()),
+            "ends_at_ms": now_ms + 45 * 86_400_000,
+            "is_active": true,
+            "priority": 95_i32,
+            "created_by": "MetaLearn AI",
+            "created_at": &now,
+            "updated_at": &now,
+        },
+    ];
+
+    let mut seeded_events = 0i64;
+    for ev_doc in default_events {
+        if let Ok(slug) = ev_doc.get_str("slug") {
+            if let Ok(res) = events_col
+                .update_one(
+                    doc! { "slug": slug },
+                    doc! { "$setOnInsert": ev_doc.clone() },
+                )
+                .upsert(true)
+                .await
+            {
+                if res.upserted_id.is_some() {
+                    seeded_events += 1;
+                }
+            }
+        }
+    }
+
+    let _ = mig_col
+        .replace_one(
+            doc! { "_id": MIGRATION_V6_0_ID },
+            doc! {
+                "_id": MIGRATION_V6_0_ID,
+                "version": "6.0.0",
+                "status": "completed",
+                "applied_at": &now,
+                "seeded_limited_stocks": seeded_stocks,
+                "seeded_events": seeded_events,
+            },
+        )
+        .upsert(true)
+        .await;
+
+    tracing::info!(
+        migration = MIGRATION_V6_0_ID,
+        seeded_stocks,
+        seeded_events,
+        "Completed idempotent v6.0 catalog, events & security indexes migration"
+    );
 }
 
 async fn create_indexes_resilient(db: &Database, collection: &str, indexes: Vec<IndexModel>) {
@@ -1261,5 +1547,29 @@ mod tests {
             }
         }
         assert!(has_sys_ttl && has_eph_ttl && has_att_ttl && has_social_ttl);
+    }
+
+    #[test]
+    fn v6_index_specs_cover_limited_stock_events_claims_refresh_tokens_and_ai_cache() {
+        let specs = build_v6_index_specs();
+        let names: Vec<&str> = specs.iter().map(|(c, _)| *c).collect();
+        for req in [
+            "shop_limited_stock",
+            "server_events",
+            "event_claims",
+            "refresh_tokens",
+            "ai_explanation_cache",
+        ] {
+            assert!(names.contains(&req), "Missing v6 index spec for {req}");
+        }
+        // Verify refresh_tokens & ai_explanation_cache both carry TTL indexes
+        let has_rt_ttl = specs
+            .iter()
+            .find(|(c, _)| *c == "refresh_tokens")
+            .unwrap()
+            .1
+            .iter()
+            .any(|idx| idx.options.as_ref().and_then(|o| o.expire_after).is_some());
+        assert!(has_rt_ttl, "refresh_tokens must have TTL index on expires_at");
     }
 }

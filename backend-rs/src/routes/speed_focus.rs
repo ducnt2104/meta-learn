@@ -21,7 +21,7 @@ use axum::http::header;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::Json;
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use mongodb::bson::{doc, DateTime as BsonDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -422,7 +422,8 @@ pub async fn onboarding_diagnostic_stream(
         rx.recv().await.map(|(ev_name, data)| {
             (Ok::<Event, Infallible>(Event::default().event(ev_name).data(data)), rx)
         })
-    });
+    })
+    .fuse();
 
     Ok((
         [

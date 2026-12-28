@@ -11,6 +11,7 @@ pub mod community;
 pub mod duel;
 pub mod economy;
 pub mod economy_v3;
+pub mod events;
 pub mod exam_studio;
 pub mod exams;
 pub mod feedback;

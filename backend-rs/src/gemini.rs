@@ -9,7 +9,7 @@ use std::sync::RwLock as StdRwLock;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-const BASE_COOLDOWN_SECONDS: i64 = 30;
+const BASE_COOLDOWN_SECONDS: i64 = 60;
 const MAX_COOLDOWN_SECONDS: i64 = 600;
 const CONNECT_TIMEOUT_SECONDS: u64 = 10;
 const GENERATE_TIMEOUT_SECONDS: u64 = 75;
@@ -198,6 +198,13 @@ pub enum ModelTier {
     Deep,
 }
 
+#[derive(Debug, Clone)]
+pub struct StreamGenerateOutcome {
+    pub text: String,
+    pub finish_reason: Option<String>,
+    pub aborted: bool,
+}
+
 /// High-concurrency Multi-Key Gemini Load Balancer with lock-free DashMap circuit breaker.
 pub struct GeminiPool {
     model: String,
@@ -335,7 +342,7 @@ impl GeminiPool {
         }
     }
 
-    /// Exponential backoff cooldown: 30s -> 60s -> 120s -> 240s -> 480s (max 600s).
+    /// Exponential backoff cooldown: 60s -> 120s -> 240s -> 480s (max 600s).
     fn record_cooldown(&self, id: &str, now_ms: i64, reason: String) {
         if let Some(mut e) = self.keys.get_mut(id) {
             let failures = e
@@ -661,6 +668,34 @@ impl GeminiPool {
     where
         F: FnMut(&str) + Send,
     {
+        let out = self
+            .stream_generate_sse_detailed(
+                tier,
+                system_prompt,
+                user_prompt,
+                max_output_tokens,
+                move |delta| {
+                    on_chunk(delta);
+                    true
+                },
+            )
+            .await?;
+        Ok(out.text)
+    }
+
+    /// Detailed SSE streaming returning full text, Gemini `finishReason` (`STOP` vs `MAX_TOKENS`),
+    /// and cooperative cancellation when `on_chunk` returns `false` (e.g. client Stop button).
+    pub async fn stream_generate_sse_detailed<F>(
+        &self,
+        tier: ModelTier,
+        system_prompt: &str,
+        user_prompt: &str,
+        max_output_tokens: Option<u32>,
+        mut on_chunk: F,
+    ) -> Result<StreamGenerateOutcome, String>
+    where
+        F: FnMut(&str) -> bool + Send,
+    {
         let mut tried: Vec<String> = Vec::new();
         let mut last_err = "Không có Gemini API key khả dụng trong pool.".to_string();
         let target_model = self.model_for_tier(tier);
@@ -718,8 +753,10 @@ impl GeminiPool {
             let mut stream = resp.bytes_stream();
             let mut line_buf = String::new();
             let mut full_text = String::new();
+            let mut finish_reason: Option<String> = None;
+            let mut aborted = false;
 
-            while let Some(chunk_res) = stream.next().await {
+            'outer: while let Some(chunk_res) = stream.next().await {
                 let Ok(bytes) = chunk_res else {
                     break;
                 };
@@ -733,31 +770,52 @@ impl GeminiPool {
                             continue;
                         }
                         if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                            if let Some(fr) = extract_finish_reason(&val) {
+                                finish_reason = Some(fr);
+                            }
                             let delta = extract_non_thought_text(&val);
                             if !delta.is_empty() {
                                 full_text.push_str(&delta);
-                                on_chunk(&delta);
+                                if !on_chunk(&delta) {
+                                    aborted = true;
+                                    break 'outer;
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Flush any trailing line without newline
-            if let Some(json_str) = line_buf.trim().strip_prefix("data:") {
-                let trimmed = json_str.trim();
-                if !trimmed.is_empty() && trimmed != "[DONE]" {
-                    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                        let delta = extract_non_thought_text(&val);
-                        if !delta.is_empty() {
-                            full_text.push_str(&delta);
-                            on_chunk(&delta);
+            // Flush any trailing line without newline if not aborted
+            if !aborted {
+                if let Some(json_str) = line_buf.trim().strip_prefix("data:") {
+                    let trimmed = json_str.trim();
+                    if !trimmed.is_empty() && trimmed != "[DONE]" {
+                        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                            if let Some(fr) = extract_finish_reason(&val) {
+                                finish_reason = Some(fr);
+                            }
+                            let delta = extract_non_thought_text(&val);
+                            if !delta.is_empty() {
+                                full_text.push_str(&delta);
+                                if !on_chunk(&delta) {
+                                    aborted = true;
+                                }
+                            }
                         }
                     }
                 }
             }
 
             let latency_ms = start.elapsed().as_millis() as u64;
+            if aborted {
+                self.record_success(&key_id, latency_ms);
+                return Ok(StreamGenerateOutcome {
+                    text: full_text,
+                    finish_reason,
+                    aborted: true,
+                });
+            }
             if full_text.is_empty() {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 last_err = "Gemini SSE không trả về văn bản.".to_string();
@@ -765,7 +823,11 @@ impl GeminiPool {
                 continue;
             }
             self.record_success(&key_id, latency_ms);
-            return Ok(full_text);
+            return Ok(StreamGenerateOutcome {
+                text: full_text,
+                finish_reason,
+                aborted: false,
+            });
         }
     }
 
@@ -855,6 +917,15 @@ impl GeminiPool {
 
         Ok(content)
     }
+}
+
+/// Extracts the candidate's `finishReason` (`"STOP"`, `"MAX_TOKENS"`, `"SAFETY"`, etc.).
+pub fn extract_finish_reason(val: &Value) -> Option<String> {
+    val["candidates"][0]["finishReason"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
 }
 
 /// Extracts and concatenates all non-thought text parts from a Gemini candidate response.
@@ -1065,22 +1136,22 @@ mod tests {
         let (id3, _) = pool.pick_next_healthy(now, &[]).expect("k1 again");
         assert_eq!(id1, id3);
 
-        // First cooldown -> 30s backoff
+        // First cooldown -> 60s backoff (>= 60s circuit breaker requirement)
         pool.record_cooldown(&id1, now, "HTTP 429".to_string());
         assert_eq!(pool.summary_at(now).cooldown, 1);
         assert_eq!(pool.summary_at(now).healthy, 1);
-        let (only, _) = pool.pick_next_healthy(now + 10_000, &[]).expect("only k2");
+        let (only, _) = pool.pick_next_healthy(now + 45_000, &[]).expect("only k2");
         assert_eq!(only, id2);
-        assert_eq!(pool.summary_at(now + 31_000).healthy, 2);
+        assert_eq!(pool.summary_at(now + 61_000).healthy, 2);
 
-        // Second consecutive failure -> 60s backoff
-        pool.record_cooldown(&id1, now + 31_000, "HTTP 429 again".to_string());
-        assert_eq!(pool.summary_at(now + 65_000).cooldown, 1);
-        assert_eq!(pool.summary_at(now + 92_000).healthy, 2);
+        // Second consecutive failure -> 120s backoff
+        pool.record_cooldown(&id1, now + 61_000, "HTTP 429 again".to_string());
+        assert_eq!(pool.summary_at(now + 140_000).cooldown, 1);
+        assert_eq!(pool.summary_at(now + 182_000).healthy, 2);
 
         // 403 dead on k2
         pool.record_dead(&id2, "HTTP 403".to_string());
-        assert_eq!(pool.summary_at(now + 92_000).dead, 1);
+        assert_eq!(pool.summary_at(now + 182_000).dead, 1);
         assert_eq!(pool.summary_at(now + 900_000).dead, 1);
 
         // Hot add, reset, remove
@@ -1096,6 +1167,16 @@ mod tests {
         assert_eq!(reset.status, KeyStatus::Healthy);
         assert!(pool.remove_key(&added.id).await);
         assert_eq!(pool.summary().await.total, 2);
+    }
+
+    #[test]
+    fn extracts_finish_reason_cleanly() {
+        let stop = json!({ "candidates": [{ "finishReason": "STOP" }] });
+        let max_tok = json!({ "candidates": [{ "finishReason": "MAX_TOKENS" }] });
+        let missing = json!({ "candidates": [{ "content": {} }] });
+        assert_eq!(extract_finish_reason(&stop).as_deref(), Some("STOP"));
+        assert_eq!(extract_finish_reason(&max_tok).as_deref(), Some("MAX_TOKENS"));
+        assert_eq!(extract_finish_reason(&missing), None);
     }
 
     #[test]

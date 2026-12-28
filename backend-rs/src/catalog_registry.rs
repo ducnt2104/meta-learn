@@ -2,15 +2,16 @@
 //! Single source of truth for item ownership checks (403 ITEM_NOT_OWNED) and server-side purchase pricing.
 
 use crate::catalog_phase2_data::PHASE2_EXPANSION_ITEMS;
+use crate::catalog_v6_data;
 use crate::matching::normalize_vn;
-use crate::models_v3::ShopItemOverrideDoc;
+use crate::models_v3::{ShopItemOverrideDoc, ShopLimitedStockDoc, UserWalletDoc};
 use crate::pagination::compute_total_pages;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-pub const CATALOG_VERSION: &str = "5.0.0";
+pub const CATALOG_VERSION: &str = "6.0.0";
 
 #[allow(dead_code)]
 pub const VALID_SHOP_SECTIONS: &[&str] = &[
@@ -18,6 +19,8 @@ pub const VALID_SHOP_SECTIONS: &[&str] = &[
     "vip_fx_themes",
     "audio_bgm",
     "mld_vault",
+    "limited",
+    "combos",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -274,9 +277,68 @@ pub fn lookup_mld_vault_spec(item_id: &str) -> Option<&'static MldVaultSpec> {
 }
 
 pub fn price_mld_for_item(item_id: &str) -> i64 {
-    lookup_mld_vault_spec(item_id)
-        .map(|s| s.price_mld)
+    if let Some(s) = lookup_mld_vault_spec(item_id) {
+        return s.price_mld;
+    }
+    catalog_v6_data::lookup_v6_meta(item_id)
+        .map(|m| m.price_mld)
         .unwrap_or(0)
+}
+
+pub fn equip_slot_for_item(it: &CatalogItem) -> &'static str {
+    if let Some(meta) = catalog_v6_data::lookup_v6_meta(it.id) {
+        if let Some(slot) = meta.equip_slot {
+            return slot;
+        }
+    }
+    it.category
+}
+
+pub fn is_limited_item(item_id: &str) -> bool {
+    catalog_v6_data::lookup_v6_meta(item_id)
+        .is_some_and(|m| m.stock_total.is_some() || m.item.rarity == "limited")
+}
+
+/// Maps any canonical category or v6 alias into its primary canonical category key.
+pub fn canonical_category(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "avatar" | "avatars" => "avatars",
+        "avatar_frame" | "avatar_frames" | "frame" | "frames" => "avatar_frames",
+        "cover" | "covers" | "banner" | "banners" => "banners",
+        "title" | "titles" => "titles",
+        "badge" | "badges" => "badges",
+        "chat_frame" | "chat_frames" | "chat_bubble" | "chat_bubbles" => "chat_bubbles",
+        "sticker" | "stickers" => "stickers",
+        "pet" | "pets" => "pets",
+        "bg_effect" | "animated_theme" | "animated_themes" => "animated_themes",
+        "background" | "backgrounds" => "backgrounds",
+        "theme" | "themes" => "themes",
+        "border_effect" | "ui_effect" | "ui_effects" => "ui_effects",
+        "cursor_trail" | "cursor_trails" => "cursor_trails",
+        "click_effect" | "click_effects" => "click_effects",
+        "task_effect" | "task_effects" => "task_effects",
+        "combo_pack" | "combo_packs" | "combo" | "combos" => "combos",
+        "music_pack" | "music_packs" | "bgm_pack" | "bgm_packs" => "bgm_packs",
+        "sound_pack" | "sound_packs" => "sound_packs",
+        "voice_pack" | "voice_packs" => "voice_packs",
+        "limited_event" | "limited_events" | "limited" => "limited",
+        "evolution_stone" | "evolution_stones" => "evolution_stones",
+        "mld_perk" | "mld_perks" => "mld_perks",
+        _ => "other",
+    }
+}
+
+pub fn rarity_code(rarity: &str) -> &'static str {
+    match rarity.trim().to_ascii_lowercase().as_str() {
+        "common" | "c" => "C",
+        "rare" | "r" => "R",
+        "epic" | "sr" => "SR",
+        "legendary" | "s" => "S",
+        "mythic" | "unique" | "ss" => "SS",
+        "supreme" | "sss" => "SSS",
+        "limited" | "limited_event" => "LIMITED",
+        _ => "C",
+    }
 }
 
 pub fn is_consumable_item(item_id: &str) -> bool {
@@ -289,16 +351,19 @@ pub fn monthly_limit_for_item(item_id: &str) -> Option<u32> {
     lookup_mld_vault_spec(item_id).and_then(|s| s.monthly_limit)
 }
 
-/// Maps any catalog item strictly onto one of the 4 canonical v5.0 shop sections:
-/// `profile_prestige | vip_fx_themes | audio_bgm | mld_vault`.
+/// Maps any catalog item strictly onto one of the canonical v6.0 shop sections:
+/// `profile_prestige | vip_fx_themes | audio_bgm | mld_vault | limited`.
 pub fn shop_section_for_item(it: &CatalogItem) -> &'static str {
+    if it.category == "limited" || it.rarity == "limited" {
+        return "limited";
+    }
     if lookup_mld_vault_spec(it.id).is_some()
         || matches!(it.category, "evolution_stones" | "mld_perks")
     {
         return "mld_vault";
     }
     match it.category {
-        "bgm_packs" | "sound_packs" => "audio_bgm",
+        "bgm_packs" | "sound_packs" | "voice_packs" => "audio_bgm",
         "themes" | "animated_themes" | "backgrounds" | "ui_effects" | "cursor_trails"
         | "click_effects" | "task_effects" => "vip_fx_themes",
         _ => "profile_prestige",
@@ -309,8 +374,10 @@ pub fn normalize_shop_section(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "profile_prestige" | "profile" => "profile_prestige",
         "vip_fx_themes" | "fx" | "themes" | "effects" => "vip_fx_themes",
-        "audio_bgm" | "audio" | "bgm" => "audio_bgm",
+        "audio_bgm" | "audio" | "bgm" | "voice" | "voice_packs" => "audio_bgm",
         "mld_vault" | "vault" | "mld" => "mld_vault",
+        "limited" | "limited_event" | "limited_events" => "limited",
+        "combos" | "combo_pack" | "combo_packs" => "combos",
         _ => "profile_prestige",
     }
 }
@@ -332,11 +399,15 @@ pub struct CatalogItem {
 }
 
 pub fn mega_group_for_category(cat: &str) -> &'static str {
-    match cat {
-        "avatars" | "avatar_frames" | "banners" | "titles" | "badges" | "pets" => "profile_identity",
-        "ui_effects" | "animated_themes" | "cursor_trails" | "click_effects" | "task_effects" => "effects_fx",
+    match canonical_category(cat) {
+        "avatars" | "avatar_frames" | "banners" | "titles" | "badges" | "pets" | "limited" => {
+            "profile_identity"
+        }
+        "ui_effects" | "animated_themes" | "cursor_trails" | "click_effects" | "task_effects" => {
+            "effects_fx"
+        }
         "themes" | "backgrounds" => "spaces_bg",
-        "bgm_packs" | "sound_packs" => "audio_focus",
+        "bgm_packs" | "sound_packs" | "voice_packs" => "audio_focus",
         "chat_bubbles" | "stickers" => "social_chat",
         _ => "treasures_utils",
     }
@@ -1067,10 +1138,14 @@ static CATALOG_INDEX: OnceLock<CatalogIndex> = OnceLock::new();
 
 fn index() -> &'static CatalogIndex {
     CATALOG_INDEX.get_or_init(|| {
+        let v6_count = catalog_v6_data::V6_EXPANSION_ITEMS.len()
+            + catalog_v6_data::V6_VOICE_PACKS.len()
+            + catalog_v6_data::V6_LIMITED_ITEMS.len();
         let total = LEGACY_CATALOG_ITEMS.len()
             + PHASE2_EXPANSION_ITEMS.len()
             + MLD_VAULT_SPECS.len()
-            + V5_AUDIO_CATALOG_ITEMS.len();
+            + V5_AUDIO_CATALOG_ITEMS.len()
+            + v6_count;
         let mut all_items = Vec::with_capacity(total);
         let mut seen_ids: HashSet<&'static str> = HashSet::with_capacity(total);
 
@@ -1128,24 +1203,36 @@ fn index() -> &'static CatalogIndex {
                 glb_path: None,
             });
         }
+        for v6 in catalog_v6_data::all_v6_metas() {
+            if !seen_ids.insert(v6.item.id) {
+                continue;
+            }
+            all_items.push(v6.item);
+        }
 
-        let mut by_key = HashMap::with_capacity(all_items.len() + 128);
+        let mut by_key = HashMap::with_capacity(all_items.len() + 256);
         let mut free_keys = HashSet::new();
         for (idx, it) in all_items.iter().enumerate() {
             by_key.insert(it.id.to_string(), idx);
+            by_key.insert(it.id.to_ascii_lowercase(), idx);
             if it.free {
                 free_keys.insert(it.id.to_string());
+                free_keys.insert(it.id.to_ascii_lowercase());
             }
             if let Some(bare) = it.id.strip_prefix("theme:") {
                 by_key.insert(bare.to_string(), idx);
+                by_key.insert(bare.to_ascii_lowercase(), idx);
                 if it.free {
                     free_keys.insert(bare.to_string());
+                    free_keys.insert(bare.to_ascii_lowercase());
                 }
             } else if it.category == "animated_themes" {
                 let prefixed = format!("theme:{}", it.id);
                 by_key.insert(prefixed.clone(), idx);
+                by_key.insert(prefixed.to_ascii_lowercase(), idx);
                 if it.free {
-                    free_keys.insert(prefixed);
+                    free_keys.insert(prefixed.clone());
+                    free_keys.insert(prefixed.to_ascii_lowercase());
                 }
             }
         }
@@ -1205,16 +1292,210 @@ pub fn canonical_ownership_keys(it: &CatalogItem) -> Vec<String> {
     }
 }
 
-/// Checks whether a requested shop category matches the catalog item's authoritative category.
-pub fn category_matches(it: &CatalogItem, requested_category: &str) -> bool {
+/// Checks whether a requested shop category (canonical name OR v6 alias) matches an item's category.
+pub fn category_str_matches(item_category: &str, requested_category: &str) -> bool {
     let req = requested_category.trim().to_ascii_lowercase();
-    if it.category == req {
+    if req.is_empty() || req == "all" {
         return true;
     }
-    matches!(
-        (it.category, req.as_str()),
-        ("themes" | "animated_themes", "theme" | "themes" | "animated_themes")
-    )
+    let item_low = item_category.trim().to_ascii_lowercase();
+    if item_low == req {
+        return true;
+    }
+    // Broad v6 macro aliases
+    if req == "bg_effect" {
+        return matches!(item_low.as_str(), "animated_themes" | "backgrounds" | "themes");
+    }
+    if req == "border_effect" {
+        return matches!(
+            item_low.as_str(),
+            "ui_effects" | "cursor_trails" | "click_effects" | "task_effects"
+        );
+    }
+    let item_canon = canonical_category(&item_low);
+    let req_canon = canonical_category(&req);
+    item_canon != "other" && item_canon == req_canon
+}
+
+/// Checks whether a requested shop category matches the catalog item's authoritative category.
+pub fn category_matches(it: &CatalogItem, requested_category: &str) -> bool {
+    if category_str_matches(it.category, requested_category) {
+        return true;
+    }
+    // Limited items also match their underlying equip_slot when validating purchase/equip!
+    let slot = equip_slot_for_item(it);
+    if slot != it.category && category_str_matches(slot, requested_category) {
+        return true;
+    }
+    false
+}
+
+fn id_matches_normalized(candidate: &str, target: &str) -> bool {
+    let c = candidate.trim();
+    let t = target.trim();
+    if c.is_empty() || t.is_empty() {
+        return false;
+    }
+    if c.eq_ignore_ascii_case(t) {
+        return true;
+    }
+    let c_bare = c.strip_prefix("theme:").unwrap_or(c);
+    let t_bare = t.strip_prefix("theme:").unwrap_or(t);
+    c_bare.eq_ignore_ascii_case(t_bare)
+}
+
+/// Collects every currently equipped cosmetic ID on a wallet (both main `equipped` & `exam_equipped`).
+pub fn wallet_equipped_ids_all(wallet: &UserWalletDoc) -> Vec<&str> {
+    let eq = &wallet.equipped;
+    let ex = &wallet.exam_equipped;
+    let mut out = Vec::with_capacity(24 + eq.stickers.len());
+    for s in [
+        eq.title.as_str(),
+        eq.badge.as_str(),
+        eq.ui_effect.as_str(),
+        eq.sound_pack.as_str(),
+        eq.background.as_str(),
+        eq.task_effect.as_str(),
+        eq.cursor_trail.as_str(),
+        eq.click_effect.as_str(),
+        eq.avatar.as_str(),
+        eq.avatar_frame.as_str(),
+        eq.theme.as_str(),
+        eq.animated_theme.as_str(),
+        eq.banner.as_str(),
+        eq.chat_bubble.as_str(),
+        eq.pet_id.as_str(),
+        eq.bgm_pack.as_str(),
+        eq.voice_pack.as_str(),
+        ex.exam_theme.as_str(),
+        ex.answer_effect.as_str(),
+        ex.transition_effect.as_str(),
+        ex.timer_skin.as_str(),
+        ex.celebration_effect.as_str(),
+    ] {
+        let tr = s.trim();
+        if !tr.is_empty() {
+            out.push(tr);
+        }
+    }
+    for st in &eq.stickers {
+        let tr = st.trim();
+        if !tr.is_empty() {
+            out.push(tr);
+        }
+    }
+    out
+}
+
+/// P0.2 Unified Canonical Ownership Check (`has_ownership`):
+/// Returns `true` if:
+/// (a) `wallet.owned_items` matches `item_id`, canonical alias, `theme:`-prefixed/unprefixed (case-insensitive), OR
+/// (b) item is free (`free == true`, or active Admin override has `price_mlc == 0 && price_mld == 0`, or free Exam Room item), OR
+/// (c) item is already equipped in `wallet.equipped` or `wallet.exam_equipped` (backward compatibility!).
+pub fn has_ownership(
+    wallet: &UserWalletDoc,
+    raw_id: &str,
+    active_overrides: &[ShopItemOverrideDoc],
+) -> bool {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    // Check active live override first for dynamic free pricing
+    if let Some(ov) = active_overrides
+        .iter()
+        .find(|ov| ov.is_active && !ov.is_deleted && id_matches_normalized(&ov.id, trimmed))
+    {
+        if ov.price_mlc <= 0 && ov.price_mld <= 0 {
+            return true;
+        }
+    }
+
+    // (b) Static catalog free or Exam Room free
+    if is_free_item(trimmed) {
+        return true;
+    }
+    if let Some(ex) = crate::bounty::lookup_exam_shop_item(trimmed) {
+        if ex.price_mlc <= 0 {
+            return true;
+        }
+        if wallet
+            .owned_items
+            .iter()
+            .any(|o| id_matches_normalized(o, &ex.id) || id_matches_normalized(o, &ex.skin_key))
+        {
+            return true;
+        }
+    }
+
+    // (a) Owned items check (case-insensitive, theme:-prefixed/unprefixed, canonical lookup)
+    if wallet
+        .owned_items
+        .iter()
+        .any(|o| id_matches_normalized(o, trimmed))
+    {
+        return true;
+    }
+    if let Some(it) = lookup_item(trimmed) {
+        if it.free && price_mld_for_item(it.id) == 0 {
+            return true;
+        }
+        let keys = canonical_ownership_keys(it);
+        if keys
+            .iter()
+            .any(|k| wallet.owned_items.iter().any(|o| id_matches_normalized(o, k)))
+        {
+            return true;
+        }
+        // (c) Already equipped backward compatibility (against canonical IDs)
+        let equipped_all = wallet_equipped_ids_all(wallet);
+        if keys
+            .iter()
+            .any(|k| equipped_all.iter().any(|eq| id_matches_normalized(eq, k)))
+        {
+            return true;
+        }
+    }
+
+    // (c) Already equipped direct check (covers custom / exam items)
+    let equipped_all = wallet_equipped_ids_all(wallet);
+    equipped_all
+        .iter()
+        .any(|eq| id_matches_normalized(eq, trimmed))
+}
+
+/// Returns whether `wallet.owned_items` explicitly contains any canonical key for `raw_id`.
+pub fn wallet_explicitly_lists_item(owned_items: &[String], raw_id: &str) -> bool {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if owned_items.iter().any(|o| id_matches_normalized(o, trimmed)) {
+        return true;
+    }
+    if let Some(it) = lookup_item(trimmed) {
+        let keys = canonical_ownership_keys(it);
+        return keys
+            .iter()
+            .any(|k| owned_items.iter().any(|o| id_matches_normalized(o, k)));
+    }
+    false
+}
+
+/// Returns canonical keys to `$addToSet` into `wallet.owned_items` for any item ID.
+pub fn canonical_keys_for_raw_id(raw_id: &str) -> Vec<String> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Some(it) = lookup_item(trimmed) {
+        return canonical_ownership_keys(it);
+    }
+    if let Some(ex) = crate::bounty::lookup_exam_shop_item(trimmed) {
+        return vec![ex.id.clone()];
+    }
+    vec![trimmed.to_string()]
 }
 
 /// Authoritative ownership check used by `PUT /api/economy/equip`, presets, and `sync-outbox`.
@@ -1225,21 +1506,7 @@ pub fn is_item_owned(owned_items: &[String], raw_id: &str) -> bool {
     if trimmed.is_empty() || is_free_item(trimmed) {
         return true;
     }
-    if owned_items.iter().any(|o| o == trimmed) {
-        return true;
-    }
-    if let Some(it) = lookup_item(trimmed) {
-        let keys = canonical_ownership_keys(it);
-        return keys
-            .iter()
-            .any(|k| owned_items.iter().any(|owned| owned == k));
-    }
-    if let Some(bare) = trimmed.strip_prefix("theme:") {
-        owned_items.iter().any(|o| o == bare)
-    } else {
-        let prefixed = format!("theme:{trimmed}");
-        owned_items.iter().any(|o| o == &prefixed)
-    }
+    wallet_explicitly_lists_item(owned_items, trimmed)
 }
 
 /// Returns all free starter item IDs (themes + cosmetics) for new wallet initialization.
@@ -1263,21 +1530,25 @@ pub struct CatalogFilterOptions<'a> {
     pub rarity: Option<&'a str>,
     pub style: Option<&'a str>,
     pub status: Option<&'a str>,
+    pub currency: Option<&'a str>,
     pub query: Option<&'a str>,
     pub sort: Option<&'a str>,
     pub page: Option<u64>,
     pub limit: Option<u64>,
     pub owned_items: Option<&'a [String]>,
     pub equipped_ids: Option<&'a HashSet<String>>,
+    pub limited_stocks: Option<&'a HashMap<String, ShopLimitedStockDoc>>,
 }
 
-/// Owned, live-override-aware view of a catalog entry (merges static catalog + Admin live overrides).
+/// Owned, live-override-aware view of a catalog entry (merges static catalog + Admin live overrides + live limited stock).
 #[derive(Debug, Clone, Serialize)]
 pub struct MergedCatalogItem {
     pub id: String,
     pub name: String,
     pub category: String,
+    pub canonical_category: String,
     pub rarity: String,
+    pub rarity_code: String,
     pub price: i64,
     pub price_mlc: i64,
     pub price_mld: i64,
@@ -1285,10 +1556,19 @@ pub struct MergedCatalogItem {
     pub mega_group: String,
     pub shop_section: String,
     pub engine: String,
+    pub vfx_preset: String,
     pub styles: Vec<String>,
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub glb_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equip_slot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stock_total: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stock_remaining: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sale_ends_at: Option<String>,
     pub is_consumable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monthly_limit: Option<u32>,
@@ -1299,7 +1579,15 @@ pub struct MergedCatalogItem {
 }
 
 /// Builds the full merged list of active catalog items after applying live Admin `ShopItemOverrideDoc`s.
+#[allow(dead_code)]
 pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<MergedCatalogItem> {
+    build_merged_catalog_items_with_stock(overrides, None)
+}
+
+pub fn build_merged_catalog_items_with_stock(
+    overrides: &[ShopItemOverrideDoc],
+    limited_stocks: Option<&HashMap<String, ShopLimitedStockDoc>>,
+) -> Vec<MergedCatalogItem> {
     let override_map: HashMap<&str, &ShopItemOverrideDoc> = overrides
         .iter()
         .map(|ov| (ov.id.as_str(), ov))
@@ -1315,6 +1603,18 @@ pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<Merg
         let base_section = shop_section_for_item(it);
         let consumable = is_consumable_item(it.id);
         let monthly_limit = monthly_limit_for_item(it.id);
+        let v6_meta = catalog_v6_data::lookup_v6_meta(it.id);
+        let equip_slot = v6_meta.and_then(|m| m.equip_slot).map(str::to_string);
+        let live_stock = limited_stocks.and_then(|map| map.get(it.id));
+        let stock_total = live_stock
+            .map(|s| s.stock_total)
+            .or_else(|| v6_meta.and_then(|m| m.stock_total));
+        let stock_remaining = live_stock
+            .map(|s| s.stock_remaining)
+            .or(stock_total);
+        let sale_ends_at = live_stock
+            .map(|s| s.sale_ends_at.clone())
+            .filter(|s| !s.is_empty());
 
         if let Some(ov) = override_map.get(it.id) {
             if !ov.is_active || ov.is_deleted {
@@ -1322,11 +1622,22 @@ pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<Merg
             }
             let p_mlc = ov.price_mlc.max(0);
             let p_mld = ov.price_mld.max(0);
+            let cat = if ov.category.trim().is_empty() {
+                it.category.to_string()
+            } else {
+                ov.category.clone()
+            };
+            let rar = if ov.rarity.trim().is_empty() {
+                it.rarity.to_string()
+            } else {
+                ov.rarity.clone()
+            };
             let sec = if ov.shop_section.trim().is_empty() {
                 base_section.to_string()
             } else {
                 normalize_shop_section(&ov.shop_section).to_string()
             };
+            let vfx_preset = catalog_v6_data::resolve_vfx_preset(it.id, &cat, &rar, it.styles);
             out.push(MergedCatalogItem {
                 id: it.id.to_string(),
                 name: if ov.name.trim().is_empty() {
@@ -1334,16 +1645,10 @@ pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<Merg
                 } else {
                     ov.name.clone()
                 },
-                category: if ov.category.trim().is_empty() {
-                    it.category.to_string()
-                } else {
-                    ov.category.clone()
-                },
-                rarity: if ov.rarity.trim().is_empty() {
-                    it.rarity.to_string()
-                } else {
-                    ov.rarity.clone()
-                },
+                canonical_category: canonical_category(&cat).to_string(),
+                category: cat,
+                rarity_code: rarity_code(&rar).to_string(),
+                rarity: rar,
                 price: p_mlc,
                 price_mlc: p_mlc,
                 price_mld: p_mld,
@@ -1351,6 +1656,7 @@ pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<Merg
                 mega_group: it.mega_group.to_string(),
                 shop_section: sec,
                 engine: it.engine.to_string(),
+                vfx_preset,
                 styles: it.styles.iter().map(|s| (*s).to_string()).collect(),
                 description: if ov.description.trim().is_empty() {
                     it.description.to_string()
@@ -1358,16 +1664,24 @@ pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<Merg
                     ov.description.clone()
                 },
                 glb_path: it.glb_path.map(str::to_string),
+                equip_slot,
+                stock_total,
+                stock_remaining,
+                sale_ends_at,
                 is_consumable: consumable,
                 monthly_limit,
                 is_custom: false,
                 preview_colors: ov.preview_colors.clone(),
             });
         } else {
+            let vfx_preset =
+                catalog_v6_data::resolve_vfx_preset(it.id, it.category, it.rarity, it.styles);
             out.push(MergedCatalogItem {
                 id: it.id.to_string(),
                 name: it.name.to_string(),
+                canonical_category: canonical_category(it.category).to_string(),
                 category: it.category.to_string(),
+                rarity_code: rarity_code(it.rarity).to_string(),
                 rarity: it.rarity.to_string(),
                 price: it.price,
                 price_mlc: it.price,
@@ -1376,9 +1690,14 @@ pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<Merg
                 mega_group: it.mega_group.to_string(),
                 shop_section: base_section.to_string(),
                 engine: it.engine.to_string(),
+                vfx_preset,
                 styles: it.styles.iter().map(|s| (*s).to_string()).collect(),
                 description: it.description.to_string(),
                 glb_path: it.glb_path.map(str::to_string),
+                equip_slot,
+                stock_total,
+                stock_remaining,
+                sale_ends_at,
                 is_consumable: consumable,
                 monthly_limit,
                 is_custom: false,
@@ -1399,26 +1718,35 @@ pub fn build_merged_catalog_items(overrides: &[ShopItemOverrideDoc]) -> Vec<Merg
         } else {
             ov.category.trim().to_ascii_lowercase()
         };
+        let rar = if ov.rarity.trim().is_empty() {
+            "rare".to_string()
+        } else {
+            ov.rarity.clone()
+        };
         let sec = normalize_shop_section(&ov.shop_section).to_string();
+        let vfx_preset = catalog_v6_data::resolve_vfx_preset(&ov.id, &cat, &rar, &["crystal"]);
         out.push(MergedCatalogItem {
             id: ov.id.clone(),
             name: ov.name.clone(),
+            canonical_category: canonical_category(&cat).to_string(),
             category: cat.clone(),
-            rarity: if ov.rarity.trim().is_empty() {
-                "rare".to_string()
-            } else {
-                ov.rarity.clone()
-            },
+            rarity_code: rarity_code(&rar).to_string(),
+            rarity: rar.clone(),
             price: p_mlc,
             price_mlc: p_mlc,
             price_mld: p_mld,
             free: p_mlc == 0 && p_mld == 0,
             mega_group: mega_group_for_category(&cat).to_string(),
             shop_section: sec,
-            engine: default_engine_for_item(&cat, &ov.rarity).to_string(),
+            engine: default_engine_for_item(&cat, &rar).to_string(),
+            vfx_preset,
             styles: vec!["crystal".to_string()],
             description: ov.description.clone(),
             glb_path: None,
+            equip_slot: None,
+            stock_total: None,
+            stock_remaining: None,
+            sale_ends_at: None,
             is_consumable: false,
             monthly_limit: None,
             is_custom: true,
@@ -1494,21 +1822,30 @@ pub fn compute_shop_tab_counts(
 }
 
 fn rarity_rank(rarity: &str) -> u8 {
-    match rarity {
-        "common" => 1,
-        "rare" => 2,
-        "epic" => 3,
-        "legendary" => 4,
-        "mythic" | "unique" => 5,
+    match rarity.trim().to_ascii_lowercase().as_str() {
+        "common" | "c" => 1,
+        "rare" | "r" => 2,
+        "epic" | "sr" => 3,
+        "legendary" | "s" => 4,
+        "mythic" | "unique" | "ss" => 5,
+        "supreme" | "sss" => 6,
+        "limited" | "limited_event" => 7,
         _ => 0,
     }
 }
 
-fn rarity_matches(item_rarity: &str, requested: &str) -> bool {
-    if requested == "unique" || requested == "mythic" {
-        item_rarity.eq_ignore_ascii_case("mythic") || item_rarity.eq_ignore_ascii_case("unique")
-    } else {
-        item_rarity.eq_ignore_ascii_case(requested)
+pub fn rarity_matches(item_rarity: &str, requested: &str) -> bool {
+    let req = requested.trim().to_ascii_lowercase();
+    let item = item_rarity.trim().to_ascii_lowercase();
+    match req.as_str() {
+        "c" | "common" => item == "common",
+        "r" | "rare" => item == "rare",
+        "sr" | "epic" => item == "epic",
+        "s" | "legendary" => item == "legendary",
+        "ss" | "mythic" | "unique" => item == "mythic" || item == "unique",
+        "sss" | "supreme" => item == "supreme",
+        "limited" | "limited_event" | "huu_han" => item == "limited",
+        _ => item == req,
     }
 }
 
@@ -1532,7 +1869,7 @@ pub fn build_catalog_payload_with_overrides(
     opts: &CatalogFilterOptions<'_>,
     overrides: &[ShopItemOverrideDoc],
 ) -> serde_json::Value {
-    let items = build_merged_catalog_items(overrides);
+    let items = build_merged_catalog_items_with_stock(overrides, opts.limited_stocks);
     let tab_norm = opts
         .tab
         .map(|s| s.trim().to_ascii_lowercase())
@@ -1568,6 +1905,11 @@ pub fn build_catalog_payload_with_overrides(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty() && s != "all");
 
+    let currency_norm = opts
+        .currency
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+
     let query_norm = opts
         .query
         .map(normalize_vn)
@@ -1583,11 +1925,7 @@ pub fn build_catalog_payload_with_overrides(
     };
     let is_eq_merged = |it: &MergedCatalogItem, eq: Option<&HashSet<String>>| -> bool {
         eq.map(|set| {
-            set.contains(&it.id)
-                || it
-                    .id
-                    .strip_prefix("theme:")
-                    .is_some_and(|bare| set.contains(bare))
+            set.iter().any(|s| id_matches_normalized(s, &it.id))
         })
         .unwrap_or(false)
     };
@@ -1600,13 +1938,16 @@ pub fn build_catalog_payload_with_overrides(
             Some("profile") => tab_for_mega_group(&it.mega_group) == "profile",
             Some("space_audio") => tab_for_mega_group(&it.mega_group) == "space_audio",
             Some("mld_vault") => it.shop_section == "mld_vault",
+            Some("limited") | Some("limited_event") => {
+                it.category == "limited" || it.rarity == "limited"
+            }
             Some("inventory") => is_owned_merged(it, opts.owned_items),
             Some("exam_room") => false,
-            Some(_) => true,
+            Some(other) => category_str_matches(&it.category, other),
         })
         .filter(|(_, it)| match section_norm.as_deref() {
             None => true,
-            Some(sec) => it.shop_section.eq_ignore_ascii_case(sec),
+            Some(sec) => it.shop_section.eq_ignore_ascii_case(normalize_shop_section(sec)),
         })
         .filter(|(_, it)| match mega_norm.as_deref() {
             None => true,
@@ -1614,13 +1955,7 @@ pub fn build_catalog_payload_with_overrides(
         })
         .filter(|(_, it)| match filter_norm.as_deref() {
             None => true,
-            Some(cat) => {
-                it.category.eq_ignore_ascii_case(cat)
-                    || matches!(
-                        (it.category.as_str(), cat),
-                        ("themes" | "animated_themes", "theme" | "themes" | "animated_themes")
-                    )
-            }
+            Some(cat) => category_str_matches(&it.category, cat),
         })
         .filter(|(_, it)| match rarity_norm.as_deref() {
             None => true,
@@ -1637,6 +1972,13 @@ pub fn build_catalog_payload_with_overrides(
             Some("equipped") => is_eq_merged(it, opts.equipped_ids),
             _ => true,
         })
+        .filter(|(_, it)| match currency_norm.as_deref() {
+            None => true,
+            Some("free") => it.free || (it.price_mlc == 0 && it.price_mld == 0),
+            Some("mld") => it.price_mld > 0,
+            Some("mlc") => it.price_mlc > 0 && it.price_mld == 0,
+            _ => true,
+        })
         .filter(|(_, it)| match query_norm.as_deref() {
             None => true,
             Some(q) => {
@@ -1651,8 +1993,11 @@ pub fn build_catalog_payload_with_overrides(
                     || id_norm.contains(q)
                     || desc_norm.contains(q)
                     || it.category.contains(q)
+                    || it.canonical_category.contains(q)
                     || it.shop_section.contains(q)
                     || it.rarity.contains(q)
+                    || it.rarity_code.to_ascii_lowercase().contains(q)
+                    || it.vfx_preset.to_ascii_lowercase().contains(q)
                     || it.styles.iter().any(|s| s.contains(q))
             }
         })
@@ -1727,16 +2072,19 @@ pub fn build_catalog_payload_with_overrides(
     let mut category_counts: HashMap<String, usize> = HashMap::new();
     let mut mega_counts: HashMap<String, usize> = HashMap::new();
     let mut section_counts: HashMap<String, usize> = HashMap::new();
+    let mut rarity_counts: HashMap<String, usize> = HashMap::new();
     for it in &items {
         *category_counts.entry(it.category.clone()).or_insert(0) += 1;
         *mega_counts.entry(it.mega_group.clone()).or_insert(0) += 1;
         *section_counts.entry(it.shop_section.clone()).or_insert(0) += 1;
+        *rarity_counts.entry(it.rarity.clone()).or_insert(0) += 1;
     }
 
     json!({
         "version": CATALOG_VERSION,
         "total_items": items.len(),
         "legacy_items": LEGACY_CATALOG_ITEMS.len(),
+        "combos_count": catalog_v6_data::COMBO_PACKS.len(),
         "filtered_count": total,
         "total": total,
         "page": page,
@@ -1749,6 +2097,7 @@ pub fn build_catalog_payload_with_overrides(
         "category_counts": category_counts,
         "mega_counts": mega_counts,
         "section_counts": section_counts,
+        "rarity_counts": rarity_counts,
         "free_items": free_items,
         "items": page_items,
     })
@@ -1879,5 +2228,233 @@ mod tests {
         });
         assert!(searched["total"].as_u64().unwrap() >= 1);
         assert_eq!(searched["items"][0]["id"], "title_hoc_gia_tre");
+    }
+
+    #[test]
+    fn v6_catalog_categories_have_at_least_50_items_plus_voices_limited_and_12_combos() {
+        let payload = build_catalog_payload(None);
+        let counts = payload["category_counts"].as_object().unwrap();
+
+        let categories_requiring_50 = [
+            "avatars",
+            "avatar_frames",
+            "banners",
+            "titles",
+            "badges",
+            "chat_bubbles",
+            "stickers",
+            "pets",
+            "backgrounds",
+            "animated_themes",
+            "themes",
+            "ui_effects",
+            "cursor_trails",
+            "click_effects",
+            "task_effects",
+            "bgm_packs",
+        ];
+        for cat in categories_requiring_50 {
+            let n = counts.get(cat).and_then(|v| v.as_u64()).unwrap_or(0);
+            assert!(n >= 50, "Category '{cat}' must have >= 50 items, got {n}");
+        }
+
+        // 6 Neural voice packs + 8 Limited SSS items + 12 Theme Combo Packs
+        assert_eq!(counts.get("voice_packs").and_then(|v| v.as_u64()).unwrap_or(0), 6);
+        assert_eq!(counts.get("limited").and_then(|v| v.as_u64()).unwrap_or(0), 8);
+        assert_eq!(catalog_v6_data::COMBO_PACKS.len(), 12);
+
+        // Every single item referenced inside all 12 Combo Packs must resolve in authoritative catalog
+        for combo in catalog_v6_data::COMBO_PACKS {
+            for item_id in combo.slots.all_item_ids() {
+                assert!(
+                    lookup_item(item_id).is_some(),
+                    "Combo '{}' references unknown item '{}'",
+                    combo.id,
+                    item_id
+                );
+            }
+        }
+
+        // Extended rarity short codes (C/R/SR/S/SS/SSS/LIMITED) & category aliases work cleanly
+        assert!(rarity_matches("supreme", "SSS"));
+        assert!(rarity_matches("limited", "LIMITED"));
+        assert!(rarity_matches("mythic", "SS"));
+        assert!(rarity_matches("legendary", "S"));
+        assert!(rarity_matches("epic", "SR"));
+        assert!(rarity_matches("rare", "R"));
+        assert!(rarity_matches("common", "C"));
+
+        let sss_only = build_catalog_payload_filtered(&CatalogFilterOptions {
+            rarity: Some("SSS"),
+            page: Some(1),
+            limit: Some(24),
+            ..Default::default()
+        });
+        assert!(sss_only["total"].as_u64().unwrap() >= 30);
+
+        let voices_via_alias = build_catalog_payload_filtered(&CatalogFilterOptions {
+            category: Some("voice_pack"),
+            page: Some(1),
+            limit: Some(24),
+            ..Default::default()
+        });
+        assert_eq!(voices_via_alias["total"], 6);
+
+        let covers_via_alias = build_catalog_payload_filtered(&CatalogFilterOptions {
+            category: Some("cover"),
+            page: Some(1),
+            limit: Some(24),
+            ..Default::default()
+        });
+        assert!(covers_via_alias["total"].as_u64().unwrap() >= 50);
+
+        // Zero category leakage between `animated_themes` and static `themes`!
+        let anim_only = build_catalog_payload_filtered(&CatalogFilterOptions {
+            category: Some("animated_themes"),
+            page: Some(1),
+            limit: Some(24),
+            ..Default::default()
+        });
+        assert!(anim_only["total"].as_u64().unwrap() >= 50);
+        for it in anim_only["items"].as_array().unwrap() {
+            assert_eq!(
+                it["category"], "animated_themes",
+                "animated_themes filter leaked non-animated item: {}",
+                it["id"]
+            );
+        }
+        let static_themes_only = build_catalog_payload_filtered(&CatalogFilterOptions {
+            category: Some("themes"),
+            page: Some(1),
+            limit: Some(24),
+            ..Default::default()
+        });
+        assert!(static_themes_only["total"].as_u64().unwrap() >= 50);
+        for it in static_themes_only["items"].as_array().unwrap() {
+            assert_eq!(
+                it["category"], "themes",
+                "themes filter leaked non-theme item: {}",
+                it["id"]
+            );
+        }
+
+        let free_only = build_catalog_payload_filtered(&CatalogFilterOptions {
+            currency: Some("free"),
+            page: Some(1),
+            limit: Some(24),
+            ..Default::default()
+        });
+        assert!(free_only["total"].as_u64().unwrap() >= 10);
+        for it in free_only["items"].as_array().unwrap() {
+            assert_eq!(it["price_mlc"], 0);
+            assert_eq!(it["price_mld"], 0);
+        }
+
+        // Zero forbidden technical jargon in v6 names/descriptions
+        for v6 in catalog_v6_data::all_v6_metas() {
+            for bad in ["Canvas 2D", "MongoDB", "WASM", "JWT", "ObjectId"] {
+                assert!(!v6.item.name.contains(bad), "Forbidden term in {}", v6.item.id);
+                assert!(
+                    !v6.item.description.contains(bad),
+                    "Forbidden term in desc of {}",
+                    v6.item.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn v6_has_ownership_handles_aliases_free_overrides_and_already_equipped() {
+        let mut wallet = UserWalletDoc {
+            id: "w-own".into(),
+            user_id: "u-own".into(),
+            balance: 0,
+            total_earned: 0,
+            mld_balance: 0,
+            mld_total_earned: 0,
+            exp: 0,
+            daily_streak: 0,
+            last_checkin_date: None,
+            owned_items: vec!["theme:CYBERPUNK".into(), "title_hiep_si_neon".into()],
+            equipped: crate::models_v3::EquippedLoadout {
+                avatar_frame: "v6_frame_ngan_ha_vo_cuc".into(), // already equipped, missing from owned_items!
+                ..Default::default()
+            },
+            exam_equipped: crate::models_v3::ExamEquippedLoadout {
+                exam_theme: "exam_theme_galaxy".into(),
+                ..Default::default()
+            },
+            presets: vec![],
+            onboarding_completed_v1: true,
+            read_handbook_chapters: vec![],
+            claimed_milestones: vec![],
+            daily_caps_date: String::new(),
+            daily_caps_used: HashMap::new(),
+            daily_mlc_earned: 0,
+            daily_target_counts: HashMap::new(),
+            cosmetic_tiers: HashMap::new(),
+            streak_shields_month_key: String::new(),
+            streak_shields_bought_this_month: 0,
+            arena_tickets: 0,
+            mystery_pity: HashMap::new(),
+            streak_freezes: 0,
+            double_mlc_until_ms: None,
+            ai_pro_credits: 0,
+            extra_playlist_slots: 0,
+            daily_gift_sent_date: String::new(),
+            daily_gift_sent_mlc: 0,
+            pet_state: None,
+            audio_prefs: None,
+            bio: String::new(),
+            profile_privacy: "public".into(),
+            showcased_badges: vec![],
+            elo_rating: 1000,
+            duel_wins: 0,
+            duel_losses: 0,
+            duel_reward_date: String::new(),
+            duel_reward_wins_today: 0,
+            focus_reward_date: String::new(),
+            focus_reward_count_today: 0,
+            schema_version: 5,
+            version: 1,
+            updated_at_ms: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        // Case-insensitive & theme:-prefix normalized ownership
+        assert!(has_ownership(&wallet, "cyberpunk", &[]));
+        assert!(has_ownership(&wallet, "THEME:cyberpunk", &[]));
+        assert!(has_ownership(&wallet, "TITLE_HIEP_SI_NEON", &[]));
+        // Free item
+        assert!(has_ownership(&wallet, "voice_vi_hoaimy", &[]));
+        // Already equipped in wallet.equipped or wallet.exam_equipped (P0.2 backward compat!)
+        assert!(has_ownership(&wallet, "v6_frame_ngan_ha_vo_cuc", &[]));
+        assert!(has_ownership(&wallet, "exam_theme_galaxy", &[]));
+        // Unowned paid item -> false
+        assert!(!has_ownership(&wallet, "v6_pet_hac_long_chi_ton", &[]));
+
+        // Active Admin override making paid item free -> true!
+        let free_ov = ShopItemOverrideDoc {
+            id: "v6_pet_hac_long_chi_ton".into(),
+            name: "Hắc Long Free".into(),
+            description: String::new(),
+            category: "pets".into(),
+            shop_section: "profile_prestige".into(),
+            rarity: "supreme".into(),
+            price_mlc: 0,
+            price_mld: 0,
+            is_active: true,
+            is_custom: false,
+            is_deleted: false,
+            preview_colors: vec![],
+            updated_by: "admin".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            updated_at_ms: 0,
+        };
+        assert!(has_ownership(&wallet, "v6_pet_hac_long_chi_ton", &[free_ov]));
+        wallet.equipped.avatar_frame.clear();
+        assert!(!has_ownership(&wallet, "v6_frame_ngan_ha_vo_cuc", &[]));
     }
 }

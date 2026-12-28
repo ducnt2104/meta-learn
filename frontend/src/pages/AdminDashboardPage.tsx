@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   Edit3,
+  Flame,
   Gift,
   History,
   KeyRound,
@@ -39,6 +40,7 @@ import {
 } from '@/components/AdminV2Panels';
 import {
   AdminEconomyHealthPanel,
+  AdminEventsManagerPanel,
   AdminLiveTelemetryPanel,
   AdminModerationPanel,
   AdminShopCrudPanel,
@@ -64,6 +66,7 @@ import {
 } from '@/types';
 
 type AdminTab =
+  | 'events'
   | 'economy'
   | 'shop_crud'
   | 'moderation'
@@ -560,6 +563,16 @@ export function AdminDashboardPage() {
         <div className="flex flex-wrap gap-1 border-b border-line">
           <button
             type="button"
+            onClick={() => setTab('events')}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
+              tab === 'events' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
+            }`}
+          >
+            <Flame className="h-4 w-4 text-amber-500" />
+            Sự kiện Server
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('economy')}
             className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors ${
               tab === 'economy' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
@@ -662,6 +675,9 @@ export function AdminDashboardPage() {
             {openFeedbackCount > 0 && <span className="badge-accent">{openFeedbackCount}</span>}
           </button>
         </div>
+
+        {/* Tab: Server Events Manager */}
+        {tab === 'events' && <AdminEventsManagerPanel />}
 
         {/* Tab: Economy Health & Rebase */}
         {tab === 'economy' && <AdminEconomyHealthPanel />}

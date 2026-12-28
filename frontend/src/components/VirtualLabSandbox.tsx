@@ -65,7 +65,7 @@ function sanitizeLabHtml(raw: string): string {
 }
 
 function buildSandboxQuiz(labTitle: string): QuickQuizQuestion[] {
-  const safeTitle = labTitle.trim() || 'Mô phỏng tương tác HTML5';
+  const safeTitle = labTitle.trim() || 'Mô phỏng tương tác';
   return [
     {
       id: 'sandbox-q1',
@@ -244,9 +244,16 @@ export function VirtualLabSandbox({
         <div className="no-print flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-muted/40 px-3.5 py-2 text-[11px] text-ink-muted">
           <div className="flex flex-wrap items-center gap-2 font-mono">
             <span className="inline-flex items-center gap-1 text-status-success">
-              <ShieldCheck className="h-3.5 w-3.5" /> Sandbox cô lập
+              <ShieldCheck className="h-3.5 w-3.5" /> Không gian thí nghiệm an toàn
             </span>
-            <span>· {telemetry.hasCanvas ? 'Canvas 2D' : telemetry.hasSvg ? 'SVG Vector' : 'HTML5 DOM'}</span>
+            <span>
+              ·{' '}
+              {telemetry.hasCanvas
+                ? 'Đồ họa tương tác'
+                : telemetry.hasSvg
+                ? 'Hình học tương tác'
+                : 'Mô phỏng trực quan'}
+            </span>
             {telemetry.hasControls && <span>· Có điều khiển tham số</span>}
             <span>· {telemetry.sizeKb} KB</span>
           </div>

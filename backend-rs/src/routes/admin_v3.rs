@@ -5,7 +5,7 @@
 //! - Global Broadcast Banners, Maintenance Mode & Quick Content Moderation.
 
 use crate::db_collections::ConsolidatedDbExt;
-use crate::auth::{AuthUser, OptionalAuthUser};
+use crate::auth::{extract_bearer_from_headers, load_user_cached, verify_jwt, AuthUser, OptionalAuthUser};
 use crate::catalog_registry;
 use crate::economy_tx::{
     build_wallet_ws_patch, capture_profile_snapshot, run_mlc_transaction, MlcTxSpec,
@@ -18,25 +18,27 @@ use crate::maintenance::{
 };
 use crate::models::{now_iso, Exam, Role, SharedLabItem, User};
 use crate::models_v3::{
-    ChatChannelDoc, ChatMessageDoc, ChatMuteDoc, ChatReportDoc, MailDoc, PrivateGroupDoc,
-    ProfileSnapshotDoc, RewardBundle, RewardLedgerDoc, ShopItemOverrideDoc, SystemBroadcastDoc,
-    SystemRuntimeConfigDoc, UserWalletDoc,
+    AdminAuditLogDoc, ChatChannelDoc, ChatMessageDoc, ChatMuteDoc, ChatReportDoc, MailDoc,
+    PrivateGroupDoc, ProfileSnapshotDoc, RewardBundle, RewardLedgerDoc, ShopItemOverrideDoc,
+    SystemBroadcastDoc, SystemRuntimeConfigDoc, UserWalletDoc,
 };
 use crate::realtime::RealtimeEvent;
 use crate::routes::admin_v2::{record_admin_audit, record_admin_audit_diff};
 use crate::routes::economy::{get_or_init_wallet, utc7_date_from_ms};
 use crate::state::AppState;
-use crate::telemetry::read_process_rss_mb;
+use crate::telemetry::{read_process_rss_mb, LiveAuditEntry};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Json;
-use futures_util::TryStreamExt;
+use futures_util::{SinkExt, StreamExt, TryStreamExt};
 use mongodb::bson::{doc, to_bson, Document};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 // =========================================================================
@@ -1747,6 +1749,14 @@ pub async fn create_broadcast(
         json!({ "broadcast": doc_item }),
     ));
 
+    push_live_audit_to_telemetry(
+        &state,
+        &auth.user,
+        "BROADCAST_CREATE",
+        "system_broadcast",
+        Some(doc_item.id.clone()),
+        &doc_item.title,
+    );
     record_admin_audit(
         &db,
         &auth.user,
@@ -1968,6 +1978,18 @@ pub async fn set_maintenance_mode(
         }),
     ));
 
+    push_live_audit_to_telemetry(
+        &state,
+        &auth.user,
+        "SYSTEM_MAINTENANCE_TOGGLE",
+        "system_config",
+        Some("global".into()),
+        if cfg.maintenance_mode {
+            "Bật chế độ bảo trì cứng hệ thống"
+        } else {
+            "Tắt chế độ bảo trì hệ thống"
+        },
+    );
     record_admin_audit_diff(
         &db,
         &auth.user,
@@ -2120,39 +2142,133 @@ pub async fn broadcast_maintenance_warning(
 }
 
 // =========================================================================
-// 5. LIVE RUST TELEMETRY, FLUSH L1 CACHE & LIVE SHOP CRUD (v5.0)
+// 5. LIVE RUST TELEMETRY, REALTIME ADMIN WS, FLUSH L1 CACHE & LIVE SHOP CRUD
 // =========================================================================
 
-/// `GET /api/admin/telemetry` — Real OS RSS MB, live REQ/s (60s sliding window), in-flight count,
-/// live P50/P95/Avg latencies, AppCache hit-rate, online WS/SSE subscribers, and sanitized Gemini key pool health.
-pub async fn get_admin_telemetry(
-    State(state): State<AppState>,
-    auth: AuthUser,
-) -> AppResult<Json<serde_json::Value>> {
-    auth.require_admin()?;
+/// Strict RBAC predicate for Admin Realtime Command Center & Telemetry WS:
+/// ONLY `Admin` and `SuperAdmin` are permitted (rejects `Moderator`, `Teacher`, `Student`).
+pub fn can_access_admin_telemetry(role: Role) -> bool {
+    role.is_admin()
+}
+
+fn push_live_audit_to_telemetry(
+    state: &AppState,
+    actor: &User,
+    action: &str,
+    target_type: &str,
+    target_id: Option<String>,
+    reason: &str,
+) {
+    state.telemetry.push_audit_log(LiveAuditEntry {
+        id: Uuid::new_v4().to_string(),
+        actor_id: actor.id.clone(),
+        actor_name: actor.full_name.clone(),
+        action: action.to_string(),
+        target_type: target_type.to_string(),
+        target_id,
+        reason: reason.trim().chars().take(300).collect(),
+        created_at: now_iso(),
+        created_at_ms: chrono::Utc::now().timestamp_millis(),
+    });
+}
+
+async fn count_active_exam_and_pomodoro(state: &AppState) -> (usize, usize) {
+    let online_ids = state.realtime.online_user_ids();
+    let mut ws_in_exam = 0usize;
+    let mut ws_pomodoro = 0usize;
+    for uid in &online_ids {
+        match state.realtime.get_activity(uid).as_str() {
+            "in_exam" => ws_in_exam += 1,
+            "pomodoro" => ws_pomodoro += 1,
+            _ => {}
+        }
+    }
+
+    let cutoff_ms = chrono::Utc::now().timestamp_millis() - 30 * 60 * 1000;
+    let db_recent_attempts = match state.db.get().await {
+        Ok(db) => db
+            .col::<Document>("exam_attempts")
+            .count_documents(doc! {
+                "submitted": { "$ne": true },
+                "$or": [
+                    { "updated_at_ms": { "$gte": cutoff_ms } },
+                    { "started_at_ms": { "$gte": cutoff_ms } },
+                ]
+            })
+            .await
+            .unwrap_or(0) as usize,
+        Err(_) => 0,
+    };
+
+    (ws_in_exam.max(db_recent_attempts), ws_pomodoro)
+}
+
+async fn fetch_recent_audit_entries(
+    state: &AppState,
+    limit: i64,
+    since_ms: Option<i64>,
+) -> Vec<LiveAuditEntry> {
+    let Ok(db) = state.db.get().await else {
+        return state.telemetry.recent_audit_logs(limit.max(1) as usize);
+    };
+    let filter = match since_ms {
+        Some(ts) => doc! { "created_at_ms": { "$gt": ts } },
+        None => doc! {},
+    };
+    let docs = match db
+        .col::<AdminAuditLogDoc>("admin_audit_logs")
+        .find(filter)
+        .sort(doc! { "created_at_ms": -1 })
+        .limit(limit.clamp(1, 50))
+        .await
+    {
+        Ok(cur) => cur.try_collect::<Vec<_>>().await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    docs.into_iter()
+        .map(|d| LiveAuditEntry {
+            id: d.id,
+            actor_id: d.actor_id,
+            actor_name: d.actor_name,
+            action: d.action,
+            target_type: d.target_type,
+            target_id: d.target_id,
+            reason: d.reason,
+            created_at: d.created_at,
+            created_at_ms: d.created_at_ms,
+        })
+        .collect()
+}
+
+async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
     let rss_mb = read_process_rss_mb();
+    let cpu_percent = state.telemetry.read_process_cpu_pct();
     let uptime_seconds = state.uptime_seconds();
     let cache_stats = state.cache.stats();
     let api_latency = state.telemetry.api_latency_snapshot();
     let exam_submit_latency = state.telemetry.exam_submit_latency_snapshot();
     let counters = state.telemetry.counters();
+    let error_rate_pct = state.telemetry.error_rate_pct();
     let (requests_last_60s, req_per_sec) = state.telemetry.request_rate_60s(uptime_seconds);
     let in_flight_requests = state.telemetry.in_flight_requests();
     let online_ws_users = state.realtime.online_user_ids().len();
     let online_sse_clients = state.maintenance.online_sse_clients();
+    let (active_exam_takers, active_pomodoro_users) = count_active_exam_and_pomodoro(state).await;
     let gemini_pool = state.gemini.status_snapshot();
     let maintenance = state.maintenance.snapshot().to_public_json();
     let cache_hit_rate_pct = ((cache_stats.hit_rate * 100.0) * 10.0).round() / 10.0;
     let cache_total = cache_stats.hits.saturating_add(cache_stats.misses);
 
-    Ok(Json(json!({
+    json!({
         "rss_mb": rss_mb,
         "memory_limit_mb": 256,
+        "cpu_percent": cpu_percent,
         "uptime_seconds": uptime_seconds,
         "db_connected": state.db.is_connected_fast(),
         "req_per_sec": req_per_sec,
         "requests_last_60s": requests_last_60s,
         "in_flight_requests": in_flight_requests,
+        "error_rate_pct": error_rate_pct,
         "api_avg_ms": api_latency.avg_ms,
         "api_p50_ms": api_latency.p50_ms,
         "api_p95_ms": api_latency.p95_ms,
@@ -2162,7 +2278,9 @@ pub async fn get_admin_telemetry(
         "l1_cache_entries": cache_total,
         "ws_connections": online_ws_users,
         "sse_connections": online_sse_clients,
-        "online_users": online_ws_users + online_sse_clients,
+        "online_users": online_ws_users.max(online_sse_clients),
+        "active_exam_takers": active_exam_takers,
+        "active_pomodoro_users": active_pomodoro_users,
         "api_latency": api_latency,
         "exam_submit_latency": exam_submit_latency,
         "cache": cache_stats,
@@ -2172,7 +2290,201 @@ pub async fn get_admin_telemetry(
         "gemini_pool": gemini_pool,
         "maintenance": maintenance,
         "timestamp_ms": chrono::Utc::now().timestamp_millis(),
-    })))
+    })
+}
+
+/// `GET /api/admin/telemetry` — Real OS RSS MB, CPU %, live REQ/s (60s sliding window), error rate,
+/// active exam takers, P50/P95/Avg latencies, AppCache hit-rate, online WS/SSE, Gemini pool, and recent audits.
+pub async fn get_admin_telemetry(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    if !can_access_admin_telemetry(auth.user.role) {
+        return Err(AppError::forbidden(
+            "ADMIN_REQUIRED",
+            "Chỉ Quản trị viên mới có quyền xem giám sát hệ thống.",
+        ));
+    }
+    let mut snapshot = build_admin_telemetry_snapshot(&state).await;
+    let audits = fetch_recent_audit_entries(&state, 20, None).await;
+    if let Some(obj) = snapshot.as_object_mut() {
+        obj.insert("recent_audit_logs".to_string(), json!(audits));
+    }
+    Ok(Json(snapshot))
+}
+
+#[derive(Deserialize, Default)]
+pub struct AdminTelemetryWsQuery {
+    pub token: Option<String>,
+}
+
+/// `GET /api/ws/admin/telemetry?token=<jwt>` — Strictly RBAC-enforced (`Admin` / `SuperAdmin` ONLY)
+/// real-time Admin Command Center WebSocket streaming telemetry every 2s + live audit logs.
+pub async fn admin_telemetry_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AdminTelemetryWsQuery>,
+) -> AppResult<Response> {
+    let token = q
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| extract_bearer_from_headers(&headers))
+        .ok_or_else(|| {
+            AppError::unauthorized("Vui lòng đăng nhập Quản trị viên để kết nối kênh giám sát.")
+        })?;
+
+    let claims = verify_jwt(&token, &state.config.jwt_secret)?;
+    let user = load_user_cached(&state, &claims.sub)
+        .await?
+        .ok_or_else(|| AppError::unauthorized("Tài khoản không tồn tại."))?;
+
+    if !user.is_active || user.token_version != claims.tv {
+        return Err(AppError::unauthorized(
+            "Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.",
+        ));
+    }
+
+    if !can_access_admin_telemetry(user.role) {
+        if let Ok(db) = state.db.get().await {
+            record_admin_audit(
+                &db,
+                &user,
+                "ADMIN_TELEMETRY_WS_DENIED",
+                "admin_telemetry_ws",
+                Some(user.id.clone()),
+                "Từ chối kết nối kênh giám sát Admin do không đủ quyền hạn",
+                json!({ "role": user.role.as_str(), "username": user.username }),
+            )
+            .await;
+        }
+        push_live_audit_to_telemetry(
+            &state,
+            &user,
+            "ADMIN_TELEMETRY_WS_DENIED",
+            "admin_telemetry_ws",
+            Some(user.id.clone()),
+            "Từ chối kết nối kênh giám sát Admin do không đủ quyền hạn",
+        );
+        return Err(AppError::forbidden(
+            "ADMIN_REQUIRED",
+            "Truy cập bị từ chối: chỉ Quản trị viên mới được phép kết nối kênh giám sát trực tiếp.",
+        ));
+    }
+
+    let state_ws = state.clone();
+    Ok(ws.on_upgrade(move |socket| handle_admin_telemetry_socket(socket, state_ws)))
+}
+
+async fn handle_admin_telemetry_socket(socket: WebSocket, state: AppState) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let mut audit_rx = state.telemetry.subscribe_audit_logs();
+
+    // Immediate initial snapshot + recent audit history
+    let initial_snap = build_admin_telemetry_snapshot(&state).await;
+    let initial_audits = fetch_recent_audit_entries(&state, 25, None).await;
+    let mut seen_audit_ids: HashSet<String> =
+        initial_audits.iter().map(|a| a.id.clone()).collect();
+    let mut last_audit_ts_ms: i64 = initial_audits
+        .iter()
+        .map(|a| a.created_at_ms)
+        .max()
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+
+    let init_frame = json!({
+        "type": "telemetry:snapshot",
+        "payload": initial_snap,
+        "audit_logs": initial_audits,
+        "ts_ms": chrono::Utc::now().timestamp_millis(),
+    });
+    if ws_tx
+        .send(Message::Text(init_frame.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let snap = build_admin_telemetry_snapshot(&state).await;
+                let frame = json!({
+                    "type": "telemetry:update",
+                    "payload": snap,
+                    "ts_ms": chrono::Utc::now().timestamp_millis(),
+                });
+                if ws_tx.send(Message::Text(frame.to_string().into())).await.is_err() {
+                    break;
+                }
+
+                // Also catch newly persisted MongoDB audit entries written from other route modules
+                let newer = fetch_recent_audit_entries(&state, 15, Some(last_audit_ts_ms)).await;
+                for entry in newer.into_iter().rev() {
+                    if entry.created_at_ms > last_audit_ts_ms {
+                        last_audit_ts_ms = entry.created_at_ms;
+                    }
+                    if seen_audit_ids.insert(entry.id.clone()) {
+                        if seen_audit_ids.len() > 256 {
+                            seen_audit_ids.clear();
+                            seen_audit_ids.insert(entry.id.clone());
+                        }
+                        let audit_frame = json!({
+                            "type": "audit:new",
+                            "payload": entry,
+                            "ts_ms": chrono::Utc::now().timestamp_millis(),
+                        });
+                        if ws_tx.send(Message::Text(audit_frame.to_string().into())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            live_audit = audit_rx.recv() => {
+                if let Ok(entry) = live_audit {
+                    if entry.created_at_ms > last_audit_ts_ms {
+                        last_audit_ts_ms = entry.created_at_ms;
+                    }
+                    if seen_audit_ids.insert(entry.id.clone()) {
+                        let audit_frame = json!({
+                            "type": "audit:new",
+                            "payload": entry,
+                            "ts_ms": chrono::Utc::now().timestamp_millis(),
+                        });
+                        if ws_tx.send(Message::Text(audit_frame.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            incoming = ws_rx.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(txt))) => {
+                        if txt.trim() == "ping" || txt.contains("\"ping\"") {
+                            let pong = json!({ "type": "pong", "ts_ms": chrono::Utc::now().timestamp_millis() });
+                            if ws_tx.send(Message::Text(pong.to_string().into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(p))) => {
+                        if ws_tx.send(Message::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// `POST /api/admin/cache/flush` — Flushes all L1 RAM Moka caches + shop overrides immediately.
@@ -2185,6 +2497,14 @@ pub async fn flush_l1_cache(
     state.cache.invalidate_all().await;
     let flushed_at = now_iso();
 
+    push_live_audit_to_telemetry(
+        &state,
+        &auth.user,
+        "CACHE_FLUSH_L1",
+        "system_cache",
+        Some("app_cache".into()),
+        "Xóa toàn bộ bộ nhớ đệm L1 RAM",
+    );
     if let Ok(db) = state.db.get().await {
         record_admin_audit_diff(
             &db,
@@ -2532,6 +2852,14 @@ pub async fn patch_admin_shop_item(
         .await?;
     state.cache.invalidate_shop_catalog().await;
 
+    push_live_audit_to_telemetry(
+        &state,
+        &auth.user,
+        "SHOP_ITEM_UPDATE",
+        "shop_item",
+        Some(next_doc.id.clone()),
+        &format!("Cập nhật vật phẩm cửa hàng: {}", next_doc.name),
+    );
     record_admin_audit_diff(
         &db,
         &auth.user,
@@ -2807,6 +3135,13 @@ mod tests {
         assert!(Role::Admin.rank() > Role::Moderator.rank());
         assert!(Role::Moderator.rank() > Role::Teacher.rank());
         assert!(Role::Teacher.rank() > Role::Student.rank());
+
+        // Strict Admin Telemetry WS RBAC enforcement
+        assert!(can_access_admin_telemetry(Role::SuperAdmin));
+        assert!(can_access_admin_telemetry(Role::Admin));
+        assert!(!can_access_admin_telemetry(Role::Moderator));
+        assert!(!can_access_admin_telemetry(Role::Teacher));
+        assert!(!can_access_admin_telemetry(Role::Student));
     }
 
     #[test]

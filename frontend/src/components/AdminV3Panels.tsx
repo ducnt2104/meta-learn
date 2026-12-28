@@ -4,12 +4,14 @@ import {
   AlertTriangle,
   BarChart3,
   BellRing,
+  Calendar,
   CheckCircle2,
   Coins,
   Cpu,
   Database,
   Eye,
   EyeOff,
+  Flame,
   Gauge,
   Gem,
   History,
@@ -31,6 +33,7 @@ import {
   ShoppingBag,
   Sparkles,
   Trash2,
+  Users,
   VolumeX,
   Wrench,
   X,
@@ -45,7 +48,6 @@ import {
   getAdminBroadcasts,
   getAdminContentModeration,
   getAdminEconomyHealth,
-  getAdminTelemetry,
   getAdminUserSnapshots,
   getAdminUserWalletLedger,
   getModerationFilterConfig,
@@ -64,13 +66,24 @@ import {
   updateAdminShopItem,
   updateModerationFilterConfig,
 } from '@/lib/api';
+import {
+  connectAdminTelemetryWs,
+  createAdminEvent,
+  deleteAdminEvent,
+  getAdminTelemetryV6,
+  listAdminEvents,
+  updateAdminEvent,
+  type AdminTelemetryV6Snapshot,
+  type LiveAuditEntry,
+  type ServerEventDoc,
+  type ServerEventType,
+} from '@/lib/apiV6Admin';
 import { useToast } from '@/contexts/ToastContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { getWasmSync } from '@/lib/wasmRuntime';
 import { formatCompactNumber, formatDateTime, formatExactNumber, roleLabel } from '@/lib/format';
 import type {
   AdminShopItemRecord,
-  AdminTelemetryResponse,
   MaintenanceScope,
   ProfileSnapshotItem,
   RewardLedgerEntry,
@@ -791,21 +804,26 @@ export const AdminEconomyHealthPanel: React.FC = () => {
 };
 
 // =========================================================================
-// 2B. LIVE RUST TELEMETRY PANEL (ZERO MOCK DATA — REAL SERVER TELEMETRY)
+// 2B. LIVE REALTIME ADMIN COMMAND CENTER (WS 2s + HTTP FALLBACK + LIVE AUDIT)
 // =========================================================================
 
 export const AdminLiveTelemetryPanel: React.FC = () => {
   const toast = useToast();
-  const [telemetry, setTelemetry] = useState<AdminTelemetryResponse | null>(null);
+  const [telemetry, setTelemetry] = useState<AdminTelemetryV6Snapshot | null>(null);
+  const [liveAudits, setLiveAudits] = useState<LiveAuditEntry[]>([]);
+  const [wsState, setWsState] = useState<'connecting' | 'connected' | 'disconnected' | 'forbidden'>('connecting');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [flushing, setFlushing] = useState(false);
 
-  const loadTelemetry = useCallback(async (quiet = false) => {
+  const loadTelemetryHttp = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const res = await getAdminTelemetry();
+      const res = await getAdminTelemetryV6();
       setTelemetry(res);
+      if (Array.isArray(res.recent_audit_logs) && res.recent_audit_logs.length > 0) {
+        setLiveAudits((prev) => (prev.length > 0 ? prev : res.recent_audit_logs!));
+      }
       setErrorMsg(null);
     } catch (err) {
       setErrorMsg(
@@ -818,14 +836,47 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
     }
   }, []);
 
+  // Connect live to /api/ws/admin/telemetry (2s push + live audit entries)
   useEffect(() => {
-    void loadTelemetry(false);
+    const conn = connectAdminTelemetryWs({
+      onStatus: (st) => {
+        setWsState(st);
+        if (st === 'forbidden') {
+          setErrorMsg('Tài khoản của bạn không có quyền Quản trị viên để xem kênh giám sát trực tiếp.');
+          setLoading(false);
+        }
+      },
+      onSnapshot: (snap, auditHistory) => {
+        setTelemetry(snap);
+        setErrorMsg(null);
+        setLoading(false);
+        if (auditHistory && auditHistory.length > 0) {
+          setLiveAudits(auditHistory.slice(0, 30));
+        }
+      },
+      onAuditLog: (entry) => {
+        setLiveAudits((prev) => {
+          if (prev.some((a) => a.id === entry.id)) return prev;
+          return [entry, ...prev].slice(0, 30);
+        });
+      },
+    });
+
+    // Immediate HTTP warm load so UI never waits even if WS handshake takes a moment
+    void loadTelemetryHttp(false);
+
+    return () => conn.close();
+  }, [loadTelemetryHttp]);
+
+  // Automatic HTTP fallback poll every 6s ONLY while WS is disconnected
+  useEffect(() => {
+    if (wsState === 'connected' || wsState === 'forbidden') return;
     const t = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      void loadTelemetry(true);
-    }, 10_000);
+      void loadTelemetryHttp(true);
+    }, 6_000);
     return () => window.clearInterval(t);
-  }, [loadTelemetry]);
+  }, [wsState, loadTelemetryHttp]);
 
   const handleFlushCache = async () => {
     setFlushing(true);
@@ -837,7 +888,7 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
             typeof res.flushed_entries === 'number' ? ` (${res.flushed_entries} mục)` : ''
           }!`
       );
-      await loadTelemetry(true);
+      await loadTelemetryHttp(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Chưa thể làm mới bộ nhớ đệm lúc này.');
     } finally {
@@ -855,26 +906,70 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
       ? 'bg-amber-500'
       : 'bg-emerald-500';
 
+  const cpuPct = typeof telemetry?.cpu_percent === 'number' ? Math.min(100, Math.max(0, telemetry.cpu_percent)) : null;
+  const cpuTone =
+    (cpuPct ?? 0) >= 85 ? 'bg-rose-500' : (cpuPct ?? 0) >= 60 ? 'bg-amber-500' : 'bg-sky-500';
+
   const fmtMs = (val: number | null | undefined) =>
     typeof val === 'number' && Number.isFinite(val) ? `${val.toFixed(1)} ms` : '—';
 
   const onlineTotal =
     telemetry?.online_users ??
-    ((telemetry?.sse_connections ?? 0) + (telemetry?.ws_connections ?? 0));
+    Math.max(telemetry?.sse_connections ?? 0, telemetry?.ws_connections ?? 0);
+
+  const geminiKeys =
+    (telemetry?.gemini_pool as unknown as {
+      keys?: Array<{
+        id: string;
+        label?: string;
+        masked_key: string;
+        status: string;
+        success_count: number;
+        error_count: number;
+        total_calls?: number;
+        avg_latency_ms: number;
+      }>;
+    })?.keys || [];
 
   return (
     <section className="card space-y-4 p-5 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
             <Cpu className="h-4 w-4" />
           </span>
           <div>
-            <h2 className="text-sm font-bold text-ink">
-              Giám sát Vận hành Thực tế (Live Rust Telemetry)
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold text-ink">
+                Trung tâm Giám sát Trực tiếp (Admin Command Center)
+              </h2>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  wsState === 'connected'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : wsState === 'forbidden'
+                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    wsState === 'connected'
+                      ? 'animate-pulse bg-emerald-500'
+                      : wsState === 'forbidden'
+                      ? 'bg-rose-500'
+                      : 'bg-amber-500'
+                  }`}
+                />
+                {wsState === 'connected'
+                  ? 'Trực tiếp WS · 2s'
+                  : wsState === 'forbidden'
+                  ? 'Không đủ quyền'
+                  : 'HTTP dự phòng'}
+              </span>
+            </div>
             <p className="text-[11px] text-ink-muted">
-              Số liệu đo trực tiếp từ máy chủ Rust — cập nhật mỗi 10 giây
+              Số liệu đo thực tế từ máy chủ (RAM, CPU, P50/P95, thí sinh đang thi, nhóm khóa Gemini & nhật ký trực tiếp)
             </p>
           </div>
         </div>
@@ -891,11 +986,11 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
             ) : (
               <Database className="h-3.5 w-3.5 text-amber-500" />
             )}
-            Xóa & Làm mới Bộ nhớ đệm (Flush L1 Cache)
+            Xóa & Làm mới L1 Cache
           </button>
           <button
             type="button"
-            onClick={() => void loadTelemetry(false)}
+            onClick={() => void loadTelemetryHttp(false)}
             className="btn-ghost h-8 px-2"
             title="Cập nhật ngay"
             aria-label="Cập nhật số liệu vận hành"
@@ -911,62 +1006,98 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* Memory RSS Progress Bar vs 256MB */}
-          <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-ink">Bộ nhớ Máy chủ (RSS RAM)</span>
-              <span className="font-mono font-bold tabular-nums text-ink">
-                {rssMb !== null ? `${rssMb.toFixed(1)} MB` : '—'} / {memLimit} MB ({rssPct}%)
-              </span>
+          {/* RAM RSS & CPU Usage Progress Bars */}
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-ink">RAM Máy chủ (RSS)</span>
+                <span className="font-mono font-bold tabular-nums text-ink">
+                  {rssMb !== null ? `${rssMb.toFixed(1)} MB` : '—'} / {memLimit} MB ({rssPct}%)
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${rssTone}`}
+                  style={{ width: `${rssPct}%` }}
+                />
+              </div>
             </div>
-            <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-surface-muted">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${rssTone}`}
-                style={{ width: `${rssPct}%` }}
-              />
+
+            <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-ink">Tải CPU Tiến trình</span>
+                <span className="font-mono font-bold tabular-nums text-ink">
+                  {cpuPct !== null ? `${cpuPct.toFixed(1)}%` : '—'}
+                  {typeof telemetry?.uptime_seconds === 'number' && (
+                    <span className="ml-2 text-[11px] font-normal text-ink-muted">
+                      Uptime {Math.floor(telemetry.uptime_seconds / 60)}p
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${cpuTone}`}
+                  style={{ width: `${Math.max(2, Math.round(cpuPct ?? 0))}%` }}
+                />
+              </div>
             </div>
           </div>
 
-          {/* 6 Real Telemetry KPI Cards (REQ/s, In-Flight, API Avg/P95, Exam Submit, L1 Cache, WS/SSE) */}
+          {/* 6 Real-Time Telemetry KPI Cards */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="rounded-xl border border-line bg-surface p-3">
               <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Activity className="h-3.5 w-3.5 text-cyan-500" /> Lưu lượng thực tế (REQ/s)
+                <Radio className="h-3.5 w-3.5 text-emerald-500" /> Người đang online
+              </p>
+              <p className="mt-1 font-mono text-base font-extrabold tabular-nums text-ink">
+                {telemetry ? formatExactNumber(onlineTotal) : '—'}
+                {telemetry && (
+                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
+                    ({telemetry.ws_connections ?? 0} WS · {telemetry.active_pomodoro_users ?? 0} Pomodoro)
+                  </span>
+                )}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Users className="h-3.5 w-3.5 text-accent-600" /> Đang làm đề thi
+              </p>
+              <p className="mt-1 font-mono text-base font-extrabold tabular-nums text-ink">
+                {typeof telemetry?.active_exam_takers === 'number'
+                  ? formatExactNumber(telemetry.active_exam_takers)
+                  : '0'}
+                <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
+                  thí sinh (trực tiếp / 30p)
+                </span>
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Gauge className="h-3.5 w-3.5 text-indigo-500" /> Độ trễ API (P50 / P95)
+              </p>
+              <p className="mt-1 font-mono text-base font-extrabold tabular-nums text-ink">
+                {fmtMs(telemetry?.api_p50_ms)} / {fmtMs(telemetry?.api_p95_ms)}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-line bg-surface p-3">
+              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                <Activity className="h-3.5 w-3.5 text-cyan-500" /> Lưu lượng & Tỷ lệ lỗi 5xx
               </p>
               <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
                 {typeof telemetry?.req_per_sec === 'number'
                   ? `${telemetry.req_per_sec.toFixed(2)} req/s`
                   : '—'}
-                {typeof telemetry?.requests_last_60s === 'number' && (
-                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
-                    ({formatExactNumber(telemetry.requests_last_60s)} / 60s)
-                  </span>
-                )}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-line bg-surface p-3">
-              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Cpu className="h-3.5 w-3.5 text-fuchsia-500" /> Tác vụ đang chạy (In-Flight)
-              </p>
-              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {typeof telemetry?.in_flight_requests === 'number'
-                  ? formatExactNumber(telemetry.in_flight_requests)
-                  : '—'}
-                {typeof telemetry?.uptime_seconds === 'number' && (
-                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
-                    · Uptime {Math.floor(telemetry.uptime_seconds / 60)}p
-                  </span>
-                )}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-line bg-surface p-3">
-              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Gauge className="h-3.5 w-3.5 text-indigo-500" /> Độ trễ API (TB / P95)
-              </p>
-              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {fmtMs(telemetry?.api_avg_ms ?? telemetry?.api_p50_ms)} / {fmtMs(telemetry?.api_p95_ms)}
+                <span
+                  className={`ml-2 text-[11px] font-bold ${
+                    (telemetry?.error_rate_pct ?? 0) > 2 ? 'text-rose-600' : 'text-emerald-600'
+                  }`}
+                >
+                  · Lỗi {(telemetry?.error_rate_pct ?? 0).toFixed(2)}%
+                </span>
               </p>
             </div>
 
@@ -981,58 +1112,575 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
 
             <div className="rounded-xl border border-line bg-surface p-3">
               <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Database className="h-3.5 w-3.5 text-amber-500" /> Tỷ lệ trúng L1 Cache
+                <Database className="h-3.5 w-3.5 text-amber-500" /> L1 Cache & In-Flight
               </p>
               <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
                 {typeof telemetry?.l1_cache_hit_rate_pct === 'number'
                   ? `${telemetry.l1_cache_hit_rate_pct.toFixed(1)}%`
                   : '—'}
-                {typeof telemetry?.l1_cache_entries === 'number' && (
-                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
-                    ({telemetry.l1_cache_entries} lượt)
-                  </span>
-                )}
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-line bg-surface p-3">
-              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Radio className="h-3.5 w-3.5 text-sky-500" /> Kết nối Online (WS / SSE)
-              </p>
-              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {telemetry ? formatExactNumber(onlineTotal) : '—'}
-                {telemetry && (
-                  <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
-                    ({telemetry.ws_connections ?? 0} WS · {telemetry.sse_connections ?? 0} SSE)
-                  </span>
-                )}
+                <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
+                  · {telemetry?.in_flight_requests ?? 0} đang xử lý
+                </span>
               </p>
             </div>
           </div>
 
-          {/* Gemini Key Pool Live Status Badges */}
+          {/* Per-Key Gemini API Pool Health Grid */}
           {telemetry?.gemini_pool && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-muted/35 px-3.5 py-2.5">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-                <KeyRound className="h-3.5 w-3.5 text-accent-600" />
-                Nhóm Khóa Gemini AI ({telemetry.gemini_pool.total} khóa)
-              </span>
-              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-bold text-emerald-700 dark:text-emerald-300">
-                  Hoạt động: {telemetry.gemini_pool.healthy}
+            <div className="space-y-2 rounded-xl border border-line bg-surface-muted/35 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                  <KeyRound className="h-3.5 w-3.5 text-accent-600" />
+                  Trạng thái từng Gemini API Key ({telemetry.gemini_pool.total} khóa)
                 </span>
-                <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-bold text-amber-700 dark:text-amber-300">
-                  Tạm nghỉ: {telemetry.gemini_pool.cooldown}
-                </span>
-                <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 font-bold text-rose-700 dark:text-rose-300">
-                  Lỗi: {telemetry.gemini_pool.dead}
-                </span>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-bold text-emerald-700 dark:text-emerald-300">
+                    Khỏe: {telemetry.gemini_pool.healthy}
+                  </span>
+                  <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-bold text-amber-700 dark:text-amber-300">
+                    Tạm nghỉ: {telemetry.gemini_pool.cooldown}
+                  </span>
+                  <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 font-bold text-rose-700 dark:text-rose-300">
+                    Lỗi: {telemetry.gemini_pool.dead}
+                  </span>
+                </div>
               </div>
+              {geminiKeys.length > 0 && (
+                <div className="grid gap-2 pt-1 sm:grid-cols-2 lg:grid-cols-3">
+                  {geminiKeys.map((k) => {
+                    const st = (k.status || '').toUpperCase();
+                    const pillCls =
+                      st === 'HEALTHY'
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : st === 'COOLDOWN'
+                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                        : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300';
+                    return (
+                      <div
+                        key={k.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-mono text-[11px] font-bold text-ink">
+                            {k.masked_key}
+                          </p>
+                          <p className="text-[10px] text-ink-muted">
+                            {k.success_count} OK · {k.error_count} lỗi ·{' '}
+                            {k.avg_latency_ms > 0 ? `${Math.round(k.avg_latency_ms)}ms` : '—'}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9px] font-bold ${pillCls}`}
+                        >
+                          {st === 'HEALTHY' ? 'TỐT' : st === 'COOLDOWN' ? 'NGHỈ' : 'LỖI'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
+
+          {/* Live Audit Log Stream */}
+          <div className="space-y-2 rounded-xl border border-line bg-surface p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                <History className="h-3.5 w-3.5 text-accent-600" />
+                Luồng Nhật ký Quản trị Trực tiếp ({liveAudits.length})
+              </span>
+              <span className="text-[10px] text-ink-muted">Tự động cập nhật thời gian thực</span>
+            </div>
+            {liveAudits.length === 0 ? (
+              <p className="py-3 text-center text-[11px] text-ink-muted">
+                Chưa có sự kiện quản trị nào được ghi nhận gần đây.
+              </p>
+            ) : (
+              <div className="max-h-44 space-y-1 overflow-y-auto pr-1">
+                {liveAudits.slice(0, 12).map((a) => (
+                  <div
+                    key={a.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface-muted/35 px-2.5 py-1.5 text-[11px]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="rounded bg-accent-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-700 dark:text-accent-300">
+                        {a.action}
+                      </span>{' '}
+                      <span className="font-semibold text-ink">{a.actor_name}</span>
+                      <span className="text-ink-muted"> — {a.reason}</span>
+                    </div>
+                    <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                      {formatDateTime(a.created_at)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </>
       )}
     </section>
+  );
+};
+
+// =========================================================================
+// 2C. LIVE SERVER EVENTS MANAGER PANEL (CREATE / SCHEDULE / MULTIPLIER / TOAST)
+// =========================================================================
+
+const EVENT_TYPE_OPTIONS: Array<{ value: ServerEventType; label: string }> = [
+  { value: 'multiplier', label: 'Nhân thưởng MLC / MLD (2x Weekend)' },
+  { value: 'leaderboard_race', label: 'Đua Top Bảng xếp hạng / Đề thi' },
+  { value: 'limited_drop', label: 'Mở bán Kho báu Hữu hạn SSS' },
+  { value: 'seasonal_quest', label: 'Sự kiện Nhiệm vụ theo mùa' },
+  { value: 'reward_gift', label: 'Quà tặng Sự kiện (Nhận trực tiếp)' },
+];
+
+export const AdminEventsManagerPanel: React.FC = () => {
+  const toast = useToast();
+  const [events, setEvents] = useState<ServerEventDoc[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [eventType, setEventType] = useState<ServerEventType>('multiplier');
+  const [badgeLabel, setBadgeLabel] = useState('SỰ KIỆN HOT');
+  const [bannerTheme, setBannerTheme] = useState('aurora');
+  const [mlcMultiplier, setMlcMultiplier] = useState(2);
+  const [mldMultiplier, setMldMultiplier] = useState(1);
+  const [rewardMlc, setRewardMlc] = useState(200);
+  const [rewardMld, setRewardMld] = useState(2);
+  const [rewardItemsRaw, setRewardItemsRaw] = useState('');
+  const [startsAtLocal, setStartsAtLocal] = useState('');
+  const [endsAtLocal, setEndsAtLocal] = useState('');
+  const [isActive, setIsActive] = useState(true);
+  const [broadcastToast, setBroadcastToast] = useState(true);
+
+  const loadEvents = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listAdminEvents();
+      setEvents(res.items || []);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không tải được danh sách Sự kiện Server.');
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    void loadEvents();
+  }, [loadEvents]);
+
+  const applySchedulePreset = (durationHours: number) => {
+    const now = new Date();
+    const end = new Date(now.getTime() + durationHours * 3600_000);
+    const toLocal = (d: Date) =>
+      new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    setStartsAtLocal(toLocal(now));
+    setEndsAtLocal(toLocal(end));
+  };
+
+  const handleCreateEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !description.trim()) {
+      toast.warning('Vui lòng nhập tiêu đề và mô tả sự kiện.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const startsMs = startsAtLocal ? new Date(startsAtLocal).getTime() : Date.now();
+      const endsMs = endsAtLocal
+        ? new Date(endsAtLocal).getTime()
+        : startsMs + 72 * 3600_000;
+      const rewardItems = rewardItemsRaw
+        .split(/[,\n;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      await createAdminEvent({
+        title: title.trim(),
+        description: description.trim(),
+        event_type: eventType,
+        badge_label: badgeLabel.trim() || 'SỰ KIỆN',
+        banner_theme: bannerTheme,
+        mlc_multiplier: Math.max(1, Math.min(5, Number(mlcMultiplier) || 1)),
+        mld_multiplier: Math.max(1, Math.min(5, Number(mldMultiplier) || 1)),
+        reward_mlc: Math.max(0, Math.round(Number(rewardMlc) || 0)),
+        reward_mld: Math.max(0, Math.round(Number(rewardMld) || 0)),
+        reward_items: rewardItems,
+        starts_at: new Date(startsMs).toISOString(),
+        starts_at_ms: startsMs,
+        ends_at: new Date(endsMs).toISOString(),
+        ends_at_ms: endsMs,
+        is_active: isActive,
+        broadcast_toast: broadcastToast,
+      });
+
+      if (broadcastToast) {
+        await createAdminBroadcast({
+          level: 'event',
+          title: title.trim(),
+          message: `${description.trim()}${mlcMultiplier > 1 ? ` · x${mlcMultiplier} MLC` : ''}${
+            mldMultiplier > 1 ? ` · x${mldMultiplier} MLD` : ''
+          }`,
+        }).catch(() => {});
+      }
+
+      toast.success('Đã khởi tạo Sự kiện Server mới thành công!');
+      setTitle('');
+      setDescription('');
+      setRewardItemsRaw('');
+      await loadEvents();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể tạo Sự kiện Server.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleEventActive = async (ev: ServerEventDoc) => {
+    setBusyId(ev.id);
+    try {
+      const next = !ev.is_active;
+      await updateAdminEvent(ev.id, { is_active: next });
+      setEvents((prev) => prev.map((it) => (it.id === ev.id ? { ...it, is_active: next } : it)));
+      toast.success(next ? `Đã BẬT sự kiện "${ev.title}".` : `Đã TẠM DỪNG sự kiện "${ev.title}".`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể đổi trạng thái sự kiện.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleBroadcastEventToast = async (ev: ServerEventDoc) => {
+    setBusyId(ev.id);
+    try {
+      await createAdminBroadcast({
+        level: 'event',
+        title: ev.title,
+        message: `${ev.description}${ev.mlc_multiplier > 1 ? ` · Nhân ${ev.mlc_multiplier}x MLC` : ''}${
+          ev.mld_multiplier > 1 ? ` · Nhân ${ev.mld_multiplier}x MLD` : ''
+        }`,
+      });
+      toast.success(`Đã phát Global Toast thông báo sự kiện "${ev.title}" tới toàn bộ người dùng!`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể phát thông báo sự kiện.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteEvent = async (ev: ServerEventDoc) => {
+    if (!window.confirm(`Xóa vĩnh viễn sự kiện "${ev.title}"?`)) return;
+    setBusyId(ev.id);
+    try {
+      await deleteAdminEvent(ev.id);
+      setEvents((prev) => prev.filter((it) => it.id !== ev.id));
+      toast.success(`Đã xóa sự kiện "${ev.title}".`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể xóa sự kiện.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-5 text-xs">
+      <form onSubmit={handleCreateEvent} className="card space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+              <Flame className="h-4 w-4 text-amber-500" />
+              Khởi tạo Sự kiện Server (Live Events Manager)
+            </h2>
+            <p className="text-[11px] text-ink-muted">
+              Hỗ trợ nhân 2x MLC/MLD, đặt lịch bắt đầu – kết thúc, phát quà nhận trực tiếp và phát Global Toast tức thì.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { label: '24 giờ', h: 24 },
+              { label: 'Cuối tuần 48h', h: 48 },
+              { label: '7 ngày', h: 168 },
+            ].map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => applySchedulePreset(p.h)}
+                className="rounded-lg border border-line bg-surface-muted px-2.5 py-1 text-[10px] font-bold text-ink-secondary hover:bg-surface hover:text-ink"
+              >
+                <Calendar className="mr-1 inline h-3 w-3" />
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="sm:col-span-2">
+            <label className="label">Tiêu đề sự kiện</label>
+            <input
+              className="input text-xs"
+              placeholder="VD: Cuối Tuần Bùng Nổ x2 MLC & Quà Kim Cương Tri Thức"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="label">Loại sự kiện</label>
+            <select
+              value={eventType}
+              onChange={(e) => setEventType(e.target.value as ServerEventType)}
+              className="input text-xs"
+            >
+              {EVENT_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="label">Mô tả chi tiết hiển thị tại Trang Sự kiện</label>
+          <textarea
+            rows={2}
+            className="input text-xs"
+            placeholder="Mô tả thể lệ, phần thưởng và quyền lợi cho học sinh tham gia..."
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            required
+          />
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <div>
+            <label className="label">Hệ số nhân MLC</label>
+            <input
+              type="number"
+              step="0.5"
+              min={1}
+              max={5}
+              className="input font-mono text-xs"
+              value={mlcMultiplier}
+              onChange={(e) => setMlcMultiplier(Number(e.target.value) || 1)}
+            />
+          </div>
+          <div>
+            <label className="label">Hệ số nhân MLD</label>
+            <input
+              type="number"
+              step="0.5"
+              min={1}
+              max={5}
+              className="input font-mono text-xs"
+              value={mldMultiplier}
+              onChange={(e) => setMldMultiplier(Number(e.target.value) || 1)}
+            />
+          </div>
+          <div>
+            <label className="label">Quà MLC nhận ngay</label>
+            <input
+              type="number"
+              min={0}
+              className="input font-mono text-xs"
+              value={rewardMlc}
+              onChange={(e) => setRewardMlc(Number(e.target.value) || 0)}
+            />
+          </div>
+          <div>
+            <label className="label">Quà MLD nhận ngay</label>
+            <input
+              type="number"
+              min={0}
+              className="input font-mono text-xs"
+              value={rewardMld}
+              onChange={(e) => setRewardMld(Number(e.target.value) || 0)}
+            />
+          </div>
+          <div>
+            <label className="label">Nhãn nổi bật</label>
+            <input
+              className="input text-xs"
+              value={badgeLabel}
+              onChange={(e) => setBadgeLabel(e.target.value)}
+              placeholder="x2 CUỐI TUẦN"
+            />
+          </div>
+          <div>
+            <label className="label">Chủ đề Banner</label>
+            <select
+              value={bannerTheme}
+              onChange={(e) => setBannerTheme(e.target.value)}
+              className="input text-xs"
+            >
+              <option value="aurora">Cực Quang (Aurora)</option>
+              <option value="solar">Hoàng Kim (Solar)</option>
+              <option value="cyber">Neon Tương Lai</option>
+              <option value="sakura">Hoa Anh Đào</option>
+              <option value="cosmic">Ngân Hà Vô Cực</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label className="label">Bắt đầu</label>
+            <input
+              type="datetime-local"
+              value={startsAtLocal}
+              onChange={(e) => setStartsAtLocal(e.target.value)}
+              className="input text-xs"
+            />
+          </div>
+          <div>
+            <label className="label">Kết thúc</label>
+            <input
+              type="datetime-local"
+              value={endsAtLocal}
+              onChange={(e) => setEndsAtLocal(e.target.value)}
+              className="input text-xs"
+            />
+          </div>
+          <div>
+            <label className="label">Mã vật phẩm tặng kèm (tùy chọn, phân cách dấu phẩy)</label>
+            <input
+              className="input font-mono text-xs"
+              value={rewardItemsRaw}
+              onChange={(e) => setRewardItemsRaw(e.target.value)}
+              placeholder="VD: badge_vuong_mien_vang"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
+              <input
+                type="checkbox"
+                checked={isActive}
+                onChange={(e) => setIsActive(e.target.checked)}
+                className="h-4 w-4 rounded accent-accent-600"
+              />
+              Kích hoạt ngay sau khi tạo
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
+              <input
+                type="checkbox"
+                checked={broadcastToast}
+                onChange={(e) => setBroadcastToast(e.target.checked)}
+                className="h-4 w-4 rounded accent-amber-500"
+              />
+              Phát thông báo nổi (Global Toast) cho toàn bộ người dùng
+            </label>
+          </div>
+
+          <button type="submit" disabled={submitting} className="btn-accent text-xs font-semibold">
+            {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+            Tạo Sự kiện Server
+          </button>
+        </div>
+      </form>
+
+      {/* Active & Scheduled Events List */}
+      <section className="card overflow-hidden">
+        <div className="flex items-center justify-between border-b border-line px-4 py-3">
+          <p className="text-sm font-bold text-ink">Danh sách Sự kiện Server ({events.length})</p>
+          <button type="button" onClick={() => void loadEvents()} className="btn-ghost px-2 py-1 text-xs">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+
+        {loading ? (
+          <p className="px-4 py-8 text-center text-ink-muted">Đang tải danh sách sự kiện...</p>
+        ) : events.length === 0 ? (
+          <p className="px-4 py-8 text-center text-ink-muted">
+            Chưa có Sự kiện Server nào. Hãy tạo sự kiện mới ở biểu mẫu phía trên.
+          </p>
+        ) : (
+          <div className="divide-y divide-line">
+            {events.map((ev) => (
+              <div
+                key={ev.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-surface-muted/25"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        ev.is_active
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-surface-muted text-ink-muted'
+                      }`}
+                    >
+                      {ev.is_active ? 'ĐANG BẬT' : 'ĐÃ TẮT'}
+                    </span>
+                    {ev.badge_label && (
+                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                        {ev.badge_label}
+                      </span>
+                    )}
+                    <p className="font-bold text-ink">{ev.title}</p>
+                  </div>
+                  <p className="text-[11px] text-ink-muted">{ev.description}</p>
+                  <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-ink-secondary">
+                    {ev.mlc_multiplier > 1 && (
+                      <span className="font-bold text-amber-600">x{ev.mlc_multiplier} MLC</span>
+                    )}
+                    {ev.mld_multiplier > 1 && (
+                      <span className="font-bold text-sky-600 dark:text-cyan-400">
+                        x{ev.mld_multiplier} MLD
+                      </span>
+                    )}
+                    {ev.reward_mlc > 0 && <span>Quà: +{formatExactNumber(ev.reward_mlc)} MLC</span>}
+                    {ev.reward_mld > 0 && <span>+{ev.reward_mld} MLD</span>}
+                    {ev.starts_at && <span>Từ: {formatDateTime(ev.starts_at)}</span>}
+                    {ev.ends_at && <span>Đến: {formatDateTime(ev.ends_at)}</span>}
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busyId === ev.id}
+                    onClick={() => void handleToggleEventActive(ev)}
+                    className={`min-h-[32px] rounded-lg px-3 text-[11px] font-semibold ${
+                      ev.is_active
+                        ? 'border border-amber-400/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}
+                  >
+                    {ev.is_active ? 'Tạm dừng' : 'Kích hoạt'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === ev.id}
+                    onClick={() => void handleBroadcastEventToast(ev)}
+                    className="btn-secondary min-h-[32px] px-2.5 text-[11px]"
+                    title="Phát thông báo toàn hệ thống ngay"
+                  >
+                    <Megaphone className="h-3.5 w-3.5" /> Phát Toast
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === ev.id}
+                    onClick={() => void handleDeleteEvent(ev)}
+                    className="btn-ghost h-8 px-2 text-rose-600"
+                    title="Xóa sự kiện"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
   );
 };
 
@@ -1860,11 +2508,13 @@ export const AdminShopCrudPanel: React.FC = () => {
               value={newItem.rarity}
               onChange={(e) => setNewItem({ ...newItem, rarity: e.target.value })}
             >
-              <option value="common">Phổ thông</option>
-              <option value="rare">Hiếm</option>
-              <option value="epic">Sử thi</option>
-              <option value="legendary">Huyền thoại</option>
-              <option value="mythic">Thần thoại</option>
+              <option value="common">C · Phổ thông</option>
+              <option value="rare">R · Hiếm</option>
+              <option value="epic">SR · Sử thi</option>
+              <option value="legendary">S · Huyền thoại</option>
+              <option value="mythic">SS · Thần thoại</option>
+              <option value="supreme">SSS · Chí tôn</option>
+              <option value="limited">Hữu hạn · LIMITED</option>
             </select>
           </div>
           <div className="grid gap-2.5 sm:grid-cols-4">

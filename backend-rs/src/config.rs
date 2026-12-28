@@ -9,7 +9,9 @@ pub struct AppConfig {
     pub app_public_url: String,
     pub mongodb_uri: Option<String>,
     pub mongodb_db_name: String,
+    #[allow(dead_code)]
     pub mongodb_min_pool_size: u32,
+    #[allow(dead_code)]
     pub mongodb_max_pool_size: u32,
     pub mongodb_max_idle_secs: u64,
     pub gemini_api_keys: Vec<String>,

@@ -2893,6 +2893,7 @@ mod tests {
             section_scores: vec![],
             question_results: results,
             cheat_logs: vec![],
+            variant_snapshot: None,
         };
 
         // q1: 1/3 wrong (33.33%), q2: 3/3 wrong (100%), q3: 2/3 wrong (66.67%), q4: 0/3 wrong (excluded)

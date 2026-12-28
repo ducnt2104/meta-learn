@@ -17,6 +17,7 @@ impl CachePolicy {
     /// Frequently updated public discovery feeds (Exams, Banks, Matrices, Library, Public Profile).
     pub const PUBLIC_DISCOVERY: &'static str = "public, max-age=10, stale-while-revalidate=60";
     /// Public profile cards & 180-day heatmaps.
+    #[allow(dead_code)]
     pub const PUBLIC_PROFILE: &'static str = "public, max-age=60, stale-while-revalidate=300";
     /// Authenticated per-user payloads (Wallet, Profile, Personalized Library) that benefit from ETag 304.
     pub const PRIVATE_REVALIDATE: &'static str = "private, no-cache";

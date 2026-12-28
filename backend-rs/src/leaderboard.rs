@@ -449,6 +449,7 @@ mod tests {
             section_scores: vec![],
             question_results: vec![],
             cheat_logs: vec![],
+            variant_snapshot: None,
         }
     }
 

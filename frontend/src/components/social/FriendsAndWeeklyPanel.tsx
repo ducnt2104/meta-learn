@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { AvatarRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
+import { QuickProfileDrawer } from '@/components/social/QuickProfileDrawer';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { api } from '@/lib/api';
@@ -71,7 +72,7 @@ export function presenceLabelVi(status?: string, online?: boolean): {
 } {
   if (status === 'in_exam') {
     return {
-      label: 'Đang làm đề',
+      label: 'Đang làm đề thi',
       dotCls: 'bg-amber-400',
       pillCls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
     };
@@ -120,6 +121,7 @@ export function FriendsAndWeeklyPanel({
   const [weeklyKey, setWeeklyKey] = useState('');
   const [myWeeklyRank, setMyWeeklyRank] = useState<number | null>(null);
   const [loadingWeekly, setLoadingWeekly] = useState(false);
+  const [quickProfileKey, setQuickProfileKey] = useState<string | null>(null);
 
   const loadFriendsData = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -346,9 +348,10 @@ export function FriendsAndWeeklyPanel({
                       key={u.id}
                       className="flex flex-wrap items-center justify-between gap-2.5 p-3"
                     >
-                      <Link
-                        to={`/u/${encodeURIComponent(u.username)}`}
-                        className="flex min-w-0 flex-1 items-center gap-3 hover:opacity-90"
+                      <button
+                        type="button"
+                        onClick={() => setQuickProfileKey(u.username || u.id)}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left hover:opacity-90"
                       >
                         <AvatarRenderer
                           size={40}
@@ -369,7 +372,7 @@ export function FriendsAndWeeklyPanel({
                             @{u.username} · Lv.{u.level} · Elo {u.elo_rating}
                           </p>
                         </div>
-                      </Link>
+                      </button>
 
                       <div className="flex shrink-0 items-center gap-1.5">
                         {u.friendship_status === 'accepted' ? (
@@ -509,9 +512,10 @@ export function FriendsAndWeeklyPanel({
                       key={fr.id}
                       className="flex flex-col justify-between gap-3 rounded-2xl border border-line bg-surface-muted/35 p-3.5"
                     >
-                      <Link
-                        to={`/u/${encodeURIComponent(fr.username)}`}
-                        className="flex items-center gap-3 hover:opacity-90"
+                      <button
+                        type="button"
+                        onClick={() => setQuickProfileKey(fr.username || fr.id)}
+                        className="flex items-center gap-3 text-left hover:opacity-90"
                       >
                         <AvatarRenderer
                           size={44}
@@ -537,7 +541,7 @@ export function FriendsAndWeeklyPanel({
                             </div>
                           )}
                         </div>
-                      </Link>
+                      </button>
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
@@ -614,10 +618,11 @@ export function FriendsAndWeeklyPanel({
                     ? 'ml-rank-top3'
                     : '';
                 return (
-                  <Link
+                  <button
                     key={row.user_id}
-                    to={`/u/${encodeURIComponent(row.username)}`}
-                    className={`flex flex-wrap items-center justify-between gap-3 p-3.5 transition-colors hover:bg-surface-muted/50 ${rankCls} ${
+                    type="button"
+                    onClick={() => setQuickProfileKey(row.username || row.user_id)}
+                    className={`flex w-full flex-wrap items-center justify-between gap-3 p-3.5 text-left transition-colors hover:bg-surface-muted/50 ${rankCls} ${
                       isMe ? 'ring-1 ring-inset ring-accent-500/60' : ''
                     }`}
                   >
@@ -663,13 +668,19 @@ export function FriendsAndWeeklyPanel({
                         </p>
                       )}
                     </div>
-                  </Link>
+                  </button>
                 );
               })}
             </div>
           )}
         </div>
       )}
+
+      <QuickProfileDrawer
+        open={Boolean(quickProfileKey)}
+        userIdOrUsername={quickProfileKey}
+        onClose={() => setQuickProfileKey(null)}
+      />
     </div>
   );
 }

@@ -10,7 +10,8 @@ export type ShopCategoryId =
   | 'avatars'
   | 'avatar_frames';
 
-export type Rarity = 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
+export type BaseRarity = 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
+export type Rarity = BaseRarity | 'supreme' | 'limited';
 
 export type EquipSlotKey =
   | 'title'
@@ -26,7 +27,9 @@ export type EquipSlotKey =
 
 export interface RarityMeta {
   id: Rarity;
+  tierCode?: 'C' | 'R' | 'SR' | 'S' | 'SS' | 'SSS' | 'LIMITED';
   label: string;
+  shortLabel?: string;
   color: string;
   borderColor: string;
   bgTint: string;
@@ -412,53 +415,138 @@ export const DEFAULT_EFFECT_TOGGLES: EffectToggles = {
   avatarFrames: true,
 };
 
-export const RARITY_META: Record<Rarity, RarityMeta> = {
-  common: {
-    id: 'common',
-    label: 'Phổ thông',
-    color: '#64748B',
-    borderColor: 'rgba(100, 116, 139, 0.35)',
-    bgTint: 'rgba(100, 116, 139, 0.10)',
-    glowColor: 'rgba(148, 163, 184, 0.25)',
-    order: 0,
+const RARITY_EXTENDED_META: Record<'supreme' | 'limited', RarityMeta> = {
+  supreme: {
+    id: 'supreme',
+    tierCode: 'SSS',
+    label: 'SSS · Chí tôn',
+    shortLabel: 'SSS',
+    color: '#FACC15',
+    borderColor: 'rgba(250, 204, 21, 0.78)',
+    bgTint: 'rgba(250, 204, 21, 0.16)',
+    glowColor: 'rgba(250, 204, 21, 0.65)',
+    order: 5,
   },
-  rare: {
-    id: 'rare',
-    label: 'Hiếm',
-    color: '#0EA5E9',
-    borderColor: 'rgba(14, 165, 233, 0.45)',
-    bgTint: 'rgba(14, 165, 233, 0.12)',
-    glowColor: 'rgba(56, 189, 248, 0.35)',
-    order: 1,
-  },
-  epic: {
-    id: 'epic',
-    label: 'Sử thi',
-    color: '#A855F7',
-    borderColor: 'rgba(168, 85, 247, 0.50)',
-    bgTint: 'rgba(168, 85, 247, 0.14)',
-    glowColor: 'rgba(192, 132, 252, 0.42)',
-    order: 2,
-  },
-  legendary: {
-    id: 'legendary',
-    label: 'Huyền thoại',
-    color: '#F59E0B',
-    borderColor: 'rgba(245, 158, 11, 0.58)',
-    bgTint: 'rgba(245, 158, 11, 0.15)',
-    glowColor: 'rgba(251, 191, 36, 0.48)',
-    order: 3,
-  },
-  mythic: {
-    id: 'mythic',
-    label: 'Thần thoại',
-    color: '#EC4899',
-    borderColor: 'rgba(236, 72, 153, 0.65)',
-    bgTint: 'rgba(236, 72, 153, 0.16)',
-    glowColor: 'rgba(244, 114, 182, 0.58)',
-    order: 4,
+  limited: {
+    id: 'limited',
+    tierCode: 'LIMITED',
+    label: 'Hữu hạn · LIMITED',
+    shortLabel: 'Hữu hạn',
+    color: '#FB7185',
+    borderColor: 'rgba(251, 113, 133, 0.78)',
+    bgTint: 'rgba(244, 63, 94, 0.18)',
+    glowColor: 'rgba(251, 113, 133, 0.68)',
+    order: 6,
   },
 };
+
+export const RARITY_META: Record<Rarity, RarityMeta> = (() => {
+  const base: Record<BaseRarity, RarityMeta> = {
+    common: {
+      id: 'common',
+      tierCode: 'C',
+      label: 'C · Phổ thông',
+      shortLabel: 'C',
+      color: '#64748B',
+      borderColor: 'rgba(100, 116, 139, 0.35)',
+      bgTint: 'rgba(100, 116, 139, 0.10)',
+      glowColor: 'rgba(148, 163, 184, 0.25)',
+      order: 0,
+    },
+    rare: {
+      id: 'rare',
+      tierCode: 'R',
+      label: 'R · Hiếm',
+      shortLabel: 'R',
+      color: '#0EA5E9',
+      borderColor: 'rgba(14, 165, 233, 0.45)',
+      bgTint: 'rgba(14, 165, 233, 0.12)',
+      glowColor: 'rgba(56, 189, 248, 0.35)',
+      order: 1,
+    },
+    epic: {
+      id: 'epic',
+      tierCode: 'SR',
+      label: 'SR · Sử thi',
+      shortLabel: 'SR',
+      color: '#A855F7',
+      borderColor: 'rgba(168, 85, 247, 0.50)',
+      bgTint: 'rgba(168, 85, 247, 0.14)',
+      glowColor: 'rgba(192, 132, 252, 0.42)',
+      order: 2,
+    },
+    legendary: {
+      id: 'legendary',
+      tierCode: 'S',
+      label: 'S · Huyền thoại',
+      shortLabel: 'S',
+      color: '#F59E0B',
+      borderColor: 'rgba(245, 158, 11, 0.58)',
+      bgTint: 'rgba(245, 158, 11, 0.15)',
+      glowColor: 'rgba(251, 191, 36, 0.48)',
+      order: 3,
+    },
+    mythic: {
+      id: 'mythic',
+      tierCode: 'SS',
+      label: 'SS · Thần thoại',
+      shortLabel: 'SS',
+      color: '#EC4899',
+      borderColor: 'rgba(236, 72, 153, 0.65)',
+      bgTint: 'rgba(236, 72, 153, 0.16)',
+      glowColor: 'rgba(244, 114, 182, 0.58)',
+      order: 4,
+    },
+  };
+  Object.defineProperties(base, {
+    supreme: {
+      value: RARITY_EXTENDED_META.supreme,
+      enumerable: false,
+      configurable: true,
+    },
+    limited: {
+      value: RARITY_EXTENDED_META.limited,
+      enumerable: false,
+      configurable: true,
+    },
+  });
+  return base as Record<Rarity, RarityMeta>;
+})();
+
+export const RARITY_V6_META: Record<Rarity, RarityMeta> = {
+  common: RARITY_META.common,
+  rare: RARITY_META.rare,
+  epic: RARITY_META.epic,
+  legendary: RARITY_META.legendary,
+  mythic: RARITY_META.mythic,
+  supreme: RARITY_EXTENDED_META.supreme,
+  limited: RARITY_EXTENDED_META.limited,
+};
+
+export const ALL_V6_RARITIES: Rarity[] = [
+  'common',
+  'rare',
+  'epic',
+  'legendary',
+  'mythic',
+  'supreme',
+  'limited',
+];
+
+export function getRarityMeta(raw?: string | null): RarityMeta {
+  const key = (raw || '').trim().toLowerCase();
+  if (key === 'limited' || key === 'limited_event' || key === 'huu_han') {
+    return RARITY_V6_META.limited;
+  }
+  if (key === 'supreme' || key === 'sss' || key === 'chi_ton') {
+    return RARITY_V6_META.supreme;
+  }
+  if (key === 'mythic' || key === 'ss') return RARITY_V6_META.mythic;
+  if (key === 'legendary' || key === 's') return RARITY_V6_META.legendary;
+  if (key === 'epic' || key === 'sr') return RARITY_V6_META.epic;
+  if (key === 'rare' || key === 'r') return RARITY_V6_META.rare;
+  return RARITY_V6_META.common;
+}
 
 export const CATEGORY_META: Record<ShopCategoryId, CategoryMeta> = {
   titles: {
@@ -473,7 +561,7 @@ export const CATEGORY_META: Record<ShopCategoryId, CategoryMeta> = {
     id: 'badges',
     label: 'Huy hiệu',
     shortLabel: 'Huy hiệu',
-    description: 'Biểu trưng vector đa lớp sắc nét gắn cạnh tên người dùng trên mọi trang.',
+    description: 'Biểu trưng nghệ thuật đa lớp sắc nét gắn cạnh tên người dùng trên mọi trang.',
     equipSlot: 'badge',
     icon: 'Shield',
   },

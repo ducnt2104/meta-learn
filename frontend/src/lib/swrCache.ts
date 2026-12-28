@@ -21,8 +21,56 @@ interface CacheRecord<T> {
 
 const memoryCache = new Map<string, CacheRecord<unknown>>();
 const inflightMap = new Map<string, Promise<unknown>>();
+const keyListeners = new Map<string, Set<(data: unknown) => void>>();
 
 const STORAGE_PREFIX = 'ml_swr_v3:';
+
+/** Tuned per-resource SWR freshness windows (30s–120s) eliminating redundant refetch waterfalls on route transitions. */
+export const SWR_STALE_TIMES = Object.freeze({
+  shopCatalog: 90_000,
+  events: 30_000,
+  quests: 45_000,
+  studyPass: 45_000,
+  achievements: 60_000,
+  community: 45_000,
+  chatRooms: 30_000,
+  publicProfile: 60_000,
+  leaderboard: 30_000,
+  exams: 60_000,
+  groups: 45_000,
+});
+
+function notifySwrListeners<T>(key: string, data: T): void {
+  const listeners = keyListeners.get(key);
+  if (!listeners || listeners.size === 0) return;
+  for (const fn of listeners) {
+    try {
+      fn(data);
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
+export function subscribeSwrKey<T>(key: string, listener: (data: T) => void): () => void {
+  let set = keyListeners.get(key);
+  if (!set) {
+    set = new Set();
+    keyListeners.set(key, set);
+  }
+  const wrapped = listener as (data: unknown) => void;
+  set.add(wrapped);
+  return () => {
+    set?.delete(wrapped);
+    if (set && set.size === 0) {
+      keyListeners.delete(key);
+    }
+  };
+}
+
+export function isSwrInflight(key: string): boolean {
+  return inflightMap.has(key);
+}
 
 function readPersisted<T>(key: string): CacheRecord<T> | null {
   if (typeof sessionStorage === 'undefined') return null;
@@ -83,6 +131,7 @@ export function setSwrCached<T>(
   };
   memoryCache.set(key, rec);
   writePersisted(key, rec);
+  notifySwrListeners(key, data);
   if (options?.persistIdb) {
     void putSwrIdbRecord({
       key,
@@ -91,6 +140,44 @@ export function setSwrCached<T>(
       staleTimeMs,
       etag: rec.etag,
     });
+  }
+}
+
+/**
+ * Optimistically patches an existing cached value in-place (L1 RAM + sessionStorage + optional IDB)
+ * without triggering a full refetch flicker. Returns the patched value or `null` if key wasn't cached.
+ */
+export function patchSwrCached<T>(
+  key: string,
+  updater: (prev: T) => T,
+  options?: { persistIdb?: boolean; staleTimeMs?: number }
+): T | null {
+  const existing = getSwrCached<T>(key);
+  if (!existing) return null;
+  const next = updater(existing.data);
+  const prevRec = memoryCache.get(key) as CacheRecord<T> | undefined;
+  const staleTimeMs = options?.staleTimeMs ?? prevRec?.staleTimeMs ?? 60_000;
+  setSwrCached(key, next, staleTimeMs, {
+    persistIdb: options?.persistIdb,
+    etag: existing.etag ?? null,
+  });
+  return next;
+}
+
+export function clearAllSwrCache(): void {
+  memoryCache.clear();
+  inflightMap.clear();
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+        const sk = sessionStorage.key(i);
+        if (sk && sk.startsWith(STORAGE_PREFIX)) {
+          sessionStorage.removeItem(sk);
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 }
 

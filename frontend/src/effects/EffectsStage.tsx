@@ -179,6 +179,15 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
 
   return (
     <>
+      <div
+        aria-hidden="true"
+        data-no-print="true"
+        className="ml-beat-reactive-bg pointer-events-none fixed inset-0 z-0 select-none"
+        style={{
+          background:
+            'radial-gradient(circle at 18% 18%, rgba(99, 102, 241, 0.32), transparent 52%), radial-gradient(circle at 82% 78%, rgba(14, 165, 233, 0.28), transparent 55%)',
+        }}
+      />
       {allowBgCanvas && (
         <canvas
           ref={bgCanvasRef}

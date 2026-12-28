@@ -121,6 +121,9 @@ const LazyInteractiveLessonStudio = lazy(() =>
 const LazyShopPage = lazy(() =>
   import('@/pages/ShopPage').then((m) => ({ default: m.ShopPage }))
 );
+const EventsPage = lazy(() =>
+  import('@/pages/EventsPage').then((m) => ({ default: m.EventsPage }))
+);
 
 const AUTH_HIDDEN_HANDBOOK_PATHS = new Set(['/login', '/register', '/forgot-password']);
 
@@ -242,6 +245,7 @@ export function App() {
                         <Route path="/guide" element={<GuidePage />} />
                         <Route path="/settings" element={<SettingsPage />} />
                         <Route path="/shop" element={<LazyShopPage />} />
+                        <Route path="/events" element={<EventsPage />} />
 
                         {/* Auth (Real Email OTP) */}
                         <Route path="/login" element={<LoginPage />} />

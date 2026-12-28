@@ -230,8 +230,34 @@ export function computeUpgradeTierCost(currentTier: number, rarity: Rarity = 'ep
   };
 }
 
+export function normalizeCanonicalShopCategory(raw?: string | null): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (c === 'avatar' || c === 'avatars') return 'avatars';
+  if (c === 'avatar_frame' || c === 'avatar_frames') return 'avatar_frames';
+  if (c === 'cover' || c === 'banner' || c === 'banners') return 'banners';
+  if (c === 'title' || c === 'titles') return 'titles';
+  if (c === 'badge' || c === 'badges') return 'badges';
+  if (c === 'chat_frame' || c === 'chat_bubble' || c === 'chat_bubbles') return 'chat_bubbles';
+  if (c === 'sticker' || c === 'stickers') return 'stickers';
+  if (c === 'pet' || c === 'pets') return 'pets';
+  if (c === 'bg_effect' || c === 'background' || c === 'backgrounds') return 'backgrounds';
+  if (c === 'animated_theme' || c === 'animated_themes') return 'animated_themes';
+  if (c === 'theme' || c === 'themes') return 'themes';
+  if (c === 'border_effect' || c === 'ui_effect' || c === 'ui_effects') return 'ui_effects';
+  if (c === 'cursor_trail' || c === 'cursor_trails') return 'cursor_trails';
+  if (c === 'click_effect' || c === 'click_effects') return 'click_effects';
+  if (c === 'task_effect' || c === 'task_effects') return 'task_effects';
+  if (c === 'music_pack' || c === 'bgm_pack' || c === 'bgm_packs') return 'bgm_packs';
+  if (c === 'sound_pack' || c === 'sound_packs') return 'sound_packs';
+  if (c === 'voice_pack' || c === 'voice_packs') return 'voice_packs';
+  if (c === 'limited_event' || c === 'limited') return 'limited';
+  if (c === 'combo_pack' || c === 'combos') return 'combos';
+  if (c === 'timer_style') return 'timer_skin';
+  return c;
+}
+
 export function categoryToV5Section(category: string): ShopV5SectionId {
-  const c = (category || '').toLowerCase();
+  const c = normalizeCanonicalShopCategory(category);
   if (
     c === 'avatars' ||
     c === 'avatar_frames' ||
@@ -244,7 +270,7 @@ export function categoryToV5Section(category: string): ShopV5SectionId {
   ) {
     return 'profile_prestige';
   }
-  if (c === 'bgm_packs' || c === 'sound_packs' || c === 'audio_studio') {
+  if (c === 'bgm_packs' || c === 'sound_packs' || c === 'voice_packs' || c === 'audio_studio') {
     return 'audio_bgm';
   }
   if (
@@ -255,6 +281,7 @@ export function categoryToV5Section(category: string): ShopV5SectionId {
     c === 'vip_privileges' ||
     c === 'study_perks' ||
     c === 'mld_perks' ||
+    c === 'limited' ||
     c === 'mystery' ||
     c === 'utilities' ||
     c === 'giftcode'
@@ -365,12 +392,12 @@ export const STYLE_TAG_LIST: StyleTagId[] = [
   'retro',
 ];
 
-/** 100% plain Vietnamese visual experience labels — ZERO technical engine jargon. */
+/** 100% plain Vietnamese visual experience labels — ZERO technical jargon. */
 export const ENGINE_LABELS: Record<RenderEngineId, string> = {
   svg: 'Đồ họa sắc nét',
   canvas2d: 'Hiệu ứng động',
   webgl2: 'Ánh sáng đa tầng',
-  glb3d: 'Tương tác 3D',
+  glb3d: 'Hiệu ứng chiều sâu',
   webaudio: 'Âm thanh mượt',
   audio_stream: 'Nhạc nền tập trung',
 };
@@ -416,6 +443,14 @@ export function inferEngineForCategory(category: string): RenderEngineId {
 }
 
 export function normalizeRarityId(raw: string | undefined | null): Rarity {
+  const r = (raw || '').trim().toLowerCase();
+  if (r === 'limited' || r === 'limited_event' || r === 'huu_han') return 'limited';
+  if (r === 'supreme' || r === 'sss' || r === 'chi_ton') return 'supreme';
+  if (r === 'mythic' || r === 'ss') return 'mythic';
+  if (r === 'legendary' || r === 's') return 'legendary';
+  if (r === 'epic' || r === 'sr') return 'epic';
+  if (r === 'rare' || r === 'r') return 'rare';
+  if (r === 'common' || r === 'c') return 'common';
   if (isWasmMainReady()) {
     try {
       return (JSON.parse(getWasmSync().shop_taxonomy_op_json('normalize_rarity', raw || '')) as { value: Rarity }).value;
@@ -423,8 +458,6 @@ export function normalizeRarityId(raw: string | undefined | null): Rarity {
       // fall through
     }
   }
-  const r = (raw || '').toLowerCase();
-  if (r === 'rare' || r === 'epic' || r === 'legendary' || r === 'mythic') return r;
   return 'common';
 }
 
@@ -445,6 +478,11 @@ export type Phase2ExpansionItem = {
   model_glb?: string;
   wave?: OscillatorType;
   base_freq?: number;
+  vfx_preset?: string;
+  underlying_category?: string;
+  stock_total?: number;
+  stock_remaining?: number;
+  sale_ends_at?: string | null;
 };
 
 export function resolveMegaGroupForCategory(category: string): MegaGroupId {

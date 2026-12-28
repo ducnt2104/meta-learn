@@ -884,6 +884,7 @@ mod tests {
             section_scores: Vec::new(),
             question_results: Vec::new(),
             cheat_logs: Vec::new(),
+            variant_snapshot: None,
         }
     }
 

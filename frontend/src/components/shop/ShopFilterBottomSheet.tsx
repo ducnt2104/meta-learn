@@ -1,5 +1,6 @@
 import { RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import type { Rarity } from '@/catalog/types';
+import type { ShopCurrencyFilter } from '@/lib/apiV6Shop';
 
 export type ShopOwnershipFilter = 'all' | 'owned' | 'unowned' | 'equipped';
 export type ShopSortOption = 'popular' | 'price_asc' | 'price_desc' | 'newest';
@@ -11,6 +12,8 @@ interface ShopFilterBottomSheetProps {
   onRarityChange: (next: 'all' | Rarity) => void;
   ownershipFilter: ShopOwnershipFilter;
   onOwnershipChange: (next: ShopOwnershipFilter) => void;
+  currencyFilter?: ShopCurrencyFilter;
+  onCurrencyChange?: (next: ShopCurrencyFilter) => void;
   sortBy: ShopSortOption;
   onSortChange: (next: ShopSortOption) => void;
   onReset: () => void;
@@ -18,25 +21,34 @@ interface ShopFilterBottomSheetProps {
 
 const RARITY_CHOICES: Array<{ id: 'all' | Rarity; label: string }> = [
   { id: 'all', label: 'Tất cả' },
-  { id: 'common', label: 'Phổ thông' },
-  { id: 'rare', label: 'Hiếm' },
-  { id: 'epic', label: 'Sử thi' },
-  { id: 'legendary', label: 'Huyền thoại' },
-  { id: 'mythic', label: 'Thần thoại' },
+  { id: 'common', label: 'C · Phổ thông' },
+  { id: 'rare', label: 'R · Hiếm' },
+  { id: 'epic', label: 'SR · Sử thi' },
+  { id: 'legendary', label: 'S · Huyền thoại' },
+  { id: 'mythic', label: 'SS · Thần thoại' },
+  { id: 'supreme', label: 'SSS · Chí tôn' },
+  { id: 'limited', label: 'Hữu hạn · LIMITED' },
 ];
 
 const OWNERSHIP_CHOICES: Array<{ id: ShopOwnershipFilter; label: string }> = [
   { id: 'all', label: 'Tất cả' },
-  { id: 'unowned', label: 'Chưa mở khóa' },
+  { id: 'unowned', label: 'Chưa sở hữu' },
   { id: 'owned', label: 'Đã sở hữu' },
-  { id: 'equipped', label: 'Đang trang bị' },
+  { id: 'equipped', label: 'Đang dùng' },
+];
+
+const CURRENCY_CHOICES: Array<{ id: ShopCurrencyFilter; label: string }> = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'mlc', label: 'Chỉ MLC' },
+  { id: 'mld', label: 'Có MLD' },
+  { id: 'free', label: 'Miễn phí' },
 ];
 
 const SORT_CHOICES: Array<{ id: ShopSortOption; label: string }> = [
   { id: 'popular', label: 'Nổi bật' },
   { id: 'price_asc', label: 'Giá thấp → cao' },
   { id: 'price_desc', label: 'Giá cao → thấp' },
-  { id: 'newest', label: 'Mới nhất' },
+  { id: 'newest', label: 'Độ hiếm cao nhất' },
 ];
 
 export function ShopFilterBottomSheet({
@@ -46,6 +58,8 @@ export function ShopFilterBottomSheet({
   onRarityChange,
   ownershipFilter,
   onOwnershipChange,
+  currencyFilter = 'all',
+  onCurrencyChange,
   sortBy,
   onSortChange,
   onReset,
@@ -80,9 +94,9 @@ export function ShopFilterBottomSheet({
         </div>
 
         <div className="space-y-5 text-xs">
-          {/* Độ hiếm */}
+          {/* Độ hiếm 7 cấp AAA */}
           <section className="space-y-2">
-            <p className="font-semibold text-ink-secondary">Độ hiếm</p>
+            <p className="font-semibold text-ink-secondary">Độ hiếm (C → SSS / Hữu hạn)</p>
             <div className="flex flex-wrap gap-2">
               {RARITY_CHOICES.map((opt) => {
                 const active = rarityFilter === opt.id;
@@ -91,7 +105,7 @@ export function ShopFilterBottomSheet({
                     key={opt.id}
                     type="button"
                     onClick={() => onRarityChange(opt.id)}
-                    className={`min-h-[44px] rounded-xl border px-3.5 py-2 font-semibold transition-colors ${
+                    className={`min-h-[44px] rounded-xl border px-3 py-2 font-semibold transition-colors ${
                       active
                         ? 'border-accent-600 bg-accent-600 text-white'
                         : 'border-line bg-surface-muted/50 text-ink-secondary hover:bg-surface-muted'
@@ -103,6 +117,32 @@ export function ShopFilterBottomSheet({
               })}
             </div>
           </section>
+
+          {/* Tiền tệ */}
+          {onCurrencyChange && (
+            <section className="space-y-2">
+              <p className="font-semibold text-ink-secondary">Tiền tệ</p>
+              <div className="grid grid-cols-2 gap-2">
+                {CURRENCY_CHOICES.map((opt) => {
+                  const active = currencyFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onCurrencyChange(opt.id)}
+                      className={`min-h-[44px] rounded-xl border px-3 py-2 font-semibold transition-colors ${
+                        active
+                          ? 'border-accent-600 bg-accent-600 text-white'
+                          : 'border-line bg-surface-muted/50 text-ink-secondary hover:bg-surface-muted'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Trạng thái sở hữu */}
           <section className="space-y-2">

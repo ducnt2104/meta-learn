@@ -203,19 +203,6 @@ fn is_duplicate_key_error(err: &mongodb::error::Error) -> bool {
     s.contains("E11000") || s.contains("duplicate key")
 }
 
-fn is_tx_fallback_error(err: &mongodb::error::Error) -> bool {
-    let s = err.to_string();
-    err.contains_label("TransientTransactionError")
-        || err.contains_label("UnknownTransactionCommitResult")
-        || s.contains("Transaction numbers are only allowed on a replica set")
-        || s.contains("IllegalOperation")
-        || s.contains("WriteConflict")
-        || s.contains("NoSuchTransaction")
-        || s.contains("code: 20")
-        || s.contains("code: 112")
-        || s.contains("code: 251")
-}
-
 /// Expands theme keys (`cyberpunk` <-> `theme:cyberpunk`) cleanly so ownership checks always match.
 pub fn expand_item_keys(raw_items: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -348,8 +335,8 @@ async fn execute_standalone_atomic(
         ));
     }
 
-    // 2. Atomic conditional single-document wallet update (balance/MLD $gte + $nin ownership + optional cosmetic_tiers map)
-    let (filter, mut update_doc) = build_wallet_update(
+    // 2. Atomic conditional single-document wallet update (balance/MLD $gte + $nin ownership + optional cosmetic_tiers OCC version guard)
+    let (mut filter, mut update_doc) = build_wallet_update(
         &spec.user_id,
         spec,
         effective_delta,
@@ -361,6 +348,19 @@ async fn execute_standalone_atomic(
         now_ms,
     );
     if let Some((ref tier_item_id, next_tier)) = spec.cosmetic_tier_upgrade {
+        // Optimistic concurrency precondition: guarantees concurrent cosmetic upgrades can NEVER double-charge
+        // or overwrite each other's `cosmetic_tiers` map!
+        filter.insert("version", wallet_before.version as i64);
+        if !tier_item_id.contains('.') && !tier_item_id.contains('$') {
+            let tier_field = format!("cosmetic_tiers.{tier_item_id}");
+            filter.insert(
+                "$or",
+                vec![
+                    doc! { &tier_field: { "$exists": false } },
+                    doc! { &tier_field: { "$lt": next_tier as i32 } },
+                ],
+            );
+        }
         let mut next_tiers = wallet_before.cosmetic_tiers.clone();
         next_tiers.insert(tier_item_id.clone(), next_tier);
         if let Ok(bson_tiers) = to_bson(&next_tiers) {
@@ -379,8 +379,26 @@ async fn execute_standalone_atomic(
         Ok(Some(w)) => w,
         Ok(None) => {
             let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
+            let cur = get_or_init_wallet(db, &spec.user_id).await?;
+            if let Some((ref tier_item_id, next_tier)) = spec.cosmetic_tier_upgrade {
+                let current_tier = cur.cosmetic_tiers.get(tier_item_id).copied().unwrap_or(1);
+                if current_tier >= next_tier {
+                    tx_doc.amount = 0;
+                    tx_doc.balance_after = cur.balance;
+                    tx_doc.items_granted.clear();
+                    return Ok(MlcTxOutcome {
+                        wallet: cur,
+                        tx_doc,
+                        duplicate: true,
+                    });
+                }
+                if cur.balance >= spec.delta_mlc.abs() && cur.mld_balance >= spec.delta_mld.abs() {
+                    return Err(AppError::conflict(
+                        "Ví đang có thao tác đồng thời. Vui lòng thử lại sau giây lát.",
+                    ));
+                }
+            }
             if spec.require_unowned_grant_items && !grant_keys.is_empty() {
-                let cur = get_or_init_wallet(db, &spec.user_id).await?;
                 if grant_keys
                     .iter()
                     .any(|k| cur.owned_items.iter().any(|owned| owned == k))

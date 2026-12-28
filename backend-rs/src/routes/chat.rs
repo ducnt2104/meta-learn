@@ -91,11 +91,12 @@ fn chat_idempotency_cache(
 /// Strips dangerous HTML/JS XSS payloads while preserving mathematical KaTeX (`$...$`, `$$...$$`, `x < 5`).
 pub fn sanitize_chat_xss(raw: &str) -> String {
     let mut s = raw.replace('\0', "");
-    // Strip dangerous script/iframe/object/embed tags and inline event handlers case-insensitively
+    // Strip dangerous script/iframe/object/embed/svg/img/style/form tags and dangerous URI schemes case-insensitively
     let dangerous_patterns = [
-        "<script", "</script>", "<iframe", "</iframe>", "<object", "</object>", "<embed",
-        "javascript:", "vbscript:", "data:text/html", "onerror=", "onload=", "onclick=",
-        "onmouseover=", "onfocus=",
+        "<script", "</script>", "</script", "<iframe", "</iframe>", "<object", "</object>",
+        "<embed", "<svg", "</svg>", "<img", "<style", "</style>", "<link", "<meta", "<form",
+        "javascript:", "vbscript:", "data:text/html", "srcdoc=", "&#x6a;avascript:",
+        "&#106;avascript:",
     ];
     let mut lower = s.to_ascii_lowercase();
     for pat in dangerous_patterns {
@@ -109,7 +110,36 @@ pub fn sanitize_chat_xss(raw: &str) -> String {
             }
         }
     }
-    s
+    // Strip arbitrary inline DOM event handlers (`on[a-z]{2,20}\s*=`) without touching math or normal text
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if !prev_is_ident
+            && i + 4 < bytes.len()
+            && (bytes[i] == b'o' || bytes[i] == b'O')
+            && (bytes[i + 1] == b'n' || bytes[i + 1] == b'N')
+            && bytes[i + 2].is_ascii_alphabetic()
+        {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() && j - i <= 24 {
+                j += 1;
+            }
+            let mut k = j;
+            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < bytes.len() && bytes[k] == b'=' && j - i >= 4 {
+                i = k + 1;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn chat_automaton() -> &'static AhoCorasick {
@@ -1602,9 +1632,48 @@ async fn enrich_channels_for_viewer(
         }
     }
 
+    // Batch-compute real unread counts per channel in 1 fast MongoDB aggregation!
+    let mut unread_map: HashMap<String, u64> = HashMap::new();
+    let ch_ids_for_unread: Vec<String> = channels.iter().map(|c| c.id.clone()).collect();
+    if !ch_ids_for_unread.is_empty() {
+        let pipeline = vec![
+            doc! {
+                "$match": {
+                    "channel_id": { "$in": &ch_ids_for_unread },
+                    "deleted": { "$ne": true },
+                    "sender_id": { "$ne": viewer_id },
+                    "read_by": { "$ne": viewer_id },
+                }
+            },
+            doc! {
+                "$group": {
+                    "_id": "$channel_id",
+                    "count": { "$sum": 1_i64 }
+                }
+            },
+        ];
+        if let Ok(mut cur) = db
+            .col::<ChatMessageDoc>("chat_messages")
+            .aggregate(pipeline)
+            .await
+        {
+            while let Ok(Some(row)) = cur.try_next().await {
+                if let Ok(cid) = row.get_str("_id") {
+                    let cnt = row
+                        .get_i64("count")
+                        .or_else(|_| row.get_i32("count").map(|v| v as i64))
+                        .unwrap_or(0)
+                        .max(0) as u64;
+                    unread_map.insert(cid.to_string(), cnt.min(99));
+                }
+            }
+        }
+    }
+
     channels
         .into_iter()
         .map(|ch| {
+            let unread = unread_map.get(&ch.id).copied().unwrap_or(0);
             let last_at = if ch.last_message_at_ms > 0 {
                 chrono::DateTime::from_timestamp_millis(ch.last_message_at_ms)
                     .map(|dt| dt.to_rfc3339())
@@ -1638,7 +1707,7 @@ async fn enrich_channels_for_viewer(
                     "peer_avatar": peer_prof.map(|p| &p.cosmetics.avatar).filter(|s| !s.is_empty()),
                     "peer_avatar_frame": peer_prof.map(|p| &p.cosmetics.avatar_frame).filter(|s| !s.is_empty()),
                     "peer_online": peer_online,
-                    "unread_count": 0,
+                    "unread_count": unread,
                     "last_message_preview": ch.last_message_preview,
                     "last_message_at": last_at,
                     "last_message_at_ms": ch.last_message_at_ms,
@@ -1672,7 +1741,7 @@ async fn enrich_channels_for_viewer(
                     "slow_mode_sec": ch.slow_mode_sec,
                     "is_disbanded": ch.is_disbanded,
                     "my_role": my_role,
-                    "unread_count": 0,
+                    "unread_count": unread,
                     "last_message_preview": ch.last_message_preview,
                     "last_message_at": last_at,
                     "last_message_at_ms": ch.last_message_at_ms,
@@ -4688,7 +4757,15 @@ mod tests {
         let err = check_chat_rate_limit(&uid).unwrap_err();
         assert_eq!(err.code_str(), "RATE_LIMITED");
 
-        // 5. Server-Timing header formatter
+        // 5. Strict XSS sanitization while preserving KaTeX math (`x < 5`, `$a < b$`)
+        let xss = sanitize_chat_xss("<script>alert(1)</script><img src=x onerror=alert(2)> <svg onload=alert(3)> javascript:void(0) $x < 5$");
+        assert!(!xss.to_ascii_lowercase().contains("<script"));
+        assert!(!xss.to_ascii_lowercase().contains("onerror="));
+        assert!(!xss.to_ascii_lowercase().contains("onload="));
+        assert!(!xss.to_ascii_lowercase().contains("javascript:"));
+        assert!(xss.contains("$x < 5$"));
+
+        // 6. Server-Timing header formatter
         assert_eq!(
             crate::cpu_guard::format_server_timing(1.24, 4.56),
             "db;dur=1.2, total;dur=4.6"
