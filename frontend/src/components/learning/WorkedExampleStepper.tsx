@@ -88,7 +88,9 @@ export const WorkedExampleStepper: React.FC<{ example: WorkedExample; index: num
       </div>
 
       <div>
-        <h3 className="text-base font-bold text-ink">{example.title}</h3>
+        <h3 className="text-base font-bold text-ink">
+          <MathText text={example.title} />
+        </h3>
         <div className="mt-2 overflow-x-auto rounded-xl border border-line bg-surface-muted/40 p-3.5 text-[15px] leading-[1.7] text-ink">
           <MathText text={example.problem} block />
         </div>
@@ -102,7 +104,7 @@ export const WorkedExampleStepper: React.FC<{ example: WorkedExample; index: num
             className="rounded-xl border border-accent-500/25 bg-accent-500/5 p-3.5"
           >
             <p className="text-xs font-bold uppercase tracking-wide text-accent-700 dark:text-accent-300">
-              Bước {idx + 1}/{totalSteps}: {step.title}
+              Bước {idx + 1}/{totalSteps}: <MathText text={step.title} />
             </p>
             <div className="mt-1.5 overflow-x-auto text-[15px] leading-[1.7] text-ink">
               <MathText text={step.detail} block />
@@ -113,9 +115,11 @@ export const WorkedExampleStepper: React.FC<{ example: WorkedExample; index: num
         {/* Optional Hint for Next Unrevealed Step */}
         {!allRevealed && showHintIdx === revealedCount && example.steps[revealedCount] && (
           <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
-            <p className="flex items-center gap-1.5 font-bold">
-              <Lightbulb className="h-3.5 w-3.5 text-amber-500" />
-              Gợi ý cho Bước {revealedCount + 1} ({example.steps[revealedCount].title}):
+            <p className="flex flex-wrap items-center gap-1.5 font-bold">
+              <Lightbulb className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              <span>
+                Gợi ý cho Bước {revealedCount + 1} (<MathText text={example.steps[revealedCount].title} />):
+              </span>
             </p>
             <div className="mt-1 overflow-x-auto leading-relaxed">
               <MathText text={example.steps[revealedCount].hint} />

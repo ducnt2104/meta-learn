@@ -99,7 +99,9 @@ export const PedagogicalCalloutBlock: React.FC<{ callout: PedagogicalCallout }> 
         )}
       </div>
 
-      <h4 className="text-sm font-bold text-ink">{callout.title}</h4>
+      <h4 className="text-sm font-bold text-ink">
+        <MathText text={callout.title} />
+      </h4>
       <div className="mt-1.5 overflow-x-auto text-[15px] leading-[1.7] text-ink-secondary">
         <MathText text={callout.content} block />
       </div>

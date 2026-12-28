@@ -17,6 +17,7 @@ import {
   Star,
 } from 'lucide-react';
 import { EmptyState } from '@/components/EmptyState';
+import { MathText } from '@/components/MathText';
 import {
   getCurriculumProgress,
   type CurriculumLessonProgressRecord,
@@ -251,7 +252,9 @@ export const LearningHubView: React.FC<{ onOpenAdaptive?: () => void }> = ({
               <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-600 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
                 <Play className="h-3 w-3" /> Tiếp tục học ngay
               </span>
-              <h2 className="truncate text-lg font-extrabold text-ink">{resumeLesson.title}</h2>
+              <h2 className="truncate text-lg font-extrabold text-ink">
+                <MathText text={resumeLesson.title} />
+              </h2>
               <p className="text-xs text-ink-secondary">
                 {resumeLesson.subjectLabel} · Lớp {resumeLesson.grade} · {resumeLesson.chapter}
               </p>
@@ -431,7 +434,9 @@ export const LearningHubView: React.FC<{ onOpenAdaptive?: () => void }> = ({
                     <span>·</span>
                     <span>Lớp {group.grade}</span>
                   </div>
-                  <h2 className="mt-0.5 text-base font-extrabold text-ink">{group.chapter}</h2>
+                  <h2 className="mt-0.5 text-base font-extrabold text-ink">
+                    <MathText text={group.chapter} />
+                  </h2>
                 </div>
                 <span className="rounded-full bg-surface-muted px-2.5 py-1 font-mono text-[11px] font-semibold text-ink-secondary">
                   {group.lessons.length} bài học
@@ -484,9 +489,11 @@ export const LearningHubView: React.FC<{ onOpenAdaptive?: () => void }> = ({
                           )}
                         </div>
                         <h3 className="text-sm font-bold text-ink group-hover:text-accent-600 sm:text-base">
-                          {lesson.title}
+                          <MathText text={lesson.title} />
                         </h3>
-                        <p className="line-clamp-2 text-xs text-ink-muted">{lesson.subtitle}</p>
+                        <p className="line-clamp-2 text-xs text-ink-muted">
+                          <MathText text={lesson.subtitle} />
+                        </p>
                       </div>
 
                       <div className="flex shrink-0 items-center gap-3 text-xs">
@@ -531,9 +538,11 @@ export const LearningHubView: React.FC<{ onOpenAdaptive?: () => void }> = ({
                     </span>
                   </div>
                   <h3 className="line-clamp-2 text-sm font-bold text-ink group-hover:text-accent-600">
-                    {lesson.title}
+                    <MathText text={lesson.title} />
                   </h3>
-                  <p className="line-clamp-2 text-xs text-ink-muted">{lesson.subtitle}</p>
+                  <p className="line-clamp-2 text-xs text-ink-muted">
+                    <MathText text={lesson.subtitle} />
+                  </p>
                 </div>
                 <div className="flex items-center justify-between border-t border-line pt-2.5 text-[11px] text-ink-muted">
                   <span className="inline-flex items-center gap-1">

@@ -250,6 +250,8 @@ interface RequestOptions extends RequestInit {
   isBlob?: boolean;
   /** Marks public GET responses as browser ETag/304-cacheable without per-session headers. */
   publicCacheable?: boolean;
+  /** Per-request timeout in ms (defaults to 25s via AbortSignal.timeout). */
+  timeoutMs?: number;
 }
 
 export interface PageResponse<T> {
@@ -335,8 +337,71 @@ export interface AiRequestOptions {
   ttlMs?: number;
 }
 
+const DEFAULT_API_TIMEOUT_MS = 25_000;
+
+function isTimeoutErrorLike(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name;
+  return name === 'TimeoutError';
+}
+
+function buildRequestSignal(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number
+): { signal: AbortSignal | undefined; cleanup: () => void; didTimeout: () => boolean } {
+  let timedOut = false;
+  if (!(timeoutMs > 0) || typeof AbortController === 'undefined') {
+    return { signal: callerSignal ?? undefined, cleanup: () => {}, didTimeout: () => false };
+  }
+
+  const supportsNativeTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+  if (supportsNativeTimeout && !callerSignal) {
+    const ts = AbortSignal.timeout(timeoutMs);
+    return {
+      signal: ts,
+      cleanup: () => {},
+      didTimeout: () => ts.aborted && isTimeoutErrorLike(ts.reason),
+    };
+  }
+  if (
+    supportsNativeTimeout &&
+    callerSignal &&
+    typeof AbortSignal.any === 'function'
+  ) {
+    const ts = AbortSignal.timeout(timeoutMs);
+    return {
+      signal: AbortSignal.any([callerSignal, ts]),
+      cleanup: () => {},
+      didTimeout: () => ts.aborted && !callerSignal.aborted,
+    };
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  const onCallerAbort = () => ctrl.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      clearTimeout(timer);
+      ctrl.abort();
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+  return {
+    signal: ctrl.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    },
+    didTimeout: () => timedOut,
+  };
+}
+
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { skipAuth, isBlob, publicCacheable, ...fetchInit } = options;
+  const { skipAuth, isBlob, publicCacheable, timeoutMs = DEFAULT_API_TIMEOUT_MS, ...fetchInit } = options;
   const method = (fetchInit.method || 'GET').toUpperCase();
   const isGet = method === 'GET';
   const headers = new Headers(fetchInit.headers || {});
@@ -355,18 +420,30 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     headers.set('Content-Type', 'application/json');
   }
 
+  const { signal, cleanup, didTimeout } = buildRequestSignal(fetchInit.signal, timeoutMs);
+
   let res: Response;
   try {
     res = await fetch(path, {
       ...fetchInit,
+      signal,
       cache: fetchInit.cache ?? (isGet ? 'default' : undefined),
       headers,
     });
   } catch (err) {
+    if (didTimeout() || isTimeoutErrorLike(err)) {
+      throw new ApiError(
+        'Máy chủ phản hồi quá lâu (hết thời gian chờ). Vui lòng thử lại.',
+        408,
+        'TIMEOUT'
+      );
+    }
     if (isAbortError(err)) {
       throw err;
     }
     throw new ApiError('Không thể kết nối đến máy chủ. Vui lòng kiểm tra mạng hoặc thử lại sau.', 0, 'NETWORK_ERROR');
+  } finally {
+    cleanup();
   }
 
   if (isBlob) {
@@ -506,7 +583,7 @@ export async function apiStreamPost(
         : Number.isFinite(headerRetry) && headerRetry > 0
         ? headerRetry
         : undefined;
-    const msg = getWasmSync().friendly_error_message_wasm(
+    const msg = resolveFriendlyError(
       rawMsg,
       res.status,
       retryAfterSec ?? 0,

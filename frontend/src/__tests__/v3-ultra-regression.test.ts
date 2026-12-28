@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getWasmSync } from '@/lib/wasmRuntime';
 import {
   analyzeCubic,
   analyzeQuadratic,
@@ -58,6 +59,59 @@ describe('MetaLearn AI v3.0 Ultra — Pure Math & Physics Engine (Pillar 6)', ()
 
     const slope = numericalDerivative((x) => x * x * x - 3 * x, 2);
     expect(slope).toBeCloseTo(9, 4);
+  });
+
+  it('finds exact parabola minimum for y = x^2 - 2x - 3 on [-5, 7] and y = x^2 on [-4, 4] despite symmetric midpoint sampling ties', () => {
+    const out1 = JSON.parse(
+      getWasmSync().lab_math_fn_2d3d_frame_json(
+        JSON.stringify({
+          view_mode: '2d',
+          expr: 'a * x^2 + b * x + c',
+          params: { a: 1, b: -2, c: -3 },
+          x_min: -5,
+          x_max: 7,
+          x0: 1,
+          is_quadratic_draggable: true,
+        })
+      )
+    ) as { hud?: { extrema?: Array<{ kind: string; x: number; y: number }> } };
+    expect(out1.hud?.extrema).toHaveLength(1);
+    expect(out1.hud?.extrema?.[0].kind).toBe('min');
+    expect(out1.hud?.extrema?.[0].x).toBeCloseTo(1, 2);
+    expect(out1.hud?.extrema?.[0].y).toBeCloseTo(-4, 2);
+
+    const out2 = JSON.parse(
+      getWasmSync().lab_math_fn_2d3d_frame_json(
+        JSON.stringify({
+          view_mode: '2d',
+          expr: 'a * x^2',
+          params: { a: 1 },
+          x_min: -4,
+          x_max: 4,
+          x0: 2,
+        })
+      )
+    ) as { hud?: { extrema?: Array<{ kind: string; x: number; y: number }> } };
+    expect(out2.hud?.extrema).toHaveLength(1);
+    expect(out2.hud?.extrema?.[0].kind).toBe('min');
+    expect(out2.hud?.extrema?.[0].x).toBeCloseTo(0, 2);
+    expect(out2.hud?.extrema?.[0].y).toBeCloseTo(0, 2);
+
+    const outDown = JSON.parse(
+      getWasmSync().lab_math_fn_2d3d_frame_json(
+        JSON.stringify({
+          view_mode: '2d',
+          expr: 'a * x^2 + b * x + c',
+          params: { a: -1, b: 2, c: 3 },
+          x_min: -5,
+          x_max: 7,
+        })
+      )
+    ) as { hud?: { extrema?: Array<{ kind: string; x: number; y: number }> } };
+    expect(outDown.hud?.extrema).toHaveLength(1);
+    expect(outDown.hud?.extrema?.[0].kind).toBe('max');
+    expect(outDown.hud?.extrema?.[0].x).toBeCloseTo(1, 2);
+    expect(outDown.hud?.extrema?.[0].y).toBeCloseTo(4, 2);
   });
 
   it('verifies exact projectile motion, SHM energy conservation, Ohm law, thin lens, and 3D solids', () => {

@@ -727,9 +727,9 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
       </div>
 
       {/* Main Split Workspace: Left Interactive Canvas + Sliders | Right Guided Steps, KaTeX, Chart, Quiz */}
-      <div className="grid gap-4 xl:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* Interactive Visual Stage + Virtual Measuring Tools + Parametric Sliders */}
-        <div className="space-y-4 xl:col-span-7">
+        <div className="min-w-0 space-y-4 xl:col-span-7">
           <div className="card relative overflow-hidden p-3 sm:p-4">
             {/* Virtual Measuring Tools Quick Toggle Strip */}
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2 text-[11px]">
@@ -949,7 +949,7 @@ export const LabWorkspaceShell: React.FC<LabWorkspaceShellProps> = ({
         </div>
 
         {/* Right Side Panel: Guided Steps, KaTeX & Chart, Micro-Quiz, 1-Minute Challenge */}
-        <div className="space-y-4 xl:col-span-5">
+        <div className="min-w-0 space-y-4 xl:col-span-5">
           {/* Compact 4-Tab Switcher */}
           <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-surface-muted/60 p-1 text-xs font-semibold sm:grid-cols-4">
             <button

@@ -1,13 +1,16 @@
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, LogIn, SlidersHorizontal } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { BrandFooter } from '@/components/BrandFooter';
-import { SettingsDrawer } from '@/components/SettingsDrawer';
 import { SeasonalEffects } from '@/components/SeasonalEffects';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
+
+const LazySettingsDrawer = lazy(() =>
+  import('@/components/SettingsDrawer').then((m) => ({ default: m.SettingsDrawer }))
+);
 
 export function LoginPage() {
   const { login, homePathForRole } = useAuth();
@@ -139,7 +142,11 @@ export function LoginPage() {
 
       <BrandFooter compact />
       <SeasonalEffects />
-      <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <LazySettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

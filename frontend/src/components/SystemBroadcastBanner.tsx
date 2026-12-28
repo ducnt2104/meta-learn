@@ -5,13 +5,48 @@ import { fetchAppBootstrap } from '@/lib/bootstrap';
 import { realtimeWs } from '@/lib/ws';
 import type { SystemBroadcastItem } from '@/types';
 
+const DISMISSED_BROADCASTS_KEY = 'metalearn_dismissed_broadcasts_v1';
+
+function readDismissedBroadcastIds(): Set<string> {
+  try {
+    if (typeof localStorage === 'undefined') return new Set();
+    const raw = localStorage.getItem(DISMISSED_BROADCASTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((x): x is string => typeof x === 'string'))
+      : new Set();
+  } catch (err) {
+    console.warn('[SystemBroadcastBanner] Could not read dismissed broadcasts:', err);
+    return new Set();
+  }
+}
+
+function writeDismissedBroadcastIds(ids: Set<string>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(DISMISSED_BROADCASTS_KEY, JSON.stringify([...ids].slice(-50)));
+  } catch (err) {
+    console.warn('[SystemBroadcastBanner] Could not persist dismissed broadcasts:', err);
+  }
+}
+
 export const SystemBroadcastBanner: React.FC = () => {
   const [broadcasts, setBroadcasts] = useState<SystemBroadcastItem[]>([]);
   const [maintenance, setMaintenance] = useState<{ enabled: boolean; message: string }>({
     enabled: false,
     message: '',
   });
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => readDismissedBroadcastIds());
+
+  const handleDismiss = (id: string) => {
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      writeDismissedBroadcastIds(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     let alive = true;
@@ -63,7 +98,7 @@ export const SystemBroadcastBanner: React.FC = () => {
 
   return (
     <div className="space-y-1.5 px-3 pt-2 sm:px-6">
-      {visibleBroadcasts.slice(0, 2).map((b) => {
+      {visibleBroadcasts.slice(0, 1).map((b) => {
         const tone =
           b.level === 'maintenance'
             ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200'
@@ -88,7 +123,7 @@ export const SystemBroadcastBanner: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={() => setDismissedIds((prev) => new Set(prev).add(b.id))}
+              onClick={() => handleDismiss(b.id)}
               className="rounded p-1 opacity-70 hover:opacity-100"
               aria-label="Ẩn thông báo"
             >

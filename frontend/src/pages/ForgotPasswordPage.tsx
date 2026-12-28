@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, KeyRound, Mail, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { BrandFooter } from '@/components/BrandFooter';
-import { SettingsDrawer } from '@/components/SettingsDrawer';
 import { SeasonalEffects } from '@/components/SeasonalEffects';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
+
+const LazySettingsDrawer = lazy(() =>
+  import('@/components/SettingsDrawer').then((m) => ({ default: m.SettingsDrawer }))
+);
 
 export function ForgotPasswordPage() {
   const { requestOtp, resetPassword } = useAuth();
@@ -278,7 +281,11 @@ export function ForgotPasswordPage() {
 
       <BrandFooter compact />
       <SeasonalEffects />
-      <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <LazySettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

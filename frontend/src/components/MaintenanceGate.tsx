@@ -122,13 +122,16 @@ export const MaintenanceGate: React.FC = () => {
         if (!mountedRef.current) return;
         if (boot) {
           setState(normalizeMaintenancePayload(boot as unknown as Record<string, unknown>));
+          return;
         }
         return getPublicSystemStatus().then((res) => {
           if (!mountedRef.current) return;
           setState(normalizeMaintenancePayload(res as unknown as Record<string, unknown>));
         });
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn('[MaintenanceGate] Failed to check maintenance status:', err);
+      });
 
     // 1. Intercept 503 SYSTEM_MAINTENANCE custom events from api.ts
     const onApiMaintenance = (ev: Event) => {

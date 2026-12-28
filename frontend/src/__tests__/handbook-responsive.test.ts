@@ -194,16 +194,26 @@ describe('Interactive Handbook Data & Vietnamese Fuzzy Search', () => {
 
 describe('Mobile-First CSS Guardrails & 20-Theme Token Verification (via node:fs)', () => {
   const indexHtmlPath = path.resolve(FRONTEND_ROOT, 'index.html');
+  const themeInitScriptPath = path.resolve(FRONTEND_ROOT, 'public', 'theme-init.js');
   const indexCssPath = path.resolve(FRONTEND_ROOT, 'src', 'index.css');
 
-  it('verifies viewport-fit=cover and Zero-FOUC 20-theme boot script in frontend/index.html', () => {
+  it('verifies viewport-fit=cover and CSP-safe Zero-FOUC 20-theme boot script in frontend/public/theme-init.js', () => {
     const html = fs.readFileSync(indexHtmlPath, 'utf-8');
     expect(html).toContain('viewport-fit=cover');
     expect(html).toContain('name="theme-color"');
-    expect(html).toContain("'festive'");
+    expect(html).toContain('<script src="/theme-init.js"></script>');
+    const scriptTags = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    expect(scriptTags.length).toBeGreaterThanOrEqual(2);
+    for (const [, attrs, body] of scriptTags) {
+      expect(attrs).toMatch(/\bsrc=/i);
+      expect(body.trim()).toBe('');
+    }
+
+    const bootScript = fs.readFileSync(themeInitScriptPath, 'utf-8');
+    expect(bootScript).toContain("'festive'");
 
     for (const theme of THEME_CATALOG) {
-      expect(html, `index.html Zero-FOUC script missing theme "${theme.id}"`).toContain(
+      expect(bootScript, `public/theme-init.js Zero-FOUC script missing theme "${theme.id}"`).toContain(
         `'${theme.id}'`,
       );
     }

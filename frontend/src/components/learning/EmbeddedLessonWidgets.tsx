@@ -63,9 +63,9 @@ export const EmbeddedLessonLab: React.FC<{ labId: string }> = ({ labId }) => {
   }
 
   return (
-    <div className="space-y-2 rounded-2xl border border-accent-500/30 bg-surface p-3 sm:p-4">
+    <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-2xl border border-accent-500/30 bg-surface p-3 sm:p-4">
       <div className="flex items-center gap-2 text-xs font-bold text-accent-700 dark:text-accent-300">
-        <FlaskConical className="h-4 w-4" />
+        <FlaskConical className="h-4 w-4 shrink-0" />
         <span>Mô phỏng thực hành trực tiếp ngay trong bài học</span>
       </div>
       <LabWorkspaceShell item={lab} isOfflineSaved={false} embedded />

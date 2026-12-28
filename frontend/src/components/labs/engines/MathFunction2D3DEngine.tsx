@@ -249,9 +249,9 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
   const extremaCount = hud.extrema?.length ?? 0;
 
   return (
-    <div className={`flex flex-col gap-3 rounded-2xl border p-3 ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-100' : 'border-slate-200 bg-white text-slate-900'}`}>
+    <div className={`min-w-0 max-w-full flex flex-col gap-3 rounded-2xl border p-3 ${isDark ? 'border-slate-800 bg-slate-950/70 text-slate-100' : 'border-slate-200 bg-white text-slate-900'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(['2d', '3d'] as const).map((m) => (
             <button
               key={m}
@@ -277,7 +277,7 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button type="button" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} className={`rounded-lg px-2 py-1 text-xs font-bold ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'}`}>−</button>
           <span className="font-mono text-[11px] opacity-75">{Math.round(zoom * 100)}%</span>
           <button type="button" onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))} className={`rounded-lg px-2 py-1 text-xs font-bold ${isDark ? 'bg-slate-800 hover:bg-slate-700' : 'bg-slate-100 hover:bg-slate-200'}`}>+</button>
@@ -301,9 +301,11 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
           className="h-full w-full cursor-crosshair touch-none"
         />
         {!hasDraggedOnce && viewMode === '2d' && (
-          <div className="pointer-events-none absolute right-3 top-3 inline-flex items-center gap-1.5 rounded-full border border-orange-400/70 bg-orange-500/95 px-3 py-1 text-[11px] font-bold text-white shadow-lg">
-            <Hand className="h-3.5 w-3.5" />
-            {quadInfo?.valid ? 'Thử kéo đỉnh màu cam trực tiếp trên đồ thị!' : 'Thử kéo điểm màu cam trên đồ thị!'}
+          <div className="pointer-events-none absolute right-2 top-2 inline-flex max-w-[calc(100%-1rem)] items-center gap-1.5 truncate rounded-full border border-orange-400/70 bg-orange-500/95 px-2.5 py-1 text-[11px] font-bold text-white shadow-lg">
+            <Hand className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {quadInfo?.valid ? 'Thử kéo đỉnh màu cam trên đồ thị!' : 'Thử kéo điểm màu cam trên đồ thị!'}
+            </span>
           </div>
         )}
         <div className="pointer-events-none absolute bottom-2 left-2 rounded-lg bg-slate-900/85 px-2.5 py-1 text-[11px] text-slate-200">
@@ -329,6 +331,15 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
             </span>
             <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-rose-300' : 'bg-rose-50 text-rose-700'}`}>
               Cực trị: {extremaCount} điểm
+              {extremaCount > 0 && hud.extrema
+                ? ` (${hud.extrema
+                    .slice(0, 2)
+                    .map(
+                      (e) =>
+                        `${e.kind === 'min' ? 'CT' : 'CĐ'}(${formatLabNumber(e.x, 2)}; ${formatLabNumber(e.y, 2)})`
+                    )
+                    .join(', ')})`
+                : ''}
             </span>
           </>
         ) : (

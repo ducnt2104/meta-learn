@@ -89,7 +89,7 @@ const BASE_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const;
 const PING_INTERVAL_MS = 20_000;
 const PONG_FRESH_MS = 25_000;
 const PONG_TIMEOUT_MS = 35_000;
-const DEFAULT_CHAT_ACK_TIMEOUT_MS = 3_000;
+const DEFAULT_CHAT_ACK_TIMEOUT_MS = 8_000;
 
 interface PendingChatAck {
   channelId: string;

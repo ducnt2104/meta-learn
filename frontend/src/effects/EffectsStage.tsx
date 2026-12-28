@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getUiEffectById } from '../catalog';
 import {
   DEFAULT_EFFECT_TOGGLES,
@@ -53,6 +53,21 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
 }) => {
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(max-width: 767px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = () => setIsMobileViewport(mq.matches);
+    onChange();
+    mq.addEventListener?.('change', onChange);
+    return () => {
+      mq.removeEventListener?.('change', onChange);
+    };
+  }, []);
 
   const mergedToggles = useMemo<EffectToggles>(
     () => ({
@@ -77,7 +92,7 @@ export const EffectsStage: React.FC<EffectsStageProps> = ({
     Boolean(effectiveCursorTrailId && effectiveCursorTrailId !== 'none') &&
     mergedToggles.cursorTrails;
   const isDisabled =
-    paused || lowSpecMode || intensity === 'off' || (graphicsTier <= 1 && !hasExplicitCursorTrail);
+    paused || lowSpecMode || intensity === 'off' || isMobileViewport || (graphicsTier <= 1 && !hasExplicitCursorTrail);
   const effectiveGraphicsTier =
     graphicsTier <= 1 && hasExplicitCursorTrail ? 2 : graphicsTier;
   const allowBgCanvas = !isDisabled && effectiveGraphicsTier >= 3 && mergedToggles.backgrounds;
