@@ -53,7 +53,6 @@ import { routePrefetchHandlers } from '@/lib/routePrefetch';
 import { roleLabel } from '@/lib/format';
 import { realtimeWs } from '@/lib/ws';
 import {
-  getOrCreateGuestSid,
   getPresenceSessionStartedMs,
   sendPresenceHeartbeat,
 } from '@/lib/apiV7TeacherAdmin';
@@ -197,11 +196,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
     };
   }, [zenMode, isExamRoom]);
 
-  // Automatic lightweight real-time presence reporter (both authenticated members and guests)
+  // Automatic lightweight real-time presence reporter (authenticated members only — zero guest polling)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !isAuthenticated) return;
     const startedAtMs = getPresenceSessionStartedMs();
-    const guestSid = isAuthenticated ? undefined : getOrCreateGuestSid();
 
     const reportNow = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -216,13 +214,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
         detail,
         started_at_ms: startedAtMs,
       };
-      if (isAuthenticated && realtimeWs.isConnected()) {
+      if (realtimeWs.isConnected()) {
         realtimeWs.sendPresenceActivity(payload);
       }
-      void sendPresenceHeartbeat({
-        ...payload,
-        guest_sid: guestSid,
-      });
+      void sendPresenceHeartbeat(payload);
     };
 
     // Reset route-scoped custom detail when switching path
@@ -672,6 +667,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <NotificationBell />
               <button
                 type="button"
+                data-tour-id="floating-handbook-btn"
                 onClick={() => openHandbook()}
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-ink-secondary transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink"
                 title="Sổ tay hướng dẫn"
@@ -694,63 +690,34 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </header>
         )}
 
-        {/* Mobile Topbar (< 768px) — solid opaque surface, strict z-30, 56px height */}
+        {/* Mobile Topbar (< 768px) — SOUL.md rule: max 3 interactive clusters, zero overlap on 360–390px */}
         {!(zenMode && isExamRoom) && (
           <header
             ref={mobileHeaderRef}
-            className="no-print sticky top-0 z-30 flex h-[var(--header-height)] items-center justify-between gap-1.5 border-b border-line bg-surface px-2.5 sm:gap-2 sm:px-4 md:hidden"
+            className="no-print sticky top-0 z-30 flex h-[var(--header-height)] items-center justify-between gap-2 border-b border-line bg-surface px-3 sm:px-4 md:hidden"
           >
-            <Link to="/" className="flex min-w-0 items-center gap-2">
-              <BrandLogo className="h-6 w-6 shrink-0" />
-              <span className="hidden truncate text-sm font-semibold tracking-tight text-ink min-[440px]:inline">
+            <Link to="/" className="flex min-w-0 shrink-0 items-center gap-2">
+              <BrandLogo className="h-7 w-7 shrink-0" />
+              <span className="whitespace-nowrap text-sm font-semibold tracking-tight text-ink">
                 MetaLearn <span className="text-accent-600">AI</span>
               </span>
             </Link>
-            <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-              <Link
-                to="/events"
-                {...routePrefetchHandlers('/events')}
-                className="flex min-h-[44px] items-center gap-1 rounded-full bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
-                aria-label="Sự kiện"
-                title="Sự kiện & Ưu đãi"
-              >
-                <CalendarHeart className="h-3.5 w-3.5" />
-                <span className="hidden min-[390px]:inline">Sự kiện</span>
-              </Link>
-              <CoinWalletBadge compact align="right" />
-              <NotificationBell />
-              <button
-                type="button"
-                onClick={() => openHandbook()}
-                className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
-                aria-label="Mở hướng dẫn"
-                title="Hướng dẫn"
-              >
-                <HelpCircle className="h-4 w-4" />
-              </button>
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 data-tour-id="header-search-btn"
                 onClick={() => setPaletteOpen(true)}
                 className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
                 aria-label="Tìm nhanh"
+                title="Tìm nhanh (Ctrl + K)"
               >
                 <Search className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                data-tour-id="header-theme-btn"
-                onClick={() => setSettingsOpen(true)}
-                className="flex h-11 w-11 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-muted"
-                aria-label="Cài đặt giao diện và cỡ chữ"
-              >
-                <SlidersHorizontal className="h-4 w-4" />
               </button>
               {isAuthenticated && user ? (
                 <button
                   type="button"
                   onClick={() => setMobileAccountSheetOpen(true)}
-                  className="ml-0.5 flex h-11 w-11 items-center justify-center rounded-full border border-line bg-surface-muted/50"
+                  className="flex h-11 w-11 items-center justify-center rounded-full border border-line bg-surface-muted/50"
                   aria-label="Mở menu tài khoản"
                 >
                   <AvatarRenderer
@@ -763,7 +730,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   />
                 </button>
               ) : (
-                <Link to="/login" className="btn-accent min-h-[36px] px-2.5 py-1.5 text-xs">
+                <Link
+                  to="/login"
+                  className="btn-accent min-h-[40px] whitespace-nowrap px-3 py-1.5 text-xs font-semibold"
+                >
                   Đăng nhập
                 </Link>
               )}

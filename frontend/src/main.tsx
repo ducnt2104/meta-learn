@@ -1,6 +1,11 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { initWasmMain } from './lib/wasmRuntime';
+import {
+  LightBootShell,
+  WasmBootSplash,
+  isLightBootPath,
+} from './components/LightBootShell';
 import './index.css';
 
 function scheduleBackgroundSetup(): void {
@@ -114,23 +119,52 @@ function renderBootRecoveryScreen(rootEl: HTMLElement, err: unknown): void {
   rootEl.append(shell);
 }
 
+async function initWasmWithRetry(): Promise<void> {
+  try {
+    await initWasmMain();
+  } catch (firstErr) {
+    console.warn('[MetaLearn] Initial core runtime load failed, retrying once:', firstErr);
+    try {
+      await initWasmMain();
+    } catch (retryErr) {
+      console.warn('[MetaLearn] Continuing in JavaScript fallback mode:', retryErr);
+    }
+  }
+}
+
 async function bootstrap(): Promise<void> {
   const rootEl = document.getElementById('root');
   if (!rootEl) return;
 
-  try {
-    // Initialize main-thread Rust core BEFORE dynamically importing App & catalog chunks.
-    // If initialization fails (network/browser incompatibility), degrade cleanly to JS fallbacks.
-    try {
-      await initWasmMain();
-    } catch (firstErr) {
-      console.warn('[MetaLearn] Initial core runtime load failed, retrying once:', firstErr);
-      try {
-        await initWasmMain();
-      } catch (retryErr) {
-        console.warn('[MetaLearn] Continuing in JavaScript fallback mode:', retryErr);
-      }
+  const root = ReactDOM.createRoot(rootEl);
+  const initialPath =
+    typeof window !== 'undefined' ? window.location.pathname || '/' : '/';
+
+  const handleLightNavigate = (targetPath: string) => {
+    if (typeof window !== 'undefined' && targetPath && targetPath !== window.location.pathname) {
+      window.history.pushState(null, '', targetPath);
     }
+  };
+
+  // Paint immediately at t = 0ms (Zero blank white screen, zero WASM blocking on Landing/Auth)
+  if (isLightBootPath(initialPath)) {
+    root.render(
+      <React.StrictMode>
+        <LightBootShell pathname={initialPath} onNavigateTarget={handleLightNavigate} />
+      </React.StrictMode>
+    );
+  } else {
+    root.render(
+      <React.StrictMode>
+        <WasmBootSplash />
+      </React.StrictMode>
+    );
+  }
+
+  try {
+    // Initialize main-thread Rust core BEFORE dynamically importing App & catalog chunks
+    // so every module-level catalog & 180+ `getWasmSync()` call site is guaranteed safe.
+    await initWasmWithRetry();
 
     // Warm up background worker runtime after main runtime settles (non-blocking)
     void import('./lib/wasm')
@@ -140,13 +174,14 @@ async function bootstrap(): Promise<void> {
     scheduleBackgroundSetup();
 
     const { App } = await import('./App');
-    ReactDOM.createRoot(rootEl).render(
+    root.render(
       <React.StrictMode>
         <App />
       </React.StrictMode>
     );
   } catch (err) {
     console.error('[MetaLearn] Fatal bootstrap error:', err);
+    root.unmount();
     renderBootRecoveryScreen(rootEl, err);
   }
 }

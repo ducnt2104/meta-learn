@@ -1467,8 +1467,8 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
       ]);
 
       // Dual-Transport Delivery:
-      // 1) Try low-latency WebSocket `chat:send` (3s ACK timeout) when socket is OPEN & Pong-fresh.
-      // 2) If WS is unavailable or does not ACK within 3s, AUTOMATICALLY fall back to HTTP POST
+      // 1) Try low-latency WebSocket `chat:send` (8s ACK timeout) when socket is OPEN & Pong-fresh.
+      // 2) If WS is unavailable or does not ACK within 8s, AUTOMATICALLY fall back to HTTP POST
       //    carrying the exact same `client_msg_id` idempotency key (zero duplicate messages!).
       let shouldFallbackToHttp = true;
       if (realtimeWs.isConnected()) {
@@ -1477,7 +1477,7 @@ export function ChatPage({ embedded = false }: { embedded?: boolean }) {
           share_card: opts.shareCard ?? null,
           sticker_id: opts.stickerId ?? null,
           lucky_mlc: opts.luckyMlc ?? null,
-          ackTimeoutMs: 3_000,
+          ackTimeoutMs: 8_000,
         });
         if (handle.sent) {
           const ack = await handle.ack;

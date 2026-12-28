@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { BrandFooter } from '@/components/BrandFooter';
-import { SettingsDrawer } from '@/components/SettingsDrawer';
 import { SeasonalEffects } from '@/components/SeasonalEffects';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
@@ -21,6 +20,10 @@ import {
   GRADE_OPTIONS_BY_LEVEL,
   type EducationLevel,
 } from '@/types';
+
+const LazySettingsDrawer = lazy(() =>
+  import('@/components/SettingsDrawer').then((m) => ({ default: m.SettingsDrawer }))
+);
 
 type RegisterRole = 'STUDENT' | 'TEACHER';
 
@@ -471,7 +474,11 @@ export function RegisterPage() {
 
       <BrandFooter compact />
       <SeasonalEffects />
-      <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <LazySettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

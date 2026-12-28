@@ -114,6 +114,137 @@ fn eval_xy(expr: &str, base: &HashMap<String, f64>, x: f64, y: Option<f64>) -> f
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalExtremum {
+    pub kind: &'static str,
+    pub x: f64,
+    pub y: f64,
+}
+
+fn clean_zero(v: f64) -> f64 {
+    if v.abs() < 1e-9 { 0.0 } else { v }
+}
+
+/// Detects local maxima & minima on sampled `(x, y)` points using plateau-aware scanning
+/// (so symmetric vertices falling midway between two equal-`y` samples are never missed)
+/// followed by golden-section refinement for accurate `(x, y)` coordinates.
+pub fn find_local_extrema<F>(
+    pts: &[(f64, f64)],
+    jump_limit: f64,
+    y_span: f64,
+    max_count: usize,
+    eval_fn: F,
+) -> Vec<LocalExtremum>
+where
+    F: Fn(f64) -> f64,
+{
+    let mut extrema: Vec<LocalExtremum> = Vec::new();
+    if pts.len() < 3 || max_count == 0 {
+        return extrema;
+    }
+
+    let flat_eps = 1e-9_f64 * (1.0 + y_span.abs());
+    let inv_phi = 0.6180339887498949_f64;
+    let inv_phi2 = 0.3819660112501051_f64;
+
+    let mut i = 1usize;
+    while i + 1 < pts.len() && extrema.len() < max_count {
+        let (_, y_cur) = pts[i];
+        if !y_cur.is_finite() {
+            i += 1;
+            continue;
+        }
+
+        // Collapse flat / symmetric equal-height plateaus `[i..=end]`
+        let mut end = i;
+        while end + 1 < pts.len() - 1
+            && pts[end + 1].1.is_finite()
+            && (pts[end + 1].1 - y_cur).abs() <= flat_eps
+        {
+            end += 1;
+        }
+
+        let y_before = pts[i - 1].1;
+        let y_after = pts[end + 1].1;
+        if y_before.is_finite()
+            && y_after.is_finite()
+            && (y_cur - y_before).abs() < jump_limit
+            && (y_cur - y_after).abs() < jump_limit
+        {
+            let is_max = y_cur > y_before + flat_eps && y_cur > y_after + flat_eps;
+            let is_min = y_cur < y_before - flat_eps && y_cur < y_after - flat_eps;
+
+            if is_max || is_min {
+                let mut a = pts[i - 1].0;
+                let mut b = pts[end + 1].0;
+                let mut valid_bracket = true;
+
+                // Golden-section search on [a, b]
+                let mut c = a + inv_phi2 * (b - a);
+                let mut d = a + inv_phi * (b - a);
+                let mut fc = eval_fn(c);
+                let mut fd = eval_fn(d);
+
+                if !fc.is_finite() || !fd.is_finite() {
+                    valid_bracket = false;
+                } else {
+                    for _ in 0..28 {
+                        let pick_left = if is_min { fc < fd } else { fc > fd };
+                        if pick_left {
+                            b = d;
+                            d = c;
+                            fd = fc;
+                            c = a + inv_phi2 * (b - a);
+                            fc = eval_fn(c);
+                            if !fc.is_finite() {
+                                valid_bracket = false;
+                                break;
+                            }
+                        } else {
+                            a = c;
+                            c = d;
+                            fc = fd;
+                            d = a + inv_phi * (b - a);
+                            fd = eval_fn(d);
+                            if !fd.is_finite() {
+                                valid_bracket = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if valid_bracket {
+                    let x_star = 0.5 * (a + b);
+                    let y_star = eval_fn(x_star);
+                    if y_star.is_finite()
+                        && (y_star - y_before).abs() < jump_limit
+                        && (y_star - y_after).abs() < jump_limit
+                    {
+                        let rx = clean_zero(r2(x_star));
+                        let ry = clean_zero(r2(y_star));
+                        let is_dup = extrema
+                            .last()
+                            .map(|prev| (prev.x - rx).abs() <= 0.04)
+                            .unwrap_or(false);
+                        if !is_dup {
+                            extrema.push(LocalExtremum {
+                                kind: if is_max { "max" } else { "min" },
+                                x: rx,
+                                y: ry,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        i = end + 1;
+    }
+
+    extrema
+}
+
 pub fn lab_math_fn_2d3d_frame_json_impl(req_json: &str) -> String {
     let Ok(req) = serde_json::from_str::<MathFnReq>(req_json) else {
         return Scene2D::new(640.0, 380.0).to_json();
@@ -334,9 +465,8 @@ pub fn lab_math_fn_2d3d_frame_json_impl(req_json: &str) -> String {
         scene.arrow(x0_scr, pad_t + plot_h, x0_scr, pad_t, axis_col, 1.6, false, Some("y".to_string()));
     }
 
-    // Roots (bisection) & local extrema
+    // Roots (bisection) & local extrema (plateau-aware + golden-section refinement)
     let mut roots: Vec<f64> = Vec::new();
-    let mut extrema: Vec<Value> = Vec::new();
     let jump_limit = (y_max - y_min) * 0.7;
 
     for i in 0..pts.len().saturating_sub(1) {
@@ -370,19 +500,14 @@ pub fn lab_math_fn_2d3d_frame_json_impl(req_json: &str) -> String {
                 }
             }
         }
-        if i > 0 && i + 1 < pts.len() {
-            let (_, ym) = pts[i - 1];
-            let (xc, yc) = pts[i];
-            let (_, yp) = pts[i + 1];
-            if ym.is_finite() && yc.is_finite() && yp.is_finite() {
-                if yc > ym && yc > yp && (yc - ym).abs() < jump_limit && extrema.len() < 8 {
-                    extrema.push(json!({ "kind": "max", "x": r2(xc), "y": r2(yc) }));
-                } else if yc < ym && yc < yp && (yc - ym).abs() < jump_limit && extrema.len() < 8 {
-                    extrema.push(json!({ "kind": "min", "x": r2(xc), "y": r2(yc) }));
-                }
-            }
-        }
     }
+
+    let extrema: Vec<Value> = find_local_extrema(&pts, jump_limit, y_max - y_min, 8, |x| {
+        eval_xy(&req.expr, &base_vars, x, None)
+    })
+    .into_iter()
+    .map(|e| json!({ "kind": e.kind, "x": e.x, "y": e.y }))
+    .collect();
 
     // Plot derivative f'(x) if enabled
     let h_d = 1e-3;
@@ -554,6 +679,11 @@ mod tests {
         let v2: Value = serde_json::from_str(&out2d).unwrap();
         assert_eq!(v2["hud"]["roots"].as_array().unwrap().len(), 2);
         assert!(v2["hud"]["vertexScreen"].is_array());
+        let ext = v2["hud"]["extrema"].as_array().unwrap();
+        assert_eq!(ext.len(), 1);
+        assert_eq!(ext[0]["kind"], "min");
+        assert!((ext[0]["x"].as_f64().unwrap() - 1.0).abs() < 1e-2);
+        assert!((ext[0]["y"].as_f64().unwrap() - (-4.0)).abs() < 1e-2);
 
         let req3d = json!({
             "view_mode": "3d",
@@ -567,5 +697,69 @@ mod tests {
         let v3: Value = serde_json::from_str(&out3d).unwrap();
         assert!(v3["cmds"].as_array().unwrap().len() > 100);
         assert!(!out3d.contains("NaN"));
+    }
+
+    #[test]
+    fn finds_parabola_extrema_even_on_symmetric_midpoint_sampling_ties() {
+        // Exact lab preset for `toan-10-tam-thuc-bac-hai-dinh-parabol`:
+        // y = x^2 - 2x - 3 on [-5, 7] (midpoint = 1.0 = exact vertex, causing adjacent sample tie)
+        let req = json!({
+            "view_mode": "2d",
+            "expr": "a * x^2 + b * x + c",
+            "params": { "a": 1.0, "b": -2.0, "c": -3.0 },
+            "x_min": -5.0,
+            "x_max": 7.0,
+            "x0": 1.0,
+            "is_quadratic_draggable": true
+        });
+        let v: Value = serde_json::from_str(&lab_math_fn_2d3d_frame_json_impl(&req.to_string())).unwrap();
+        let extrema = v["hud"]["extrema"].as_array().unwrap();
+        assert_eq!(extrema.len(), 1, "y = x^2 - 2x - 3 on [-5, 7] must report 1 minimum");
+        assert_eq!(extrema[0]["kind"], "min");
+        assert!((extrema[0]["x"].as_f64().unwrap() - 1.0).abs() < 1e-2);
+        assert!((extrema[0]["y"].as_f64().unwrap() - (-4.0)).abs() < 1e-2);
+
+        // Exact lab preset for `toan-9-ham-so-bac-hai-parabol`:
+        // y = x^2 on [-4, 4] (midpoint = 0.0 = exact vertex)
+        let req_sym = json!({
+            "view_mode": "2d",
+            "expr": "a * x^2",
+            "params": { "a": 1.0 },
+            "x_min": -4.0,
+            "x_max": 4.0,
+            "x0": 2.0
+        });
+        let vs: Value = serde_json::from_str(&lab_math_fn_2d3d_frame_json_impl(&req_sym.to_string())).unwrap();
+        let ext_s = vs["hud"]["extrema"].as_array().unwrap();
+        assert_eq!(ext_s.len(), 1, "y = x^2 on [-4, 4] must report 1 minimum at origin");
+        assert_eq!(ext_s[0]["kind"], "min");
+        assert!((ext_s[0]["x"].as_f64().unwrap() - 0.0).abs() < 1e-2);
+        assert!((ext_s[0]["y"].as_f64().unwrap() - 0.0).abs() < 1e-2);
+
+        // Downward parabola y = -x^2 + 2x + 3 on [-5, 7] -> 1 max at (1, 4)
+        let req_down = json!({
+            "view_mode": "2d",
+            "expr": "a * x^2 + b * x + c",
+            "params": { "a": -1.0, "b": 2.0, "c": 3.0 },
+            "x_min": -5.0,
+            "x_max": 7.0
+        });
+        let vd: Value = serde_json::from_str(&lab_math_fn_2d3d_frame_json_impl(&req_down.to_string())).unwrap();
+        let ext_d = vd["hud"]["extrema"].as_array().unwrap();
+        assert_eq!(ext_d.len(), 1);
+        assert_eq!(ext_d[0]["kind"], "max");
+        assert!((ext_d[0]["x"].as_f64().unwrap() - 1.0).abs() < 1e-2);
+        assert!((ext_d[0]["y"].as_f64().unwrap() - 4.0).abs() < 1e-2);
+
+        // Linear function y = 2x + 1 -> 0 extrema
+        let req_lin = json!({
+            "view_mode": "2d",
+            "expr": "2*x + 1",
+            "params": {},
+            "x_min": -5.0,
+            "x_max": 5.0
+        });
+        let vl: Value = serde_json::from_str(&lab_math_fn_2d3d_frame_json_impl(&req_lin.to_string())).unwrap();
+        assert_eq!(vl["hud"]["extrema"].as_array().unwrap().len(), 0);
     }
 }

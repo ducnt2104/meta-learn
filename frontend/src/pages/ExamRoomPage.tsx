@@ -1458,14 +1458,17 @@ export function ExamRoomPage() {
             res = await api.post<SubmissionResult>(
               `/api/public/exams/${encodedCode}/submit`,
               payload,
-              { headers: buildExamGuestHeaders(guestToken) }
+              { headers: buildExamGuestHeaders(guestToken), timeoutMs: 20_000 }
             );
             lastErr = null;
             break;
           } catch (err) {
             lastErr = err;
+            const errName = err instanceof Error ? err.name : '';
             const retryable =
-              (err instanceof ApiError && (err.status === 0 || err.status >= 500)) ||
+              (err instanceof ApiError && (err.status === 0 || err.status === 408 || err.status >= 500)) ||
+              errName === 'AbortError' ||
+              errName === 'TimeoutError' ||
               (typeof navigator !== 'undefined' && !navigator.onLine);
             if (!retryable || attemptNo >= MAX_SUBMIT_ATTEMPTS) {
               break;
@@ -1530,8 +1533,12 @@ export function ExamRoomPage() {
           { id: 'exam-submit-success' }
         );
       } catch (err) {
+        const errName = err instanceof Error ? err.name : '';
         const isNetFail =
-          (err instanceof ApiError && (err.status === 0 || err.status >= 502)) ||
+          (err instanceof ApiError &&
+            (err.status === 0 || err.status === 408 || err.status >= 500)) ||
+          errName === 'AbortError' ||
+          errName === 'TimeoutError' ||
           (typeof navigator !== 'undefined' && !navigator.onLine);
         if (isNetFail) {
           const queued = await enqueueOfflineSubmission(examCode, studentName.trim(), payload);

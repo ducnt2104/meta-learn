@@ -19,7 +19,7 @@ import { BrandLogo } from '@/components/BrandLogo';
 import { BrandFooter } from '@/components/BrandFooter';
 import { SeasonalEffects } from '@/components/SeasonalEffects';
 import { FeedbackWidget } from '@/components/FeedbackWidget';
-import { FloatingQuickHub } from '@/components/FloatingQuickHub';
+import { DRAFT_ROOM_CODE_KEY } from '@/components/LightBootShell';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -75,7 +75,15 @@ export function LandingPage() {
   const { isAuthenticated, user, homePathForRole } = useAuth();
   const navigate = useNavigate();
 
-  const [roomCode, setRoomCode] = useState('');
+  const [roomCode, setRoomCode] = useState(() => {
+    try {
+      const draft = sessionStorage.getItem(DRAFT_ROOM_CODE_KEY) || '';
+      if (draft) sessionStorage.removeItem(DRAFT_ROOM_CODE_KEY);
+      return draft;
+    } catch {
+      return '';
+    }
+  });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -106,10 +114,10 @@ export function LandingPage() {
 
       {/* Header */}
       <header className="sticky top-0 z-30 border-b border-line bg-surface/95">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
-          <Link to="/" className="flex items-center gap-2.5">
-            <BrandLogo className="h-8 w-8" />
-            <span className="text-base font-semibold tracking-tight text-ink">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 px-4 sm:gap-3 sm:px-6">
+          <Link to="/" className="flex shrink-0 items-center gap-2">
+            <BrandLogo className="h-8 w-8 shrink-0" />
+            <span className="whitespace-nowrap text-base font-semibold tracking-tight text-ink">
               MetaLearn <span className="text-accent-600">AI</span>
             </span>
           </Link>
@@ -143,7 +151,7 @@ export function LandingPage() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-muted"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-muted sm:h-9 sm:w-9"
               aria-label="Cài đặt giao diện và cỡ chữ"
               title="Cài đặt giao diện & cỡ chữ"
             >
@@ -153,19 +161,19 @@ export function LandingPage() {
             <button
               type="button"
               onClick={toggleTheme}
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-muted"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-line bg-surface text-ink-secondary hover:bg-surface-muted sm:h-9 sm:w-9"
               aria-label="Đổi sáng tối nhanh"
             >
               {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
             {isAuthenticated && user ? (
-              <Link to={homePathForRole(user.role)} className="btn-accent min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm">
+              <Link to={homePathForRole(user.role)} className="btn-accent min-h-[40px] whitespace-nowrap px-3.5 py-1.5 text-xs sm:text-sm">
                 Bảng điều khiển
                 <ArrowRight className="h-4 w-4" />
               </Link>
             ) : (
-              <Link to="/login" className="btn-primary min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm">
+              <Link to="/login" className="btn-primary min-h-[40px] whitespace-nowrap px-3.5 py-1.5 text-xs sm:text-sm">
                 <LogIn className="h-4 w-4" />
                 Đăng nhập
               </Link>
@@ -275,7 +283,6 @@ export function LandingPage() {
       </main>
 
       <BrandFooter />
-      <FloatingQuickHub onOpenSettings={() => setSettingsOpen(true)} />
       <FeedbackWidget />
       <SeasonalEffects />
       {paletteOpen && (

@@ -329,7 +329,9 @@ export const InteractiveLessonReader: React.FC = () => {
             >
               <List className="h-4 w-4" /> Mục lục
             </button>
-            <p className="truncate text-xs font-bold text-ink">{lesson.title}</p>
+            <p className="min-w-0 truncate text-xs font-bold text-ink">
+              <MathText text={lesson.title} />
+            </p>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -425,7 +427,7 @@ export const InteractiveLessonReader: React.FC = () => {
       </div>
 
       {/* Main 2-Column Smart Layout (Sticky Left TOC + Breathable max-w-[780px] Center Column) */}
-      <div className="mx-auto grid max-w-6xl gap-6 pb-14 lg:grid-cols-[240px_minmax(0,1fr)]">
+      <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 pb-14 lg:grid-cols-[240px_minmax(0,1fr)]">
         {/* Desktop Sticky Left Table of Contents */}
         <aside className="hidden lg:block">
           <div className="sticky top-[calc(var(--header-height)+68px)] space-y-4">
@@ -447,7 +449,9 @@ export const InteractiveLessonReader: React.FC = () => {
                           : 'text-ink-secondary hover:bg-surface-muted hover:text-ink'
                       }`}
                     >
-                      <span className="line-clamp-2">{item.label}</span>
+                      <span className="line-clamp-2">
+                        <MathText text={item.label} />
+                      </span>
                     </button>
                   );
                 })}
@@ -473,7 +477,7 @@ export const InteractiveLessonReader: React.FC = () => {
         </aside>
 
         {/* Center Breathable Academic Reading Column */}
-        <div className={`mx-auto w-full max-w-[780px] space-y-8 ${surfaceCls}`}>
+        <div className={`mx-auto min-w-0 w-full max-w-[780px] space-y-8 ${surfaceCls}`}>
           {/* Lesson Hero Header */}
           <header className="space-y-3 border-b border-line pb-6">
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -489,13 +493,13 @@ export const InteractiveLessonReader: React.FC = () => {
               </span>
             </div>
             <p className="text-xs font-semibold uppercase tracking-wide text-accent-600">
-              {lesson.chapter}
+              <MathText text={lesson.chapter} />
             </p>
-            <h1 className="text-2xl font-extrabold leading-tight tracking-tight text-ink sm:text-3xl">
-              {lesson.title}
+            <h1 className="break-words text-2xl font-extrabold leading-tight tracking-tight text-ink sm:text-3xl">
+              <MathText text={lesson.title} />
             </h1>
-            <p className="text-sm leading-relaxed text-ink-secondary sm:text-base">
-              {lesson.subtitle}
+            <p className="break-words text-sm leading-relaxed text-ink-secondary sm:text-base">
+              <MathText text={lesson.subtitle} />
             </p>
           </header>
 
@@ -548,7 +552,9 @@ export const InteractiveLessonReader: React.FC = () => {
                 <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-600 font-mono text-xs font-extrabold text-white">
                   {idx + 1}
                 </span>
-                <h2 className="text-xl font-extrabold text-ink">{section.heading}</h2>
+                <h2 className="min-w-0 break-words text-xl font-extrabold text-ink">
+                  <MathText text={section.heading} />
+                </h2>
               </div>
 
               <div className={`overflow-x-auto space-y-3 text-ink-secondary ${fontCls}`}>
@@ -684,7 +690,9 @@ export const InteractiveLessonReader: React.FC = () => {
                   <ArrowLeft className="h-4 w-4 shrink-0 text-ink-muted" />
                   <div className="min-w-0">
                     <p className="text-[10px] font-semibold uppercase text-ink-muted">Bài trước</p>
-                    <p className="truncate text-sm font-bold text-ink">{prevLesson.title}</p>
+                    <p className="truncate text-sm font-bold text-ink">
+                      <MathText text={prevLesson.title} />
+                    </p>
                   </div>
                 </Link>
               ) : (
@@ -697,7 +705,9 @@ export const InteractiveLessonReader: React.FC = () => {
                 >
                   <div className="min-w-0 flex-1">
                     <p className="text-[10px] font-semibold uppercase text-ink-muted">Bài tiếp theo</p>
-                    <p className="truncate text-sm font-bold text-ink">{nextLesson.title}</p>
+                    <p className="truncate text-sm font-bold text-ink">
+                      <MathText text={nextLesson.title} />
+                    </p>
                   </div>
                   <ArrowRight className="h-4 w-4 shrink-0 text-accent-600" />
                 </Link>
@@ -740,7 +750,7 @@ export const InteractiveLessonReader: React.FC = () => {
                       : 'bg-surface-muted/40 text-ink-secondary'
                   }`}
                 >
-                  {item.label}
+                  <MathText text={item.label} />
                 </button>
               ))}
             </nav>

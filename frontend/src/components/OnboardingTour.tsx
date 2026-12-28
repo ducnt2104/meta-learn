@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useLocation } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { getLocalWalletState } from '@/lib/indexedDb';
 import {
@@ -31,14 +30,6 @@ function writeOnboardingCompleted(): void {
     sessionStorage.removeItem(SESSION_DISMISSED_KEY);
   } catch {
     // storage quota ignored
-  }
-}
-
-function isDismissedThisSession(): boolean {
-  try {
-    return sessionStorage.getItem(SESSION_DISMISSED_KEY) === '1';
-  } catch {
-    return false;
   }
 }
 
@@ -139,7 +130,6 @@ export function launchOnboardingTour(role?: TourRole): void {
 
 export function OnboardingTour() {
   const { user, isAuthenticated } = useAuth();
-  const location = useLocation();
 
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<SpotlightMode>('onboarding');
@@ -187,60 +177,26 @@ export function OnboardingTour() {
     };
   }, []);
 
-  // Auto-activate once on first visit for authenticated users who haven't completed onboarding_completed_v1
+  // Zero Unsolicited Popups (SOUL.md): do NOT auto-open OnboardingTour on login.
+  // Sync completion state quietly; users can launch the tour anytime from Handbook / Settings / Guide.
   useEffect(() => {
-    if (!isAuthenticated) return;
-
-    // Never interrupt live exam rooms or auth screens
-    const path = location.pathname;
-    if (
-      path.startsWith('/exam/') ||
-      path === '/login' ||
-      path === '/register' ||
-      path === '/forgot-password'
-    ) {
-      return;
-    }
-
-    if (readOnboardingCompleted() || isDismissedThisSession()) {
-      return;
-    }
-
+    if (!isAuthenticated || readOnboardingCompleted()) return;
     let cancelled = false;
-    let timer: number | null = null;
-
     getLocalWalletState()
       .then((wallet) => {
         if (cancelled) return;
         if (wallet?.onboarding_completed_v1) {
           writeOnboardingCompleted();
           setAlreadyCompleted(true);
-          return;
         }
-        timer = window.setTimeout(() => {
-          if (cancelled || readOnboardingCompleted() || isDismissedThisSession()) return;
-          setMode('onboarding');
-          setCustomSteps([]);
-          setStepIdx(0);
-          setOpen(true);
-        }, 850);
       })
-      .catch(() => {
-        if (cancelled) return;
-        timer = window.setTimeout(() => {
-          if (cancelled || readOnboardingCompleted() || isDismissedThisSession()) return;
-          setMode('onboarding');
-          setCustomSteps([]);
-          setStepIdx(0);
-          setOpen(true);
-        }, 850);
+      .catch((err) => {
+        console.warn('[OnboardingTour] Could not inspect local wallet completion flag:', err);
       });
-
     return () => {
       cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [isAuthenticated, location.pathname]);
+  }, [isAuthenticated]);
 
   const onboardingSteps = useMemo(
     () => buildOnboardingSteps(role, alreadyCompleted),

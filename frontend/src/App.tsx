@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import '@/effects/effects.css';
 import { getLesson } from '@/lib/api';
+import { initWasmMain, isWasmMainReady } from '@/lib/wasmRuntime';
 import type { InteractiveLesson } from '@/types';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { GraphicsProvider } from '@/contexts/GraphicsContext';
@@ -20,6 +21,7 @@ import { Skeleton } from '@/components/Skeleton';
 import { OnboardingTour } from '@/components/OnboardingTour';
 import { HandbookCornerWidget } from '@/components/HandbookCornerWidget';
 import { MaintenanceGate } from '@/components/MaintenanceGate';
+import { WasmBootSplash, isLightBootPath } from '@/components/LightBootShell';
 
 // Route-level code splitting: every page chunk loads on demand for fast TTI
 const LandingPage = lazy(() =>
@@ -141,6 +143,37 @@ function ConditionalHandbookWidget() {
 }
 
 /**
+ * Route-boundary safety guard ensuring `wasm-core` is initialized before any
+ * non-light route mounts (protects all 180+ `getWasmSync()` call sites).
+ */
+function WasmRouteBoundary({ children }: { children: React.ReactNode }) {
+  const { pathname } = useLocation();
+  const [ready, setReady] = useState<boolean>(() => isWasmMainReady());
+
+  useEffect(() => {
+    if (ready) return;
+    let alive = true;
+    void initWasmMain()
+      .then(() => {
+        if (alive) setReady(true);
+      })
+      .catch((err) => {
+        console.warn('[WasmRouteBoundary] Failed to initialize WASM:', err);
+        if (alive) setReady(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [ready]);
+
+  if (!ready && !isLightBootPath(pathname)) {
+    return <WasmBootSplash label="Đang nạp bộ máy mô phỏng & học tập..." />;
+  }
+
+  return <>{children}</>;
+}
+
+/**
  * Layout-stable route skeleton preventing flash / CLS while lazy page chunks stream in.
  */
 function RoutePageSkeleton() {
@@ -241,6 +274,7 @@ export function App() {
                   <BrowserRouter>
                     <MaintenanceGate />
                     <ScrollToTop />
+                    <WasmRouteBoundary>
                     <Suspense fallback={<RoutePageSkeleton />}>
                       <Routes>
                         <Route path="/" element={<LandingPage />} />
@@ -425,6 +459,7 @@ export function App() {
                         <Route path="*" element={<NotFoundPage />} />
                       </Routes>
                     </Suspense>
+                    </WasmRouteBoundary>
                     <GlobalEffectsOverlay />
                     <OnboardingTour />
                     <ConditionalHandbookWidget />

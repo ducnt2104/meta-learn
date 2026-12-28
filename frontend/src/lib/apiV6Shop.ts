@@ -165,7 +165,6 @@ function buildCatalogQueryString(params: ShopCatalogQueryParams): string {
   qs.set('page', String(Math.max(1, params.page || 1)));
   qs.set('limit', String(params.limit || 24));
   if (params.section && params.section !== 'all') {
-    qs.set('section', params.section);
     qs.set('shop_section', params.section);
   }
   if (params.category && params.category !== 'all') {
