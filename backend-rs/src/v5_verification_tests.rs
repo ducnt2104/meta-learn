@@ -107,6 +107,7 @@ fn build_test_app_state() -> AppState {
         telemetry,
         user_locks: Arc::new(dashmap::DashMap::new()),
         audit_batcher: crate::audit_batcher::AuditBatcherHandle::noop_for_test(),
+        cheat_log_batcher: crate::cheat_log_batcher::CheatLogBatcherHandle::noop_for_test(),
         started_at: Instant::now(),
     }
 }

@@ -80,7 +80,7 @@ impl AppConfig {
         let mongodb_min_pool_size = env::var("MONGODB_MIN_POOL_SIZE")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
-            .unwrap_or(2)
+            .unwrap_or(4)
             .clamp(1, 50);
 
         let mongodb_max_pool_size = env::var("MONGODB_MAX_POOL_SIZE")
@@ -92,8 +92,8 @@ impl AppConfig {
         let mongodb_max_idle_secs = env::var("MONGODB_MAX_IDLE_SECS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(60)
-            .clamp(10, 600);
+            .unwrap_or(300)
+            .clamp(60, 600);
 
         let gemini_api_keys = env::var("GEMINI_API_KEYS")
             .unwrap_or_default()

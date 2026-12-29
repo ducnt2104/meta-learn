@@ -105,14 +105,21 @@ async fn flush_batches(
         return;
     };
 
+    let wc = crate::db::fast_log_write_concern();
+
     if !audits.is_empty() {
         let batch = std::mem::take(audits);
         let col = db.col::<AdminAuditLogDoc>("admin_audit_logs");
-        if let Err(e) = col.insert_many(&batch).await {
+        if let Err(e) = col
+            .insert_many(&batch)
+            .ordered(false)
+            .write_concern(wc.clone())
+            .await
+        {
             // Fall back to individual inserts so one duplicate key doesn't lose the batch
             tracing::warn!(count = batch.len(), error = %e, "Batch admin_audit_logs insert failed; falling back");
             for item in batch {
-                let _ = col.insert_one(&item).await;
+                let _ = col.insert_one(&item).write_concern(wc.clone()).await;
             }
         }
     }
@@ -120,6 +127,10 @@ async fn flush_batches(
     if !telemetry.is_empty() {
         let batch = std::mem::take(telemetry);
         let col = db.col::<Document>("telemetry_samples");
-        let _ = col.insert_many(&batch).await;
+        let _ = col
+            .insert_many(&batch)
+            .ordered(false)
+            .write_concern(wc)
+            .await;
     }
 }

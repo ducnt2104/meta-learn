@@ -51,7 +51,7 @@ pub struct TelemetryHistoryPoint {
     pub cache_hit_rate_pct: f64,
 }
 
-/// Per-endpoint real latency & cache hit metrics for the Top 5 Slow Endpoints diagnostic panel.
+/// Per-endpoint real latency, DB vs Rust compute breakdown & cache hit metrics for the Top 5 Slow Endpoints diagnostic panel.
 #[derive(Debug, Clone, Serialize)]
 pub struct SlowEndpointMetric {
     pub endpoint: String,
@@ -59,12 +59,15 @@ pub struct SlowEndpointMetric {
     pub p50_ms: f64,
     pub p95_ms: f64,
     pub avg_ms: f64,
+    pub avg_db_ms: f64,
+    pub avg_rust_compute_ms: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_hit_rate_pct: Option<f64>,
 }
 
 struct EndpointStats {
     buf: [f64; ENDPOINT_RING_CAPACITY],
+    db_buf: [f64; ENDPOINT_RING_CAPACITY],
     len: usize,
     cursor: usize,
     total_count: u64,
@@ -77,6 +80,7 @@ impl EndpointStats {
     fn new() -> Self {
         Self {
             buf: [0.0; ENDPOINT_RING_CAPACITY],
+            db_buf: [0.0; ENDPOINT_RING_CAPACITY],
             len: 0,
             cursor: 0,
             total_count: 0,
@@ -86,8 +90,9 @@ impl EndpointStats {
         }
     }
 
-    fn record(&mut self, ms: f64, cache_status: Option<&str>, now_ms: i64) {
+    fn record(&mut self, ms: f64, db_ms: f64, cache_status: Option<&str>, now_ms: i64) {
         self.buf[self.cursor] = ms;
+        self.db_buf[self.cursor] = db_ms.max(0.0).min(ms.max(0.0));
         self.cursor = (self.cursor + 1) % ENDPOINT_RING_CAPACITY;
         if self.len < ENDPOINT_RING_CAPACITY {
             self.len += 1;
@@ -108,6 +113,13 @@ impl EndpointStats {
     fn to_metric(&self, endpoint: String) -> SlowEndpointMetric {
         let mut samples = self.buf[..self.len].to_vec();
         let snap = compute_latency_snapshot(&mut samples);
+        let avg_db_ms = if self.len > 0 {
+            let sum_db: f64 = self.db_buf[..self.len].iter().copied().sum();
+            ((sum_db / self.len as f64) * 10.0).round() / 10.0
+        } else {
+            0.0
+        };
+        let avg_rust_compute_ms = (((snap.avg_ms - avg_db_ms).max(0.0)) * 10.0).round() / 10.0;
         let cache_hit_rate_pct = if self.cache_total > 0 {
             Some((((self.cache_hits as f64) / (self.cache_total as f64)) * 1000.0).round() / 10.0)
         } else {
@@ -119,6 +131,8 @@ impl EndpointStats {
             p50_ms: snap.p50_ms,
             p95_ms: snap.p95_ms,
             avg_ms: snap.avg_ms,
+            avg_db_ms,
+            avg_rust_compute_ms,
             cache_hit_rate_pct,
         }
     }
@@ -622,7 +636,20 @@ impl TelemetryTracker {
     }
 
     /// Records bounded per-endpoint latency and cache hit statistics (`<= 96` normalized endpoints).
+    #[allow(dead_code)]
     pub fn record_endpoint(&self, method: &str, raw_path: &str, ms: f64, cache_status: Option<&str>) {
+        self.record_endpoint_with_breakdown(method, raw_path, ms, 0.0, cache_status);
+    }
+
+    /// Records bounded per-endpoint latency with exact `db_ms` vs `rust_compute_ms` breakdown.
+    pub fn record_endpoint_with_breakdown(
+        &self,
+        method: &str,
+        raw_path: &str,
+        ms: f64,
+        db_ms: f64,
+        cache_status: Option<&str>,
+    ) {
         if !ms.is_finite() || ms < 0.0 {
             return;
         }
@@ -645,7 +672,7 @@ impl TelemetryTracker {
         guard
             .entry(key)
             .or_insert_with(EndpointStats::new)
-            .record(ms, cache_status, now_ms);
+            .record(ms, db_ms, cache_status, now_ms);
     }
 
     /// Returns Top `limit` slowest endpoints sorted by P95 descending (real measurements only).
@@ -902,9 +929,13 @@ pub async fn telemetry_middleware(
     state.telemetry.record_http_status(status);
     if is_api && !skip_latency {
         state.telemetry.record_api_ms(total_ms);
-        state
-            .telemetry
-            .record_endpoint(&method, &path, total_ms, cache_status_hdr.as_deref());
+        state.telemetry.record_endpoint_with_breakdown(
+            &method,
+            &path,
+            total_ms,
+            db_ms,
+            cache_status_hdr.as_deref(),
+        );
     }
 
     // For SUPER_ADMIN callers hitting a 500 error with InternalDebugDetail, append `debug_detail` in JSON

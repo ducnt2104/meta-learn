@@ -74,21 +74,23 @@ where
 }
 
 /// Formats a compact RFC-compliant `Server-Timing` header value (`db;dur=1.2, total;dur=3.4`).
+#[allow(dead_code)]
 pub fn format_server_timing(db_ms: f64, total_ms: f64) -> String {
     format!("db;dur={:.1}, total;dur={:.1}", db_ms.max(0.0), total_ms.max(0.0))
 }
 
 /// Formats a full RFC-compliant `Server-Timing` header value including L1 cache outcome
-/// (`cache;desc=HIT|MISS|SWR|COALESCED, db;dur=..., total;dur=...`).
+/// and exact `db` vs `rust` compute breakdown
+/// (`cache;desc=HIT|MISS|SWR|COALESCED, db;dur=..., rust;dur=..., total;dur=...`).
 pub fn format_server_timing_full(cache_desc: Option<&str>, db_ms: f64, total_ms: f64) -> String {
+    let db = db_ms.max(0.0);
+    let total = total_ms.max(db);
+    let rust = (total - db).max(0.0);
     match cache_desc.map(str::trim).filter(|s| !s.is_empty()) {
         Some(c) => format!(
-            "cache;desc={}, db;dur={:.1}, total;dur={:.1}",
-            c,
-            db_ms.max(0.0),
-            total_ms.max(0.0)
+            "cache;desc={c}, db;dur={db:.1}, rust;dur={rust:.1}, total;dur={total:.1}"
         ),
-        None => format_server_timing(db_ms, total_ms),
+        None => format!("db;dur={db:.1}, rust;dur={rust:.1}, total;dur={total:.1}"),
     }
 }
 
