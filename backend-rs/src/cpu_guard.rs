@@ -50,16 +50,18 @@ where
     (result, db_ms, total_ms)
 }
 
-/// Adds elapsed microseconds to the active HTTP request's `Server-Timing: db` bucket (no-op outside HTTP).
+/// Adds elapsed microseconds to the active HTTP request's `Server-Timing: db` bucket
+/// AND records real MongoDB RTT into the global telemetry ring buffer.
 #[inline]
 pub fn record_db_us(elapsed_us: u64) {
+    crate::telemetry::record_global_db_rtt_ms((elapsed_us as f64) / 1000.0);
     let _ = REQ_DB_US.try_with(|c| {
         c.fetch_add(elapsed_us, Ordering::Relaxed);
     });
 }
 
 /// Measures an async MongoDB call (including `mongodb::action::*` `IntoFuture` builders)
-/// and records its latency into `Server-Timing: db`.
+/// and records its latency into `Server-Timing: db` and global MongoDB RTT P50/P95.
 #[inline]
 pub async fn measure_db<Fut, R>(fut: Fut) -> R
 where
@@ -74,6 +76,20 @@ where
 /// Formats a compact RFC-compliant `Server-Timing` header value (`db;dur=1.2, total;dur=3.4`).
 pub fn format_server_timing(db_ms: f64, total_ms: f64) -> String {
     format!("db;dur={:.1}, total;dur={:.1}", db_ms.max(0.0), total_ms.max(0.0))
+}
+
+/// Formats a full RFC-compliant `Server-Timing` header value including L1 cache outcome
+/// (`cache;desc=HIT|MISS|SWR|COALESCED, db;dur=..., total;dur=...`).
+pub fn format_server_timing_full(cache_desc: Option<&str>, db_ms: f64, total_ms: f64) -> String {
+    match cache_desc.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => format!(
+            "cache;desc={}, db;dur={:.1}, total;dur={:.1}",
+            c,
+            db_ms.max(0.0),
+            total_ms.max(0.0)
+        ),
+        None => format_server_timing(db_ms, total_ms),
+    }
 }
 
 #[cfg(test)]

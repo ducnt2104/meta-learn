@@ -2060,6 +2060,63 @@ export interface AdminTelemetryGeminiKey {
   success_count?: number;
 }
 
+export interface TelemetryHistoryPoint {
+  ts_ms: number;
+  rss_mb: number;
+  api_p95_ms: number;
+  submit_p95_ms: number;
+  cache_hit_rate_pct: number;
+}
+
+export interface SlowEndpointMetric {
+  endpoint: string;
+  count: number;
+  p50_ms: number;
+  p95_ms: number;
+  avg_ms: number;
+  cache_hit_rate_pct?: number | null;
+}
+
+export interface TelemetryLatencySnapshot {
+  count: number;
+  p50_ms: number;
+  p95_ms: number;
+  max_ms: number;
+  avg_ms: number;
+}
+
+export interface SubmitQueueSnapshot {
+  pending: number;
+  in_flight: number;
+  processed: number;
+  retried: number;
+  failed: number;
+  dropped: number;
+  capacity: number;
+}
+
+export interface L1CacheDetailedStats {
+  hits: number;
+  misses: number;
+  swr_hits?: number;
+  coalesced_hits?: number;
+  evictions?: number;
+  in_flight?: number;
+  hit_rate: number;
+  bytes_used?: number;
+  bytes_cap?: number;
+  entries?: number;
+}
+
+export type CacheNamespaceKey =
+  | 'all'
+  | 'auth'
+  | 'exams'
+  | 'shop'
+  | 'leaderboard'
+  | 'lessons'
+  | 'system';
+
 export interface AdminTelemetryResponse {
   rss_mb: number | null;
   memory_limit_mb: number;
@@ -2076,9 +2133,25 @@ export interface AdminTelemetryResponse {
   l1_cache_entries: number | null;
   l1_cache_hits?: number;
   l1_cache_misses?: number;
+  l1_cache_swr_hits?: number;
+  l1_cache_coalesced_hits?: number;
+  l1_cache_evictions?: number;
+  l1_cache_in_flight?: number;
+  l1_cache_bytes_used?: number;
+  l1_cache_bytes_cap?: number;
+  l1_cache_bytes_used_mb?: number;
+  l1_cache_bytes_cap_mb?: number;
   online_users: number | null;
   sse_connections: number | null;
   ws_connections: number | null;
+  admin_ws_viewers?: number;
+  api_latency?: TelemetryLatencySnapshot;
+  exam_submit_latency?: TelemetryLatencySnapshot;
+  db_rtt?: TelemetryLatencySnapshot;
+  submit_queue?: SubmitQueueSnapshot;
+  history_60?: TelemetryHistoryPoint[];
+  top_slow_endpoints?: SlowEndpointMetric[];
+  cache?: L1CacheDetailedStats;
   gemini_pool: {
     total: number;
     healthy: number;

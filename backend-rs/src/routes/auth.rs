@@ -2,16 +2,17 @@ use crate::db_collections::ConsolidatedDbExt;
 use crate::access::parse_public_register_role;
 use crate::auth::{
     build_clear_refresh_cookie, build_refresh_cookie, constant_time_eq,
-    extract_refresh_token_from_headers, generate_otp_6, generate_refresh_token, hash_otp,
-    hash_password_async, hash_refresh_token, is_valid_email, normalize_email, normalize_username,
-    sign_jwt, verify_password_async, AuthUser, ClientIp, REFRESH_TOKEN_TTL_SECONDS,
+    extract_bearer_from_headers, extract_refresh_token_from_headers, generate_otp_6,
+    generate_refresh_token, hash_otp, hash_password_async, hash_refresh_token, is_valid_email,
+    normalize_email, normalize_username, sign_jwt, verify_jwt, verify_password_async, AuthUser,
+    ClientIp, REFRESH_TOKEN_TTL_SECONDS,
 };
+use crate::economy_tx::load_user_exam_loadout_cached;
 use crate::email::OtpPurpose;
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::{now_iso, EmailOtpDoc, User, UserPublic};
 use crate::models_v3::{CanonicalExamLoadout, ExamEquippedLoadout, RefreshTokenDoc};
-use crate::routes::economy::load_user_exam_loadout_readonly;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue};
@@ -923,16 +924,24 @@ pub async fn refresh_session(
     Ok(resp)
 }
 
-/// `POST /api/auth/logout` — Revokes active refresh token family and clears HttpOnly refresh cookie.
+/// `POST /api/auth/logout` — Revokes active refresh token family, evicts L1 user session cache immediately,
+/// and clears HttpOnly refresh cookie.
 pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
+    let mut logout_user_id: Option<String> = extract_bearer_from_headers(&headers)
+        .and_then(|tok| verify_jwt(&tok, &state.config.jwt_secret).ok())
+        .map(|claims| claims.sub);
+
     if let Some(raw_token) = extract_refresh_token_from_headers(&headers) {
         if let Ok(db) = state.db.get().await {
             let token_hash = hash_refresh_token(&raw_token, &state.config.jwt_secret);
             let col = db.collection::<RefreshTokenDoc>("refresh_tokens");
             if let Ok(Some(rec)) = col.find_one(doc! { "token_hash": &token_hash }).await {
+                if logout_user_id.is_none() {
+                    logout_user_id = Some(rec.user_id.clone());
+                }
                 let _ = col
                     .update_many(
                         doc! { "family_id": &rec.family_id },
@@ -941,6 +950,10 @@ pub async fn logout(
                     .await;
             }
         }
+    }
+
+    if let Some(uid) = logout_user_id {
+        state.cache.invalidate_user(&uid).await;
     }
 
     let clear_cookie = build_clear_refresh_cookie(is_https_cookie(&state));
@@ -960,8 +973,9 @@ pub async fn me(
     auth: AuthUser,
     headers: HeaderMap,
 ) -> Response {
+    let cache_warm = state.cache.wallet_hot_cache.contains_key(&auth.user.id);
     let exam_equipped = match state.db.get().await {
-        Ok(db) => load_user_exam_loadout_readonly(&db, &auth.user.id).await,
+        Ok(db) => load_user_exam_loadout_cached(&state, &db, &auth.user.id).await,
         Err(_) => ExamEquippedLoadout::default(),
     };
     let equipped_exam_loadout = exam_equipped.to_canonical();
@@ -970,7 +984,12 @@ pub async fn me(
         exam_equipped,
         equipped_exam_loadout,
     };
-    json_response_with_etag(&headers, &body, CachePolicy::PRIVATE_REVALIDATE, None)
+    json_response_with_etag(
+        &headers,
+        &body,
+        CachePolicy::PRIVATE_REVALIDATE,
+        Some(if cache_warm { "HIT" } else { "MISS" }),
+    )
 }
 
 pub async fn change_password(

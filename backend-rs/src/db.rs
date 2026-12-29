@@ -25,18 +25,19 @@ pub struct DbManager {
     healthy: Arc<AtomicBool>,
 }
 
-/// Resolves MongoDB connection pool bounds for 50+ CCU: defaults to `min_pool_size = 5`, `max_pool_size = 40`
+/// Resolves MongoDB connection pool bounds tuned for Atlas M0 + 256 MB RAM + 50–100+ CCU:
+/// defaults to `min_pool_size = 4`, `max_pool_size = 32`
 /// (overridable via `MONGODB_MIN_POOL_SIZE` / `MONGODB_MAX_POOL_SIZE`).
 pub fn resolve_mongo_pool_bounds() -> (u32, u32) {
     let min_pool = std::env::var("MONGODB_MIN_POOL_SIZE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(5)
+        .unwrap_or(4)
         .clamp(1, 50);
     let max_pool = std::env::var("MONGODB_MAX_POOL_SIZE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(40)
+        .unwrap_or(32)
         .clamp(min_pool, 200);
     (min_pool, max_pool)
 }
@@ -152,13 +153,15 @@ impl DbManager {
             .map_err(|e| format!("Invalid MONGODB_URI: {e}"))?;
         opts.max_pool_size = Some(max_pool);
         opts.min_pool_size = Some(min_pool);
-        opts.max_idle_time = Some(Duration::from_secs(self.config.mongodb_max_idle_secs));
+        opts.max_idle_time = Some(Duration::from_secs(
+            self.config.mongodb_max_idle_secs.clamp(30, 120),
+        ));
         opts.compressors = Some(vec![
             Compressor::Zstd { level: None },
             Compressor::Snappy,
         ]);
-        opts.connect_timeout = Some(Duration::from_secs(10));
-        opts.server_selection_timeout = Some(Duration::from_secs(10));
+        opts.connect_timeout = Some(Duration::from_secs(8));
+        opts.server_selection_timeout = Some(Duration::from_secs(8));
         opts.app_name = Some("metalearn-ai-backend".to_string());
 
         let client = Client::with_options(opts)
@@ -169,24 +172,26 @@ impl DbManager {
             .await
             .map_err(|e| format!("MongoDB ping failed: {e}"))?;
 
-        // Idempotent Zero-Data-Loss 56 -> 12 collection consolidation + Compound & TTL indexes
-        crate::migrations::run_startup_migrations(&db).await;
-
-        // Idempotently seed real DB-backed Exam Room Shop items
-        crate::bounty::seed_exam_shop_items(&db).await;
-
-        // Zero mock/demo seeding! Bootstrap Super Admin ONLY when explicitly configured via env.
-        if let Err(e) = bootstrap_admin_if_configured(&db, &self.config).await {
-            tracing::warn!(error = %e, "Failed to bootstrap initial Super Admin account");
-        }
+        // Run idempotent migrations, compound indexes, shop seeding & admin bootstrap in background
+        // so server TCP port binding is NEVER blocked by Atlas index verification on cold boots!
+        let db_bg = db.clone();
+        let cfg_bg = self.config.clone();
+        tokio::spawn(async move {
+            crate::migrations::run_startup_migrations(&db_bg).await;
+            crate::bounty::seed_exam_shop_items(&db_bg).await;
+            if let Err(e) = bootstrap_admin_if_configured(&db_bg, &cfg_bg).await {
+                tracing::warn!(error = %e, "Failed to bootstrap initial Super Admin account");
+            }
+        });
 
         tracing::info!(
             db = %self.config.mongodb_db_name,
             min_pool_size = min_pool,
             max_pool_size = max_pool,
-            connect_timeout_secs = 10,
-            server_selection_timeout_secs = 10,
-            "Connected to MongoDB singleton client successfully"
+            connect_timeout_secs = 8,
+            server_selection_timeout_secs = 8,
+            compressors = "zstd,snappy",
+            "Connected to MongoDB singleton client successfully (indexes running asynchronously)"
         );
         Ok((client, db))
     }

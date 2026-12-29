@@ -95,6 +95,8 @@ fn build_v7_test_state() -> AppState {
         otp_limiter,
         singleflight_text,
         singleflight_lab,
+        singleflight_submit: Arc::new(Singleflight::<axum::body::Bytes>::new()),
+        submit_pipeline: crate::submit_pipeline::SubmitPipelineHandle::noop_for_test(),
         worker,
         maintenance,
         telemetry,

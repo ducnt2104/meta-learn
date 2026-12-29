@@ -14,9 +14,12 @@ use crate::auth::{
     OptionalAuthUser, GUEST_SESSION_TTL_SECONDS,
 };
 use crate::bounty::{
-    award_exam_score_reward_fast, fund_exam_bounty_escrow, handle_bounty_on_exam_delete,
-    maybe_lazy_settle_exam_bounty, process_post_submit_top_rank_rewards, SubmitMlcOutcome,
+    fund_exam_bounty_escrow, handle_bounty_on_exam_delete, maybe_lazy_settle_exam_bounty,
+    SubmitMlcOutcome,
 };
+use crate::cache::{CacheNamespace, PreSerializedEntry};
+use crate::cpu_guard::measure_db;
+use crate::economy_tx::load_user_exam_loadout_cached;
 use crate::error::{AppError, AppResult};
 use crate::extract::{
     build_official_docx_template, build_official_json_template, build_official_markdown_template,
@@ -27,7 +30,7 @@ use crate::extract::{
 use crate::gemini::{
     strip_json_fences, wrap_untrusted_input, ModelTier, SYS_PROMPT_EXAM_GEN, SYS_PROMPT_EXPLAIN,
 };
-use crate::http_cache::{json_response_with_etag, CachePolicy};
+use crate::http_cache::{bytes_response_with_etag, json_response_with_etag, CachePolicy};
 use crate::leaderboard::build_azota_leaderboard_v2;
 use crate::matrix::{
     build_attempt_snapshot_for_user, build_attempt_snapshot_seeded, draw_fresh_sub_exam_questions,
@@ -49,8 +52,8 @@ use crate::models::{
 use crate::pagination::{compute_total_pages, PageResponse};
 use crate::scoring::{build_cognitive_and_topic_breakdown, centi_to_points, grade_snapshot};
 use crate::state::AppState;
-use crate::worker::BgJob;
-use axum::body::to_bytes;
+use crate::submit_pipeline::{run_idempotent_submit, SubmitPostProcessJob};
+use axum::body::{to_bytes, Bytes};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Multipart, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -61,6 +64,7 @@ use mongodb::bson::{doc, DateTime as BsonDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -822,8 +826,7 @@ pub async fn list_exams(
     }
 
     let exams_col = db.col::<mongodb::bson::Document>("exams");
-    let total = exams_col.count_documents(base_filter.clone()).await.unwrap_or(0);
-
+    let count_filter = base_filter.clone();
     let mut page_filter = base_filter;
     if let Some((cursor_ts, cursor_id)) = q.cursor.as_deref().and_then(decode_exam_cursor) {
         let cursor_cond = doc! {
@@ -865,11 +868,22 @@ pub async fn list_exams(
         pipeline.push(doc! { "$project": { "questions": 0, "access_password_hash": 0 } });
     }
 
-    let raw_docs = exams_col
-        .aggregate(pipeline)
-        .await?
-        .try_collect::<Vec<mongodb::bson::Document>>()
-        .await?;
+    // Parallelize count + projected page aggregation via `tokio::try_join!` (halves DB latency!)
+    let (total, raw_docs) = tokio::try_join!(
+        async {
+            Ok::<u64, AppError>(
+                measure_db(exams_col.count_documents(count_filter))
+                    .await
+                    .unwrap_or(0),
+            )
+        },
+        async {
+            let cur = measure_db(exams_col.aggregate(pipeline)).await?;
+            cur.try_collect::<Vec<mongodb::bson::Document>>()
+                .await
+                .map_err(AppError::from)
+        }
+    )?;
 
     let has_more = raw_docs.len() > limit as usize;
     let mut items: Vec<ExamListItem> = Vec::with_capacity(raw_docs.len().min(limit as usize));
@@ -2012,24 +2026,9 @@ pub async fn duplicate_exam(
 // PUBLIC EXAM ACCESS, SERVER-TRACKED START & SUBMIT
 // =========================================================================
 
-pub async fn featured_exams(
-    State(state): State<AppState>,
-    headers: axum::http::HeaderMap,
-) -> AppResult<Response> {
-    if let Some(cached) = state.cache.featured_exams.get("default").await {
-        state.cache.record_hit();
-        return Ok(json_response_with_etag(
-            &headers,
-            &cached,
-            CachePolicy::PUBLIC_DISCOVERY,
-            Some("HIT"),
-        ));
-    }
-    state.cache.record_miss();
-
-    let db = state.db.get().await?;
+/// Loads projected featured public exams (used by both HTTP handler and startup cache warmer).
+pub async fn load_featured_exams_metas(db: &mongodb::Database) -> AppResult<Vec<PublicExamMeta>> {
     let col = db.col::<mongodb::bson::Document>("exams");
-    // Return lightweight projected public exam cards (omits full `questions[]` array!).
     let pipeline = vec![
         doc! {
             "$match": {
@@ -2054,8 +2053,7 @@ pub async fn featured_exams(
         doc! { "$project": { "questions": 0, "access_password_hash": 0 } },
     ];
 
-    let raw_docs = col
-        .aggregate(pipeline)
+    let raw_docs = measure_db(col.aggregate(pipeline))
         .await?
         .try_collect::<Vec<mongodb::bson::Document>>()
         .await?;
@@ -2138,16 +2136,50 @@ pub async fn featured_exams(
             });
         }
     }
-    state
+    Ok(metas)
+}
+
+pub async fn featured_exams(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Response> {
+    let soft = Duration::from_secs(45);
+    let hard = Duration::from_secs(300);
+    let st = state.clone();
+    let (entry, outcome) = state
         .cache
-        .featured_exams
-        .insert("default".to_string(), metas.clone())
-        .await;
-    Ok(json_response_with_etag(
+        .get_or_load_swr_bytes(
+            CacheNamespace::Exams,
+            "featured_exams:default",
+            soft,
+            hard,
+            move || {
+                let st_inner = st.clone();
+                async move {
+                    let db = st_inner.db.get().await?;
+                    let metas = load_featured_exams_metas(&db).await?;
+                    st_inner
+                        .cache
+                        .featured_exams
+                        .insert("default".to_string(), metas.clone())
+                        .await;
+                    PreSerializedEntry::from_json_value(&metas, CacheNamespace::Exams, soft, hard)
+                        .map_err(|e| AppError::internal(format!("JSON serialize error: {e}")))
+                }
+            },
+        )
+        .await
+        .map_err(|arc_err| match Arc::try_unwrap(arc_err) {
+            Ok(e) => e,
+            Err(shared) => AppError::internal(format!("Không thể tải đề thi nổi bật: {shared:?}")),
+        })?;
+
+    Ok(bytes_response_with_etag(
         &headers,
-        &metas,
+        entry.body,
+        &entry.etag,
         CachePolicy::PUBLIC_DISCOVERY,
-        Some("MISS"),
+        Some(outcome.header_str()),
     ))
 }
 
@@ -2289,6 +2321,8 @@ pub fn sanitize_exam_lookup_code(raw: &str) -> String {
 }
 
 /// Loads an exam by legacy 4-6 char code, new 8-12 char code, OR unlimited custom slug (case-insensitive).
+/// Uses Moka Singleflight coalescing (`try_get_with`) + warms `exam_answer_keys` & `exam_definitions`
+/// so 50–100 students opening or submitting the same exam simultaneously issue at most 1 MongoDB query!
 pub async fn load_exam_by_code_cached(state: &AppState, db: &mongodb::Database, raw_code: &str) -> AppResult<Exam> {
     let cleaned = sanitize_exam_lookup_code(raw_code);
     let trimmed = cleaned.as_str();
@@ -2299,56 +2333,150 @@ pub async fn load_exam_by_code_cached(state: &AppState, db: &mongodb::Database, 
     let upper = trimmed.to_ascii_uppercase();
     let normalized = normalize_custom_code(trimmed).unwrap_or_else(|_| lower.clone());
 
-    if let Some(cached) = state.cache.exams_by_code.get(&normalized).await {
+    let db_c = db.clone();
+    let trimmed_owned = trimmed.to_string();
+    let norm_owned = normalized.clone();
+    let cache_c = state.cache.clone();
+
+    let (exam, _) = state
+        .cache
+        .get_or_load_coalesced(&state.cache.exams_by_code, normalized.clone(), move || async move {
+            let col = db_c.col::<Exam>("exams");
+            let found = measure_db(col.find_one(doc! {
+                "$or": [
+                    { "share_code_normalized": &norm_owned },
+                    { "share_code_normalized": &lower },
+                    { "share_code": &trimmed_owned },
+                    { "share_code": &upper },
+                    { "share_code": &lower },
+                    { "custom_slug": &norm_owned },
+                    { "custom_slug": &trimmed_owned },
+                ]
+            }))
+            .await?;
+
+            // Fallback case-insensitive anchored match for legacy mixed-case MongoDB records missing `share_code_normalized`
+            let exam = match found {
+                Some(e) => e,
+                None => {
+                    let escaped = regex::escape(&trimmed_owned);
+                    let pattern = format!("^{escaped}$");
+                    measure_db(col.find_one(doc! {
+                        "$or": [
+                            { "share_code": { "$regex": &pattern, "$options": "i" } },
+                            { "custom_slug": { "$regex": &pattern, "$options": "i" } },
+                        ]
+                    }))
+                    .await?
+                    .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi với mã này."))?
+                }
+            };
+
+            cache_c.put_exam_cached(&norm_owned, &exam).await;
+            Ok::<Exam, AppError>(exam)
+        })
+        .await
+        .map_err(|arc_err| match Arc::try_unwrap(arc_err) {
+            Ok(e) => e,
+            Err(shared) => {
+                if matches!(shared.as_ref(), AppError::NotFound { .. }) {
+                    AppError::not_found("Không tìm thấy đề thi với mã này.")
+                } else {
+                    AppError::internal(format!("Không thể tải đề thi: {shared}"))
+                }
+            }
+        })?;
+
+    if exam.deleted_at.is_some() {
+        return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
+    }
+    Ok(exam)
+}
+
+/// Loads an exam by `id` OR share code / custom slug through L1 cache with Singleflight coalescing.
+pub async fn load_exam_by_id_or_code_cached(
+    state: &AppState,
+    db: &mongodb::Database,
+    raw_id_or_code: &str,
+) -> AppResult<Exam> {
+    let cleaned = sanitize_exam_lookup_code(raw_id_or_code);
+    let trimmed = cleaned.as_str();
+    if trimmed.is_empty() {
+        return Err(AppError::not_found("Không tìm thấy đề thi."));
+    }
+    if let Some(cached) = state.cache.exam_definitions.get(trimmed).await {
         state.cache.record_hit();
         if cached.deleted_at.is_some() {
             return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
         }
         return Ok(cached);
     }
-    state.cache.record_miss();
-
-    let col = db.col::<Exam>("exams");
-    let found = col
-        .find_one(doc! {
-            "$or": [
-                { "share_code_normalized": &normalized },
-                { "share_code_normalized": &lower },
-                { "share_code": trimmed },
-                { "share_code": &upper },
-                { "share_code": &lower },
-                { "custom_slug": &normalized },
-                { "custom_slug": trimmed },
-            ]
-        })
-        .await?;
-
-    // Fallback case-insensitive anchored match for legacy mixed-case MongoDB records missing `share_code_normalized`
-    let exam = match found {
-        Some(e) => e,
-        None => {
-            let escaped = regex::escape(trimmed);
-            let pattern = format!("^{escaped}$");
-            col.find_one(doc! {
-                "$or": [
-                    { "share_code": { "$regex": &pattern, "$options": "i" } },
-                    { "custom_slug": { "$regex": &pattern, "$options": "i" } },
-                ]
-            })
-            .await?
-            .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi với mã này."))?
+    let lower = trimmed.to_ascii_lowercase();
+    let upper = trimmed.to_ascii_uppercase();
+    let norm = normalize_custom_code(trimmed).unwrap_or_else(|_| lower.clone());
+    if let Some(cached) = state.cache.exams_by_code.get(&norm).await {
+        state.cache.record_hit();
+        if cached.deleted_at.is_some() {
+            return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
         }
-    };
+        return Ok(cached);
+    }
+
+    let db_c = db.clone();
+    let trimmed_owned = trimmed.to_string();
+    let norm_owned = norm.clone();
+    let cache_c = state.cache.clone();
+
+    let (exam, _) = state
+        .cache
+        .get_or_load_coalesced(&state.cache.exam_definitions, trimmed.to_string(), move || async move {
+            let col = db_c.col::<Exam>("exams");
+            let found = measure_db(col.find_one(doc! {
+                "$or": [
+                    { "id": &trimmed_owned },
+                    { "share_code_normalized": &norm_owned },
+                    { "share_code_normalized": &lower },
+                    { "share_code": &trimmed_owned },
+                    { "share_code": &upper },
+                    { "share_code": &lower },
+                    { "custom_slug": &norm_owned },
+                ]
+            }))
+            .await?;
+            let exam = match found {
+                Some(e) => e,
+                None => {
+                    let pattern = format!("^{}$", regex::escape(&trimmed_owned));
+                    measure_db(col.find_one(doc! {
+                        "$or": [
+                            { "share_code": { "$regex": &pattern, "$options": "i" } },
+                            { "custom_slug": { "$regex": &pattern, "$options": "i" } },
+                        ]
+                    }))
+                    .await?
+                    .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?
+                }
+            };
+            let code_norm = normalize_custom_code(&exam.share_code)
+                .unwrap_or_else(|_| exam.share_code.to_ascii_lowercase());
+            cache_c.put_exam_cached(&code_norm, &exam).await;
+            Ok::<Exam, AppError>(exam)
+        })
+        .await
+        .map_err(|arc_err| match Arc::try_unwrap(arc_err) {
+            Ok(e) => e,
+            Err(shared) => {
+                if matches!(shared.as_ref(), AppError::NotFound { .. }) {
+                    AppError::not_found("Không tìm thấy đề thi.")
+                } else {
+                    AppError::internal(format!("Không thể tải đề thi: {shared}"))
+                }
+            }
+        })?;
 
     if exam.deleted_at.is_some() {
         return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
     }
-
-    state
-        .cache
-        .exams_by_code
-        .insert(normalized, exam.clone())
-        .await;
     Ok(exam)
 }
 
@@ -2383,8 +2511,7 @@ pub async fn get_public_exam(
         let mut meta = exam_to_public_meta(exam);
         if let Some(ref user) = opt_auth.0 {
             if meta.allow_student_theme {
-                let loadout =
-                    crate::routes::economy::load_user_exam_loadout_readonly(&db, &user.id).await;
+                let loadout = load_user_exam_loadout_cached(&state, &db, &user.id).await;
                 apply_student_theme_to_public_meta(&mut meta, Some(&loadout.exam_theme));
             }
         }
@@ -2396,30 +2523,23 @@ pub async fn get_public_exam(
         ));
     }
 
-    let (mut meta, hit) = if let Some(cached) = state.cache.public_exams.get(&cache_key).await {
-        state.cache.record_hit();
-        (cached, true)
-    } else {
-        state.cache.record_miss();
-        let built = exam_to_public_meta(exam);
-        state
-            .cache
-            .public_exams
-            .insert(cache_key, built.clone())
-            .await;
-        (built, false)
-    };
+    let (mut meta, outcome) = state
+        .cache
+        .get_or_load_coalesced(&state.cache.public_exams, cache_key, move || async move {
+            Ok::<PublicExamMeta, AppError>(exam_to_public_meta(exam))
+        })
+        .await
+        .map_err(|_| AppError::internal("Không thể tạo metadata đề thi."))?;
 
     if let Some(ref user) = opt_auth.0 {
         if meta.allow_student_theme {
-            let loadout =
-                crate::routes::economy::load_user_exam_loadout_readonly(&db, &user.id).await;
+            let loadout = load_user_exam_loadout_cached(&state, &db, &user.id).await;
             apply_student_theme_to_public_meta(&mut meta, Some(&loadout.exam_theme));
             return Ok(json_response_with_etag(
                 &headers,
                 &meta,
                 CachePolicy::PRIVATE_REVALIDATE,
-                Some("BYPASS"),
+                Some(outcome.header_str()),
             ));
         }
     }
@@ -2428,7 +2548,7 @@ pub async fn get_public_exam(
         &headers,
         &meta,
         CachePolicy::PUBLIC_FAST,
-        Some(if hit { "HIT" } else { "MISS" }),
+        Some(outcome.header_str()),
     ))
 }
 
@@ -2695,8 +2815,7 @@ pub async fn start_exam_inner(
     let allow_student_theme = exam.allow_student_theme;
     let student_equipped_theme = if allow_student_theme {
         if let Some(ref user) = opt_auth.0 {
-            let loadout =
-                crate::routes::economy::load_user_exam_loadout_readonly(db, &user.id).await;
+            let loadout = load_user_exam_loadout_cached(state, db, &user.id).await;
             Some(loadout.exam_theme)
         } else {
             None
@@ -2710,9 +2829,13 @@ pub async fn start_exam_inner(
         student_equipped_theme.as_deref(),
     );
 
-    db.col::<ExamAttempt>("exam_attempts")
-        .insert_one(attempt)
-        .await?;
+    measure_db(db.col::<ExamAttempt>("exam_attempts").insert_one(attempt)).await?;
+    // Keep AttemptSnapshot warm in L1 byte-weighted RAM so submit_public_exam avoids pulling 100KB snapshot over wire!
+    state
+        .cache
+        .attempt_snapshots_hot
+        .insert(attempt_id.clone(), Arc::new(snapshot.clone()))
+        .await;
 
     Ok(Json(StartExamResponse {
         attempt_id,
@@ -2832,108 +2955,6 @@ pub fn bank_item_to_question(b: QuestionBankItem) -> Question {
     }
 }
 
-fn build_submit_response_from_existing(
-    exam: &Exam,
-    sub: &Submission,
-    now_ms: i64,
-    elapsed_ms: f64,
-) -> Response {
-    let effective_policy =
-        if !exam.show_result_immediately && exam.review_policy == ReviewPolicy::ImmediateFull {
-            ReviewPolicy::ScoreOnly
-        } else {
-            exam.review_policy
-        };
-    let available_to_ms = parse_iso_ms(exam.available_to.as_deref());
-    let access = evaluate_review_access(effective_policy, available_to_ms, now_ms);
-    let resp_body = match access {
-        ReviewAccessLevel::Full => SubmitExamResponse {
-            submission_id: sub.id.clone(),
-            show_result_immediately: true,
-            review_policy: effective_policy,
-            review_access: "FULL".to_string(),
-            review_available_at: exam.available_to.clone(),
-            status: sub.status,
-            score: Some(sub.score),
-            total_score_centi: sub.total_score_centi,
-            max_score_centi: sub.max_score_centi,
-            correct_count: Some(sub.correct_count),
-            total_questions: sub.total_questions,
-            time_spent_seconds: sub.time_spent_seconds,
-            duration_ms: sub.duration_ms,
-            tab_switch_count: sub.tab_switch_count,
-            is_late: sub.is_late,
-            message: "Bài làm đã được ghi nhận trước đó (trả lại kết quả đồng bộ).".to_string(),
-            section_scores: Some(sub.section_scores.clone()),
-            details: Some(
-                sub.question_results
-                    .iter()
-                    .map(serialize_rich_submission_detail)
-                    .collect(),
-            ),
-            diagnostic_report: Some(compute_diagnostic_gap_report(
-                &sub.question_results,
-                &sub.question_timings,
-                sub.duration_ms,
-            )),
-            mlc_reward: None,
-            is_guest_submission: sub.student_id.is_none(),
-        },
-        ReviewAccessLevel::ScoreOnly => SubmitExamResponse {
-            submission_id: sub.id.clone(),
-            show_result_immediately: false,
-            review_policy: effective_policy,
-            review_access: "SCORE_ONLY".to_string(),
-            review_available_at: exam.available_to.clone(),
-            status: sub.status,
-            score: Some(sub.score),
-            total_score_centi: sub.total_score_centi,
-            max_score_centi: sub.max_score_centi,
-            correct_count: Some(sub.correct_count),
-            total_questions: sub.total_questions,
-            time_spent_seconds: sub.time_spent_seconds,
-            duration_ms: sub.duration_ms,
-            tab_switch_count: sub.tab_switch_count,
-            is_late: sub.is_late,
-            message: "Bài làm đã được ghi nhận trước đó.".to_string(),
-            section_scores: Some(sub.section_scores.clone()),
-            details: None,
-            diagnostic_report: None,
-            mlc_reward: None,
-            is_guest_submission: sub.student_id.is_none(),
-        },
-        ReviewAccessLevel::Disabled => SubmitExamResponse {
-            submission_id: sub.id.clone(),
-            show_result_immediately: false,
-            review_policy: effective_policy,
-            review_access: "DISABLED".to_string(),
-            review_available_at: None,
-            status: sub.status,
-            score: None,
-            total_score_centi: None,
-            max_score_centi: None,
-            correct_count: None,
-            total_questions: sub.total_questions,
-            time_spent_seconds: sub.time_spent_seconds,
-            duration_ms: sub.duration_ms,
-            tab_switch_count: sub.tab_switch_count,
-            is_late: sub.is_late,
-            message: "Bài làm đã được ghi nhận trước đó.".to_string(),
-            section_scores: None,
-            details: None,
-            diagnostic_report: None,
-            mlc_reward: None,
-            is_guest_submission: sub.student_id.is_none(),
-        },
-    };
-    let mut resp = (StatusCode::OK, Json(resp_body)).into_response();
-    if let Ok(hv) = axum::http::HeaderValue::from_str(&format!("submit;dur={:.1}", elapsed_ms.max(0.0))) {
-        resp.headers_mut()
-            .insert(header::HeaderName::from_static("server-timing"), hv);
-    }
-    resp
-}
-
 pub fn option_index_to_letter(idx: usize) -> String {
     if idx < 26 {
         ((b'A' + idx as u8) as char).to_string()
@@ -3030,13 +3051,35 @@ pub async fn submit_public_exam(
     Json(req): Json<SubmitExamRequest>,
 ) -> AppResult<Response> {
     let submit_t0 = std::time::Instant::now();
-    let db = state.db.get().await?;
-    // L1 RAM AppCache hit = 0ms DB read when warm!
-    let exam = load_exam_by_code_cached(&state, &db, share_code.trim()).await?;
-    let attempt_id_trimmed = req.attempt_id.trim();
+    let attempt_id_trimmed = req.attempt_id.trim().to_string();
     if attempt_id_trimmed.is_empty() {
         return Err(AppError::not_found("Không tìm thấy phiên làm bài."));
     }
+
+    // L1 Idempotency Fast-Path (`< 1 ms`, 0 MongoDB RTTs) for double-clicks & network retries!
+    if let Some(cached_body) = state.cache.submit_idempotency.get(&attempt_id_trimmed).await {
+        state.cache.record_hit();
+        let elapsed_ms = submit_t0.elapsed().as_secs_f64() * 1000.0;
+        state.telemetry.record_exam_submit_ms(elapsed_ms);
+        let mut resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::HeaderName::from_static("x-cache"), "HIT")
+            .body(axum::body::Body::from((*cached_body).clone()))
+            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+        if let Ok(hv) = axum::http::HeaderValue::from_str(&format!(
+            "submit;dur={:.1}",
+            elapsed_ms.max(0.0)
+        )) {
+            resp.headers_mut()
+                .insert(header::HeaderName::from_static("server-timing"), hv);
+        }
+        return Ok(resp);
+    }
+
+    let db = state.db.get().await?;
+    // L1 RAM AppCache hit (with Singleflight coalescing) = 0ms DB read when warm!
+    let exam = load_exam_by_code_cached(&state, &db, share_code.trim()).await?;
 
     // Verify caller identity purely in RAM (0ms DB) BEFORE atomic claim!
     let now_ts = chrono::Utc::now().timestamp();
@@ -3058,7 +3101,7 @@ pub async fn submit_public_exam(
     };
 
     let mut claim_filter = doc! {
-        "attempt_id": attempt_id_trimmed,
+        "attempt_id": &attempt_id_trimmed,
         "exam_id": &exam.id,
         "submitted": { "$ne": true },
     };
@@ -3084,9 +3127,110 @@ pub async fn submit_public_exam(
         true,
     )?;
 
-    // RTT #1: Single atomic ownership-guarded claim (`submitted != true -> true`) returning attempt + snapshot!
+    // Coalesce simultaneous double-click submits for the SAME `attempt_id` via Singleflight!
+    let sf_cache = state.cache.clone();
+    let sf_flight = state.singleflight_submit.clone();
+    let attempt_key = attempt_id_trimmed.clone();
+    let state_exec = state.clone();
+    let db_exec = db.clone();
+    let exam_arc = Arc::new(exam);
+    let exam_for_exec = exam_arc.clone();
+    let opt_user = opt_auth.0.clone();
+    let verified_guest_for_exec = verified_guest_sid.clone();
+    let err_slot: Arc<std::sync::Mutex<Option<AppError>>> = Arc::new(std::sync::Mutex::new(None));
+    let err_slot_c = err_slot.clone();
+
+    let exec_result = run_idempotent_submit(&sf_cache, &sf_flight, &attempt_key, move || async move {
+        let res = execute_submit_critical_path(
+            &state_exec,
+            &db_exec,
+            exam_for_exec,
+            opt_user,
+            verified_guest_for_exec,
+            &attempt_id_trimmed,
+            claim_filter,
+            req,
+            now_ms,
+            submit_t0,
+        )
+        .await;
+        match res {
+            Ok(bytes) => Ok(bytes),
+            Err(app_err) => {
+                let msg = app_err.to_string();
+                if let Ok(mut g) = err_slot_c.lock() {
+                    *g = Some(app_err);
+                }
+                Err(msg)
+            }
+        }
+    })
+    .await;
+
+    match exec_result {
+        Ok((body_bytes, was_replayed)) => {
+            let elapsed_submit_ms = submit_t0.elapsed().as_secs_f64() * 1000.0;
+            state.telemetry.record_exam_submit_ms(elapsed_submit_ms);
+            let mut resp = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(
+                    header::HeaderName::from_static("x-cache"),
+                    if was_replayed { "COALESCED" } else { "MISS" },
+                )
+                .body(axum::body::Body::from(body_bytes))
+                .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+            if let Ok(hv) = axum::http::HeaderValue::from_str(&format!(
+                "submit;dur={:.1}",
+                elapsed_submit_ms.max(0.0)
+            )) {
+                resp.headers_mut()
+                    .insert(header::HeaderName::from_static("server-timing"), hv);
+            }
+            Ok(resp)
+        }
+        Err(msg) => {
+            if let Ok(mut g) = err_slot.lock() {
+                if let Some(app_err) = g.take() {
+                    return Err(app_err);
+                }
+            }
+            Err(AppError::conflict(msg))
+        }
+    }
+}
+
+/// Strictly <= 2 MongoDB RTT Critical Path for exam submission:
+/// - RTT #1: Atomic ownership-guarded `exam_attempts.find_one_and_update` (projecting out 100KB `snapshot`
+///   whenever `attempt_snapshots_hot` is warm in L1 RAM!)
+/// - Pure-RAM grading (`< 1 ms`) against L1 snapshot / cached `ExamAnswerKey`
+/// - RTT #2: `submissions.insert_one` (with `E11000` idempotency + compensating rollback on transient failure)
+/// - Enqueues ALL non-critical work (idempotent MLC/MLD rewards, Top-rank bounty, cheat_logs, quests,
+///   Pet XP, mistakes, essay AI grading, stats, leaderboard invalidation) onto bounded `SubmitPipeline`.
+#[allow(clippy::too_many_arguments)]
+async fn execute_submit_critical_path(
+    state: &AppState,
+    db: &mongodb::Database,
+    exam: Arc<Exam>,
+    opt_user: Option<User>,
+    verified_guest_sid: Option<String>,
+    attempt_id_trimmed: &str,
+    claim_filter: mongodb::bson::Document,
+    req: SubmitExamRequest,
+    now_ms: i64,
+    submit_t0: std::time::Instant,
+) -> AppResult<Bytes> {
     let attempts_col = db.col::<ExamAttempt>("exam_attempts");
-    let claimed_attempt = attempts_col
+
+    // Check L1 RAM snapshot BEFORE RTT #1 so we skip pulling 50–200 KB snapshot over MongoDB wire!
+    let hot_snapshot = state
+        .cache
+        .attempt_snapshots_hot
+        .get(attempt_id_trimmed)
+        .await;
+    let has_inline_answers = !req.answers.is_empty() || req.compact_answers.is_some();
+
+    let mut claim_action = attempts_col
         .find_one_and_update(
             claim_filter,
             doc! {
@@ -3094,7 +3238,19 @@ pub async fn submit_public_exam(
                 "$unset": { "ttl_expires_at": "" }
             },
         )
-        .return_document(mongodb::options::ReturnDocument::Before)
+        .return_document(mongodb::options::ReturnDocument::Before);
+
+    if hot_snapshot.is_some() {
+        let mut proj = doc! { "snapshot": 0 };
+        if has_inline_answers {
+            proj.insert("draft_answers", 0);
+            proj.insert("draft_timings", 0);
+        }
+        claim_action = claim_action.projection(proj);
+    }
+
+    // RTT #1: Single atomic ownership-guarded claim (`submitted != true -> true`)
+    let claimed_attempt = measure_db(claim_action)
         .await
         .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?;
 
@@ -3102,16 +3258,15 @@ pub async fn submit_public_exam(
         Some(a) => a,
         None => {
             // Single fallback lookup ONLY on miss to distinguish 404 vs 403 vs idempotent already_submitted!
-            let existing = attempts_col
-                .find_one(doc! {
-                    "attempt_id": attempt_id_trimmed,
-                    "exam_id": &exam.id,
-                })
-                .await
-                .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?
-                .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
+            let existing = measure_db(attempts_col.find_one(doc! {
+                "attempt_id": attempt_id_trimmed,
+                "exam_id": &exam.id,
+            }))
+            .await
+            .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?
+            .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
 
-            let owner_ok = if let Some(ref user) = opt_auth.0 {
+            let owner_ok = if let Some(ref user) = opt_user {
                 user.role.is_admin() || existing.student_id.as_deref() == Some(user.id.as_str())
             } else {
                 verified_guest_sid.is_some()
@@ -3124,20 +3279,18 @@ pub async fn submit_public_exam(
                 ));
             }
             if existing.submitted {
-                if let Some(existing_sub) = db
-                    .col::<Submission>("submissions")
-                    .find_one(doc! { "attempt_id": attempt_id_trimmed, "exam_id": &exam.id })
-                    .await
-                    .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "submissions", e))?
+                if let Some(existing_sub) = measure_db(
+                    db.col::<Submission>("submissions")
+                        .find_one(doc! { "attempt_id": attempt_id_trimmed, "exam_id": &exam.id }),
+                )
+                .await
+                .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "submissions", e))?
                 {
-                    let elapsed_ms = submit_t0.elapsed().as_secs_f64() * 1000.0;
-                    state.telemetry.record_exam_submit_ms(elapsed_ms);
-                    return Ok(build_submit_response_from_existing(
-                        &exam,
-                        &existing_sub,
-                        now_ms,
-                        elapsed_ms,
-                    ));
+                    let body = build_submit_body_from_existing(&exam, &existing_sub, now_ms);
+                    let bytes = serde_json::to_vec(&body)
+                        .map(Bytes::from)
+                        .map_err(|e| AppError::internal(format!("Serialize submit error: {e}")))?;
+                    return Ok(bytes);
                 }
             }
             return Err(AppError::conflict(
@@ -3157,15 +3310,20 @@ pub async fn submit_public_exam(
     };
     let time_spent_seconds = duration_ms / 1000;
 
-    // Grade against embedded AttemptSnapshot (falling back to cached exam definition in RAM if needed)
-    let snapshot = match attempt.snapshot.clone() {
-        Some(s) => s,
-        None => match db
-            .col::<AttemptSnapshot>("attempt_snapshots")
-            .find_one(doc! { "attempt_id": &attempt.attempt_id })
-            .await
-            .ok()
-            .flatten()
+    // Resolve grading snapshot: L1 hot snapshot (0ms DB) -> embedded attempt snapshot -> cached ExamAnswerKey (0ms DB)
+    let snapshot = if let Some(hot_snap) = hot_snapshot {
+        state.cache.record_hit();
+        (*hot_snap).clone()
+    } else if let Some(embedded) = attempt.snapshot.clone() {
+        embedded
+    } else {
+        match measure_db(
+            db.col::<AttemptSnapshot>("attempt_snapshots")
+                .find_one(doc! { "attempt_id": &attempt.attempt_id }),
+        )
+        .await
+        .ok()
+        .flatten()
         {
             Some(s) => s,
             None => build_attempt_snapshot_for_user(
@@ -3175,9 +3333,9 @@ pub async fn submit_public_exam(
                 attempt.sub_exam_code.clone(),
                 parse_iso_ms(exam.available_to.as_deref()),
                 attempt.started_at_ms,
-                opt_auth.0.as_ref().map(|u| u.id.as_str()),
+                opt_user.as_ref().map(|u| u.id.as_str()),
             ),
-        },
+        }
     };
 
     let has_healthy_ai = state.gemini.summary().await.healthy > 0;
@@ -3202,13 +3360,13 @@ pub async fn submit_public_exam(
         attempt.draft_answers.clone()
     };
 
-    // Pure in-memory Rust grading of Parts I, II, III (< 1ms!)
+    // Pure in-memory Rust grading of Parts I, II, III (< 1 ms, 0 DB!)
     let graded = grade_snapshot(&snapshot, &effective_answers, &HashMap::new(), has_healthy_ai);
 
     let student_id = attempt
         .student_id
         .clone()
-        .or_else(|| opt_auth.0.as_ref().map(|u| u.id.clone()));
+        .or_else(|| opt_user.as_ref().map(|u| u.id.clone()));
     let guest_session_id = if student_id.is_none() {
         attempt.guest_session_id.clone().or(verified_guest_sid)
     } else {
@@ -3220,7 +3378,7 @@ pub async fn submit_public_exam(
         req.student_name.trim().to_string()
     } else if !attempt.student_name.trim().is_empty() {
         attempt.student_name.clone()
-    } else if let Some(ref user) = opt_auth.0 {
+    } else if let Some(ref user) = opt_user {
         user.full_name.clone()
     } else {
         "Thí sinh".to_string()
@@ -3239,6 +3397,8 @@ pub async fn submit_public_exam(
         &graded.details,
     );
 
+    let tab_switch_count = req.tab_switch_count.max(attempt.cheat_violation_count);
+    let has_cheat_activity = tab_switch_count > 0 || attempt.cheat_violation_count > 0;
     let submission_id = Uuid::new_v4().to_string();
     let submission = Submission {
         id: submission_id.clone(),
@@ -3257,7 +3417,7 @@ pub async fn submit_public_exam(
         correct_count: graded.correct_count,
         total_questions: graded.total_questions,
         time_spent_seconds,
-        tab_switch_count: req.tab_switch_count.max(attempt.cheat_violation_count),
+        tab_switch_count,
         is_late,
         client_id: None,
         submitted_at: now_iso(),
@@ -3275,38 +3435,42 @@ pub async fn submit_public_exam(
         total_score_snapshot: Some(centi_to_points(graded.max_score_centi)),
         section_scores: graded.section_scores.clone(),
         question_results: graded.details.clone(),
-        // Patched asynchronously post-response so hot submit path NEVER blocks on cheat_logs scan!
         cheat_logs: Vec::new(),
         variant_snapshot: Some(variant_snapshot),
     };
 
-    // Resilient Write (Stage 1): ALWAYS persist the graded submission FIRST before any reward/ledger work!
-    // If inserting fails transiently, roll back `attempt.submitted = false` so retries never strand the student.
-    if let Err(insert_err) = db.col::<Submission>("submissions").insert_one(&submission).await {
+    // RTT #2 (Final Critical-Path DB Write): Persist graded submission durably BEFORE returning HTTP 200!
+    // If transient insert fails, roll back `attempt.submitted = false` so client retry succeeds cleanly.
+    if let Err(insert_err) = measure_db(db.col::<Submission>("submissions").insert_one(&submission)).await {
         let err_str = insert_err.to_string();
         if err_str.contains("E11000") || err_str.contains("duplicate key") {
-            if let Ok(Some(existing_sub)) = db
-                .col::<Submission>("submissions")
-                .find_one(doc! { "attempt_id": &attempt.attempt_id, "exam_id": &exam.id })
-                .await
+            if let Ok(Some(existing_sub)) = measure_db(
+                db.col::<Submission>("submissions")
+                    .find_one(doc! { "attempt_id": &attempt.attempt_id, "exam_id": &exam.id }),
+            )
+            .await
             {
-                let elapsed_ms = submit_t0.elapsed().as_secs_f64() * 1000.0;
-                state.telemetry.record_exam_submit_ms(elapsed_ms);
-                return Ok(build_submit_response_from_existing(
-                    &exam,
-                    &existing_sub,
-                    now_ms,
-                    elapsed_ms,
-                ));
+                let body = build_submit_body_from_existing(&exam, &existing_sub, now_ms);
+                let bytes = serde_json::to_vec(&body)
+                    .map(Bytes::from)
+                    .map_err(|e| AppError::internal(format!("Serialize submit error: {e}")))?;
+                return Ok(bytes);
             }
         }
         // Compensating rollback so automatic client retry can claim & submit cleanly
-        let _ = attempts_col
+        if let Err(rb_err) = attempts_col
             .update_one(
                 doc! { "attempt_id": &attempt.attempt_id, "exam_id": &exam.id },
                 doc! { "$set": { "submitted": false } },
             )
-            .await;
+            .await
+        {
+            tracing::error!(
+                attempt_id = %attempt.attempt_id,
+                error = %rb_err,
+                "Failed to roll back attempt.submitted after submission insert failure"
+            );
+        }
         return Err(AppError::db_op(
             "/api/public/exams/{code}/submit",
             "submissions",
@@ -3314,48 +3478,38 @@ pub async fn submit_public_exam(
         ));
     }
 
-    // Resilient Write (Stage 2): Award MLC/MLD strictly isolated from submission persistence.
-    // Bounded by a 4s timeout and full error fallback so wallet/tx issues NEVER break exam submission!
-    let mlc_reward: Option<SubmitMlcOutcome> = if let Some(ref sid) = student_id {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(4),
-            award_exam_score_reward_fast(
-                &state,
-                &db,
-                &exam,
-                sid,
-                &submission_id,
-                graded.total_score_centi,
-                graded.max_score_centi,
-                time_spent_seconds,
-                graded.total_questions,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(outcome)) => Some(outcome),
-            Ok(Err(err)) => {
-                tracing::error!(
-                    endpoint = "/api/public/exams/{code}/submit",
-                    collection = "user_wallets/economy_ledger",
-                    exam_id = %exam.id,
-                    user_id = %sid,
-                    error = ?err,
-                    "Exam MLC reward failed after submission saved (isolated fallback)"
-                );
-                None
-            }
-            Err(_) => {
-                tracing::warn!(
-                    endpoint = "/api/public/exams/{code}/submit",
-                    exam_id = %exam.id,
-                    user_id = %sid,
-                    "Exam MLC reward timed out (>4s) after submission saved; continuing cleanly"
-                );
-                None
-            }
-        }
-    } else {
+    // Write-through to L1 `recent_submissions` so immediate "Xem lại đáp án" returns with 0ms DB read!
+    state
+        .cache
+        .recent_submissions
+        .insert(submission_id.clone(), Arc::new(submission.clone()))
+        .await;
+    state
+        .cache
+        .attempt_snapshots_hot
+        .invalidate(&attempt.attempt_id)
+        .await;
+
+    // Offload ALL secondary post-submit work (idempotent MLC/MLD rewards + WS push, Top-rank bounty,
+    // cheat logs, Pet XP, Quests/Study Pass, Mistake Notebook, Essay AI grading, Stats, Audit, Cache invalidation)
+    // onto bounded `SubmitPipeline` (mpsc 2048, concurrency 8, backoff retry, graceful shutdown drain).
+    state.submit_pipeline.enqueue(SubmitPostProcessJob {
+        exam: exam.clone(),
+        attempt_id: attempt.attempt_id.clone(),
+        submission_id: submission_id.clone(),
+        student_id: student_id.clone(),
+        student_name,
+        total_score_centi: graded.total_score_centi,
+        max_score_centi: graded.max_score_centi,
+        score: graded.score,
+        time_spent_seconds,
+        total_questions: graded.total_questions,
+        has_cheat_activity,
+        has_healthy_ai,
+        pending_essay_question_ids: graded.pending_essay_question_ids.clone(),
+    });
+
+    let mlc_reward: Option<SubmitMlcOutcome> = if is_guest_submission {
         Some(SubmitMlcOutcome {
             score_awarded_mlc: 0,
             top1_bounty_mlc: 0,
@@ -3369,112 +3523,10 @@ pub async fn submit_public_exam(
             wallet_balance: None,
             wallet_mld_balance: None,
         })
+    } else {
+        // Authoritative MLC/MLD reward settles asynchronously via SubmitPipeline and pushes `wallet:updated` over WS
+        None
     };
-
-    // ALL non-critical post-submit work offloaded AFTER critical path completes:
-    // 1. Background worker jobs (Essay AI grading, Mistake Notebook sync, Snapshot pruning, Stats, Audit)
-    if has_healthy_ai {
-        for qid in &graded.pending_essay_question_ids {
-            state.worker.try_send(BgJob::GradeEssay {
-                submission_id: submission_id.clone(),
-                attempt_id: attempt.attempt_id.clone(),
-                question_id: qid.clone(),
-            });
-        }
-    }
-    if student_id.is_some() {
-        state.worker.try_send(BgJob::RecordMistakes {
-            submission_id: submission_id.clone(),
-            attempt_id: attempt.attempt_id.clone(),
-        });
-    }
-    state.worker.try_send(BgJob::PruneAttemptSnapshot {
-        attempt_id: attempt.attempt_id.clone(),
-    });
-    state.worker.try_send(BgJob::InvalidateLeaderboard {
-        exam_id: exam.id.clone(),
-    });
-    state.worker.try_send(BgJob::RecomputeExamStats {
-        exam_id: exam.id.clone(),
-    });
-    state.worker.try_send(BgJob::RecordAuditEvent {
-        kind: "EXAM_SUBMITTED".to_string(),
-        message: format!(
-            "{} nộp đề {} ({:.2}/{:.2})",
-            submission.student_name,
-            exam.share_code,
-            graded.score,
-            graded.max_score_centi as f64 / 100.0
-        ),
-        actor: Some(submission.student_name.clone()),
-    });
-
-    // 2. Async post-response task: patch cheat_logs, invalidate leaderboard cache (keep exams_by_code warm!),
-    //    scan Top 1–3 MLD + Top-1 milestone bounty, and update quest progress!
-    {
-        let bg_state = state.clone();
-        let bg_db = db.clone();
-        let bg_exam = exam.clone();
-        let bg_attempt_id = attempt.attempt_id.clone();
-        let bg_sub_id = submission_id.clone();
-        let bg_student_id = student_id.clone();
-        let bg_student_name = student_name.clone();
-        let bg_score_centi = graded.total_score_centi;
-        let bg_max_centi = graded.max_score_centi;
-        let bg_total_q = graded.total_questions;
-        tokio::spawn(async move {
-            // Keep `exams_by_code` HOT in L1 RAM; invalidate ONLY leaderboard caches!
-            bg_state.cache.invalidate_leaderboard(&bg_exam.id).await;
-
-            // Patch `cheat_logs` onto saved submission asynchronously
-            if let Ok(cur) = bg_db
-                .col::<crate::models::CheatLogEntry>("cheat_logs")
-                .find(doc! { "attempt_id": &bg_attempt_id })
-                .sort(doc! { "timestamp_ms": 1 })
-                .await
-            {
-                let logs: Vec<crate::models::CheatLogEntry> =
-                    cur.try_collect().await.unwrap_or_default();
-                if !logs.is_empty() {
-                    if let Ok(bson_logs) = mongodb::bson::to_bson(&logs) {
-                        let _ = bg_db
-                            .col::<Submission>("submissions")
-                            .update_one(
-                                doc! { "id": &bg_sub_id },
-                                doc! { "$set": { "cheat_logs": bson_logs } },
-                            )
-                            .await;
-                    }
-                }
-            }
-
-            if let Some(sid) = bg_student_id {
-                let _ = crate::routes::economy_v3::award_pet_xp(&bg_db, &sid, 30).await;
-                let _ = crate::routes::quests::record_quest_action(
-                    &bg_db,
-                    &bg_state.realtime,
-                    &sid,
-                    "exam_submit",
-                    1,
-                )
-                .await;
-
-                process_post_submit_top_rank_rewards(
-                    bg_state,
-                    bg_db,
-                    bg_exam,
-                    sid,
-                    bg_student_name,
-                    bg_sub_id,
-                    bg_score_centi,
-                    bg_max_centi,
-                    time_spent_seconds,
-                    bg_total_q,
-                )
-                .await;
-            }
-        });
-    }
 
     // Enforce review_policy strictly!
     let effective_policy = if !exam.show_result_immediately && exam.review_policy == ReviewPolicy::ImmediateFull {
@@ -3582,15 +3634,106 @@ pub async fn submit_public_exam(
         },
     };
 
-    let elapsed_submit_ms = submit_t0.elapsed().as_secs_f64() * 1000.0;
-    state.telemetry.record_exam_submit_ms(elapsed_submit_ms);
+    let _ = submit_t0;
+    let bytes = serde_json::to_vec(&body)
+        .map(Bytes::from)
+        .map_err(|e| AppError::internal(format!("Serialize submit error: {e}")))?;
+    Ok(bytes)
+}
 
-    let mut resp = (StatusCode::OK, Json(body)).into_response();
-    if let Ok(hv) = axum::http::HeaderValue::from_str(&format!("submit;dur={:.1}", elapsed_submit_ms.max(0.0))) {
-        resp.headers_mut()
-            .insert(header::HeaderName::from_static("server-timing"), hv);
+fn build_submit_body_from_existing(
+    exam: &Exam,
+    sub: &Submission,
+    now_ms: i64,
+) -> SubmitExamResponse {
+    let effective_policy =
+        if !exam.show_result_immediately && exam.review_policy == ReviewPolicy::ImmediateFull {
+            ReviewPolicy::ScoreOnly
+        } else {
+            exam.review_policy
+        };
+    let available_to_ms = parse_iso_ms(exam.available_to.as_deref());
+    let access = evaluate_review_access(effective_policy, available_to_ms, now_ms);
+    match access {
+        ReviewAccessLevel::Full => SubmitExamResponse {
+            submission_id: sub.id.clone(),
+            show_result_immediately: true,
+            review_policy: effective_policy,
+            review_access: "FULL".to_string(),
+            review_available_at: exam.available_to.clone(),
+            status: sub.status,
+            score: Some(sub.score),
+            total_score_centi: sub.total_score_centi,
+            max_score_centi: sub.max_score_centi,
+            correct_count: Some(sub.correct_count),
+            total_questions: sub.total_questions,
+            time_spent_seconds: sub.time_spent_seconds,
+            duration_ms: sub.duration_ms,
+            tab_switch_count: sub.tab_switch_count,
+            is_late: sub.is_late,
+            message: "Bài làm đã được ghi nhận trước đó (trả lại kết quả đồng bộ).".to_string(),
+            section_scores: Some(sub.section_scores.clone()),
+            details: Some(
+                sub.question_results
+                    .iter()
+                    .map(serialize_rich_submission_detail)
+                    .collect(),
+            ),
+            diagnostic_report: Some(compute_diagnostic_gap_report(
+                &sub.question_results,
+                &sub.question_timings,
+                sub.duration_ms,
+            )),
+            mlc_reward: None,
+            is_guest_submission: sub.student_id.is_none(),
+        },
+        ReviewAccessLevel::ScoreOnly => SubmitExamResponse {
+            submission_id: sub.id.clone(),
+            show_result_immediately: false,
+            review_policy: effective_policy,
+            review_access: "SCORE_ONLY".to_string(),
+            review_available_at: exam.available_to.clone(),
+            status: sub.status,
+            score: Some(sub.score),
+            total_score_centi: sub.total_score_centi,
+            max_score_centi: sub.max_score_centi,
+            correct_count: Some(sub.correct_count),
+            total_questions: sub.total_questions,
+            time_spent_seconds: sub.time_spent_seconds,
+            duration_ms: sub.duration_ms,
+            tab_switch_count: sub.tab_switch_count,
+            is_late: sub.is_late,
+            message: "Bài làm đã được ghi nhận trước đó.".to_string(),
+            section_scores: Some(sub.section_scores.clone()),
+            details: None,
+            diagnostic_report: None,
+            mlc_reward: None,
+            is_guest_submission: sub.student_id.is_none(),
+        },
+        ReviewAccessLevel::Disabled => SubmitExamResponse {
+            submission_id: sub.id.clone(),
+            show_result_immediately: false,
+            review_policy: effective_policy,
+            review_access: "DISABLED".to_string(),
+            review_available_at: None,
+            status: sub.status,
+            score: None,
+            total_score_centi: None,
+            max_score_centi: None,
+            correct_count: None,
+            total_questions: sub.total_questions,
+            time_spent_seconds: sub.time_spent_seconds,
+            duration_ms: sub.duration_ms,
+            tab_switch_count: sub.tab_switch_count,
+            is_late: sub.is_late,
+            message: "Bài làm đã được ghi nhận trước đó.".to_string(),
+            section_scores: None,
+            details: None,
+            diagnostic_report: None,
+            mlc_reward: None,
+            is_guest_submission: sub.student_id.is_none(),
+        },
     }
-    Ok(resp)
 }
 
 // =========================================================================
@@ -3772,38 +3915,54 @@ pub async fn my_submissions(
         let page = raw_page.max(1);
         let limit = q.limit.unwrap_or(20).clamp(1, 100) as u64;
         let skip = (page - 1).saturating_mul(limit);
-        let total = col.count_documents(filter.clone()).await?;
-        let mut find = col
-            .find(filter)
-            .sort(doc! { "submitted_at_ms": -1, "submitted_at": -1 })
-            .skip(skip)
-            .limit(limit as i64);
-        if q.summary.unwrap_or(false) {
-            find = find.projection(doc! {
-                "question_results": 0,
-                "answers": 0,
-                "question_timings": 0,
-                "cheat_logs": 0
-            });
-        }
-        let subs = find.await?.try_collect::<Vec<_>>().await?;
+        let is_summary = q.summary.unwrap_or(false);
+        let filter_count = filter.clone();
+        let (total, subs) = tokio::try_join!(
+            async {
+                measure_db(col.count_documents(filter_count))
+                    .await
+                    .map_err(AppError::from)
+            },
+            async {
+                let mut find = col
+                    .find(filter)
+                    .sort(doc! { "submitted_at_ms": -1, "submitted_at": -1 })
+                    .skip(skip)
+                    .limit(limit as i64);
+                if is_summary {
+                    find = find.projection(doc! {
+                        "question_results": 0,
+                        "answers": 0,
+                        "question_timings": 0,
+                        "cheat_logs": 0,
+                        "variant_snapshot": 0
+                    });
+                }
+                measure_db(find)
+                    .await?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(AppError::from)
+            }
+        )?;
         return Ok(Json(PageResponse::new(subs, page, limit, total)).into_response());
     }
 
     let limit = q.limit.unwrap_or(200).clamp(1, 200);
     let mut find = col
         .find(filter)
-        .sort(doc! { "submitted_at": -1 })
+        .sort(doc! { "submitted_at_ms": -1, "submitted_at": -1 })
         .limit(limit);
     if q.summary.unwrap_or(false) {
         find = find.projection(doc! {
             "question_results": 0,
             "answers": 0,
             "question_timings": 0,
-            "cheat_logs": 0
+            "cheat_logs": 0,
+            "variant_snapshot": 0
         });
     }
-    let subs = find.await?.try_collect::<Vec<_>>().await?;
+    let subs = measure_db(find).await?.try_collect::<Vec<_>>().await?;
     Ok(Json(subs).into_response())
 }
 

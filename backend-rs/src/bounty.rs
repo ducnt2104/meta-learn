@@ -378,12 +378,13 @@ pub async fn award_exam_score_reward_fast(
 
     let rec_col = db.col::<ExamRewardRecordDoc>("exam_reward_records");
     let (mut wallet, existing_rec) = tokio::try_join!(
-        get_or_init_wallet(db, user_id),
+        crate::economy_tx::get_wallet_hot(state, db, user_id),
         async {
-            rec_col
-                .find_one(doc! { "exam_id": &exam.id, "user_id": user_id })
-                .await
-                .map_err(AppError::from)
+            crate::cpu_guard::measure_db(
+                rec_col.find_one(doc! { "exam_id": &exam.id, "user_id": user_id }),
+            )
+            .await
+            .map_err(AppError::from)
         }
     )?;
 
@@ -438,8 +439,10 @@ pub async fn award_exam_score_reward_fast(
         } else {
             format!("Phá kỷ lục cá nhân bài thi \"{}\"", exam.title)
         };
-        let tx = run_mlc_transaction(
+        let tx = crate::economy_tx::run_mlc_transaction_with_wallet_cached(
+            state,
             db,
+            wallet.clone(),
             MlcTxSpec {
                 user_id: user_id.to_string(),
                 idempotency_key: idemp,
@@ -734,8 +737,10 @@ pub async fn process_exam_submission_rewards(
         } else {
             format!("Phá kỷ lục cá nhân bài thi \"{}\"", exam.title)
         };
-        let tx = run_mlc_transaction(
+        let tx = crate::economy_tx::run_mlc_transaction_with_wallet_cached(
+            state,
             db,
+            wallet.clone(),
             MlcTxSpec {
                 user_id: user_id.to_string(),
                 idempotency_key: idemp,

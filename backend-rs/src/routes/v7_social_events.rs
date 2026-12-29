@@ -73,12 +73,13 @@ pub struct LeaderboardHubQuery {
     pub class_id: Option<String>,
 }
 
-/// `GET /api/leaderboards/hub` — Multi-category live leaderboard with Moka cache (TTL 20s) + `rank_effect_tier`.
+/// `GET /api/leaderboards/hub` — Multi-category live leaderboard with Singleflight + SWR + ETag 304.
 pub async fn get_leaderboards_hub(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
+    headers: axum::http::HeaderMap,
     Query(q): Query<LeaderboardHubQuery>,
-) -> AppResult<Json<serde_json::Value>> {
+) -> AppResult<axum::response::Response> {
     let category = match q
         .category
         .as_deref()
@@ -114,29 +115,81 @@ pub async fn get_leaderboards_hub(
         class_filter.as_deref().unwrap_or("all")
     );
 
-    let base_payload = if let Some(cached) = state.cache.leaderboards_hub_cache.get(&cache_key).await
-    {
-        state.cache.record_hit();
-        cached
-    } else {
-        state.cache.record_miss();
-        let allowed_uids: Option<Vec<String>> = if scope == "class" {
-            if let Some(ref cid) = class_filter {
-                db.col::<Classroom>("classes")
-                    .find_one(doc! { "id": cid })
-                    .await?
-                    .map(|c| c.student_ids)
-            } else {
-                None
+    let db_lb = db.clone();
+    let class_filter_c = class_filter.clone();
+    let (base_payload, cache_outcome) = state
+        .cache
+        .get_or_load_coalesced(
+            &state.cache.leaderboards_hub_cache,
+            cache_key,
+            move || async move {
+                build_leaderboards_hub_payload(&db_lb, category, scope, class_filter_c.as_deref())
+                    .await
+            },
+        )
+        .await
+        .map_err(|_| AppError::internal("Không thể tải bảng xếp hạng trung tâm."))?;
+
+    let caller_id = opt_auth.0.as_ref().map(|u| u.id.as_str());
+    let mut resp = base_payload;
+    let mut my_rank: Option<usize> = None;
+    let mut my_entry: Option<serde_json::Value> = None;
+    if let Some(cid) = caller_id {
+        if let Some(arr) = resp.get_mut("entries").and_then(|v| v.as_array_mut()) {
+            for item in arr.iter_mut() {
+                let is_me = item.get("user_id").and_then(|v| v.as_str()) == Some(cid);
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("is_me".to_string(), json!(is_me));
+                }
+                if is_me {
+                    my_rank = item.get("rank").and_then(|v| v.as_u64()).map(|r| r as usize);
+                    my_entry = Some(item.clone());
+                }
             }
+        }
+    }
+    if let Some(obj) = resp.as_object_mut() {
+        obj.insert("my_rank".to_string(), json!(my_rank));
+        obj.insert("my_entry".to_string(), json!(my_entry));
+    }
+    let policy = if caller_id.is_some() {
+        crate::http_cache::CachePolicy::PRIVATE_REVALIDATE
+    } else {
+        crate::http_cache::CachePolicy::PUBLIC_FAST
+    };
+    Ok(crate::http_cache::json_response_with_etag(
+        &headers,
+        &resp,
+        policy,
+        Some(cache_outcome.header_str()),
+    ))
+}
+
+/// Pure DB builder for Multi-Category Leaderboards Hub (reused by both HTTP handler & startup cache warmer).
+pub async fn build_leaderboards_hub_payload(
+    db: &Database,
+    category: &str,
+    scope: &str,
+    class_filter: Option<&str>,
+) -> AppResult<serde_json::Value> {
+    let allowed_uids: Option<Vec<String>> = if scope == "class" {
+        if let Some(cid) = class_filter {
+            crate::cpu_guard::measure_db(
+                db.col::<Classroom>("classes").find_one(doc! { "id": cid }),
+            )
+            .await?
+            .map(|c| c.student_ids)
         } else {
             None
-        };
+        }
+    } else {
+        None
+    };
 
-        let mut entries: Vec<serde_json::Value> = Vec::new();
-        let period_label: &str;
+    let mut entries: Vec<serde_json::Value> = Vec::new();
+    let period_label: &str;
 
-        if category == "affinity" {
+    if category == "affinity" {
             period_label = "Top Cặp Đôi & Tri Kỷ Gắn Kết";
             let aff_docs = db
                 .col::<FriendAffinityDoc>("friend_affinities")
@@ -333,45 +386,14 @@ pub async fn get_leaderboards_hub(
             }
         }
 
-        let total_participants = entries.len();
-        let val = json!({
-            "category": category,
-            "scope": scope,
-            "period_label": period_label,
-            "entries": entries,
-            "total_participants": total_participants,
-        });
-        state
-            .cache
-            .leaderboards_hub_cache
-            .insert(cache_key, val.clone())
-            .await;
-        val
-    };
-
-    let caller_id = opt_auth.0.as_ref().map(|u| u.id.as_str());
-    let mut resp = base_payload;
-    let mut my_rank: Option<usize> = None;
-    let mut my_entry: Option<serde_json::Value> = None;
-    if let Some(cid) = caller_id {
-        if let Some(arr) = resp.get_mut("entries").and_then(|v| v.as_array_mut()) {
-            for item in arr.iter_mut() {
-                let is_me = item.get("user_id").and_then(|v| v.as_str()) == Some(cid);
-                if let Some(obj) = item.as_object_mut() {
-                    obj.insert("is_me".to_string(), json!(is_me));
-                }
-                if is_me {
-                    my_rank = item.get("rank").and_then(|v| v.as_u64()).map(|r| r as usize);
-                    my_entry = Some(item.clone());
-                }
-            }
-        }
-    }
-    if let Some(obj) = resp.as_object_mut() {
-        obj.insert("my_rank".to_string(), json!(my_rank));
-        obj.insert("my_entry".to_string(), json!(my_entry));
-    }
-    Ok(Json(resp))
+    let total_participants = entries.len();
+    Ok(json!({
+        "category": category,
+        "scope": scope,
+        "period_label": period_label,
+        "entries": entries,
+        "total_participants": total_participants,
+    }))
 }
 
 // =========================================================================

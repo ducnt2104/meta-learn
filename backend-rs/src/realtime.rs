@@ -307,6 +307,22 @@ impl RealtimeHub {
         self.presence_sessions.retain(|_, s| s.last_seen_ms >= cutoff);
     }
 
+    /// Periodic memory-leak guard: prunes expired presence sessions, stale slow-mode entries (>5m),
+    /// orphan activity flags, and closed user/room broadcast channels with 0 active receivers.
+    pub fn prune_stale_state(&self, now_ms: i64) {
+        self.prune_expired_presence(now_ms);
+        let slow_cutoff = now_ms.saturating_sub(5 * 60 * 1000);
+        self.slow_mode_last_sent.retain(|_, &mut ts| ts >= slow_cutoff);
+        if self.slow_mode_last_sent.len() > 4096 {
+            self.slow_mode_last_sent.clear();
+        }
+        self.users.retain(|_, tx| tx.receiver_count() > 0);
+        self.rooms.retain(|_, tx| tx.receiver_count() > 0);
+        if self.presence_activities.len() > MAX_PRESENCE_SESSIONS {
+            self.presence_activities.retain(|uid, _| self.presence_counts.contains_key(uid));
+        }
+    }
+
     /// Returns `(members_count, guests_count, sessions_sorted)` for Admin Online Inspector.
     pub fn snapshot_online_inspector(&self) -> (usize, usize, Vec<serde_json::Value>, i64) {
         let now_ms = chrono::Utc::now().timestamp_millis();

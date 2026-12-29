@@ -1274,7 +1274,19 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .keys(doc! { "doc_kind": 1, "role": 1 })
                     .build(),
                 IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "is_active": 1 })
+                    .build(),
+                IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "balance": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "exp": -1, "daily_streak": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "elo_rating": -1, "duel_wins": -1, "exp": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "daily_streak": -1, "exp": -1 })
                     .build(),
             ],
         ),
@@ -1308,6 +1320,24 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                             .partial_filter_expression(doc! { "doc_kind": "exam", "share_code_normalized": { "$gt": "" } })
                             .build(),
                     )
+                    .build(),
+                // doc_kind-leading lookup indexes eliminating COLLSCAN on `$or` share_code/custom_slug queries
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "share_code_normalized": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "share_code": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "custom_slug": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .partial_filter_expression(doc! { "doc_kind": "exam", "custom_slug": { "$gt": "" } })
+                            .build(),
+                    )
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "deleted_at": 1, "created_at": -1, "id": -1 })
                     .build(),
                 IndexModel::builder()
                     .keys(doc! {
@@ -1384,6 +1414,12 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .keys(doc! { "doc_kind": 1, "exam_id": 1, "guest_session_id": 1 })
                     .build(),
                 IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "submitted": 1, "updated_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "submitted": 1, "started_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
                     .keys(doc! { "ttl_expires_at": 1 })
                     .options(
                         IndexOptions::builder()
@@ -1441,6 +1477,15 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "assignment_id": 1, "student_id": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "is_disbanded": 1, "updated_at": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "join_code_normalized": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "custom_slug": 1 })
                     .build(),
             ],
         ),
@@ -1528,6 +1573,9 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "author_id": 1, "updated_at": -1 })
                     .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "updated_at": -1 })
+                    .build(),
             ],
         ),
         // 8. economy_ledger (10 economy/reward/quest/giftcode kinds)
@@ -1575,6 +1623,9 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "exam_id": 1, "user_id": 1, "claim_type": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "exam_id": 1, "user_id": 1 })
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "code": 1 })

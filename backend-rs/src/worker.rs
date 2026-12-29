@@ -47,6 +47,7 @@ pub enum BgJob {
     IncrementLibraryUsage {
         id: String,
     },
+    #[allow(dead_code)]
     InvalidateLeaderboard {
         exam_id: String,
     },

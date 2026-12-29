@@ -1235,6 +1235,51 @@ pub async fn bulk_create_class_students(
     let mut new_ids: Vec<String> = Vec::new();
     let now = now_iso();
 
+    // Batch duplicate check in 1 MongoDB query instead of 2*N sequential `find_one` calls
+    let cand_usernames: Vec<String> = req
+        .students
+        .iter()
+        .map(|s| normalize_username(&s.username))
+        .filter(|u| u.len() >= 3)
+        .collect();
+    let cand_emails: Vec<String> = req
+        .students
+        .iter()
+        .map(|s| normalize_email(&s.email))
+        .filter(|e| !e.is_empty())
+        .collect();
+    let mut existing_usernames: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut existing_emails: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if !cand_usernames.is_empty() || !cand_emails.is_empty() {
+        let mut or_clauses = Vec::new();
+        if !cand_usernames.is_empty() {
+            or_clauses.push(doc! { "username": { "$in": &cand_usernames } });
+        }
+        if !cand_emails.is_empty() {
+            or_clauses.push(doc! { "email": { "$in": &cand_emails } });
+        }
+        if let Ok(cur) = crate::cpu_guard::measure_db(
+            db.col::<mongodb::bson::Document>("users")
+                .find(doc! { "$or": or_clauses })
+                .projection(doc! { "_id": 0, "username": 1, "email": 1 }),
+        )
+        .await
+        {
+            if let Ok(docs) = cur.try_collect::<Vec<mongodb::bson::Document>>().await {
+                for d in docs {
+                    if let Ok(u) = d.get_str("username") {
+                        existing_usernames.insert(u.to_string());
+                    }
+                    if let Ok(e) = d.get_str("email") {
+                        if !e.is_empty() {
+                            existing_emails.insert(e.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for (idx, item) in req.students.into_iter().enumerate() {
         let row = idx + 1;
         let username = normalize_username(&item.username);
@@ -1263,7 +1308,7 @@ pub async fn bulk_create_class_students(
             continue;
         }
         let email = normalize_email(&item.email);
-        if users.find_one(doc! { "username": &username }).await?.is_some() {
+        if existing_usernames.contains(&username) {
             skipped += 1;
             errors.push(BulkUserError {
                 row,
@@ -1272,7 +1317,7 @@ pub async fn bulk_create_class_students(
             });
             continue;
         }
-        if !email.is_empty() && users.find_one(doc! { "email": &email }).await?.is_some() {
+        if !email.is_empty() && existing_emails.contains(&email) {
             skipped += 1;
             errors.push(BulkUserError {
                 row,
@@ -1280,6 +1325,10 @@ pub async fn bulk_create_class_students(
                 message: "Email đã tồn tại.".to_string(),
             });
             continue;
+        }
+        existing_usernames.insert(username.clone());
+        if !email.is_empty() {
+            existing_emails.insert(email.clone());
         }
 
         let student_id = Uuid::new_v4().to_string();

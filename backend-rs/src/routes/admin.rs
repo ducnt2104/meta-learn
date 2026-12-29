@@ -496,6 +496,52 @@ pub async fn bulk_create_users(
     let mut errors = Vec::new();
     let now = now_iso();
 
+    // Pre-fetch existing usernames & emails in ONE batched `$in` query (eliminates 2*N sequential DB round-trips!)
+    let candidate_usernames: Vec<String> = req
+        .users
+        .iter()
+        .map(|u| normalize_username(&u.username))
+        .filter(|u| u.len() >= 3)
+        .collect();
+    let candidate_emails: Vec<String> = req
+        .users
+        .iter()
+        .map(|u| normalize_email(&u.email))
+        .filter(|e| !e.is_empty())
+        .collect();
+
+    let mut existing_usernames: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut existing_emails: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if !candidate_usernames.is_empty() || !candidate_emails.is_empty() {
+        let mut or_clauses = Vec::new();
+        if !candidate_usernames.is_empty() {
+            or_clauses.push(doc! { "username": { "$in": &candidate_usernames } });
+        }
+        if !candidate_emails.is_empty() {
+            or_clauses.push(doc! { "email": { "$in": &candidate_emails } });
+        }
+        if let Ok(cur) = crate::cpu_guard::measure_db(
+            db.col::<Document>("users")
+                .find(doc! { "$or": or_clauses })
+                .projection(doc! { "_id": 0, "username": 1, "email": 1 }),
+        )
+        .await
+        {
+            if let Ok(docs) = cur.try_collect::<Vec<Document>>().await {
+                for d in docs {
+                    if let Ok(u) = d.get_str("username") {
+                        existing_usernames.insert(u.to_string());
+                    }
+                    if let Ok(e) = d.get_str("email") {
+                        if !e.is_empty() {
+                            existing_emails.insert(e.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for (idx, item) in req.users.into_iter().enumerate() {
         let row = idx + 1;
         let username = normalize_username(&item.username);
@@ -521,7 +567,7 @@ pub async fn bulk_create_users(
         }
         let role = Role::from_str_flex(&item.role).unwrap_or(Role::Student);
 
-        if users.find_one(doc! { "username": &username }).await?.is_some() {
+        if existing_usernames.contains(&username) {
             skipped += 1;
             errors.push(BulkUserError {
                 row,
@@ -530,7 +576,7 @@ pub async fn bulk_create_users(
             });
             continue;
         }
-        if !email.is_empty() && users.find_one(doc! { "email": &email }).await?.is_some() {
+        if !email.is_empty() && existing_emails.contains(&email) {
             skipped += 1;
             errors.push(BulkUserError {
                 row,
@@ -538,6 +584,10 @@ pub async fn bulk_create_users(
                 message: "Email đã tồn tại.".to_string(),
             });
             continue;
+        }
+        existing_usernames.insert(username.clone());
+        if !email.is_empty() {
+            existing_emails.insert(email.clone());
         }
 
         let user = User {
