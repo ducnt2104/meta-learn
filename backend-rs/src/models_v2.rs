@@ -328,6 +328,86 @@ pub enum LeaderboardMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum RankingCriterion {
+    HighestScore,
+    LatestScore,
+    FirstScore,
+    FastestTime,
+    FewestAttempts,
+    EarliestSubmit,
+}
+
+impl RankingCriterion {
+    #[allow(dead_code)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RankingCriterion::HighestScore => "highest_score",
+            RankingCriterion::LatestScore => "latest_score",
+            RankingCriterion::FirstScore => "first_score",
+            RankingCriterion::FastestTime => "fastest_time",
+            RankingCriterion::FewestAttempts => "fewest_attempts",
+            RankingCriterion::EarliestSubmit => "earliest_submit",
+        }
+    }
+
+    pub fn is_score_criterion(self) -> bool {
+        matches!(
+            self,
+            RankingCriterion::HighestScore
+                | RankingCriterion::LatestScore
+                | RankingCriterion::FirstScore
+        )
+    }
+
+    pub fn to_legacy_criterion(self) -> Option<LeaderboardCriterion> {
+        match self {
+            RankingCriterion::HighestScore => Some(LeaderboardCriterion::Highest),
+            RankingCriterion::FirstScore => Some(LeaderboardCriterion::First),
+            RankingCriterion::LatestScore => Some(LeaderboardCriterion::Latest),
+            _ => None,
+        }
+    }
+
+    pub fn from_legacy_criterion(c: LeaderboardCriterion) -> Self {
+        match c {
+            LeaderboardCriterion::Highest => RankingCriterion::HighestScore,
+            LeaderboardCriterion::First => RankingCriterion::FirstScore,
+            LeaderboardCriterion::Latest => RankingCriterion::LatestScore,
+        }
+    }
+
+    pub fn from_legacy_mode(mode: LeaderboardMode) -> Self {
+        match mode {
+            LeaderboardMode::BestAttempt => RankingCriterion::HighestScore,
+            LeaderboardMode::FirstAttempt => RankingCriterion::FirstScore,
+            LeaderboardMode::LatestAttempt => RankingCriterion::LatestScore,
+        }
+    }
+}
+
+/// Default recommended competitive Top 1 preset: "Đua Top Tốc Độ" (`[highest_score, fastest_time]`).
+pub fn default_ranking_criteria() -> Vec<RankingCriterion> {
+    vec![RankingCriterion::HighestScore, RankingCriterion::FastestTime]
+}
+
+/// Deduplicates `ranking_criteria` preserving exact teacher-selected order;
+/// guarantees at least 1 criterion (falls back to `[highest_score, fastest_time]` if empty).
+pub fn normalize_ranking_criteria(raw: Vec<RankingCriterion>) -> Vec<RankingCriterion> {
+    let mut out: Vec<RankingCriterion> = Vec::with_capacity(raw.len().max(2));
+    for c in raw {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        default_ranking_criteria()
+    } else {
+        out
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LeaderboardCriterion {
     Highest,
     First,
@@ -385,6 +465,10 @@ pub struct LeaderboardConfig {
     pub priority_order: Vec<LeaderboardCriterion>,
     #[serde(default)]
     pub tie_breaker: LeaderboardTieBreaker,
+    /// Dynamic Multi-Criteria Ranking list (e.g. `["highest_score", "fastest_time"]`).
+    /// Empty only on legacy documents/structs created before this upgrade.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranking_criteria: Vec<RankingCriterion>,
 }
 
 impl Default for LeaderboardConfig {
@@ -393,13 +477,43 @@ impl Default for LeaderboardConfig {
             enabled: true,
             priority_order: default_priority_order(),
             tie_breaker: LeaderboardTieBreaker::DurationAsc,
+            ranking_criteria: default_ranking_criteria(),
         }
     }
 }
 
 impl LeaderboardConfig {
-    /// Ensures `priority_order` is always a duplicate-free permutation of all 3 metrics.
+    /// Ensures `priority_order` stays a clean 3-metric legacy permutation AND syncs
+    /// `ranking_criteria` (deduplicated; never forces unwanted score criteria in!).
     pub fn normalized(mut self) -> Self {
+        if !self.ranking_criteria.is_empty() {
+            let clean = normalize_ranking_criteria(self.ranking_criteria);
+            // Sync legacy `priority_order` so the primary score criterion comes first
+            let mut legacy_order: Vec<LeaderboardCriterion> = Vec::with_capacity(3);
+            for rc in &clean {
+                if let Some(lc) = rc.to_legacy_criterion() {
+                    if !legacy_order.contains(&lc) {
+                        legacy_order.push(lc);
+                    }
+                }
+            }
+            for c in default_priority_order() {
+                if !legacy_order.contains(&c) {
+                    legacy_order.push(c);
+                }
+            }
+            self.priority_order = legacy_order;
+            self.tie_breaker = if clean.contains(&RankingCriterion::EarliestSubmit)
+                && !clean.contains(&RankingCriterion::FastestTime)
+            {
+                LeaderboardTieBreaker::SubmittedAsc
+            } else {
+                LeaderboardTieBreaker::DurationAsc
+            };
+            self.ranking_criteria = clean;
+            return self;
+        }
+
         let mut out: Vec<LeaderboardCriterion> = Vec::with_capacity(3);
         for c in self.priority_order {
             if !out.contains(&c) {
@@ -415,6 +529,45 @@ impl LeaderboardConfig {
         self
     }
 
+    /// Returns the authoritative ordered `ranking_criteria` list to evaluate during sorting.
+    /// When `ranking_criteria` is explicitly configured, uses it verbatim; otherwise derives
+    /// backward-compatible criteria from legacy `priority_order` + `tie_breaker`.
+    pub fn effective_ranking_criteria(&self) -> Vec<RankingCriterion> {
+        if !self.ranking_criteria.is_empty() {
+            return normalize_ranking_criteria(self.ranking_criteria.clone());
+        }
+        let mut out: Vec<RankingCriterion> = self
+            .priority_order
+            .iter()
+            .copied()
+            .map(RankingCriterion::from_legacy_criterion)
+            .collect();
+        if out.is_empty() {
+            return default_ranking_criteria();
+        }
+        match self.tie_breaker {
+            LeaderboardTieBreaker::DurationAsc => {
+                out.push(RankingCriterion::FastestTime);
+                out.push(RankingCriterion::EarliestSubmit);
+            }
+            LeaderboardTieBreaker::SubmittedAsc => {
+                out.push(RankingCriterion::EarliestSubmit);
+                out.push(RankingCriterion::FastestTime);
+            }
+        }
+        normalize_ranking_criteria(out)
+    }
+
+    pub fn from_ranking_criteria(criteria: Vec<RankingCriterion>, enabled: bool) -> Self {
+        Self {
+            enabled,
+            priority_order: default_priority_order(),
+            tie_breaker: LeaderboardTieBreaker::DurationAsc,
+            ranking_criteria: normalize_ranking_criteria(criteria),
+        }
+        .normalized()
+    }
+
     pub fn from_legacy(mode: LeaderboardMode, public: bool) -> Self {
         let primary = LeaderboardCriterion::from_legacy_mode(mode);
         let mut order = vec![primary];
@@ -427,10 +580,19 @@ impl LeaderboardConfig {
             enabled: public,
             priority_order: order,
             tie_breaker: LeaderboardTieBreaker::DurationAsc,
+            ranking_criteria: vec![
+                RankingCriterion::from_legacy_mode(mode),
+                RankingCriterion::FastestTime,
+            ],
         }
     }
 
     pub fn primary_as_legacy_mode(&self) -> LeaderboardMode {
+        for rc in &self.ranking_criteria {
+            if let Some(lc) = rc.to_legacy_criterion() {
+                return lc.to_legacy_mode();
+            }
+        }
         self.priority_order
             .first()
             .copied()

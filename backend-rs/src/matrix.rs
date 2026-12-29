@@ -1459,6 +1459,7 @@ mod tests {
             leaderboard_mode: LeaderboardMode::BestAttempt,
             leaderboard_public: true,
             leaderboard_config: None,
+            ranking_criteria: crate::models::default_ranking_criteria(),
             sub_exam_config: None,
             access_password_hash: None,
             available_from: None,
@@ -1652,6 +1653,7 @@ mod tests {
             leaderboard_mode: LeaderboardMode::BestAttempt,
             leaderboard_public: true,
             leaderboard_config: None,
+            ranking_criteria: crate::models::default_ranking_criteria(),
             sub_exam_config: Some(SubExamConfig {
                 shuffle_groups: ShuffleGroupsMode::BySet,
                 hide_group_titles: true,
@@ -1786,6 +1788,7 @@ mod tests {
             leaderboard_mode: LeaderboardMode::BestAttempt,
             leaderboard_public: true,
             leaderboard_config: None,
+            ranking_criteria: crate::models::default_ranking_criteria(),
             sub_exam_config: None,
             access_password_hash: None,
             available_from: None,

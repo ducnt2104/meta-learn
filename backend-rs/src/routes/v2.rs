@@ -1348,6 +1348,10 @@ pub async fn get_public_leaderboard(
             }
         }
         lb_cfg.priority_order = order;
+        lb_cfg.ranking_criteria = vec![
+            crate::models::RankingCriterion::from_legacy_mode(override_mode),
+            crate::models::RankingCriterion::FastestTime,
+        ];
     }
     let viewer_id = opt_auth.0.as_ref().map(|u| u.id.as_str());
     let viewer_guest_sid = extract_guest_token(&headers)
@@ -1362,7 +1366,7 @@ pub async fn get_public_leaderboard(
         })
         .map(|c| c.sid);
 
-    let resp: AzotaLeaderboardResponse = build_azota_leaderboard_v3(
+    let mut resp: AzotaLeaderboardResponse = build_azota_leaderboard_v3(
         &subs_arc,
         &lb_cfg,
         query.class.as_deref(),
@@ -1372,8 +1376,10 @@ pub async fn get_public_leaderboard(
         query.cursor.as_deref(),
         query.limit,
     );
+    resp.exam_id = Some(exam.id.clone());
+    resp.can_manage_ranking = is_owner;
 
-    let policy = if viewer_id.is_some() || viewer_guest_sid.is_some() {
+    let policy = if viewer_id.is_some() || viewer_guest_sid.is_some() || is_owner {
         CachePolicy::PRIVATE_REVALIDATE
     } else {
         CachePolicy::PUBLIC_FAST
@@ -3459,6 +3465,7 @@ pub async fn create_exam_from_public_matrix(
         leaderboard_mode: LeaderboardMode::BestAttempt,
         leaderboard_public: true,
         leaderboard_config: None,
+        ranking_criteria: crate::models::default_ranking_criteria(),
         sub_exam_config: None,
         access_password_hash: None,
         available_from: None,
@@ -4094,6 +4101,7 @@ pub async fn create_mistake_review_exam(
         leaderboard_mode: LeaderboardMode::BestAttempt,
         leaderboard_public: false,
         leaderboard_config: None,
+        ranking_criteria: crate::models::default_ranking_criteria(),
         sub_exam_config: None,
         access_password_hash: None,
         available_from: None,

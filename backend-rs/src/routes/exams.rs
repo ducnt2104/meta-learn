@@ -31,20 +31,21 @@ use crate::gemini::{
     strip_json_fences, wrap_untrusted_input, ModelTier, SYS_PROMPT_EXAM_GEN, SYS_PROMPT_EXPLAIN,
 };
 use crate::http_cache::{bytes_response_with_etag, json_response_with_etag, CachePolicy};
-use crate::leaderboard::build_azota_leaderboard_v2;
+use crate::leaderboard::{build_azota_leaderboard_v2, build_azota_leaderboard_v3};
 use crate::matrix::{
     build_attempt_snapshot_for_user, build_attempt_snapshot_seeded, draw_fresh_sub_exam_questions,
     draw_sub_exam_questions_seeded, generate_exam_variants_blake3, parse_group_id,
     sample_questions_by_matrix, validate_sub_exam_config,
 };
 use crate::models::{
-    default_duration, default_exam_theme_id, default_max_attempts, default_schema_v1, default_true,
-    now_iso, resolve_effective_exam_theme_id, sanitize_exam_theme_id, AnswerEntry, AntiCheatConfig,
+    default_duration, default_exam_theme_id, default_max_attempts, default_ranking_criteria,
+    default_schema_v1, default_true, normalize_ranking_criteria, now_iso,
+    resolve_effective_exam_theme_id, sanitize_exam_theme_id, AnswerEntry, AntiCheatConfig,
     AttemptSnapshot, Exam, ExamAttempt, ExamBountyPool, ExamMatrix, ExamMode, ExamSection,
     InteractiveGraphSpec,
     LeaderboardConfig, LeaderboardMode, LiveParticipant, ProctorEvent, PublicQuestion,
     PublicTrueFalseSubItem, Question, QuestionBankItem, QuestionSnapshot, QuestionTiming,
-    QuestionType,
+    QuestionType, RankingCriterion,
     ReadingPassage, ReviewPolicy, Role, ScoringRule, SectionScoreSummary, SubExamConfig,
     SubExamMode, Submission, SubmissionDetail, SubmissionVariantSelection,
     SubmissionVariantSnapshot, TrueFalseSubItem, User, Visibility,
@@ -140,6 +141,8 @@ pub struct ExamListItem {
     pub leaderboard_public: bool,
     #[serde(default)]
     pub leaderboard_config: Option<LeaderboardConfig>,
+    #[serde(default = "default_ranking_criteria")]
+    pub ranking_criteria: Vec<RankingCriterion>,
     #[serde(default)]
     pub sub_exam_config: Option<SubExamConfig>,
     #[serde(default)]
@@ -249,6 +252,7 @@ pub fn exam_to_list_item(exam: &Exam, submission_count: u64, include_questions: 
         leaderboard_mode: exam.leaderboard_mode,
         leaderboard_public: exam.leaderboard_public,
         leaderboard_config: exam.leaderboard_config.clone(),
+        ranking_criteria: exam.effective_ranking_criteria(),
         sub_exam_config: exam.sub_exam_config.clone(),
         available_from: exam.available_from.clone(),
         available_to: exam.available_to.clone(),
@@ -350,6 +354,8 @@ pub struct CreateExamRequest {
     #[serde(default)]
     pub leaderboard_config: Option<LeaderboardConfig>,
     #[serde(default)]
+    pub ranking_criteria: Option<Vec<RankingCriterion>>,
+    #[serde(default)]
     pub sub_exam_config: Option<SubExamConfig>,
     #[serde(default)]
     pub access_password: Option<String>,
@@ -412,6 +418,7 @@ pub struct UpdateExamRequest {
     pub leaderboard_mode: Option<LeaderboardMode>,
     pub leaderboard_public: Option<bool>,
     pub leaderboard_config: Option<LeaderboardConfig>,
+    pub ranking_criteria: Option<Vec<RankingCriterion>>,
     pub sub_exam_config: Option<SubExamConfig>,
     /// Pass empty string `""` to clear password; non-empty string updates hash; None leaves unchanged.
     pub access_password: Option<String>,
@@ -490,6 +497,7 @@ pub struct PublicExamMeta {
     pub leaderboard_mode: LeaderboardMode,
     pub leaderboard_public: bool,
     pub leaderboard_config: LeaderboardConfig,
+    pub ranking_criteria: Vec<RankingCriterion>,
     pub sub_exam_enabled: bool,
     pub sub_exam_question_count: usize,
     pub sub_exam_total_score: Option<f64>,
@@ -1074,14 +1082,34 @@ pub async fn create_exam(
         crate::scoring::apply_section_scoring(&mut questions, sec_scoring)?;
     }
 
-    // Resolve leaderboard_config cleanly (supports both legacy fields & v2.6 priority order)
-    let lb_cfg = match req.leaderboard_config {
-        Some(cfg) => cfg.normalized(),
-        None => LeaderboardConfig::from_legacy(
+    // Resolve dynamic ranking_criteria + leaderboard_config cleanly (supports v3 dynamic criteria & legacy fields)
+    let lb_cfg = match (req.ranking_criteria, req.leaderboard_config) {
+        (Some(criteria), Some(mut cfg)) => {
+            if criteria.is_empty() {
+                return Err(AppError::bad_request("Phải chọn ít nhất 1 tiêu chí xếp hạng."));
+            }
+            cfg.ranking_criteria = normalize_ranking_criteria(criteria);
+            if let Some(en) = req.leaderboard_public {
+                cfg.enabled = en;
+            }
+            cfg.normalized()
+        }
+        (Some(criteria), None) => {
+            if criteria.is_empty() {
+                return Err(AppError::bad_request("Phải chọn ít nhất 1 tiêu chí xếp hạng."));
+            }
+            LeaderboardConfig::from_ranking_criteria(
+                criteria,
+                req.leaderboard_public.unwrap_or(true),
+            )
+        }
+        (None, Some(cfg)) => cfg.normalized(),
+        (None, None) => LeaderboardConfig::from_legacy(
             req.leaderboard_mode.unwrap_or(LeaderboardMode::BestAttempt),
             req.leaderboard_public.unwrap_or(true),
         ),
     };
+    let effective_ranking_criteria = lb_cfg.effective_ranking_criteria();
     let legacy_lb_mode = lb_cfg.primary_as_legacy_mode();
     let legacy_lb_public = lb_cfg.enabled;
 
@@ -1208,6 +1236,7 @@ pub async fn create_exam(
         leaderboard_mode: legacy_lb_mode,
         leaderboard_public: legacy_lb_public,
         leaderboard_config: Some(lb_cfg),
+        ranking_criteria: effective_ranking_criteria,
         sub_exam_config: Some(sub_cfg),
         access_password_hash,
         available_from: req.available_from.filter(|s| !s.trim().is_empty()),
@@ -1635,8 +1664,35 @@ pub async fn update_exam(
             set_doc.insert("review_policy", b);
         }
     }
-    if let Some(cfg) = req.leaderboard_config {
+    if let Some(criteria) = req.ranking_criteria {
+        if criteria.is_empty() {
+            return Err(AppError::bad_request("Phải chọn ít nhất 1 tiêu chí xếp hạng."));
+        }
+        let mut cfg = req
+            .leaderboard_config
+            .unwrap_or_else(|| existing.effective_leaderboard_config());
+        if let Some(en) = req.leaderboard_public {
+            cfg.enabled = en;
+        }
+        cfg.ranking_criteria = normalize_ranking_criteria(criteria);
         let norm = cfg.normalized();
+        let norm_criteria = norm.effective_ranking_criteria();
+        if let Ok(b) = mongodb::bson::to_bson(&norm_criteria) {
+            set_doc.insert("ranking_criteria", b);
+        }
+        if let Ok(b) = mongodb::bson::to_bson(&norm) {
+            set_doc.insert("leaderboard_config", b);
+        }
+        if let Ok(b) = mongodb::bson::to_bson(&norm.primary_as_legacy_mode()) {
+            set_doc.insert("leaderboard_mode", b);
+        }
+        set_doc.insert("leaderboard_public", norm.enabled);
+    } else if let Some(cfg) = req.leaderboard_config {
+        let norm = cfg.normalized();
+        let norm_criteria = norm.effective_ranking_criteria();
+        if let Ok(b) = mongodb::bson::to_bson(&norm_criteria) {
+            set_doc.insert("ranking_criteria", b);
+        }
         if let Ok(b) = mongodb::bson::to_bson(&norm) {
             set_doc.insert("leaderboard_config", b);
         }
@@ -1662,8 +1718,17 @@ pub async fn update_exam(
                 }
             }
             synced.priority_order = order;
+            synced.ranking_criteria = vec![
+                RankingCriterion::from_legacy_mode(next_mode),
+                RankingCriterion::FastestTime,
+            ];
         }
-        if let Ok(b) = mongodb::bson::to_bson(&synced.normalized()) {
+        let norm = synced.normalized();
+        let norm_criteria = norm.effective_ranking_criteria();
+        if let Ok(b) = mongodb::bson::to_bson(&norm_criteria) {
+            set_doc.insert("ranking_criteria", b);
+        }
+        if let Ok(b) = mongodb::bson::to_bson(&norm) {
             set_doc.insert("leaderboard_config", b);
         }
     }
@@ -2062,13 +2127,18 @@ pub async fn load_featured_exams_metas(db: &mongodb::Database) -> AppResult<Vec<
     let mut metas = Vec::with_capacity(raw_docs.len());
     for raw in raw_docs {
         if let Ok(item) = mongodb::bson::from_document::<ExamListItem>(raw) {
-            let lb_cfg = item
+            let mut lb_cfg = item
                 .leaderboard_config
                 .clone()
                 .map(|c| c.normalized())
                 .unwrap_or_else(|| {
                     LeaderboardConfig::from_legacy(item.leaderboard_mode, item.leaderboard_public)
                 });
+            if !item.ranking_criteria.is_empty() {
+                lb_cfg.ranking_criteria = normalize_ranking_criteria(item.ranking_criteria.clone());
+                lb_cfg = lb_cfg.normalized();
+            }
+            let ranking_criteria = lb_cfg.effective_ranking_criteria();
             let sub_cfg = item.sub_exam_config.clone().unwrap_or_default();
             let effective_q_count = if sub_cfg.enabled {
                 match sub_cfg.mode {
@@ -2113,6 +2183,7 @@ pub async fn load_featured_exams_metas(db: &mongodb::Database) -> AppResult<Vec<
                 leaderboard_mode: lb_cfg.primary_as_legacy_mode(),
                 leaderboard_public: lb_cfg.enabled,
                 leaderboard_config: lb_cfg,
+                ranking_criteria,
                 sub_exam_enabled: sub_cfg.enabled,
                 sub_exam_question_count: effective_q_count,
                 sub_exam_total_score: if sub_cfg.enabled {
@@ -2232,6 +2303,7 @@ pub fn exam_to_public_meta(exam: Exam) -> PublicExamMeta {
     };
 
     let lb_cfg = exam.effective_leaderboard_config();
+    let ranking_criteria = lb_cfg.effective_ranking_criteria();
     let sub_cfg = exam.effective_sub_exam_config();
     let effective_q_count = if sub_cfg.enabled {
         match sub_cfg.mode {
@@ -2279,6 +2351,7 @@ pub fn exam_to_public_meta(exam: Exam) -> PublicExamMeta {
         leaderboard_mode: lb_cfg.primary_as_legacy_mode(),
         leaderboard_public: lb_cfg.enabled,
         leaderboard_config: lb_cfg,
+        ranking_criteria,
         sub_exam_enabled: sub_cfg.enabled,
         sub_exam_question_count: effective_q_count,
         sub_exam_total_score: if sub_cfg.enabled { Some(sub_cfg.total_score) } else { None },
@@ -3771,6 +3844,132 @@ pub async fn get_leaderboard(
         .into_response())
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateRankingConfigRequest {
+    pub ranking_criteria: Vec<RankingCriterion>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub class: Option<String>,
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `PATCH /api/exams/{id}/ranking-config`
+/// Allows the exam creator (Teacher) or Admin to update dynamic ranking criteria directly
+/// from the Leaderboard view, persists to MongoDB, invalidates L1 cache, and returns the
+/// immediately recomputed leaderboard.
+pub async fn patch_exam_ranking_config(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateRankingConfigRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if req.ranking_criteria.is_empty() {
+        return Err(AppError::bad_request(
+            "Vui lòng chọn ít nhất 1 tiêu chí xếp hạng.",
+        ));
+    }
+    let db = state.db.get().await?;
+    let exam = load_exam_by_id_or_code_cached(&state, &db, id.trim()).await?;
+    if !can_manage_exam(&exam, &auth.user) {
+        return Err(AppError::forbidden(
+            "FORBIDDEN",
+            "Chỉ Giáo viên tạo đề hoặc Quản trị viên mới được chỉnh sửa luật xếp hạng.",
+        ));
+    }
+
+    let current_cfg = exam.effective_leaderboard_config();
+    let enabled = req.enabled.unwrap_or(current_cfg.enabled);
+    let lb_cfg = LeaderboardConfig::from_ranking_criteria(req.ranking_criteria, enabled);
+    let criteria = lb_cfg.effective_ranking_criteria();
+    let legacy_mode = lb_cfg.primary_as_legacy_mode();
+
+    let mut set_doc = doc! {
+        "leaderboard_public": lb_cfg.enabled,
+        "updated_at": now_iso(),
+    };
+    if let Ok(b) = mongodb::bson::to_bson(&criteria) {
+        set_doc.insert("ranking_criteria", b);
+    }
+    if let Ok(b) = mongodb::bson::to_bson(&lb_cfg) {
+        set_doc.insert("leaderboard_config", b);
+    }
+    if let Ok(b) = mongodb::bson::to_bson(&legacy_mode) {
+        set_doc.insert("leaderboard_mode", b);
+    }
+
+    measure_db(
+        db.col::<Exam>("exams")
+            .update_one(doc! { "id": &exam.id }, doc! { "$set": set_doc }),
+    )
+    .await?;
+
+    state
+        .cache
+        .invalidate_exam(&exam.share_code, &exam.id)
+        .await;
+    if let Some(slug) = exam.custom_slug.as_deref() {
+        if !slug.trim().is_empty() {
+            state.cache.invalidate_exam(slug, &exam.id).await;
+        }
+    }
+
+    let db_lb = db.clone();
+    let exam_id_lb = exam.id.clone();
+    let (subs_arc, _) = state
+        .cache
+        .get_or_load_coalesced(
+            &state.cache.exam_submissions_lb,
+            exam_id_lb.clone(),
+            move || async move {
+                let subs = measure_db(
+                    db_lb
+                        .col::<Submission>("submissions")
+                        .find(doc! { "exam_id": &exam_id_lb })
+                        .projection(doc! {
+                            "answers": 0,
+                            "question_results": 0,
+                            "question_timings": 0,
+                            "cheat_logs": 0,
+                            "variant_snapshot": 0,
+                        })
+                        .sort(doc! { "total_score_centi": -1, "duration_ms": 1, "submitted_at_ms": 1 }),
+                )
+                .await?
+                .try_collect::<Vec<_>>()
+                .await?;
+                Ok::<Arc<Vec<Submission>>, AppError>(Arc::new(subs))
+            },
+        )
+        .await
+        .map_err(|_| AppError::internal("Không thể tính lại bảng xếp hạng sau khi cập nhật."))?;
+
+    let mut lb = build_azota_leaderboard_v3(
+        &subs_arc,
+        &lb_cfg,
+        req.class.as_deref(),
+        req.q.as_deref(),
+        Some(&auth.user.id),
+        None,
+        None,
+        req.limit.or(Some(100)),
+    );
+    lb.exam_id = Some(exam.id.clone());
+    lb.can_manage_ranking = true;
+
+    Ok(Json(json!({
+        "ok": true,
+        "exam_id": exam.id,
+        "share_code": exam.share_code,
+        "ranking_criteria": lb.ranking_criteria,
+        "leaderboard_config": lb_cfg,
+        "leaderboard": lb,
+    })))
+}
+
 pub async fn get_analytics(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -3802,6 +4001,7 @@ pub async fn get_analytics(
         .await?;
     let analytics = compute_analytics(&exam.questions, &subs);
     let lb_cfg = exam.effective_leaderboard_config();
+    let ranking_criteria = lb_cfg.effective_ranking_criteria();
     let azota_lb = build_azota_leaderboard_v2(&subs, &lb_cfg, None, None, Some(&auth.user.id));
     let all_details: Vec<SubmissionDetail> = subs.iter().flat_map(|s| s.question_results.clone()).collect();
     let (cognitive_breakdown, topic_breakdown) = build_cognitive_and_topic_breakdown(&all_details);
@@ -3821,6 +4021,7 @@ pub async fn get_analytics(
         "share_code": exam.share_code,
         "leaderboard_mode": lb_cfg.primary_as_legacy_mode(),
         "leaderboard_config": lb_cfg,
+        "ranking_criteria": ranking_criteria,
         "sub_exam_config": exam.sub_exam_config,
         "total_submissions": analytics.total_submissions,
         "mean": analytics.mean,
@@ -4825,6 +5026,7 @@ pub fn build_remedial_practice_exam(
         leaderboard_mode: LeaderboardMode::BestAttempt,
         leaderboard_public: false,
         leaderboard_config: None,
+        ranking_criteria: default_ranking_criteria(),
         sub_exam_config: None,
         access_password_hash: None,
         available_from: None,
@@ -5738,6 +5940,7 @@ mod tests {
             leaderboard_mode: LeaderboardMode::BestAttempt,
             leaderboard_public: true,
             leaderboard_config: None,
+            ranking_criteria: default_ranking_criteria(),
             sub_exam_config: None,
             access_password_hash: Some("$argon2id$v=19$m=19456,t=2,p=1$SUPER_SECRET_HASH".into()),
             available_from: None,

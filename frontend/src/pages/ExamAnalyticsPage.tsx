@@ -983,6 +983,8 @@ export function ExamAnalyticsPage() {
             {data.share_code && (
               <LeaderboardPanel
                 shareCode={data.share_code}
+                examId={data.exam_id}
+                canManageRanking={true}
                 initialMode={data.leaderboard_mode || 'BEST_ATTEMPT'}
               />
             )}

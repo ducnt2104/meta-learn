@@ -2338,6 +2338,7 @@ export function ExamRoomPage() {
           {submittedTab === 'overview' && exam.leaderboard_public && (
             <LeaderboardPanel
               shareCode={exam.share_code}
+              examId={exam.id}
               initialMode={exam.leaderboard_mode}
               bountyPool={exam.bounty_pool}
             />
@@ -2807,6 +2808,7 @@ export function ExamRoomPage() {
           {submittedTab === 'leaderboard' && exam.leaderboard_public && (
             <LeaderboardPanel
               shareCode={exam.share_code}
+              examId={exam.id}
               initialMode={exam.leaderboard_mode}
               bountyPool={exam.bounty_pool}
             />
@@ -3325,6 +3327,7 @@ export function ExamRoomPage() {
           {submittedTab === 'overview' && exam.leaderboard_public && (
             <LeaderboardPanel
               shareCode={exam.share_code}
+              examId={exam.id}
               initialMode={exam.leaderboard_mode}
               bountyPool={exam.bounty_pool}
             />
@@ -3538,6 +3541,7 @@ export function ExamRoomPage() {
             </button>
             <LeaderboardPanel
               shareCode={exam.share_code}
+              examId={exam.id}
               initialMode={exam.leaderboard_mode}
               bountyPool={exam.bounty_pool}
             />

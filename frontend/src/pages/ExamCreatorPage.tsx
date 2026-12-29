@@ -2,9 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
-  ArrowDown,
   ArrowLeft,
-  ArrowUp,
   CheckCircle2,
   Download,
   Edit3,
@@ -24,7 +22,6 @@ import {
   ShieldAlert,
   Shuffle,
   Sparkles,
-  Trophy,
   Upload,
   Wand2,
   XCircle,
@@ -43,6 +40,7 @@ import {
   DEFAULT_EXAM_BOUNTY_POOL,
   ExamBountyPoolPanel,
 } from '@/components/exams/ExamBountyPoolPanel';
+import { RankingConfigEditor } from '@/components/exams/RankingConfigEditor';
 import {
   calculateRewardTiersEscrowTotals,
   type ExamBountyPoolV7,
@@ -83,9 +81,8 @@ import type {
   ExamMode,
   ExamSection,
   LeaderboardConfig,
-  LeaderboardCriterion,
-  LeaderboardTieBreaker,
   QuestionBank,
+  RankingCriterion,
   ReviewPolicy,
   ScoringRule,
   SectionScoringConfig,
@@ -96,13 +93,12 @@ import type {
 import {
   DEFAULT_ANTI_CHEAT,
   DEFAULT_LEADERBOARD_CONFIG,
+  DEFAULT_RANKING_CRITERIA,
   DEFAULT_SCORING_RULE,
   DEFAULT_SECTION_SCORING_CONFIG,
   DEFAULT_SUB_EXAM_CONFIG,
-  LEADERBOARD_CRITERION_LABELS,
-  LEADERBOARD_TIE_BREAKER_LABELS,
-  legacyModeToLeaderboardConfig,
-  normalizePriorityOrder,
+  normalizeRankingCriteria,
+  rankingCriteriaToLegacyPriority,
   REVIEW_POLICY_LABELS,
   SECTION_SHORT_LABELS,
   SHUFFLE_GROUPS_LABELS,
@@ -175,6 +171,9 @@ export function ExamCreatorPage() {
   const [reviewPolicy, setReviewPolicy] = useState<ReviewPolicy>('IMMEDIATE_FULL');
   const [leaderboardConfig, setLeaderboardConfig] = useState<LeaderboardConfig>(
     DEFAULT_LEADERBOARD_CONFIG
+  );
+  const [rankingCriteria, setRankingCriteria] = useState<RankingCriterion[]>(
+    DEFAULT_RANKING_CRITERIA
   );
   const [subExamConfig, setSubExamConfig] = useState<SubExamConfig>(DEFAULT_SUB_EXAM_CONFIG);
   const [redrawingFixed, setRedrawingFixed] = useState(false);
@@ -285,17 +284,24 @@ export function ExamCreatorPage() {
           res.review_policy ||
             (res.show_result_immediately === false ? 'SCORE_ONLY' : 'IMMEDIATE_FULL')
         );
-        if (res.leaderboard_config?.priority_order?.length) {
-          setLeaderboardConfig({
-            enabled: res.leaderboard_config.enabled ?? res.leaderboard_public ?? true,
-            priority_order: normalizePriorityOrder(res.leaderboard_config.priority_order),
-            tie_breaker: res.leaderboard_config.tie_breaker || 'duration_asc',
-          });
-        } else {
-          setLeaderboardConfig(
-            legacyModeToLeaderboardConfig(res.leaderboard_mode, res.leaderboard_public ?? true)
-          );
-        }
+        const resolvedCriteria =
+          Array.isArray(res.ranking_criteria) && res.ranking_criteria.length > 0
+            ? normalizeRankingCriteria(res.ranking_criteria)
+            : Array.isArray(res.leaderboard_config?.ranking_criteria) &&
+                res.leaderboard_config.ranking_criteria.length > 0
+              ? normalizeRankingCriteria(res.leaderboard_config.ranking_criteria)
+              : [...DEFAULT_RANKING_CRITERIA];
+        setRankingCriteria(resolvedCriteria);
+        setLeaderboardConfig({
+          enabled: res.leaderboard_config?.enabled ?? res.leaderboard_public ?? true,
+          priority_order: rankingCriteriaToLegacyPriority(resolvedCriteria),
+          tie_breaker:
+            resolvedCriteria.includes('earliest_submit') &&
+            !resolvedCriteria.includes('fastest_time')
+              ? 'submitted_asc'
+              : 'duration_asc',
+          ranking_criteria: resolvedCriteria,
+        });
         if (res.sub_exam_config) {
           setSubExamConfig({
             ...DEFAULT_SUB_EXAM_CONFIG,
@@ -695,14 +701,18 @@ export function ExamCreatorPage() {
     toast.success(`Đã lưu ${edited.length} câu hỏi vào Ngân hàng!`);
   };
 
-  const movePriority = (idx: number, delta: -1 | 1) => {
-    setLeaderboardConfig((prev) => {
-      const nextOrder = [...normalizePriorityOrder(prev.priority_order)];
-      const target = idx + delta;
-      if (target < 0 || target >= nextOrder.length) return prev;
-      [nextOrder[idx], nextOrder[target]] = [nextOrder[target], nextOrder[idx]];
-      return { ...prev, priority_order: nextOrder };
-    });
+  const handleRankingCriteriaChange = (next: RankingCriterion[]) => {
+    const clean = normalizeRankingCriteria(next);
+    setRankingCriteria(clean);
+    setLeaderboardConfig((prev) => ({
+      ...prev,
+      ranking_criteria: clean,
+      priority_order: rankingCriteriaToLegacyPriority(clean),
+      tie_breaker:
+        clean.includes('earliest_submit') && !clean.includes('fastest_time')
+          ? 'submitted_asc'
+          : 'duration_asc',
+    }));
   };
 
   const { sectionCounts, subExamSectionCounts } = JSON.parse(
@@ -840,6 +850,19 @@ export function ExamCreatorPage() {
       if (accessPassword.trim()) {
         payload.access_password = accessPassword.trim();
       }
+      const cleanRankingCriteria = normalizeRankingCriteria(rankingCriteria);
+      payload.ranking_criteria = cleanRankingCriteria;
+      payload.leaderboard_public = leaderboardConfig.enabled;
+      payload.leaderboard_config = {
+        enabled: leaderboardConfig.enabled,
+        priority_order: rankingCriteriaToLegacyPriority(cleanRankingCriteria),
+        tie_breaker:
+          cleanRankingCriteria.includes('earliest_submit') &&
+          !cleanRankingCriteria.includes('fastest_time')
+            ? 'submitted_asc'
+            : 'duration_asc',
+        ranking_criteria: cleanRankingCriteria,
+      };
       if (bountyPool.enabled || lockedBountyFunded > 0 || lockedBountyFundedMld > 0) {
         const mode = String(bountyPool.reward_mode || 'top_rank');
         if (mode === 'multi_tier') {
@@ -1204,109 +1227,15 @@ export function ExamCreatorPage() {
             </div>
           </div>
 
-          {/* 3-Metric Priority Leaderboard Config */}
-          <div className="rounded-xl border border-line bg-surface-muted/40 p-4 text-xs">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Trophy className="h-4 w-4 text-amber-500" />
-                <div>
-                  <p className="font-semibold text-ink">
-                    Cấu hình Bảng xếp hạng (Gộp 3 chỉ số · Thứ tự ưu tiên 1 → 2 → 3)
-                  </p>
-                  <p className="text-[11px] text-ink-muted">
-                    Hiển thị đủ 3 cột điểm (Cao nhất, Đầu tiên, Gần nhất) và sắp xếp theo thứ tự ưu tiên.
-                  </p>
-                </div>
-              </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1">
-                <input
-                  type="checkbox"
-                  checked={leaderboardConfig.enabled}
-                  onChange={(e) =>
-                    setLeaderboardConfig((p) => ({ ...p, enabled: e.target.checked }))
-                  }
-                />
-                <span>Công khai bảng xếp hạng</span>
-              </label>
-            </div>
-
-            <div className="grid items-start gap-3 md:grid-cols-[1.6fr_1fr]">
-              <div className="space-y-1.5">
-                {normalizePriorityOrder(leaderboardConfig.priority_order).map(
-                  (crit: LeaderboardCriterion, idx: number) => (
-                    <div
-                      key={crit}
-                      className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
-                        idx === 0
-                          ? 'border-accent-400 bg-accent-50/80 dark:border-accent-700 dark:bg-accent-950/40'
-                          : 'border-line bg-surface'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`inline-flex h-5 w-5 items-center justify-center rounded-full font-mono text-[11px] font-bold ${
-                            idx === 0
-                              ? 'bg-accent-600 text-white'
-                              : 'bg-surface-muted text-ink-secondary'
-                          }`}
-                        >
-                          {idx + 1}
-                        </span>
-                        <span className="font-semibold text-ink">
-                          Ưu tiên #{idx + 1}: {LEADERBOARD_CRITERION_LABELS[crit]}
-                        </span>
-                        {idx === 0 && <span className="badge-accent py-0 text-[10px]">Cột nổi bật</span>}
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => movePriority(idx, -1)}
-                          disabled={idx === 0}
-                          className="rounded border border-line p-1 hover:bg-surface-muted disabled:opacity-30"
-                          title="Tăng mức ưu tiên"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => movePriority(idx, 1)}
-                          disabled={idx === 2}
-                          className="rounded border border-line p-1 hover:bg-surface-muted disabled:opacity-30"
-                          title="Giảm mức ưu tiên"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  )
-                )}
-              </div>
-              <div className="space-y-1.5">
-                <label className="label text-[11px]">Tiêu chí phân hạng khi bằng điểm</label>
-                <select
-                  className="input text-xs"
-                  value={leaderboardConfig.tie_breaker}
-                  onChange={(e) =>
-                    setLeaderboardConfig((p) => ({
-                      ...p,
-                      tie_breaker: e.target.value as LeaderboardTieBreaker,
-                    }))
-                  }
-                >
-                  {(Object.keys(LEADERBOARD_TIE_BREAKER_LABELS) as LeaderboardTieBreaker[]).map(
-                    (tb) => (
-                      <option key={tb} value={tb}>
-                        {LEADERBOARD_TIE_BREAKER_LABELS[tb]}
-                      </option>
-                    )
-                  )}
-                </select>
-                <p className="text-[11px] text-ink-muted">
-                  Đồng hạng 1-2-2-4 khi bằng cả 3 điểm, thời gian làm và thời điểm nộp bài.
-                </p>
-              </div>
-            </div>
-          </div>
+          {/* Dynamic Multi-Criteria Ranking Config */}
+          <RankingConfigEditor
+            criteria={rankingCriteria}
+            onChange={handleRankingCriteriaChange}
+            enabled={leaderboardConfig.enabled}
+            onEnabledChange={(nextEnabled) =>
+              setLeaderboardConfig((p) => ({ ...p, enabled: nextEnabled }))
+            }
+          />
 
           <div className="grid gap-3 md:grid-cols-4 text-xs">
             <div>
