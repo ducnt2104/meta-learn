@@ -1858,6 +1858,21 @@ export const updateExamVisibility = (
     is_published?: boolean;
   }>(`/api/exams/${encodeURIComponent(examId)}/visibility`, payload);
 
+export const patchExamRankingConfig = (
+  examId: string,
+  payload: {
+    ranking_criteria: import('@/types/v2').RankingCriterion[];
+    enabled?: boolean;
+    class?: string;
+    q?: string;
+    limit?: number;
+  }
+) =>
+  api.patch<import('@/types/v2').UpdateRankingConfigResponse>(
+    `/api/exams/${encodeURIComponent(examId)}/ranking-config`,
+    payload
+  );
+
 export const softDeleteExam = (examId: string, permanent = false) =>
   api.delete<{ ok: boolean; soft_deleted?: boolean; permanent?: boolean; deleted_at?: string }>(
     `/api/exams/${encodeURIComponent(examId)}${permanent ? '?permanent=true' : ''}`

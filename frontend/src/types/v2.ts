@@ -6,6 +6,14 @@ export type ReviewPolicy = 'IMMEDIATE_FULL' | 'SCORE_ONLY' | 'AFTER_DEADLINE' | 
 export type LeaderboardMode = 'BEST_ATTEMPT' | 'FIRST_ATTEMPT' | 'LATEST_ATTEMPT';
 export type LeaderboardCriterion = 'highest' | 'first' | 'latest';
 export type LeaderboardTieBreaker = 'duration_asc' | 'submitted_asc';
+export type RankingCriterion =
+  | 'highest_score'
+  | 'latest_score'
+  | 'first_score'
+  | 'fastest_time'
+  | 'fewest_attempts'
+  | 'earliest_submit';
+export type RankingPresetId = 'speed_race' | 'mock_exam_first' | 'comprehensive' | 'custom';
 export type SubExamMode = 'total' | 'by_group';
 export type ShuffleGroupsMode = 'none' | 'all' | 'by_set';
 export type EducationLevel = 'TIEU_HOC' | 'THCS' | 'THPT' | 'DAI_HOC' | 'TU_HOC';
@@ -30,6 +38,162 @@ export interface LeaderboardConfig {
   enabled: boolean;
   priority_order: LeaderboardCriterion[];
   tie_breaker: LeaderboardTieBreaker;
+  ranking_criteria?: RankingCriterion[];
+}
+
+export const DEFAULT_RANKING_CRITERIA: RankingCriterion[] = ['highest_score', 'fastest_time'];
+
+export const ALL_RANKING_CRITERIA: RankingCriterion[] = [
+  'highest_score',
+  'latest_score',
+  'first_score',
+  'fastest_time',
+  'fewest_attempts',
+  'earliest_submit',
+];
+
+export const CIRCLED_PRIORITY_BADGES = ['①', '②', '③', '④', '⑤', '⑥'] as const;
+
+export function circledRankNum(index: number): string {
+  return CIRCLED_PRIORITY_BADGES[index] ?? `#${index + 1}`;
+}
+
+export interface RankingCriterionMeta {
+  key: RankingCriterion;
+  label: string;
+  shortLabel: string;
+  directionLabel: string;
+  description: string;
+  isScore: boolean;
+}
+
+export const RANKING_CRITERION_META: Record<RankingCriterion, RankingCriterionMeta> = {
+  highest_score: {
+    key: 'highest_score',
+    label: 'Điểm cao nhất',
+    shortLabel: 'Cao nhất',
+    directionLabel: 'Cao → Thấp',
+    description: 'Ưu tiên lượt thi có điểm số cao nhất trong tất cả các lần làm.',
+    isScore: true,
+  },
+  latest_score: {
+    key: 'latest_score',
+    label: 'Điểm gần nhất',
+    shortLabel: 'Gần nhất',
+    directionLabel: 'Cao → Thấp',
+    description: 'Xét điểm của lượt nộp bài gần đây nhất.',
+    isScore: true,
+  },
+  first_score: {
+    key: 'first_score',
+    label: 'Điểm lần đầu tiên',
+    shortLabel: 'Đầu tiên',
+    directionLabel: 'Cao → Thấp',
+    description: 'Chỉ tính điểm lượt thi đầu tiên (chuẩn thi thử 1 lần).',
+    isScore: true,
+  },
+  fastest_time: {
+    key: 'fastest_time',
+    label: 'Thời gian nhanh nhất',
+    shortLabel: 'Thời gian',
+    directionLabel: 'Nhanh → Chậm',
+    description:
+      'So sánh thời gian khớp với tiêu chí điểm ngay trước đó (cùng điểm cao nhất thì ai nhanh hơn xếp trên).',
+    isScore: false,
+  },
+  fewest_attempts: {
+    key: 'fewest_attempts',
+    label: 'Ít lượt làm nhất',
+    shortLabel: 'Ít lượt',
+    directionLabel: 'Ít → Nhiều',
+    description: 'Ưu tiên thí sinh đạt kết quả với ít lần làm lại hơn.',
+    isScore: false,
+  },
+  earliest_submit: {
+    key: 'earliest_submit',
+    label: 'Nộp bài sớm nhất',
+    shortLabel: 'Nộp sớm',
+    directionLabel: 'Sớm → Muộn',
+    description: 'Tiêu chí phụ mặc định cuối cùng khi mọi tiêu chí trên đều bằng nhau.',
+    isScore: false,
+  },
+};
+
+export interface RankingPreset {
+  id: Exclude<RankingPresetId, 'custom'>;
+  name: string;
+  badge?: string;
+  description: string;
+  criteria: RankingCriterion[];
+}
+
+export const RANKING_PRESETS: RankingPreset[] = [
+  {
+    id: 'speed_race',
+    name: 'Đua Top Tốc Độ',
+    badge: 'Khuyên dùng',
+    description: 'Điểm cao nhất + làm nhanh nhất là vượt lên Top 1 ngay lập tức.',
+    criteria: ['highest_score', 'fastest_time'],
+  },
+  {
+    id: 'mock_exam_first',
+    name: 'Chuẩn Thi Thử (1 Lần)',
+    description: 'Xếp hạng theo Điểm lần đầu tiên + Thời gian nhanh nhất.',
+    criteria: ['first_score', 'fastest_time'],
+  },
+  {
+    id: 'comprehensive',
+    name: 'Toàn Diện',
+    description: 'Điểm cao nhất → Điểm gần nhất → Thời gian nhanh nhất.',
+    criteria: ['highest_score', 'latest_score', 'fastest_time'],
+  },
+];
+
+export function normalizeRankingCriteria(raw?: RankingCriterion[] | null): RankingCriterion[] {
+  const valid = new Set<string>(ALL_RANKING_CRITERIA);
+  const out: RankingCriterion[] = [];
+  for (const c of raw || []) {
+    if (valid.has(c) && !out.includes(c)) {
+      out.push(c);
+    }
+  }
+  return out.length > 0 ? out : [...DEFAULT_RANKING_CRITERIA];
+}
+
+export function detectRankingPreset(criteria?: RankingCriterion[] | null): RankingPresetId {
+  const norm = normalizeRankingCriteria(criteria);
+  for (const preset of RANKING_PRESETS) {
+    if (
+      preset.criteria.length === norm.length &&
+      preset.criteria.every((c, idx) => c === norm[idx])
+    ) {
+      return preset.id;
+    }
+  }
+  return 'custom';
+}
+
+export function formatRankingRuleSummary(criteria?: RankingCriterion[] | null): string {
+  const norm = normalizeRankingCriteria(criteria);
+  return norm
+    .map((c, idx) => `${circledRankNum(idx)} ${RANKING_CRITERION_META[c].label}`)
+    .join(' → ');
+}
+
+export function rankingCriteriaToLegacyPriority(
+  criteria?: RankingCriterion[] | null
+): LeaderboardCriterion[] {
+  const norm = normalizeRankingCriteria(criteria);
+  const out: LeaderboardCriterion[] = [];
+  for (const c of norm) {
+    if (c === 'highest_score' && !out.includes('highest')) out.push('highest');
+    if (c === 'first_score' && !out.includes('first')) out.push('first');
+    if (c === 'latest_score' && !out.includes('latest')) out.push('latest');
+  }
+  for (const fallback of DEFAULT_PRIORITY_ORDER) {
+    if (!out.includes(fallback)) out.push(fallback);
+  }
+  return out;
 }
 
 export const DEFAULT_PRIORITY_ORDER: LeaderboardCriterion[] = ['highest', 'first', 'latest'];
@@ -38,6 +202,7 @@ export const DEFAULT_LEADERBOARD_CONFIG: LeaderboardConfig = {
   enabled: true,
   priority_order: ['highest', 'first', 'latest'],
   tie_breaker: 'duration_asc',
+  ranking_criteria: [...DEFAULT_RANKING_CRITERIA],
 };
 
 export function normalizePriorityOrder(raw?: LeaderboardCriterion[]): LeaderboardCriterion[] {
@@ -287,19 +452,36 @@ export interface ExamLeaderboardEntry {
   latest_duration_seconds: number;
   latest_submitted_at: string;
   attempt_count: number;
+  gap_to_above_score_centi?: number | null;
+  gap_to_above_seconds?: number | null;
+  chasing_rank?: number | null;
+  gap_to_top1_score_centi?: number | null;
+  gap_to_top1_seconds?: number | null;
 }
 
 export interface ExamLeaderboardResponse {
+  exam_id?: string | null;
   mode: LeaderboardMode;
   enabled: boolean;
+  ranking_criteria?: RankingCriterion[];
   priority_order: LeaderboardCriterion[];
   tie_breaker: LeaderboardTieBreaker;
+  can_manage_ranking?: boolean;
   total_participants: number;
   viewer_rank?: number | null;
   entries: ExamLeaderboardEntry[];
   available_classes: string[];
   next_cursor?: string | null;
   has_more?: boolean;
+}
+
+export interface UpdateRankingConfigResponse {
+  ok: boolean;
+  exam_id: string;
+  share_code: string;
+  ranking_criteria: RankingCriterion[];
+  leaderboard_config: LeaderboardConfig;
+  leaderboard: ExamLeaderboardResponse;
 }
 
 export interface ExtractedMediaRef {

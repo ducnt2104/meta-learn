@@ -3211,6 +3211,7 @@ mod tests {
             leaderboard_mode: crate::models::LeaderboardMode::BestAttempt,
             leaderboard_public: true,
             leaderboard_config: None,
+        ranking_criteria: crate::models::default_ranking_criteria(),
             sub_exam_config: None,
             access_password_hash: pass_hash.map(str::to_string),
             available_from: None,

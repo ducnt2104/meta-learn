@@ -623,6 +623,9 @@ pub struct Exam {
     /// v2.6 Azota 3-metric priority leaderboard config (optional for legacy Mongo docs).
     #[serde(default)]
     pub leaderboard_config: Option<LeaderboardConfig>,
+    /// Dynamic Multi-Criteria Leaderboard ranking criteria (default: `["highest_score", "fastest_time"]`).
+    #[serde(default = "default_ranking_criteria")]
+    pub ranking_criteria: Vec<RankingCriterion>,
     /// v2.6 Azota random sub-exam & group shuffle config (optional for legacy Mongo docs).
     #[serde(default)]
     pub sub_exam_config: Option<SubExamConfig>,
@@ -666,11 +669,25 @@ pub struct Exam {
 }
 
 impl Exam {
-    pub fn effective_leaderboard_config(&self) -> LeaderboardConfig {
-        match self.leaderboard_config.clone() {
-            Some(cfg) => cfg.normalized(),
-            None => LeaderboardConfig::from_legacy(self.leaderboard_mode, self.leaderboard_public),
+    pub fn effective_ranking_criteria(&self) -> Vec<RankingCriterion> {
+        if !self.ranking_criteria.is_empty() {
+            return normalize_ranking_criteria(self.ranking_criteria.clone());
         }
+        if let Some(ref cfg) = self.leaderboard_config {
+            if !cfg.ranking_criteria.is_empty() {
+                return normalize_ranking_criteria(cfg.ranking_criteria.clone());
+            }
+        }
+        default_ranking_criteria()
+    }
+
+    pub fn effective_leaderboard_config(&self) -> LeaderboardConfig {
+        let mut cfg = match self.leaderboard_config.clone() {
+            Some(c) => c,
+            None => LeaderboardConfig::from_legacy(self.leaderboard_mode, self.leaderboard_public),
+        };
+        cfg.ranking_criteria = self.effective_ranking_criteria();
+        cfg.normalized()
     }
 
     pub fn effective_sub_exam_config(&self) -> SubExamConfig {

@@ -18,6 +18,7 @@ import type {
   LeaderboardMode,
   MindmapNode,
   QuestionType,
+  RankingCriterion,
   ReviewPolicy,
   RubricCriterion,
   ScoringRule,
@@ -474,6 +475,7 @@ export interface Exam {
   leaderboard_mode?: LeaderboardMode;
   leaderboard_public?: boolean;
   leaderboard_config?: LeaderboardConfig | null;
+  ranking_criteria?: RankingCriterion[];
   sub_exam_config?: SubExamConfig | null;
   available_from?: string | null;
   available_to?: string | null;
@@ -523,6 +525,7 @@ export interface PublicExamResponse {
   leaderboard_mode?: LeaderboardMode;
   leaderboard_public?: boolean;
   leaderboard_config?: LeaderboardConfig;
+  ranking_criteria?: RankingCriterion[];
   sub_exam_enabled?: boolean;
   sub_exam_question_count?: number;
   sub_exam_total_score?: number | null;
@@ -686,6 +689,7 @@ export interface ExamAnalytics {
   share_code?: string;
   leaderboard_mode?: LeaderboardMode;
   leaderboard_config?: LeaderboardConfig;
+  ranking_criteria?: RankingCriterion[];
   sub_exam_config?: SubExamConfig | null;
   total_submissions: number;
   mean: number;
