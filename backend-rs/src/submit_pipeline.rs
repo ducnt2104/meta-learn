@@ -1,22 +1,23 @@
-//! Bounded Async Exam Submit Post-Processing Pipeline (`submit_pipeline`):
-//! - Keeps `POST /api/public/exams/{code}/submit` Critical Path strictly to `<= 2` MongoDB RTTs
-//!   (atomic claim + `submissions.insert_one`), slashing submit latency from ~1520ms -> <180ms P50.
-//! - Offloads ALL non-blocking post-submit tasks (idempotent MLC/MLD score reward, Top 1–3 MLD &
-//!   bounty scan, cheat_logs attachment, Pet XP, Quests/Study Pass progress, Mistake Notebook,
-//!   AI essay grading, exam stats, snapshot pruning, leaderboard cache invalidation, audit log)
-//!   into a bounded `mpsc::channel(2048)` with concurrency cap (`Semaphore(8)`), exponential
-//!   backoff retries (up to 3 attempts), real-time queue depth telemetry, and graceful shutdown drain.
+//! Bounded Async Exam Submit Write-Behind & Post-Processing Pipeline (`submit_pipeline`):
+//! - Enables TRUE Rust In-Memory Grading (`< 15 ms` P95, 0 MongoDB RTTs on warm RAM path) on
+//!   `POST /api/public/exams/{code}/submit` by offloading BOTH primary DB persistence
+//!   (`exam_attempts` submitted mark + `submissions.insert_one` with exponential backoff retries)
+//!   AND all secondary post-submit work (idempotent MLC/MLD score reward, Top 1–3 MLD & bounty scan,
+//!   cheat_logs merge, Pet XP, Quests/Study Pass, Mistake Notebook, AI essay grading, exam stats,
+//!   snapshot pruning, audit log) into a bounded `mpsc::channel(2048)` with concurrency cap
+//!   (`Semaphore(8)`), exponential backoff retries, real-time telemetry, and graceful shutdown drain.
 
 use crate::bounty::{award_exam_score_reward_fast, process_post_submit_top_rank_rewards};
 use crate::cache::AppCache;
 use crate::cpu_guard::measure_db;
 use crate::db_collections::ConsolidatedDbExt;
-use crate::models::{CheatLogEntry, Exam, Submission};
+use crate::models::{CheatLogEntry, Exam, ExamAttempt, Submission};
 use crate::state::AppState;
 use crate::worker::BgJob;
 use futures_util::TryStreamExt;
 use mongodb::bson::doc;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +26,8 @@ use tokio::task::{JoinHandle, JoinSet};
 
 pub const SUBMIT_PIPELINE_CAPACITY: usize = 2048;
 pub const SUBMIT_PIPELINE_MAX_CONCURRENCY: usize = 8;
+const MAX_PERSIST_RETRIES: usize = 5;
+const PERSIST_RETRY_BACKOFFS_MS: [u64; 5] = [100, 300, 800, 1800, 3500];
 const MAX_REWARD_RETRIES: usize = 3;
 const RETRY_BACKOFFS_MS: [u64; 3] = [150, 450, 1200];
 
@@ -43,6 +46,15 @@ pub struct SubmitPostProcessJob {
     pub has_cheat_activity: bool,
     pub has_healthy_ai: bool,
     pub pending_essay_question_ids: Vec<String>,
+    /// When `Some`, the pipeline asynchronously persists `submission` and marks `exam_attempts`
+    /// as submitted with retries & `E11000` idempotency (zero DB wait on HTTP submit path!).
+    pub persist_submission: Option<Box<Submission>>,
+    pub mark_attempt_submitted: bool,
+    pub submitted_at_ms: i64,
+    /// Fresh cheat logs drained from `CheatLogBatcher` in-RAM ring buffer right at submit time.
+    pub inline_cheat_logs: Vec<CheatLogEntry>,
+    /// True when `exam_submissions_lb` was already write-through updated in RAM at submit time.
+    pub lb_updated_in_ram: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -184,16 +196,119 @@ impl SubmitPipelineHandle {
     }
 }
 
-/// Runs post-submit tasks with exponential backoff retries on the idempotent MLC reward step.
+/// Runs async write-behind submission persistence + post-submit tasks with exponential backoff retries.
 async fn execute_submit_post_process(
     state: &AppState,
-    job: SubmitPostProcessJob,
+    mut job: SubmitPostProcessJob,
     metrics: &SubmitQueueMetrics,
 ) -> bool {
     let mut all_ok = true;
 
-    // 1. Invalidate ONLY leaderboard namespace (keep `exams_by_code` & `exam_answer_keys` HOT!)
-    state.cache.invalidate_leaderboard(&job.exam.id).await;
+    let Ok(db) = state.db.get().await else {
+        tracing::error!(
+            submission_id = %job.submission_id,
+            "SubmitPipeline could not acquire MongoDB connection"
+        );
+        return false;
+    };
+
+    // 0. Durable Write-Behind Persistence of `exam_attempts` + `submissions` (with retries + E11000 idempotency!)
+    let mut embedded_cheat_ids: HashSet<String> = HashSet::new();
+    if let Some(mut sub) = job.persist_submission.take() {
+        if !job.inline_cheat_logs.is_empty() {
+            for log in &job.inline_cheat_logs {
+                if embedded_cheat_ids.insert(log.id.clone()) {
+                    sub.cheat_logs.push(log.clone());
+                }
+            }
+            sub.cheat_logs.sort_by_key(|l| l.timestamp_ms);
+        }
+
+        let mut persisted = false;
+        for attempt_idx in 0..MAX_PERSIST_RETRIES {
+            let att_fut = async {
+                if !job.mark_attempt_submitted {
+                    return Ok(());
+                }
+                measure_db(db.col::<ExamAttempt>("exam_attempts").update_one(
+                    doc! { "attempt_id": &job.attempt_id, "exam_id": &job.exam.id },
+                    doc! {
+                        "$set": {
+                            "submitted": true,
+                            "submitted_at_ms": job.submitted_at_ms,
+                            "cheat_violation_count": sub.tab_switch_count as i64,
+                        },
+                        "$unset": { "ttl_expires_at": "" }
+                    },
+                ))
+                .await
+                .map(|_| ())
+            };
+            let sub_fut = async {
+                match measure_db(db.col::<Submission>("submissions").insert_one(&*sub)).await {
+                    Ok(_) => Ok(()),
+                    Err(e) => {
+                        let s = e.to_string();
+                        if s.contains("E11000") || s.contains("duplicate key") {
+                            Ok(())
+                        } else {
+                            Err(e)
+                        }
+                    }
+                }
+            };
+
+            let (att_res, sub_res) = tokio::join!(att_fut, sub_fut);
+            if let Err(ref e) = att_res {
+                tracing::warn!(
+                    attempt = attempt_idx + 1,
+                    attempt_id = %job.attempt_id,
+                    error = %e,
+                    "SubmitPipeline attempt mark-submitted retry"
+                );
+            }
+            match sub_res {
+                Ok(()) => {
+                    persisted = true;
+                    break;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        attempt = attempt_idx + 1,
+                        submission_id = %job.submission_id,
+                        error = %err,
+                        "SubmitPipeline submissions.insert_one failed; retrying"
+                    );
+                }
+            }
+            if attempt_idx + 1 < MAX_PERSIST_RETRIES {
+                metrics.retried.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(PERSIST_RETRY_BACKOFFS_MS[attempt_idx]))
+                    .await;
+            }
+        }
+        if !persisted {
+            tracing::error!(
+                submission_id = %job.submission_id,
+                attempt_id = %job.attempt_id,
+                "CRITICAL: SubmitPipeline exhausted retries persisting submission!"
+            );
+            return false;
+        }
+    }
+
+    // 1. Keep `exams_by_code`, `exam_answer_keys`, and write-through `exam_submissions_lb` HOT!
+    if !job.lb_updated_in_ram {
+        state.cache.invalidate_leaderboard(&job.exam.id).await;
+    }
+    state
+        .cache
+        .bump_public_exam_attempts_in_ram(&job.exam.id)
+        .await;
+    state
+        .cache
+        .invalidate_teacher_stats(&job.exam.creator_id)
+        .await;
 
     // 2. Dispatch BgWorker durable jobs (Essay AI grading, Mistake Notebook, Prune Snapshot, Stats, Audit)
     if job.has_healthy_ai {
@@ -229,19 +344,13 @@ async fn execute_submit_post_process(
         actor: Some(job.student_name.clone()),
     });
 
-    let Ok(db) = state.db.get().await else {
-        tracing::error!(
-            submission_id = %job.submission_id,
-            "SubmitPipeline could not acquire MongoDB connection"
-        );
-        return false;
-    };
-
-    // 3. Patch cheat_logs ONLY if student actually had cheat activity (skips wasted DB query for clean attempts!)
+    // 3. Patch cheat_logs ONLY if student actually had cheat activity (merges DB + in-RAM logs cleanly!)
     let cheat_fut = async {
         if !job.has_cheat_activity {
             return;
         }
+        let mut merged: Vec<CheatLogEntry> = job.inline_cheat_logs.clone();
+        let mut seen_ids: HashSet<String> = merged.iter().map(|l| l.id.clone()).collect();
         if let Ok(cur) = measure_db(
             db.col::<CheatLogEntry>("cheat_logs")
                 .find(doc! { "attempt_id": &job.attempt_id })
@@ -249,23 +358,30 @@ async fn execute_submit_post_process(
         )
         .await
         {
-            let logs: Vec<CheatLogEntry> = cur.try_collect().await.unwrap_or_default();
-            if !logs.is_empty() {
-                if let Ok(bson_logs) = mongodb::bson::to_bson(&logs) {
-                    if let Err(e) = measure_db(
-                        db.col::<Submission>("submissions").update_one(
-                            doc! { "id": &job.submission_id },
-                            doc! { "$set": { "cheat_logs": bson_logs } },
-                        ),
-                    )
-                    .await
-                    {
-                        tracing::warn!(
-                            submission_id = %job.submission_id,
-                            error = %e,
-                            "SubmitPipeline failed to patch cheat_logs onto submission"
-                        );
-                    }
+            let db_logs: Vec<CheatLogEntry> = cur.try_collect().await.unwrap_or_default();
+            for log in db_logs {
+                if seen_ids.insert(log.id.clone()) {
+                    merged.push(log);
+                }
+            }
+        }
+        // Skip redundant DB write if all logs were already embedded during insert_one
+        if !merged.is_empty() && merged.len() > embedded_cheat_ids.len() {
+            merged.sort_by_key(|l| l.timestamp_ms);
+            if let Ok(bson_logs) = mongodb::bson::to_bson(&merged) {
+                if let Err(e) = measure_db(
+                    db.col::<Submission>("submissions").update_one(
+                        doc! { "id": &job.submission_id },
+                        doc! { "$set": { "cheat_logs": bson_logs } },
+                    ),
+                )
+                .await
+                {
+                    tracing::warn!(
+                        submission_id = %job.submission_id,
+                        error = %e,
+                        "SubmitPipeline failed to patch cheat_logs onto submission"
+                    );
                 }
             }
         }

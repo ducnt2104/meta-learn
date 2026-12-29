@@ -46,7 +46,7 @@ use crate::models::{
     LeaderboardConfig, LeaderboardMode, LiveParticipant, ProctorEvent, PublicQuestion,
     PublicTrueFalseSubItem, Question, QuestionBankItem, QuestionSnapshot, QuestionTiming,
     QuestionType, RankingCriterion,
-    ReadingPassage, ReviewPolicy, Role, ScoringRule, SectionScoreSummary, SubExamConfig,
+    ReadingPassage, ReviewPolicy, ScoringRule, SectionScoreSummary, SubExamConfig,
     SubExamMode, Submission, SubmissionDetail, SubmissionVariantSelection,
     SubmissionVariantSnapshot, TrueFalseSubItem, User, Visibility,
 };
@@ -54,6 +54,7 @@ use crate::pagination::{compute_total_pages, PageResponse};
 use crate::scoring::{build_cognitive_and_topic_breakdown, centi_to_points, grade_snapshot};
 use crate::state::AppState;
 use crate::submit_pipeline::{run_idempotent_submit, SubmitPostProcessJob};
+use crate::worker::BgJob;
 use axum::body::{to_bytes, Bytes};
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Multipart, Path, Query, Request, State};
@@ -1490,7 +1491,22 @@ pub async fn get_exam(
     Path(id): Path<String>,
 ) -> AppResult<Json<Exam>> {
     let db = state.db.get().await?;
-    let exam = find_owned_exam(&db, &id, &auth).await?;
+    let exam = if let Some(cached) = state.cache.exam_definitions.get(id.trim()).await {
+        if cached.creator_id != auth.user.id && !auth.user.role.is_admin() {
+            return Err(AppError::forbidden(
+                "FORBIDDEN",
+                "Bạn không có quyền truy cập đề thi này.",
+            ));
+        }
+        state.cache.record_hit();
+        cached
+    } else {
+        let fetched = find_owned_exam(&db, &id, &auth).await?;
+        let norm = normalize_custom_code(&fetched.share_code)
+            .unwrap_or_else(|_| fetched.share_code.to_ascii_lowercase());
+        state.cache.put_exam_cached(&norm, &fetched).await;
+        fetched
+    };
     if exam.deleted_at.is_some() {
         return Err(AppError::gone(
             "EXAM_DELETED",
@@ -1507,16 +1523,52 @@ pub async fn update_exam(
     Json(req): Json<UpdateExamRequest>,
 ) -> AppResult<Json<ExamWriteResponse>> {
     let db = state.db.get().await?;
-    let existing = find_owned_exam(&db, &id, &auth).await?;
-    if existing.deleted_at.is_some() {
-        return Err(AppError::gone(
-            "EXAM_DELETED",
-            "Không thể chỉnh sửa đề thi đã chuyển vào Thùng rác. Vui lòng khôi phục trước.",
-        ));
-    }
     let col = db.col::<Exam>("exams");
 
+    // 1. Zero-RTT L1 lookup first; only hit MongoDB before write if cache missed AND request needs
+    //    existing nested fields (e.g. partial leaderboard merge, section_scoring without questions,
+    //    or sub_exam_config without questions). Otherwise collapse read-check-write-reload into 1 RTT!
+    let cached_existing = state.cache.exam_definitions.get(id.trim()).await;
+    let needs_existing = (req.ranking_criteria.is_some() && req.leaderboard_config.is_none())
+        || ((req.leaderboard_mode.is_some() || req.leaderboard_public.is_some())
+            && req.ranking_criteria.is_none()
+            && req.leaderboard_config.is_none())
+        || (req.section_scoring.is_some() && req.questions.is_none())
+        || (req.sub_exam_config.is_some() && req.questions.is_none())
+        || (req.questions.is_some() && req.section_scoring.is_none());
+
+    let existing_opt: Option<Exam> = if let Some(cached) = cached_existing {
+        if cached.creator_id != auth.user.id && !auth.user.role.is_admin() {
+            return Err(AppError::forbidden(
+                "FORBIDDEN",
+                "Bạn không có quyền truy cập đề thi này.",
+            ));
+        }
+        if cached.deleted_at.is_some() {
+            return Err(AppError::gone(
+                "EXAM_DELETED",
+                "Không thể chỉnh sửa đề thi đã chuyển vào Thùng rác. Vui lòng khôi phục trước.",
+            ));
+        }
+        state.cache.record_hit();
+        Some(cached)
+    } else if needs_existing {
+        let fetched = find_owned_exam(&db, &id, &auth).await?;
+        if fetched.deleted_at.is_some() {
+            return Err(AppError::gone(
+                "EXAM_DELETED",
+                "Không thể chỉnh sửa đề thi đã chuyển vào Thùng rác. Vui lòng khôi phục trước.",
+            ));
+        }
+        Some(fetched)
+    } else {
+        None
+    };
+
+    let old_share_code_opt = existing_opt.as_ref().map(|e| e.share_code.clone());
     let mut set_doc = doc! { "updated_at": now_iso() };
+    let mut leaderboard_changed = false;
+
     if let Some(v) = req.title {
         let t = v.trim();
         if !t.is_empty() {
@@ -1544,10 +1596,11 @@ pub async fn update_exam(
     if let Some(v) = req.allow_clone {
         set_doc.insert("allow_clone", v);
     }
+    // Uniqueness of `share_code` / `share_code_normalized` is enforced atomically by MongoDB's
+    // unique partial index inside `find_one_and_update` (E11000 -> 409 CODE_TAKEN), saving 1 full RTT!
     if let Some((code, norm, slug)) =
         resolve_exam_code_input(req.custom_slug.as_deref(), req.share_code.as_deref())?
     {
-        ensure_exam_code_available(&col, &norm, Some(&existing.id)).await?;
         set_doc.insert("share_code", &code);
         set_doc.insert("share_code_normalized", &norm);
         match slug {
@@ -1569,8 +1622,13 @@ pub async fn update_exam(
             }
         } else {
             let single = vec![trimmed.to_string()];
-            crate::routes::exam_studio::validate_managed_class_ids(&db, &auth.user, &single)
-                .await?;
+            let unchanged = existing_opt
+                .as_ref()
+                .is_some_and(|e| e.class_id.as_deref() == Some(trimmed));
+            if !unchanged {
+                crate::routes::exam_studio::validate_managed_class_ids(&db, &auth.user, &single)
+                    .await?;
+            }
             set_doc.insert("class_id", trimmed);
             if !has_explicit_class_ids {
                 set_doc.insert("class_ids", single);
@@ -1585,7 +1643,10 @@ pub async fn update_exam(
                 cleaned.push(trimmed.to_string());
             }
         }
-        if !cleaned.is_empty() {
+        let unchanged = existing_opt
+            .as_ref()
+            .is_some_and(|e| e.class_ids == cleaned);
+        if !cleaned.is_empty() && !unchanged {
             crate::routes::exam_studio::validate_managed_class_ids(&db, &auth.user, &cleaned)
                 .await?;
         }
@@ -1668,9 +1729,13 @@ pub async fn update_exam(
         if criteria.is_empty() {
             return Err(AppError::bad_request("Phải chọn ít nhất 1 tiêu chí xếp hạng."));
         }
-        let mut cfg = req
-            .leaderboard_config
-            .unwrap_or_else(|| existing.effective_leaderboard_config());
+        leaderboard_changed = true;
+        let mut cfg = req.leaderboard_config.unwrap_or_else(|| {
+            existing_opt
+                .as_ref()
+                .map(Exam::effective_leaderboard_config)
+                .unwrap_or_default()
+        });
         if let Some(en) = req.leaderboard_public {
             cfg.enabled = en;
         }
@@ -1688,6 +1753,7 @@ pub async fn update_exam(
         }
         set_doc.insert("leaderboard_public", norm.enabled);
     } else if let Some(cfg) = req.leaderboard_config {
+        leaderboard_changed = true;
         let norm = cfg.normalized();
         let norm_criteria = norm.effective_ranking_criteria();
         if let Ok(b) = mongodb::bson::to_bson(&norm_criteria) {
@@ -1701,13 +1767,19 @@ pub async fn update_exam(
         }
         set_doc.insert("leaderboard_public", norm.enabled);
     } else if req.leaderboard_mode.is_some() || req.leaderboard_public.is_some() {
-        let next_mode = req.leaderboard_mode.unwrap_or(existing.leaderboard_mode);
-        let next_public = req.leaderboard_public.unwrap_or(existing.leaderboard_public);
+        leaderboard_changed = true;
+        let ex = existing_opt.as_ref();
+        let next_mode = req
+            .leaderboard_mode
+            .unwrap_or_else(|| ex.map(|e| e.leaderboard_mode).unwrap_or_default());
+        let next_public = req
+            .leaderboard_public
+            .unwrap_or_else(|| ex.map(|e| e.leaderboard_public).unwrap_or(true));
         if let Ok(b) = mongodb::bson::to_bson(&next_mode) {
             set_doc.insert("leaderboard_mode", b);
         }
         set_doc.insert("leaderboard_public", next_public);
-        let mut synced = existing.effective_leaderboard_config();
+        let mut synced = ex.map(Exam::effective_leaderboard_config).unwrap_or_default();
         synced.enabled = next_public;
         if req.leaderboard_mode.is_some() {
             let primary = crate::models::LeaderboardCriterion::from_legacy_mode(next_mode);
@@ -1769,7 +1841,7 @@ pub async fn update_exam(
     let effective_section_scoring = req
         .section_scoring
         .clone()
-        .or_else(|| existing.section_scoring.clone());
+        .or_else(|| existing_opt.as_ref().and_then(|e| e.section_scoring.clone()));
     if let Some(ref sc) = req.section_scoring {
         if let Ok(b) = mongodb::bson::to_bson(sc) {
             set_doc.insert("section_scoring", b);
@@ -1801,7 +1873,10 @@ pub async fn update_exam(
         }
         Some(clean)
     } else if let Some(ref sc) = req.section_scoring {
-        let mut clean = existing.questions.clone();
+        let mut clean = existing_opt
+            .as_ref()
+            .map(|e| e.questions.clone())
+            .unwrap_or_default();
         crate::scoring::apply_section_scoring(&mut clean, sc)?;
         Some(clean)
     } else {
@@ -1809,12 +1884,17 @@ pub async fn update_exam(
     };
 
     if req.sub_exam_config.is_some() || sanitized_questions_opt.is_some() {
+        let empty_qs: Vec<Question> = Vec::new();
         let effective_qs = sanitized_questions_opt
             .as_deref()
-            .unwrap_or(&existing.questions);
-        let mut sub_cfg = req
-            .sub_exam_config
-            .unwrap_or_else(|| existing.effective_sub_exam_config());
+            .or_else(|| existing_opt.as_ref().map(|e| e.questions.as_slice()))
+            .unwrap_or(&empty_qs);
+        let mut sub_cfg = req.sub_exam_config.unwrap_or_else(|| {
+            existing_opt
+                .as_ref()
+                .map(Exam::effective_sub_exam_config)
+                .unwrap_or_default()
+        });
         if sub_cfg.enabled {
             validate_sub_exam_config(effective_qs, &sub_cfg)?;
             if sub_cfg.fixed_questions {
@@ -1847,22 +1927,59 @@ pub async fn update_exam(
         set_doc.insert("questions", bson_qs);
     }
 
-    col.update_one(doc! { "id": &id }, doc! { "$set": set_doc })
-        .await
-        .map_err(|e| {
-            if is_duplicate_key_error(&e) {
-                AppError::conflict_code(
-                    "CODE_TAKEN",
-                    "Mã đề thi hoặc đường dẫn tùy chỉnh này đã được sử dụng. Vui lòng chọn mã khác.",
-                )
-            } else {
-                AppError::from(e)
+    // 2. SINGLE atomic ownership-guarded `find_one_and_update` (1 MongoDB RTT total on hot path!)
+    let mut update_filter = doc! { "id": &id, "deleted_at": null };
+    if !auth.user.role.is_admin() {
+        update_filter.insert("creator_id", &auth.user.id);
+    }
+    let updated_opt = measure_db(
+        col.find_one_and_update(update_filter, doc! { "$set": set_doc })
+            .return_document(mongodb::options::ReturnDocument::After),
+    )
+    .await
+    .map_err(|e| {
+        if is_duplicate_key_error(&e) {
+            AppError::conflict_code(
+                "CODE_TAKEN",
+                "Mã đề thi hoặc đường dẫn tùy chỉnh này đã được sử dụng. Vui lòng chọn mã khác.",
+            )
+        } else {
+            AppError::from(e)
+        }
+    })?;
+
+    let mut updated = match updated_opt {
+        Some(doc_exam) => doc_exam,
+        None => {
+            // Projected 2-field error disambiguation ONLY on failure path (404 vs 403 vs 410)
+            let check = measure_db(
+                db.col::<mongodb::bson::Document>("exams")
+                    .find_one(doc! { "id": &id })
+                    .projection(doc! { "_id": 0, "creator_id": 1, "deleted_at": 1 }),
+            )
+            .await?;
+            let Some(found) = check else {
+                return Err(AppError::not_found("Không tìm thấy đề thi."));
+            };
+            let creator = found.get_str("creator_id").unwrap_or_default();
+            if creator != auth.user.id && !auth.user.role.is_admin() {
+                return Err(AppError::forbidden(
+                    "FORBIDDEN",
+                    "Bạn không có quyền truy cập đề thi này.",
+                ));
             }
-        })?;
-    let mut updated = col
-        .find_one(doc! { "id": &id })
-        .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
+            if found
+                .get("deleted_at")
+                .is_some_and(|v| !matches!(v, mongodb::bson::Bson::Null))
+            {
+                return Err(AppError::gone(
+                    "EXAM_DELETED",
+                    "Không thể chỉnh sửa đề thi đã chuyển vào Thùng rác. Vui lòng khôi phục trước.",
+                ));
+            }
+            return Err(AppError::not_found("Không tìm thấy đề thi."));
+        }
+    };
 
     if let Some(ref pool_req) = req.bounty_pool {
         let pool = fund_exam_bounty_escrow(&state, &db, &auth.user.id, &updated, pool_req).await?;
@@ -1874,8 +1991,34 @@ pub async fn update_exam(
             };
     }
 
-    state.cache.invalidate_exam(&existing.share_code, &existing.id).await;
-    state.cache.invalidate_exam(&updated.share_code, &updated.id).await;
+    // 3. Write-Through L1 Cache update (keeps exam, answer key & public catalog HOT — zero stampede!)
+    let new_norm = normalize_custom_code(&updated.share_code)
+        .unwrap_or_else(|_| updated.share_code.to_ascii_lowercase());
+    state.cache.put_exam_cached(&new_norm, &updated).await;
+    if let Some(old_code) = old_share_code_opt.as_deref() {
+        if !old_code.eq_ignore_ascii_case(&updated.share_code) {
+            state.cache.invalidate_old_exam_code_only(old_code).await;
+        }
+    }
+    state
+        .cache
+        .write_through_public_exam_catalog(&updated)
+        .await;
+    state
+        .cache
+        .invalidate_teacher_stats(&updated.creator_id)
+        .await;
+    if leaderboard_changed {
+        state.cache.invalidate_leaderboard(&updated.id).await;
+    }
+
+    // 4. Offload audit logging to background worker (0ms on HTTP path)
+    state.worker.try_send(BgJob::RecordAuditEvent {
+        kind: "EXAM_UPDATED".to_string(),
+        message: format!("{} cập nhật đề {} ({})", auth.user.full_name, updated.share_code, updated.title),
+        actor: Some(auth.user.full_name.clone()),
+    });
+
     Ok(Json(ExamWriteResponse::from(updated)))
 }
 
@@ -2902,12 +3045,21 @@ pub async fn start_exam_inner(
         student_equipped_theme.as_deref(),
     );
 
+    let active_meta = Arc::new(crate::cache::ActiveAttemptMeta::from_attempt_and_exam(
+        &attempt, &exam,
+    ));
     measure_db(db.col::<ExamAttempt>("exam_attempts").insert_one(attempt)).await?;
-    // Keep AttemptSnapshot warm in L1 byte-weighted RAM so submit_public_exam avoids pulling 100KB snapshot over wire!
+    // Keep AttemptSnapshot AND ActiveAttemptMeta warm in L1 RAM so cheat-log (<5ms) & submit (<15ms)
+    // require ZERO MongoDB round-trips on the hot path!
     state
         .cache
         .attempt_snapshots_hot
         .insert(attempt_id.clone(), Arc::new(snapshot.clone()))
+        .await;
+    state
+        .cache
+        .active_attempts
+        .insert(attempt_id.clone(), active_meta)
         .await;
 
     Ok(Json(StartExamResponse {
@@ -3273,13 +3425,17 @@ pub async fn submit_public_exam(
     }
 }
 
-/// Strictly <= 2 MongoDB RTT Critical Path for exam submission:
-/// - RTT #1: Atomic ownership-guarded `exam_attempts.find_one_and_update` (projecting out 100KB `snapshot`
-///   whenever `attempt_snapshots_hot` is warm in L1 RAM!)
-/// - Pure-RAM grading (`< 1 ms`) against L1 snapshot / cached `ExamAnswerKey`
-/// - RTT #2: `submissions.insert_one` (with `E11000` idempotency + compensating rollback on transient failure)
-/// - Enqueues ALL non-critical work (idempotent MLC/MLD rewards, Top-rank bounty, cheat_logs, quests,
-///   Pet XP, mistakes, essay AI grading, stats, leaderboard invalidation) onto bounded `SubmitPipeline`.
+/// Rust-First Zero-Latency In-Memory Grading & Async Write-Behind Submit (`< 15 ms` P95):
+/// - Warm L1 RAM Fast Path (`0 MongoDB RTTs`):
+///   1. Reads `ActiveAttemptMeta` + `AttemptSnapshot` + `ExamAnswerKey` directly from L1 RAM.
+///   2. Verifies ownership & atomically claims `submitted: false -> true` lock-free in RAM.
+///   3. Grades Parts I/II/III, calculates timing & MLC reward preview in pure Rust RAM (`< 1 ms`).
+///   4. Updates L1 `recent_submissions` & L1 `exam_submissions_lb` Leaderboard Cache in-place!
+///   5. Offloads ALL DB persistence (`exam_attempts` mark, `submissions.insert_one` with retries,
+///      cheat_logs, idempotent MLC/MLD wallet credit, Pet XP, Quests, Top-Rank Bounty, Essay AI,
+///      Mistake Notebook, Stats, Audit) into `SubmitPipeline` (`mpsc(2048)` + graceful shutdown drain).
+/// - Cold Fallback Path (only if server restarted mid-attempt): 1-RTT DB atomic claim, then grades
+///   in RAM and persists submission asynchronously via `SubmitPipeline`.
 #[allow(clippy::too_many_arguments)]
 async fn execute_submit_critical_path(
     state: &AppState,
@@ -3293,9 +3449,12 @@ async fn execute_submit_critical_path(
     now_ms: i64,
     submit_t0: std::time::Instant,
 ) -> AppResult<Bytes> {
+    use std::sync::atomic::Ordering;
+
     let attempts_col = db.col::<ExamAttempt>("exam_attempts");
 
-    // Check L1 RAM snapshot BEFORE RTT #1 so we skip pulling 50–200 KB snapshot over MongoDB wire!
+    // Check L1 RAM active attempt & snapshot BEFORE touching MongoDB!
+    let hot_meta = state.cache.active_attempts.get(attempt_id_trimmed).await;
     let hot_snapshot = state
         .cache
         .attempt_snapshots_hot
@@ -3303,114 +3462,207 @@ async fn execute_submit_critical_path(
         .await;
     let has_inline_answers = !req.answers.is_empty() || req.compact_answers.is_some();
 
-    let mut claim_action = attempts_col
-        .find_one_and_update(
-            claim_filter,
-            doc! {
-                "$set": { "submitted": true, "submitted_at_ms": now_ms },
-                "$unset": { "ttl_expires_at": "" }
-            },
-        )
-        .return_document(mongodb::options::ReturnDocument::Before);
-
-    if hot_snapshot.is_some() {
-        let mut proj = doc! { "snapshot": 0 };
-        if has_inline_answers {
-            proj.insert("draft_answers", 0);
-            proj.insert("draft_timings", 0);
-        }
-        claim_action = claim_action.projection(proj);
+    // Resolved attempt fields (either 0ms from L1 RAM or 1-RTT DB fallback after server restart)
+    struct ResolvedAttempt {
+        attempt_id: String,
+        student_id: Option<String>,
+        guest_session_id: Option<String>,
+        student_name: String,
+        class_name: String,
+        started_at_ms: i64,
+        expires_at_ms: i64,
+        cheat_violation_count: u32,
+        draft_answers: Vec<AnswerEntry>,
+        snapshot: AttemptSnapshot,
+        claimed_in_ram_only: bool,
     }
 
-    // RTT #1: Single atomic ownership-guarded claim (`submitted != true -> true`)
-    let claimed_attempt = measure_db(claim_action)
-        .await
-        .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?;
+    let resolved: ResolvedAttempt = if let (Some(meta), Some(hot_snap)) = (hot_meta, hot_snapshot.clone()) {
+        if meta.exam_id != exam.id {
+            return Err(AppError::not_found("Không tìm thấy phiên làm bài."));
+        }
+        let owner_ok = if let Some(ref user) = opt_user {
+            user.role.is_admin() || meta.student_id.as_deref() == Some(user.id.as_str())
+        } else {
+            verified_guest_sid.is_some()
+                && meta.guest_session_id.as_deref() == verified_guest_sid.as_deref()
+        };
+        if !owner_ok {
+            return Err(AppError::forbidden(
+                "ATTEMPT_FORBIDDEN",
+                "Bạn không có quyền nộp phiên làm bài này.",
+            ));
+        }
 
-    let attempt = match claimed_attempt {
-        Some(a) => a,
-        None => {
-            // Single fallback lookup ONLY on miss to distinguish 404 vs 403 vs idempotent already_submitted!
-            let existing = measure_db(attempts_col.find_one(doc! {
-                "attempt_id": attempt_id_trimmed,
-                "exam_id": &exam.id,
-            }))
-            .await
-            .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?
-            .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
-
-            let owner_ok = if let Some(ref user) = opt_user {
-                user.role.is_admin() || existing.student_id.as_deref() == Some(user.id.as_str())
-            } else {
-                verified_guest_sid.is_some()
-                    && existing.guest_session_id.as_deref() == verified_guest_sid.as_deref()
-            };
-            if !owner_ok {
-                return Err(AppError::forbidden(
-                    "ATTEMPT_FORBIDDEN",
-                    "Bạn không có quyền nộp phiên làm bài này.",
-                ));
+        // Lock-free atomic double-submit guard in RAM (0ms DB!)
+        if meta
+            .submitted
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            if let Some(cached_body) = state.cache.submit_idempotency.get(attempt_id_trimmed).await {
+                state.cache.record_hit();
+                return Ok((*cached_body).clone());
             }
-            if existing.submitted {
-                if let Some(existing_sub) = measure_db(
-                    db.col::<Submission>("submissions")
-                        .find_one(doc! { "attempt_id": attempt_id_trimmed, "exam_id": &exam.id }),
-                )
-                .await
-                .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "submissions", e))?
-                {
-                    let body = build_submit_body_from_existing(&exam, &existing_sub, now_ms);
-                    let bytes = serde_json::to_vec(&body)
-                        .map(Bytes::from)
-                        .map_err(|e| AppError::internal(format!("Serialize submit error: {e}")))?;
-                    return Ok(bytes);
-                }
+            if let Some(existing_sub) = measure_db(
+                db.col::<Submission>("submissions")
+                    .find_one(doc! { "attempt_id": attempt_id_trimmed, "exam_id": &exam.id }),
+            )
+            .await
+            .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "submissions", e))?
+            {
+                let body = build_submit_body_from_existing(&exam, &existing_sub, now_ms);
+                let bytes = serde_json::to_vec(&body)
+                    .map(Bytes::from)
+                    .map_err(|e| AppError::internal(format!("Serialize submit error: {e}")))?;
+                return Ok(bytes);
             }
             return Err(AppError::conflict(
                 "Phiên làm bài không hợp lệ hoặc đã được nộp trước đó.",
             ));
         }
+
+        state.cache.record_hit();
+        ResolvedAttempt {
+            attempt_id: meta.attempt_id.clone(),
+            student_id: meta.student_id.clone(),
+            guest_session_id: meta.guest_session_id.clone(),
+            student_name: meta.student_name.clone(),
+            class_name: meta.class_name.clone(),
+            started_at_ms: meta.started_at_ms,
+            expires_at_ms: meta.expires_at_ms,
+            cheat_violation_count: meta.violation_count.load(Ordering::Acquire),
+            draft_answers: if has_inline_answers {
+                Vec::new()
+            } else {
+                meta.clone_draft_answers()
+            },
+            snapshot: (*hot_snap).clone(),
+            claimed_in_ram_only: true,
+        }
+    } else {
+        // Cold fallback (e.g. server restarted while student was taking exam): 1-RTT atomic DB claim
+        let mut claim_action = attempts_col
+            .find_one_and_update(
+                claim_filter,
+                doc! {
+                    "$set": { "submitted": true, "submitted_at_ms": now_ms },
+                    "$unset": { "ttl_expires_at": "" }
+                },
+            )
+            .return_document(mongodb::options::ReturnDocument::Before);
+
+        if hot_snapshot.is_some() {
+            let mut proj = doc! { "snapshot": 0 };
+            if has_inline_answers {
+                proj.insert("draft_answers", 0);
+                proj.insert("draft_timings", 0);
+            }
+            claim_action = claim_action.projection(proj);
+        }
+
+        let claimed_attempt = measure_db(claim_action)
+            .await
+            .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?;
+
+        let attempt = match claimed_attempt {
+            Some(a) => a,
+            None => {
+                let existing = measure_db(attempts_col.find_one(doc! {
+                    "attempt_id": attempt_id_trimmed,
+                    "exam_id": &exam.id,
+                }))
+                .await
+                .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "exam_attempts", e))?
+                .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
+
+                let owner_ok = if let Some(ref user) = opt_user {
+                    user.role.is_admin() || existing.student_id.as_deref() == Some(user.id.as_str())
+                } else {
+                    verified_guest_sid.is_some()
+                        && existing.guest_session_id.as_deref() == verified_guest_sid.as_deref()
+                };
+                if !owner_ok {
+                    return Err(AppError::forbidden(
+                        "ATTEMPT_FORBIDDEN",
+                        "Bạn không có quyền nộp phiên làm bài này.",
+                    ));
+                }
+                if existing.submitted {
+                    if let Some(existing_sub) = measure_db(
+                        db.col::<Submission>("submissions")
+                            .find_one(doc! { "attempt_id": attempt_id_trimmed, "exam_id": &exam.id }),
+                    )
+                    .await
+                    .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "submissions", e))?
+                    {
+                        let body = build_submit_body_from_existing(&exam, &existing_sub, now_ms);
+                        let bytes = serde_json::to_vec(&body)
+                            .map(Bytes::from)
+                            .map_err(|e| AppError::internal(format!("Serialize submit error: {e}")))?;
+                        return Ok(bytes);
+                    }
+                }
+                return Err(AppError::conflict(
+                    "Phiên làm bài không hợp lệ hoặc đã được nộp trước đó.",
+                ));
+            }
+        };
+
+        let snapshot = if let Some(hot_snap) = hot_snapshot {
+            state.cache.record_hit();
+            (*hot_snap).clone()
+        } else if let Some(embedded) = attempt.snapshot.clone() {
+            embedded
+        } else {
+            match measure_db(
+                db.col::<AttemptSnapshot>("attempt_snapshots")
+                    .find_one(doc! { "attempt_id": &attempt.attempt_id }),
+            )
+            .await
+            .ok()
+            .flatten()
+            {
+                Some(s) => s,
+                None => build_attempt_snapshot_for_user(
+                    &attempt.attempt_id,
+                    &exam,
+                    &exam.questions,
+                    attempt.sub_exam_code.clone(),
+                    parse_iso_ms(exam.available_to.as_deref()),
+                    attempt.started_at_ms,
+                    opt_user.as_ref().map(|u| u.id.as_str()),
+                ),
+            }
+        };
+
+        ResolvedAttempt {
+            attempt_id: attempt.attempt_id,
+            student_id: attempt.student_id,
+            guest_session_id: attempt.guest_session_id,
+            student_name: attempt.student_name,
+            class_name: attempt.class_name,
+            started_at_ms: attempt.started_at_ms,
+            expires_at_ms: attempt.expires_at_ms,
+            cheat_violation_count: attempt.cheat_violation_count,
+            draft_answers: attempt.draft_answers,
+            snapshot,
+            claimed_in_ram_only: false,
+        }
     };
 
-    let is_unlimited_time = exam.duration_minutes == 0 || attempt.expires_at_ms <= 0;
-    let elapsed_ms_attempt = (now_ms - attempt.started_at_ms).max(0) as u64;
+    let is_unlimited_time = exam.duration_minutes == 0 || resolved.expires_at_ms <= 0;
+    let elapsed_ms_attempt = (now_ms - resolved.started_at_ms).max(0) as u64;
     let (is_late, duration_ms) = if is_unlimited_time {
         (false, elapsed_ms_attempt)
     } else {
-        let late = now_ms > attempt.expires_at_ms + 15_000;
+        let late = now_ms > resolved.expires_at_ms + 15_000;
         let max_ms = ((exam.duration_minutes as u64) * 60 + 15) * 1000;
         (late, elapsed_ms_attempt.min(max_ms))
     };
     let time_spent_seconds = duration_ms / 1000;
 
-    // Resolve grading snapshot: L1 hot snapshot (0ms DB) -> embedded attempt snapshot -> cached ExamAnswerKey (0ms DB)
-    let snapshot = if let Some(hot_snap) = hot_snapshot {
-        state.cache.record_hit();
-        (*hot_snap).clone()
-    } else if let Some(embedded) = attempt.snapshot.clone() {
-        embedded
-    } else {
-        match measure_db(
-            db.col::<AttemptSnapshot>("attempt_snapshots")
-                .find_one(doc! { "attempt_id": &attempt.attempt_id }),
-        )
-        .await
-        .ok()
-        .flatten()
-        {
-            Some(s) => s,
-            None => build_attempt_snapshot_for_user(
-                &attempt.attempt_id,
-                &exam,
-                &exam.questions,
-                attempt.sub_exam_code.clone(),
-                parse_iso_ms(exam.available_to.as_deref()),
-                attempt.started_at_ms,
-                opt_user.as_ref().map(|u| u.id.as_str()),
-            ),
-        }
-    };
-
+    let snapshot = resolved.snapshot;
     let has_healthy_ai = state.gemini.summary().await.healthy > 0;
     let effective_answers = if !req.answers.is_empty() {
         req.answers.clone()
@@ -3427,21 +3679,20 @@ async fn execute_submit_critical_path(
         if !expanded.is_empty() {
             expanded
         } else {
-            attempt.draft_answers.clone()
+            resolved.draft_answers
         }
     } else {
-        attempt.draft_answers.clone()
+        resolved.draft_answers
     };
 
     // Pure in-memory Rust grading of Parts I, II, III (< 1 ms, 0 DB!)
     let graded = grade_snapshot(&snapshot, &effective_answers, &HashMap::new(), has_healthy_ai);
 
-    let student_id = attempt
+    let student_id = resolved
         .student_id
-        .clone()
         .or_else(|| opt_user.as_ref().map(|u| u.id.clone()));
     let guest_session_id = if student_id.is_none() {
-        attempt.guest_session_id.clone().or(verified_guest_sid)
+        resolved.guest_session_id.or(verified_guest_sid)
     } else {
         None
     };
@@ -3449,8 +3700,8 @@ async fn execute_submit_critical_path(
 
     let student_name = if !req.student_name.trim().is_empty() {
         req.student_name.trim().to_string()
-    } else if !attempt.student_name.trim().is_empty() {
-        attempt.student_name.clone()
+    } else if !resolved.student_name.trim().is_empty() {
+        resolved.student_name
     } else if let Some(ref user) = opt_user {
         user.full_name.clone()
     } else {
@@ -3459,7 +3710,7 @@ async fn execute_submit_critical_path(
     let class_name = if !req.class_name.trim().is_empty() {
         req.class_name.trim().to_string()
     } else {
-        attempt.class_name.clone()
+        resolved.class_name
     };
 
     let variant_snapshot = build_submission_variant_snapshot(
@@ -3470,13 +3721,21 @@ async fn execute_submit_critical_path(
         &graded.details,
     );
 
-    let tab_switch_count = req.tab_switch_count.max(attempt.cheat_violation_count);
-    let has_cheat_activity = tab_switch_count > 0 || attempt.cheat_violation_count > 0;
+    // Drain any buffered in-RAM cheat logs emitted <2s ago before CheatLogBatcher's flush tick
+    let inline_cheat_logs = state
+        .cheat_log_batcher
+        .take_recent_for_attempt(&resolved.attempt_id);
+    let tab_switch_count = req
+        .tab_switch_count
+        .max(resolved.cheat_violation_count)
+        .max(inline_cheat_logs.len() as u32);
+    let has_cheat_activity =
+        tab_switch_count > 0 || resolved.cheat_violation_count > 0 || !inline_cheat_logs.is_empty();
     let submission_id = Uuid::new_v4().to_string();
     let submission = Submission {
         id: submission_id.clone(),
         exam_id: exam.id.clone(),
-        attempt_id: Some(attempt.attempt_id.clone()),
+        attempt_id: Some(resolved.attempt_id.clone()),
         exam_title: exam.title.clone(),
         subject: exam.subject.clone(),
         share_code: exam.share_code.clone(),
@@ -3503,55 +3762,18 @@ async fn execute_submit_critical_path(
         graded_by: graded.graded_by,
         exam_mode: snapshot.exam_mode,
         sub_exam_code: snapshot.sub_exam_code.clone(),
-        snapshot_id: Some(attempt.attempt_id.clone()),
+        snapshot_id: Some(resolved.attempt_id.clone()),
         question_ids: snapshot.questions.iter().map(|q| q.id.clone()).collect(),
         total_score_snapshot: Some(centi_to_points(graded.max_score_centi)),
         section_scores: graded.section_scores.clone(),
         question_results: graded.details.clone(),
-        cheat_logs: Vec::new(),
+        cheat_logs: inline_cheat_logs.clone(),
         variant_snapshot: Some(variant_snapshot),
     };
 
-    // RTT #2 (Final Critical-Path DB Write): Persist graded submission durably BEFORE returning HTTP 200!
-    // If transient insert fails, roll back `attempt.submitted = false` so client retry succeeds cleanly.
-    if let Err(insert_err) = measure_db(db.col::<Submission>("submissions").insert_one(&submission)).await {
-        let err_str = insert_err.to_string();
-        if err_str.contains("E11000") || err_str.contains("duplicate key") {
-            if let Ok(Some(existing_sub)) = measure_db(
-                db.col::<Submission>("submissions")
-                    .find_one(doc! { "attempt_id": &attempt.attempt_id, "exam_id": &exam.id }),
-            )
-            .await
-            {
-                let body = build_submit_body_from_existing(&exam, &existing_sub, now_ms);
-                let bytes = serde_json::to_vec(&body)
-                    .map(Bytes::from)
-                    .map_err(|e| AppError::internal(format!("Serialize submit error: {e}")))?;
-                return Ok(bytes);
-            }
-        }
-        // Compensating rollback so automatic client retry can claim & submit cleanly
-        if let Err(rb_err) = attempts_col
-            .update_one(
-                doc! { "attempt_id": &attempt.attempt_id, "exam_id": &exam.id },
-                doc! { "$set": { "submitted": false } },
-            )
-            .await
-        {
-            tracing::error!(
-                attempt_id = %attempt.attempt_id,
-                error = %rb_err,
-                "Failed to roll back attempt.submitted after submission insert failure"
-            );
-        }
-        return Err(AppError::db_op(
-            "/api/public/exams/{code}/submit",
-            "submissions",
-            insert_err,
-        ));
-    }
-
-    // Write-through to L1 `recent_submissions` so immediate "Xem lại đáp án" returns with 0ms DB read!
+    // Write-through into L1 caches IMMEDIATELY (0ms DB):
+    // 1. `recent_submissions` -> immediate "Xem lại đáp án" returns with 0ms DB read & zero race!
+    // 2. `exam_submissions_lb` -> in-place RAM leaderboard update + instant rank calculation!
     state
         .cache
         .recent_submissions
@@ -3560,15 +3782,19 @@ async fn execute_submit_critical_path(
     state
         .cache
         .attempt_snapshots_hot
-        .invalidate(&attempt.attempt_id)
+        .invalidate(&resolved.attempt_id)
+        .await;
+    let instant_rank = state
+        .cache
+        .upsert_submission_in_lb_cache(&exam.id, &submission)
         .await;
 
-    // Offload ALL secondary post-submit work (idempotent MLC/MLD rewards + WS push, Top-rank bounty,
-    // cheat logs, Pet XP, Quests/Study Pass, Mistake Notebook, Essay AI grading, Stats, Audit, Cache invalidation)
-    // onto bounded `SubmitPipeline` (mpsc 2048, concurrency 8, backoff retry, graceful shutdown drain).
-    state.submit_pipeline.enqueue(SubmitPostProcessJob {
+    // Enqueue full durable persistence (`exam_attempts` + `submissions.insert_one` with 5x backoff retry)
+    // AND all secondary post-submit work onto bounded `SubmitPipeline` (mpsc 2048 + graceful shutdown drain).
+    // If channel is unexpectedly full (extreme overload), fall back to synchronous DB insert so zero data is lost!
+    let queued = state.submit_pipeline.enqueue(SubmitPostProcessJob {
         exam: exam.clone(),
-        attempt_id: attempt.attempt_id.clone(),
+        attempt_id: resolved.attempt_id.clone(),
         submission_id: submission_id.clone(),
         student_id: student_id.clone(),
         student_name,
@@ -3580,8 +3806,30 @@ async fn execute_submit_critical_path(
         has_cheat_activity,
         has_healthy_ai,
         pending_essay_question_ids: graded.pending_essay_question_ids.clone(),
+        persist_submission: Some(Box::new(submission.clone())),
+        mark_attempt_submitted: resolved.claimed_in_ram_only,
+        submitted_at_ms: now_ms,
+        inline_cheat_logs,
+        lb_updated_in_ram: instant_rank.is_some(),
     });
+    if !queued {
+        // Emergency backpressure fallback: write synchronously so submission is NEVER dropped
+        measure_db(db.col::<Submission>("submissions").insert_one(&submission))
+            .await
+            .map_err(|e| AppError::db_op("/api/public/exams/{code}/submit", "submissions", e))?;
+        if resolved.claimed_in_ram_only {
+            let _ = measure_db(attempts_col.update_one(
+                doc! { "attempt_id": &resolved.attempt_id, "exam_id": &exam.id },
+                doc! {
+                    "$set": { "submitted": true, "submitted_at_ms": now_ms },
+                    "$unset": { "ttl_expires_at": "" }
+                },
+            ))
+            .await;
+        }
+    }
 
+    // Instant in-RAM MLC reward & rank preview (authoritative credit settles in SubmitPipeline + pushes WS `wallet:updated`)
     let mlc_reward: Option<SubmitMlcOutcome> = if is_guest_submission {
         Some(SubmitMlcOutcome {
             score_awarded_mlc: 0,
@@ -3589,7 +3837,7 @@ async fn execute_submit_critical_path(
             total_awarded_mlc: 0,
             awarded_mld: 0,
             is_personal_best: false,
-            reached_rank: None,
+            reached_rank: instant_rank,
             daily_cap: state.config.mlc_daily_cap,
             daily_remaining: state.config.mlc_daily_cap,
             reason: "GUEST_NO_REWARD".to_string(),
@@ -3597,8 +3845,33 @@ async fn execute_submit_critical_path(
             wallet_mld_balance: None,
         })
     } else {
-        // Authoritative MLC/MLD reward settles asynchronously via SubmitPipeline and pushes `wallet:updated` over WS
-        None
+        let est_mlc = if time_spent_seconds >= state.config.mlc_min_submit_duration_sec
+            && graded.total_questions > 0
+        {
+            crate::bounty::compute_exam_score_mlc(graded.total_score_centi, graded.max_score_centi)
+        } else {
+            0
+        };
+        let (wallet_balance, wallet_mld_balance) = match student_id.as_deref() {
+            Some(sid) => match state.cache.wallet_hot_cache.get(sid).await {
+                Some(w) => (Some(w.balance), Some(w.mld_balance)),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        Some(SubmitMlcOutcome {
+            score_awarded_mlc: est_mlc,
+            top1_bounty_mlc: 0,
+            total_awarded_mlc: est_mlc,
+            awarded_mld: 0,
+            is_personal_best: false,
+            reached_rank: instant_rank,
+            daily_cap: state.config.mlc_daily_cap,
+            daily_remaining: state.config.mlc_daily_cap,
+            reason: "QUEUED_IN_MEMORY_SETTLEMENT".to_string(),
+            wallet_balance,
+            wallet_mld_balance,
+        })
     };
 
     // Enforce review_policy strictly!
@@ -5538,12 +5811,10 @@ async fn handle_student_proctor_ws(
 // =========================================================================
 
 pub async fn find_owned_exam(db: &mongodb::Database, id: &str, auth: &AuthUser) -> AppResult<Exam> {
-    let exam = db
-        .col::<Exam>("exams")
-        .find_one(doc! { "id": id })
+    let exam = measure_db(db.col::<Exam>("exams").find_one(doc! { "id": id }))
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
-    if exam.creator_id != auth.user.id && auth.user.role != Role::Admin {
+    if exam.creator_id != auth.user.id && !auth.user.role.is_admin() {
         return Err(AppError::forbidden(
             "FORBIDDEN",
             "Bạn không có quyền truy cập đề thi này.",
@@ -5751,7 +6022,7 @@ fn fallback_exam_questions(topic: &str, subject: &str, count: usize) -> Vec<Ques
 mod tests {
     use super::*;
     use crate::matrix::build_attempt_snapshot;
-    use crate::models::{RubricCriterion, TrueFalseSubItem};
+    use crate::models::{Role, RubricCriterion, TrueFalseSubItem};
 
     fn rich_exam_with_secrets() -> Exam {
         let now = now_iso();

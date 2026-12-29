@@ -459,7 +459,7 @@ pub async fn run_startup_migrations(db: &Database) {
         .collect();
 
     if already_applied && legacy_to_migrate.is_empty() {
-        ensure_consolidated_indexes(db).await;
+        ensure_indexes(db).await;
         run_v5_0_mlg_to_mld_migration(db).await;
         run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
         run_v6_0_catalog_events_indexes(db).await;
@@ -1274,6 +1274,9 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .keys(doc! { "doc_kind": 1, "role": 1 })
                     .build(),
                 IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "id": 1, "role": 1, "is_active": 1 })
+                    .build(),
+                IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "is_active": 1 })
                     .build(),
                 IndexModel::builder()
@@ -1345,6 +1348,18 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                         "visibility": 1,
                         "is_published": 1,
                         "deleted_at": 1,
+                        "created_at": -1
+                    })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "is_public": 1, "created_at": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! {
+                        "doc_kind": 1,
+                        "visibility": 1,
+                        "is_published": 1,
+                        "deleted_at": 1,
                         "subject": 1,
                         "grade": 1,
                         "created_at": -1
@@ -1352,6 +1367,12 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "creator_id": 1, "deleted_at": 1, "created_at": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "creator_id": 1, "updated_at": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "teacher_id": 1, "updated_at": -1 })
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "class_ids": 1 })
@@ -1402,10 +1423,21 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     })
                     .build(),
                 IndexModel::builder()
+                    .keys(doc! {
+                        "doc_kind": 1,
+                        "exam_id": 1,
+                        "score": -1,
+                        "duration_sec": 1
+                    })
+                    .build(),
+                IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "student_id": 1, "submitted_at_ms": -1 })
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "exam_id": 1, "student_id": 1, "submitted_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "exam_id": 1, "user_id": 1, "submitted_at": -1 })
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "attempt_id": 1, "exam_id": 1 })
@@ -1462,6 +1494,9 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "teacher_id": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "co_teacher_ids": 1 })
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "student_ids": 1 })
@@ -1714,6 +1749,12 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "exam_id": 1, "attempt_id": 1, "timestamp_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "attempt_id": 1, "timestamp_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "attempt_id": 1, "created_at": -1 })
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "user_id": 1, "started_at": -1 })

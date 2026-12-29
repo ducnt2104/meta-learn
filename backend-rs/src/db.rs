@@ -4,7 +4,7 @@ use crate::db_collections::ConsolidatedDbExt;
 use crate::error::{AppError, AppResult};
 use crate::models::{now_iso, Role, User};
 use mongodb::bson::doc;
-use mongodb::options::{ClientOptions, Compressor};
+use mongodb::options::{Acknowledgment, ClientOptions, Compressor, WriteConcern};
 use mongodb::{Client, Database};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -25,8 +25,8 @@ pub struct DbManager {
     healthy: Arc<AtomicBool>,
 }
 
-/// Resolves MongoDB connection pool bounds tuned for Atlas M0 + 256 MB RAM + 50–100+ CCU:
-/// defaults to `min_pool_size = 4`, `max_pool_size = 32`
+/// Resolves MongoDB connection pool bounds tuned for Atlas M0 + 256 MB RAM + warm TLS pool:
+/// defaults to `min_pool_size = 4`, `max_pool_size = 20`
 /// (overridable via `MONGODB_MIN_POOL_SIZE` / `MONGODB_MAX_POOL_SIZE`).
 pub fn resolve_mongo_pool_bounds() -> (u32, u32) {
     let min_pool = std::env::var("MONGODB_MIN_POOL_SIZE")
@@ -37,9 +37,18 @@ pub fn resolve_mongo_pool_bounds() -> (u32, u32) {
     let max_pool = std::env::var("MONGODB_MAX_POOL_SIZE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(32)
+        .unwrap_or(20)
         .clamp(min_pool, 200);
     (min_pool, max_pool)
+}
+
+/// Fast `w: 1, j: false` write concern for high-frequency non-financial telemetry/log writes
+/// (cheat logs, audit batches, telemetry samples) so Atlas replies without waiting for replica majority.
+pub fn fast_log_write_concern() -> WriteConcern {
+    WriteConcern::builder()
+        .w(Acknowledgment::Nodes(1))
+        .journal(false)
+        .build()
 }
 
 impl DbManager {
@@ -148,18 +157,18 @@ impl DbManager {
         })?;
 
         let (min_pool, max_pool) = resolve_mongo_pool_bounds();
+        let max_idle_secs = self.config.mongodb_max_idle_secs.clamp(60, 600);
         let mut opts = ClientOptions::parse(uri)
             .await
             .map_err(|e| format!("Invalid MONGODB_URI: {e}"))?;
         opts.max_pool_size = Some(max_pool);
         opts.min_pool_size = Some(min_pool);
-        opts.max_idle_time = Some(Duration::from_secs(
-            self.config.mongodb_max_idle_secs.clamp(30, 120),
-        ));
+        opts.max_idle_time = Some(Duration::from_secs(max_idle_secs));
         opts.compressors = Some(vec![
             Compressor::Zstd { level: None },
             Compressor::Snappy,
         ]);
+        opts.heartbeat_freq = Some(Duration::from_secs(10));
         opts.connect_timeout = Some(Duration::from_secs(8));
         opts.server_selection_timeout = Some(Duration::from_secs(8));
         opts.app_name = Some("metalearn-ai-backend".to_string());
@@ -172,8 +181,8 @@ impl DbManager {
             .await
             .map_err(|e| format!("MongoDB ping failed: {e}"))?;
 
-        // Run idempotent migrations, compound indexes, shop seeding & admin bootstrap in background
-        // so server TCP port binding is NEVER blocked by Atlas index verification on cold boots!
+        // Run idempotent migrations, compound indexes (`ensure_indexes`), shop seeding & admin bootstrap
+        // in background once on startup so server TCP port binding is NEVER blocked on cold boots!
         let db_bg = db.clone();
         let cfg_bg = self.config.clone();
         tokio::spawn(async move {
@@ -188,10 +197,11 @@ impl DbManager {
             db = %self.config.mongodb_db_name,
             min_pool_size = min_pool,
             max_pool_size = max_pool,
+            max_idle_secs,
             connect_timeout_secs = 8,
             server_selection_timeout_secs = 8,
             compressors = "zstd,snappy",
-            "Connected to MongoDB singleton client successfully (indexes running asynchronously)"
+            "Connected to MongoDB singleton client successfully (warm pool 300s + async indexes)"
         );
         Ok((client, db))
     }

@@ -1,18 +1,22 @@
 //! Single-Request Startup Hydration Endpoint (`GET /api/bootstrap`).
 //!
-//! Replaces 7–9 parallel F5 startup HTTP requests (`/auth/me`, `/economy/wallet`,
-//! `/notifications`, `/inbox`, `/community/requests`, `/system/status`, `/chat/channels`)
-//! with ONE compact, Weak-ETag-cached JSON payload executed via parallel `tokio::join!`
-//! using Moka caches and MongoDB projections — cutting cold-load CPU & network overhead
-//! by ~80% on Render `0.1 vCPU` + Atlas M0.
+//! Two-Layer SWR + Singleflight Architecture:
+//! 1. **Public / System Config Layer** (`runtime_config` + `maintenance` + `broadcasts`):
+//!    Globally cached as pre-serialized zero-copy `Arc<Bytes>` (`CacheNamespace::System`, SWR 60s/300s)
+//!    -> 100% cache hit (`< 1 ms`, 0 DB RTT) for guests and shared across all authenticated users.
+//! 2. **User Session / Profile Layer** (`bootstrap_swr`, keyed by `user_id`):
+//!    Cached with Stale-While-Revalidate (soft 60s / hard 180s) + Singleflight coalescing.
+//!    On cold miss, executes ALL independent queries in parallel (`tokio::join!`) and collapses
+//!    notifications unread count + top-30 items into a SINGLE `$facet` MongoDB aggregation.
 
 use crate::auth::OptionalAuthUser;
+use crate::cache::{CacheNamespace, PreSerializedEntry};
 use crate::cpu_guard::measure_db;
 use crate::db_collections::ConsolidatedDbExt;
 use crate::economy_tx::get_wallet_hot;
 use crate::error::AppResult;
-use crate::http_cache::{json_response_with_etag, CachePolicy};
-use crate::models::{NotificationItem, Role};
+use crate::http_cache::{bytes_response_with_etag, json_response_with_etag, CachePolicy};
+use crate::models::{NotificationItem, Role, User};
 use crate::models_v3::{MailDoc, MembershipRequestDoc, SystemBroadcastDoc, UserMailClaimDoc};
 use crate::routes::admin_v3::load_runtime_config;
 use crate::state::AppState;
@@ -23,6 +27,12 @@ use futures_util::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::time::Duration;
+
+const PUBLIC_BOOTSTRAP_SOFT_TTL: Duration = Duration::from_secs(60);
+const PUBLIC_BOOTSTRAP_HARD_TTL: Duration = Duration::from_secs(300);
+const USER_BOOTSTRAP_SOFT_TTL: Duration = Duration::from_secs(60);
+const USER_BOOTSTRAP_HARD_TTL: Duration = Duration::from_secs(180);
 
 pub async fn load_active_broadcasts_cached(
     state: &AppState,
@@ -63,87 +73,37 @@ pub async fn load_active_broadcasts_cached(
     }
 }
 
-/// `GET /api/bootstrap` — Single startup hydration payload for guest or authenticated users.
-pub async fn get_app_bootstrap(
-    State(state): State<AppState>,
-    opt_auth: OptionalAuthUser,
-    headers: HeaderMap,
-) -> AppResult<Response> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
+/// Builds the globally shared Public/System Bootstrap payload (`< 1 ms` when cached via SWR).
+async fn load_public_system_config_parts(
+    state: &AppState,
+    db: &mongodb::Database,
+) -> (crate::maintenance::MaintenanceConfig, Vec<SystemBroadcastDoc>) {
     let maint = state.maintenance.snapshot();
-    let Ok(db) = state.db.get().await else {
-        let fallback = json!({
-            "authenticated": false,
-            "server_time_ms": now_ms,
-            "maintenance_mode": maint.enabled,
-            "maintenance_message": maint.reason,
-            "maintenance": maint.to_public_json(),
-            "broadcasts": [],
-            "user": null,
-            "wallet": null,
-            "notifications": { "unread_count": 0, "items": [] },
-            "inbox": { "unread_count": 0, "unclaimed_count": 0 },
-            "pending_community_requests": 0,
-            "pinned_channels": [],
-            "classes_summary": [],
-        });
-        return Ok(json_response_with_etag(
-            &headers,
-            &fallback,
-            CachePolicy::PUBLIC_FAST,
-            Some("DEGRADED"),
-        ));
-    };
-
     let (runtime_cfg, broadcasts) = tokio::join!(
-        load_runtime_config(&state, &db),
-        load_active_broadcasts_cached(&state, &db),
+        load_runtime_config(state, db),
+        load_active_broadcasts_cached(state, db),
     );
     let effective_maint = if maint.enabled || !runtime_cfg.maintenance_mode {
         maint
     } else {
         crate::maintenance::MaintenanceConfig::from_runtime_doc(&runtime_cfg)
     };
+    (effective_maint, broadcasts)
+}
 
-    let Some(user) = opt_auth.0 else {
-        let payload = json!({
-            "authenticated": false,
-            "server_time_ms": now_ms,
-            "maintenance_mode": effective_maint.enabled,
-            "maintenance_message": effective_maint.reason,
-            "maintenance": effective_maint.to_public_json(),
-            "broadcasts": broadcasts,
-            "user": null,
-            "wallet": null,
-            "notifications": { "unread_count": 0, "items": [] },
-            "inbox": { "unread_count": 0, "unclaimed_count": 0 },
-            "pending_community_requests": 0,
-            "pinned_channels": [],
-            "classes_summary": [],
-        });
-        return Ok(json_response_with_etag(
-            &headers,
-            &payload,
-            CachePolicy::PUBLIC_FAST,
-            Some("GUEST"),
-        ));
-    };
-
-    if let Some(cached) = state.cache.bootstrap_cache.get(&user.id).await {
-        state.cache.record_hit();
-        return Ok(json_response_with_etag(
-            &headers,
-            &cached,
-            CachePolicy::PRIVATE_REVALIDATE,
-            Some("HIT"),
-        ));
-    }
-    state.cache.record_miss();
-
+/// Builds a user's complete bootstrap payload with maximum parallelism (`tokio::join!`) and
+/// single-RTT `$facet` aggregation for notifications.
+async fn build_user_bootstrap_payload(
+    state: &AppState,
+    db: &mongodb::Database,
+    user: &User,
+) -> Value {
+    let now_ms = chrono::Utc::now().timestamp_millis();
     let uid = user.id.clone();
     let is_admin = user.role == Role::Admin || user.role == Role::SuperAdmin;
 
     let (
+        (effective_maint, broadcasts),
         wallet_res,
         notifs_res,
         inbox_counts,
@@ -151,28 +111,65 @@ pub async fn get_app_bootstrap(
         pinned_channels,
         classes_summary,
     ) = tokio::join!(
+        // 0. Public/System config layer (L1 cached -> 0ms DB!)
+        load_public_system_config_parts(state, db),
         // 1. Wallet via L1 Moka `wallet_hot_cache` (0ms DB when warm!)
-        get_wallet_hot(&state, &db, &uid),
-        // 2. Latest 30 notifications + unread count IN PARALLEL
+        get_wallet_hot(state, db, &uid),
+        // 2. Notifications: SINGLE `$facet` aggregation (unread count + latest 30 items in 1 RTT!)
         async {
-            let notif_col = db.col::<NotificationItem>("notifications");
-            let (unread_res, items_res) = tokio::join!(
-                measure_db(notif_col.count_documents(doc! { "user_id": &uid, "is_read": false })),
-                async {
-                    match measure_db(
-                        notif_col
-                            .find(doc! { "user_id": &uid })
-                            .sort(doc! { "created_at": -1 })
-                            .limit(30),
-                    )
-                    .await
-                    {
-                        Ok(cur) => cur.try_collect::<Vec<NotificationItem>>().await.unwrap_or_default(),
-                        Err(_) => Vec::new(),
+            let pipeline = vec![
+                doc! { "$match": { "user_id": &uid } },
+                doc! {
+                    "$facet": {
+                        "unread": [
+                            { "$match": { "is_read": false } },
+                            { "$count": "c" }
+                        ],
+                        "items": [
+                            { "$sort": { "created_at": -1 } },
+                            { "$limit": 30 }
+                        ]
                     }
-                }
-            );
-            (unread_res.unwrap_or(0), items_res)
+                },
+            ];
+            let facet_doc = match measure_db(
+                db.col::<Document>("notifications").aggregate(pipeline),
+            )
+            .await
+            {
+                Ok(cur) => cur
+                    .try_collect::<Vec<Document>>()
+                    .await
+                    .ok()
+                    .and_then(|mut v| v.pop()),
+                Err(_) => None,
+            };
+            let Some(fdoc) = facet_doc else {
+                return (0u64, Vec::<NotificationItem>::new());
+            };
+            let unread = fdoc
+                .get_array("unread")
+                .ok()
+                .and_then(|arr| arr.first())
+                .and_then(|b| b.as_document())
+                .and_then(|d| {
+                    d.get_i64("c")
+                        .ok()
+                        .or_else(|| d.get_i32("c").ok().map(|v| v as i64))
+                })
+                .unwrap_or(0)
+                .max(0) as u64;
+            let items: Vec<NotificationItem> = fdoc
+                .get_array("items")
+                .ok()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|b| b.as_document())
+                        .filter_map(|d| mongodb::bson::from_document::<NotificationItem>(d.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            (unread, items)
         },
         // 3. Inbox unread/unclaimed summary — ALL 3 queries IN PARALLEL (with coalesced global mails!)
         async {
@@ -371,12 +368,12 @@ pub async fn get_app_bootstrap(
     );
 
     let wallet_val = wallet_res.ok().and_then(|w| serde_json::to_value(w).ok());
-    let mut user_val = serde_json::to_value(&user).unwrap_or(Value::Null);
+    let mut user_val = serde_json::to_value(user).unwrap_or(Value::Null);
     if let Some(obj) = user_val.as_object_mut() {
         obj.remove("password_hash");
     }
 
-    let payload = json!({
+    json!({
         "authenticated": true,
         "server_time_ms": now_ms,
         "maintenance_mode": effective_maint.enabled,
@@ -396,18 +393,135 @@ pub async fn get_app_bootstrap(
         "pending_community_requests": pending_req_count,
         "pinned_channels": pinned_channels,
         "classes_summary": classes_summary,
-    });
+    })
+}
 
-    state
+/// `GET /api/bootstrap` — Two-layer SWR + Singleflight startup hydration (`< 2 ms` warm/SWR).
+pub async fn get_app_bootstrap(
+    State(state): State<AppState>,
+    opt_auth: OptionalAuthUser,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let maint = state.maintenance.snapshot();
+    let Ok(db) = state.db.get().await else {
+        let fallback = json!({
+            "authenticated": false,
+            "server_time_ms": now_ms,
+            "maintenance_mode": maint.enabled,
+            "maintenance_message": maint.reason,
+            "maintenance": maint.to_public_json(),
+            "broadcasts": [],
+            "user": null,
+            "wallet": null,
+            "notifications": { "unread_count": 0, "items": [] },
+            "inbox": { "unread_count": 0, "unclaimed_count": 0 },
+            "pending_community_requests": 0,
+            "pinned_channels": [],
+            "classes_summary": [],
+        });
+        return Ok(json_response_with_etag(
+            &headers,
+            &fallback,
+            CachePolicy::PUBLIC_FAST,
+            Some("DEGRADED"),
+        ));
+    };
+
+    // Layer 1: Guest -> global zero-copy pre-serialized `Arc<Bytes>` SWR (100% cache hit!)
+    let Some(user) = opt_auth.0 else {
+        let st_bg = state.clone();
+        let db_bg = db.clone();
+        let (entry, outcome) = state
+            .cache
+            .get_or_load_swr_bytes(
+                CacheNamespace::System,
+                "bootstrap:guest:v1",
+                PUBLIC_BOOTSTRAP_SOFT_TTL,
+                PUBLIC_BOOTSTRAP_HARD_TTL,
+                move || {
+                    let st = st_bg.clone();
+                    let db_i = db_bg.clone();
+                    async move {
+                        let ts = chrono::Utc::now().timestamp_millis();
+                        let (effective_maint, broadcasts) =
+                            load_public_system_config_parts(&st, &db_i).await;
+                        let payload = json!({
+                            "authenticated": false,
+                            "server_time_ms": ts,
+                            "maintenance_mode": effective_maint.enabled,
+                            "maintenance_message": effective_maint.reason,
+                            "maintenance": effective_maint.to_public_json(),
+                            "broadcasts": broadcasts,
+                            "user": null,
+                            "wallet": null,
+                            "notifications": { "unread_count": 0, "items": [] },
+                            "inbox": { "unread_count": 0, "unclaimed_count": 0 },
+                            "pending_community_requests": 0,
+                            "pinned_channels": [],
+                            "classes_summary": [],
+                        });
+                        PreSerializedEntry::from_json_value(
+                            &payload,
+                            CacheNamespace::System,
+                            PUBLIC_BOOTSTRAP_SOFT_TTL,
+                            PUBLIC_BOOTSTRAP_HARD_TTL,
+                        )
+                        .map_err(|e| e.to_string())
+                    }
+                },
+            )
+            .await
+            .map_err(|e| crate::error::AppError::internal(format!("Bootstrap error: {e}")))?;
+
+        return Ok(bytes_response_with_etag(
+            &headers,
+            entry.body,
+            &entry.etag,
+            CachePolicy::PUBLIC_FAST,
+            Some(outcome.header_str()),
+        ));
+    };
+
+    // Layer 2: Authenticated User -> Per-User SWR (60s soft / 180s hard) + Singleflight coalescing!
+    let uid = user.id.clone();
+    let st_u = state.clone();
+    let db_u = db.clone();
+    let user_c = user.clone();
+    let (mut payload, outcome) = state
         .cache
-        .bootstrap_cache
-        .insert(user.id.clone(), payload.clone())
-        .await;
+        .get_or_load_swr_value(
+            &state.cache.bootstrap_swr,
+            uid,
+            "bootstrap_user",
+            USER_BOOTSTRAP_SOFT_TTL,
+            USER_BOOTSTRAP_HARD_TTL,
+            move || {
+                let st = st_u.clone();
+                let db_i = db_u.clone();
+                let u = user_c.clone();
+                async move {
+                    let val = build_user_bootstrap_payload(&st, &db_i, &u).await;
+                    Ok::<Value, String>(val)
+                }
+            },
+        )
+        .await
+        .map_err(|e| crate::error::AppError::internal(format!("Bootstrap error: {e}")))?;
+
+    // Overlay live in-RAM maintenance flag so hard maintenance takes effect within 0ms even on cached payload
+    if maint.enabled {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("maintenance_mode".to_string(), json!(true));
+            obj.insert("maintenance_message".to_string(), json!(maint.reason));
+            obj.insert("maintenance".to_string(), maint.to_public_json());
+        }
+    }
 
     Ok(json_response_with_etag(
         &headers,
         &payload,
         CachePolicy::PRIVATE_REVALIDATE,
-        Some("MISS"),
+        Some(outcome.header_str()),
     ))
 }

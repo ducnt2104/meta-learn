@@ -1,6 +1,7 @@
 use crate::audit_batcher::AuditBatcherHandle;
 use crate::cache::AppCache;
 use crate::chat_engine::ChatHotBuffer;
+use crate::cheat_log_batcher::CheatLogBatcherHandle;
 use crate::config::AppConfig;
 use crate::db::DbManager;
 use crate::email::EmailService;
@@ -213,6 +214,8 @@ pub struct AppState {
     pub user_locks: Arc<DashMap<String, Arc<Mutex<()>>>>,
     /// Non-blocking write-behind async audit & telemetry batcher (bounded 2048, flushed every 2s).
     pub audit_batcher: AuditBatcherHandle,
+    /// Non-blocking write-behind async cheat-log batcher (bounded 4096, flushed every 2s or 25 records).
+    pub cheat_log_batcher: CheatLogBatcherHandle,
     pub started_at: Instant,
 }
 

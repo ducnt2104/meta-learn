@@ -14,6 +14,7 @@ mod catalog_registry;
 mod catalog_v6_data;
 mod catalog_v7_data;
 mod chat_engine;
+mod cheat_log_batcher;
 mod classroom_insights_engine;
 mod config;
 mod cpu_guard;
@@ -60,6 +61,8 @@ mod submit_pipeline;
 mod telemetry;
 mod tts;
 #[cfg(test)]
+mod perf_upgrade_tests;
+#[cfg(test)]
 mod v4_verification_tests;
 #[cfg(test)]
 mod v5_verification_tests;
@@ -70,6 +73,7 @@ mod worker;
 use crate::audit_batcher::AuditBatcherHandle;
 use crate::cache::AppCache;
 use crate::chat_engine::ChatHotBuffer;
+use crate::cheat_log_batcher::CheatLogBatcherHandle;
 use crate::config::AppConfig;
 use crate::db::DbManager;
 use crate::email::EmailService;
@@ -178,6 +182,7 @@ async fn async_main() {
     let (submit_pipeline, submit_rx) = SubmitPipelineHandle::channel();
     let (worker, worker_join) = BgWorkerHandle::spawn(db.clone(), cache.clone(), gemini.clone());
     let (audit_batcher, audit_batcher_join) = AuditBatcherHandle::spawn(db.clone());
+    let (cheat_log_batcher, cheat_log_batcher_join) = CheatLogBatcherHandle::spawn(db.clone());
     let maintenance = Arc::new(MaintenanceHub::new());
     let telemetry = Arc::new(TelemetryTracker::new());
 
@@ -201,6 +206,7 @@ async fn async_main() {
         telemetry,
         user_locks: Arc::new(dashmap::DashMap::new()),
         audit_batcher,
+        cheat_log_batcher,
         started_at: Instant::now(),
     };
 
@@ -1390,6 +1396,9 @@ async fn async_main() {
                 hygiene_state
                     .proctor_hub
                     .prune_stale_participants(now_ms, 10 * 60 * 1000);
+                hygiene_state
+                    .cheat_log_batcher
+                    .prune_stale_recent(now_ms, 2 * 60 * 60 * 1000);
             }
         });
     }
@@ -1402,9 +1411,10 @@ async fn async_main() {
     .await
     .expect("HTTP server exited with error");
 
-    // Drop state (and background/submit/chat persist senders) so workers drain cleanly before exit.
+    // Drop state (and background/submit/cheat-log/chat/audit senders) so workers drain cleanly to MongoDB before exit.
     drop(state);
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), submit_pipeline_join).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), submit_pipeline_join).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), cheat_log_batcher_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), chat_persist_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), audit_batcher_join).await;
@@ -1427,6 +1437,7 @@ async fn warm_hot_caches(state: AppState) {
         _,
         _,
         featured_res,
+        public_catalog_res,
         lib_res,
         lb_res,
         recent_exams_res,
@@ -1436,6 +1447,7 @@ async fn warm_hot_caches(state: AppState) {
         routes::admin_v3::load_shop_overrides_cached(&state, &db),
         routes::economy::load_limited_stocks_map_cached(&state, &db),
         routes::exams::load_featured_exams_metas(&db),
+        routes::exam_studio::load_public_exam_catalog_swr(&state, &db),
         routes::library::load_library_manifest_projected(&state),
         routes::v7_social_events::build_leaderboards_hub_payload(&db, "study", "public", None),
         async {
@@ -1474,6 +1486,26 @@ async fn warm_hot_caches(state: AppState) {
             let key = state
                 .cache
                 .build_http_key(crate::cache::CacheNamespace::Exams, "featured_exams:default");
+            state.cache.http_bytes.insert(key, entry).await;
+        }
+    }
+    if let Ok((catalog, _)) = public_catalog_res {
+        let default_q = routes::exam_studio::PublicExamsQuery::default();
+        let canonical_key = routes::exam_studio::build_public_exams_canonical_key(&default_q);
+        let resp_json = routes::exam_studio::query_public_exams_in_ram(
+            &catalog,
+            &default_q,
+            &std::collections::HashSet::new(),
+        );
+        if let Ok(entry) = crate::cache::PreSerializedEntry::from_json_value(
+            &resp_json,
+            crate::cache::CacheNamespace::Exams,
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(300),
+        ) {
+            let key = state
+                .cache
+                .build_http_key(crate::cache::CacheNamespace::Exams, &canonical_key);
             state.cache.http_bytes.insert(key, entry).await;
         }
     }

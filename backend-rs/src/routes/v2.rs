@@ -9,6 +9,9 @@ use crate::auth::{
     verify_guest_session, AuthUser, OptionalAuthUser,
 };
 use crate::bounty::maybe_lazy_settle_exam_bounty;
+use crate::cache::ActiveAttemptMeta;
+use crate::cheat_log_batcher::CheatLogBatchItem;
+use crate::cpu_guard::measure_db;
 use crate::docx_parser::{
     convert_doc_to_docx_if_available, finalize_preview_metrics, inspect_zip_kind, is_legacy_doc,
     parse_docx_smart, parse_image_with_vision, parse_json_exam_smart, parse_plain_text_smart,
@@ -147,12 +150,17 @@ pub async fn autosave_attempt(
     Path(attempt_id): Path<String>,
     Json(req): Json<AutosaveRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    use std::sync::atomic::Ordering;
+
+    let att_id = attempt_id.trim();
     let db = state.db.get().await?;
     let col = db.col::<ExamAttempt>("exam_attempts");
-    let attempt = col
-        .find_one(doc! { "attempt_id": attempt_id.trim() })
-        .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
+    let attempt = measure_db(
+        col.find_one(doc! { "attempt_id": att_id })
+            .projection(doc! { "snapshot": 0 }),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
     ensure_attempt_access(
         &attempt,
         opt_auth.0.as_ref(),
@@ -166,6 +174,12 @@ pub async fn autosave_attempt(
     // Unlimited time (`expires_at_ms <= 0`): NEVER expire!
     if attempt.expires_at_ms > 0 && now_ms > attempt.expires_at_ms + 15_000 {
         return Err(AppError::forbidden("ATTEMPT_EXPIRED", "Phiên làm bài đã hết giờ."));
+    }
+    if let Some(meta) = state.cache.active_attempts.get(att_id).await {
+        meta.update_draft_answers(req.answers.clone());
+        if let Some(ts) = req.tab_switch_count {
+            meta.violation_count.fetch_max(ts, Ordering::AcqRel);
+        }
     }
     let bson_answers = mongodb::bson::to_bson(&req.answers)
         .map_err(|_| AppError::internal("Không thể lưu bản nháp câu trả lời."))?;
@@ -181,10 +195,10 @@ pub async fn autosave_attempt(
             set_doc.insert("cheat_violation_count", ts as i64);
         }
     }
-    col.update_one(
-        doc! { "attempt_id": attempt_id.trim(), "submitted": false },
+    measure_db(col.update_one(
+        doc! { "attempt_id": att_id, "submitted": false },
         doc! { "$set": set_doc },
-    )
+    ))
     .await?;
     Ok(Json(json!({ "ok": true, "saved_at_ms": now_ms })))
 }
@@ -239,19 +253,31 @@ pub async fn resume_attempt(
     if attempt.submitted {
         return Err(AppError::conflict("Phiên làm bài đã được nộp trước đó."));
     }
-    let exam = db
-        .col::<Exam>("exams")
-        .find_one(doc! { "id": &attempt.exam_id })
-        .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?;
+    let exam = load_exam_by_id_or_code_cached(&state, &db, &attempt.exam_id).await?;
     let snap = match attempt.snapshot.clone() {
         Some(s) => s,
-        None => db
-            .col::<AttemptSnapshot>("attempt_snapshots")
-            .find_one(doc! { "attempt_id": &attempt.attempt_id })
-            .await?
-            .ok_or_else(|| AppError::not_found("Không tìm thấy snapshot đề thi."))?,
+        None => measure_db(
+            db.col::<AttemptSnapshot>("attempt_snapshots")
+                .find_one(doc! { "attempt_id": &attempt.attempt_id }),
+        )
+        .await?
+        .ok_or_else(|| AppError::not_found("Không tìm thấy snapshot đề thi."))?,
     };
+
+    // Hydrate L1 hot attempt & snapshot caches so subsequent cheat-log & submit hit 0ms DB path!
+    state
+        .cache
+        .attempt_snapshots_hot
+        .insert(attempt.attempt_id.clone(), std::sync::Arc::new(snap.clone()))
+        .await;
+    state
+        .cache
+        .active_attempts
+        .insert(
+            attempt.attempt_id.clone(),
+            std::sync::Arc::new(ActiveAttemptMeta::from_attempt_and_exam(&attempt, &exam)),
+        )
+        .await;
 
     let started_questions: Vec<_> = snap.questions.iter().map(snapshot_q_to_started).collect();
     let mut section_order = snap.section_order.clone();
@@ -303,87 +329,146 @@ pub struct CheatLogRequest {
     pub detail: String,
 }
 
+fn ensure_active_attempt_access(
+    meta: &ActiveAttemptMeta,
+    user: Option<&crate::models::User>,
+    headers: &axum::http::HeaderMap,
+    guest_secret: &str,
+) -> AppResult<()> {
+    if let Some(u) = user {
+        if u.role.is_admin() || meta.student_id.as_deref() == Some(u.id.as_str()) {
+            return Ok(());
+        }
+    }
+    if let Some(tok) = extract_guest_token(headers) {
+        if let Ok(claims) = verify_guest_session(
+            &tok,
+            Some(&meta.exam_id),
+            chrono::Utc::now().timestamp(),
+            guest_secret,
+        ) {
+            if meta.guest_session_id.as_deref() == Some(claims.sid.as_str()) {
+                return Ok(());
+            }
+        }
+    }
+    Err(AppError::forbidden(
+        "ATTEMPT_FORBIDDEN",
+        "Bạn không có quyền truy cập phiên làm bài này.",
+    ))
+}
+
+/// `POST /api/attempts/{attempt_id}/cheat-log` — Write-Behind Async Anti-Cheat Logger (`< 5 ms`, HTTP `202 Accepted`).
+/// - NEVER awaits MongoDB writes on the request thread!
+/// - Reads `ActiveAttemptMeta` from L1 RAM (0ms DB RTT; 1 projected fallback only after cold server restart).
+/// - Atomically increments violation count in RAM, evaluates `should_auto_submit`, broadcasts live ProctorHub
+///   violation to teachers, and pushes into bounded `CheatLogBatcher` (`4096` cap, flushed every 2s or 25 items).
 pub async fn log_cheat_event(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
     headers: axum::http::HeaderMap,
     Path(attempt_id): Path<String>,
     Json(req): Json<CheatLogRequest>,
-) -> AppResult<Json<serde_json::Value>> {
-    let db = state.db.get().await?;
-    let att_col = db.col::<ExamAttempt>("exam_attempts");
-    let attempt = att_col
-        .find_one(doc! { "attempt_id": attempt_id.trim() })
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    use std::sync::atomic::Ordering;
+
+    let att_id = attempt_id.trim();
+    if att_id.is_empty() {
+        return Err(AppError::not_found("Không tìm thấy phiên làm bài."));
+    }
+    let clean_event_type: String = req.event_type.trim().chars().take(60).collect();
+    if clean_event_type.is_empty() {
+        return Err(AppError::bad_request("Loại sự kiện giám sát không hợp lệ."));
+    }
+    let clean_detail: String = req.detail.trim().chars().take(240).collect();
+
+    // 1. Hot L1 RAM lookup (0ms DB RTT for 99.9% of active exams!)
+    let meta = if let Some(cached) = state.cache.active_attempts.get(att_id).await {
+        state.cache.record_hit();
+        cached
+    } else {
+        // Cold server-restart fallback ONLY: 1 projected find_one (omits 100KB snapshot!) + L1 exam cache
+        let db = state.db.get().await?;
+        let attempt = measure_db(
+            db.col::<ExamAttempt>("exam_attempts")
+                .find_one(doc! { "attempt_id": att_id })
+                .projection(doc! {
+                    "snapshot": 0,
+                    "draft_answers": 0,
+                    "draft_timings": 0,
+                }),
+        )
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy phiên làm bài."))?;
-    ensure_attempt_access(
-        &attempt,
+        let exam = load_exam_by_id_or_code_cached(&state, &db, &attempt.exam_id).await?;
+        let hydrated = std::sync::Arc::new(ActiveAttemptMeta::from_attempt_and_exam(&attempt, &exam));
+        state
+            .cache
+            .active_attempts
+            .insert(attempt.attempt_id.clone(), hydrated.clone())
+            .await;
+        hydrated
+    };
+
+    ensure_active_attempt_access(
+        &meta,
         opt_auth.0.as_ref(),
         &headers,
         &state.config.guest_session_secret,
     )?;
-    let exam = db
-        .col::<Exam>("exams")
-        .find_one(doc! { "id": &attempt.exam_id })
-        .await?;
 
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let clean_event_type: String = req.event_type.trim().chars().take(60).collect();
-    let clean_detail: String = req.detail.trim().chars().take(240).collect();
+    let next_count = meta.violation_count.fetch_add(1, Ordering::AcqRel) + 1;
+
     let entry = CheatLogEntry {
         id: Uuid::new_v4().to_string(),
-        attempt_id: attempt.attempt_id.clone(),
-        exam_id: attempt.exam_id.clone(),
-        student_id: attempt.student_id.clone(),
-        student_name: attempt.student_name.clone(),
+        attempt_id: meta.attempt_id.clone(),
+        exam_id: meta.exam_id.clone(),
+        student_id: meta.student_id.clone(),
+        student_name: meta.student_name.clone(),
         event_type: clean_event_type.clone(),
         detail: clean_detail.clone(),
         timestamp_ms: now_ms,
         timestamp_iso: now_iso(),
     };
-    db.col::<CheatLogEntry>("cheat_logs")
-        .insert_one(entry)
-        .await?;
 
-    let next_count = attempt.cheat_violation_count + 1;
-    att_col
-        .update_one(
-            doc! { "attempt_id": &attempt.attempt_id },
-            doc! { "$set": { "cheat_violation_count": next_count as i64 } },
-        )
-        .await?;
+    // Non-blocking enqueue into bounded CheatLogBatcher (0ms DB RTT; drops safely under extreme backpressure)
+    let queued = state.cheat_log_batcher.enqueue(CheatLogBatchItem {
+        entry,
+        attempt_id: meta.attempt_id.clone(),
+        violation_count: next_count,
+    });
 
-    // Broadcast into live ProctorHub so teachers watching in real time receive
-    // offline-flushed or WS-dropped REST violations immediately!
+    // Broadcast live into ProctorHub so teachers monitoring the exam room see violations instantaneously
     state.proctor_hub.record_rest_violation(
-        &attempt.exam_id,
-        &attempt.attempt_id,
-        attempt.student_id.clone(),
-        attempt.student_name.clone(),
-        attempt.class_name.clone(),
+        &meta.exam_id,
+        &meta.attempt_id,
+        meta.student_id.clone(),
+        meta.student_name.clone(),
+        meta.class_name.clone(),
         next_count,
         &clean_event_type,
         &clean_detail,
         now_ms,
     );
 
-    let should_auto_submit = exam
-        .as_ref()
-        .map(|e| {
-            e.anti_cheat_config.enabled
-                && e.anti_cheat_config.auto_submit_on_max
-                && e.anti_cheat_config
-                    .max_violations
-                    .map(|m| m > 0 && next_count >= m)
-                    .unwrap_or(false)
-        })
-        .unwrap_or(false);
+    let ac = &meta.anti_cheat_config;
+    let should_auto_submit = ac.enabled
+        && ac.auto_submit_on_max
+        && ac
+            .max_violations
+            .map(|m| m > 0 && next_count >= m)
+            .unwrap_or(false);
 
-    Ok(Json(json!({
-        "ok": true,
-        "violation_count": next_count,
-        "should_auto_submit": should_auto_submit,
-    })))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "queued": queued,
+            "violation_count": next_count,
+            "should_auto_submit": should_auto_submit,
+        })),
+    ))
 }
 
 #[derive(Deserialize)]

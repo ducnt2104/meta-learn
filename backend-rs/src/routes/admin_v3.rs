@@ -2278,6 +2278,7 @@ async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
     let exam_submit_latency = state.telemetry.exam_submit_latency_snapshot();
     let db_rtt = crate::telemetry::global_db_rtt_snapshot();
     let submit_queue = state.submit_pipeline.snapshot();
+    let cheat_log_queue = state.cheat_log_batcher.snapshot();
     let counters = state.telemetry.counters();
     let error_rate_pct = state.telemetry.error_rate_pct();
     let (requests_last_60s, req_per_sec) = state.telemetry.request_rate_60s(uptime_seconds);
@@ -2343,6 +2344,7 @@ async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
         "exam_submit_latency": exam_submit_latency,
         "db_rtt": db_rtt,
         "submit_queue": submit_queue,
+        "cheat_log_queue": cheat_log_queue,
         "history_60": history_60,
         "top_slow_endpoints": top_slow_endpoints,
         "cache": cache_stats,

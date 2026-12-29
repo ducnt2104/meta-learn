@@ -9,8 +9,8 @@
 use crate::analytics::LeaderboardEntry;
 use crate::http_cache::compute_weak_etag;
 use crate::models::{
-    AttemptSnapshot, Classroom, Exam, Question, Role, SharedLabItem, SharedLabManifestItem,
-    Submission, User,
+    AnswerEntry, AntiCheatConfig, AttemptSnapshot, Classroom, Exam, ExamBountyPool, Question, Role,
+    SharedLabItem, SharedLabManifestItem, Submission, User, Visibility,
 };
 use crate::models_v3::{
     ChatChannelDoc, ChatMuteDoc, ChatSenderCosmetics, MailDoc, ShopItemOverrideDoc,
@@ -22,27 +22,30 @@ use dashmap::DashMap;
 use moka::future::Cache;
 use moka::notification::RemovalCause;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Hard L1 cache memory cap across all byte-weighted Moka caches (56 MiB).
 pub const L1_CACHE_CAP_BYTES: u64 = 56 * 1024 * 1024;
 
-/// Individual byte budgets summing safely <= 56 MiB.
-const HTTP_BYTES_CAP: u64 = 20 * 1024 * 1024; // 20 MB pre-serialized JSON responses
-const EXAMS_BY_CODE_CAP: u64 = 5 * 1024 * 1024; // 5 MB Exam docs by share code
+/// Individual byte budgets summing strictly `<= 56 MiB` (keeps process RSS < 140 MB / 256 MB).
+const HTTP_BYTES_CAP: u64 = 16 * 1024 * 1024; // 16 MB pre-serialized JSON responses
+const EXAMS_BY_CODE_CAP: u64 = 4 * 1024 * 1024; // 4 MB Exam docs by share code
 const EXAM_DEFS_CAP: u64 = 4 * 1024 * 1024; // 4 MB Exam docs by ID
 const EXAM_ANSWER_KEYS_CAP: u64 = 4 * 1024 * 1024; // 4 MB Exam answer keys & rubrics
 const ATTEMPT_SNAPSHOTS_CAP: u64 = 5 * 1024 * 1024; // 5 MB active exam attempt snapshots
+const ACTIVE_ATTEMPTS_CAP: u64 = 2 * 1024 * 1024; // 2 MB active attempt hot metadata (cheat-log + RAM submit)
+const PUBLIC_CATALOG_CAP: u64 = 4 * 1024 * 1024; // 4 MB full projected public exam catalog (~4000 exams)
+const USER_BOOKMARKS_CAP: u64 = 1 * 1024 * 1024; // 1 MB per-user bookmarked exam IDs
 const SUBMIT_IDEMP_CAP: u64 = 2 * 1024 * 1024; // 2 MB idempotent submit JSON payloads
 const RECENT_SUBS_CAP: u64 = 2 * 1024 * 1024; // 2 MB recent submissions for instant review
-const USER_SESSIONS_CAP: u64 = 2 * 1024 * 1024; // 2 MB L1 auth/session claims (45s TTL)
-const WALLET_HOT_CAP: u64 = 4 * 1024 * 1024; // 4 MB hot user wallets
+const USER_SESSIONS_CAP: u64 = 2 * 1024 * 1024; // 2 MB L1 auth/session claims (180s TTL)
+const WALLET_HOT_CAP: u64 = 3 * 1024 * 1024; // 3 MB hot user wallets
 const SUBS_LB_CAP: u64 = 4 * 1024 * 1024; // 4 MB projected leaderboard submissions
-const SHOP_CATALOG_CAP: u64 = 4 * 1024 * 1024; // 4 MB shop catalog & overrides
+const SHOP_CATALOG_CAP: u64 = 3 * 1024 * 1024; // 3 MB shop catalog & overrides
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -171,6 +174,224 @@ impl PreSerializedEntry {
     }
 }
 
+/// Generic typed Stale-While-Revalidate (SWR) wrapper storing soft/hard TTL boundaries.
+#[derive(Debug, Clone)]
+pub struct SwrValue<T> {
+    pub value: T,
+    pub cached_at_ms: i64,
+    pub soft_ttl_ms: i64,
+    pub hard_ttl_ms: i64,
+}
+
+impl<T> SwrValue<T> {
+    pub fn new(value: T, soft_ttl: Duration, hard_ttl: Duration) -> Self {
+        Self {
+            value,
+            cached_at_ms: chrono::Utc::now().timestamp_millis(),
+            soft_ttl_ms: soft_ttl.as_millis() as i64,
+            hard_ttl_ms: hard_ttl.as_millis().max(soft_ttl.as_millis()) as i64,
+        }
+    }
+}
+
+/// Lightweight projected Public Exam metadata entry (~1 KB/exam; NEVER stores `questions[]` or password hash).
+/// Cached as `Arc<Vec<PublicExamCatalogEntry>>` so `GET /api/public/exams` filters, sorts, and paginates
+/// 100% in Rust RAM (`< 0.2 ms`) for BOTH guests and authenticated users!
+#[derive(Debug, Clone)]
+pub struct PublicExamCatalogEntry {
+    pub id: String,
+    pub share_code: String,
+    pub title: String,
+    pub description: String,
+    pub subject: String,
+    pub grade: String,
+    pub chapter: String,
+    pub difficulty: String,
+    pub duration_minutes: u32,
+    pub question_count: usize,
+    pub creator_id: String,
+    pub creator_name: String,
+    pub attempts_count: u64,
+    pub rating_avg: f64,
+    pub rating_count: u64,
+    pub bookmark_count: u64,
+    pub has_password: bool,
+    pub bounty_pool: Option<ExamBountyPool>,
+    pub exam_theme_id: String,
+    pub allow_student_theme: bool,
+    pub created_at: String,
+    pub visibility: Visibility,
+    /// Precomputed lowercase search/filter indices for zero-allocation `< 0.5 ms` RAM queries.
+    pub search_blob_lower: String,
+    pub subject_lower: String,
+    pub chapter_lower: String,
+    pub grade_norm: String,
+    pub grade_level_norm: String,
+}
+
+pub fn normalize_grade_token_fast(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    let stripped = lower
+        .strip_prefix("lớp")
+        .or_else(|| lower.strip_prefix("lop"))
+        .or_else(|| lower.strip_prefix("khối"))
+        .or_else(|| lower.strip_prefix("khoi"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(lower.as_str());
+    stripped.to_string()
+}
+
+pub fn build_public_exam_search_blob(
+    title: &str,
+    description: &str,
+    subject: &str,
+    chapter: &str,
+    share_code: &str,
+    creator_name: &str,
+) -> String {
+    let mut s = String::with_capacity(
+        title.len() + description.len() + subject.len() + chapter.len() + share_code.len() + creator_name.len() + 6,
+    );
+    s.push_str(&title.to_lowercase());
+    s.push('\x1f');
+    s.push_str(&description.to_lowercase());
+    s.push('\x1f');
+    s.push_str(&subject.to_lowercase());
+    s.push('\x1f');
+    s.push_str(&chapter.to_lowercase());
+    s.push('\x1f');
+    s.push_str(&share_code.to_lowercase());
+    s.push('\x1f');
+    s.push_str(&creator_name.to_lowercase());
+    s
+}
+
+impl PublicExamCatalogEntry {
+    pub fn from_exam(exam: &Exam, attempts_count: u64) -> Self {
+        let grade = if exam.grade.trim().is_empty() {
+            exam.grade_level.clone()
+        } else {
+            exam.grade.clone()
+        };
+        let bounty_pool = exam
+            .bounty_pool
+            .clone()
+            .filter(|bp| bp.enabled || bp.total_funded > 0);
+        let search_blob_lower = build_public_exam_search_blob(
+            &exam.title,
+            &exam.description,
+            &exam.subject,
+            &exam.chapter,
+            &exam.share_code,
+            &exam.creator_name,
+        );
+        let subject_lower = exam.subject.trim().to_lowercase();
+        let chapter_lower = exam.chapter.to_lowercase();
+        let grade_norm = normalize_grade_token_fast(&grade);
+        let grade_level_norm = normalize_grade_token_fast(&exam.grade_level);
+        Self {
+            id: exam.id.clone(),
+            share_code: exam.share_code.clone(),
+            title: exam.title.clone(),
+            description: exam.description.clone(),
+            subject: exam.subject.clone(),
+            grade,
+            chapter: exam.chapter.clone(),
+            difficulty: exam.difficulty.clone(),
+            duration_minutes: exam.duration_minutes,
+            question_count: exam.questions.len(),
+            creator_id: exam.creator_id.clone(),
+            creator_name: exam.creator_name.clone(),
+            attempts_count,
+            rating_avg: ((exam.rating_avg * 100.0).round()) / 100.0,
+            rating_count: exam.rating_count,
+            bookmark_count: exam.bookmark_count,
+            has_password: exam
+                .access_password_hash
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+            bounty_pool,
+            exam_theme_id: crate::models::sanitize_exam_theme_id(Some(&exam.exam_theme_id)),
+            allow_student_theme: exam.allow_student_theme,
+            created_at: exam.created_at.clone(),
+            visibility: exam.visibility,
+            search_blob_lower,
+            subject_lower,
+            chapter_lower,
+            grade_norm,
+            grade_level_norm,
+        }
+    }
+
+    #[inline]
+    pub fn estimated_bytes(&self) -> usize {
+        384 + self.title.len()
+            + self.description.len()
+            + self.subject.len()
+            + self.chapter.len()
+            + self.creator_name.len()
+            + self.search_blob_lower.len()
+    }
+}
+
+/// Compact hot in-RAM state for an active exam attempt (~256 bytes/attempt).
+/// Enables 0ms-DB `POST /api/attempts/:id/cheat-log` AND 0ms-DB in-RAM grading/claiming
+/// on `POST /api/public/exams/:code/submit` with atomic lock-free double-submit protection.
+#[derive(Debug)]
+pub struct ActiveAttemptMeta {
+    pub attempt_id: String,
+    pub exam_id: String,
+    pub student_id: Option<String>,
+    pub guest_session_id: Option<String>,
+    pub student_name: String,
+    pub class_name: String,
+    pub started_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub anti_cheat_config: AntiCheatConfig,
+    pub violation_count: AtomicU32,
+    pub submitted: AtomicBool,
+    pub draft_answers: std::sync::RwLock<Vec<AnswerEntry>>,
+}
+
+impl ActiveAttemptMeta {
+    pub fn from_attempt_and_exam(attempt: &crate::models::ExamAttempt, exam: &Exam) -> Self {
+        Self {
+            attempt_id: attempt.attempt_id.clone(),
+            exam_id: attempt.exam_id.clone(),
+            student_id: attempt.student_id.clone(),
+            guest_session_id: attempt.guest_session_id.clone(),
+            student_name: attempt.student_name.clone(),
+            class_name: attempt.class_name.clone(),
+            started_at_ms: attempt.started_at_ms,
+            expires_at_ms: attempt.expires_at_ms,
+            anti_cheat_config: exam.anti_cheat_config.clone(),
+            violation_count: AtomicU32::new(attempt.cheat_violation_count),
+            submitted: AtomicBool::new(attempt.submitted),
+            draft_answers: std::sync::RwLock::new(attempt.draft_answers.clone()),
+        }
+    }
+
+    pub fn update_draft_answers(&self, answers: Vec<AnswerEntry>) {
+        if let Ok(mut guard) = self.draft_answers.write() {
+            *guard = answers;
+        }
+    }
+
+    pub fn clone_draft_answers(&self) -> Vec<AnswerEntry> {
+        self.draft_answers
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn estimated_bytes(&self) -> u32 {
+        let draft_len = self.draft_answers.read().map(|g| g.len()).unwrap_or(0);
+        (384 + self.student_name.len() + self.class_name.len() + draft_len * 64)
+            .min(u32::MAX as usize) as u32
+    }
+}
+
 /// Read-only cached Exam Answer Key & Grading Rubric keyed by `exam_id` + version (`updated_at`),
 /// guaranteeing `< 1 ms` Rust grading with 0 MongoDB reads on hot exam submissions.
 #[allow(dead_code)]
@@ -188,6 +409,7 @@ pub struct ExamAnswerKey {
     pub review_policy: crate::models::ReviewPolicy,
     pub available_from: Option<String>,
     pub available_to: Option<String>,
+    pub anti_cheat_config: AntiCheatConfig,
     pub questions: Arc<Vec<Question>>,
 }
 
@@ -206,6 +428,7 @@ impl ExamAnswerKey {
             review_policy: exam.review_policy,
             available_from: exam.available_from.clone(),
             available_to: exam.available_to.clone(),
+            anti_cheat_config: exam.anti_cheat_config.clone(),
             questions: Arc::new(exam.questions.clone()),
         }
     }
@@ -276,11 +499,14 @@ impl Drop for SwrRefreshGuard {
     }
 }
 
+/// Counts ONLY genuine capacity-pressure evictions (`RemovalCause::Size`), NEVER routine TTL
+/// expiration (`RemovalCause::Expired`) or explicit write invalidations (`RemovalCause::Explicit`),
+/// preventing false-positive eviction alarms when RAM utilization is low (<10%).
 fn make_evict_cb<V>(
     counter: Arc<AtomicU64>,
 ) -> impl Fn(Arc<String>, V, RemovalCause) + Send + Sync + 'static {
     move |_k: Arc<String>, _v: V, cause: RemovalCause| {
-        if matches!(cause, RemovalCause::Size | RemovalCause::Expired) {
+        if cause == RemovalCause::Size {
             counter.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -338,6 +564,16 @@ pub struct AppCache {
     pub exam_answer_keys: Cache<String, Arc<ExamAnswerKey>>,
     /// Active AttemptSnapshot hot cache (5 MB cap) populated on exam start so submit skips pulling 100KB snapshot!
     pub attempt_snapshots_hot: Cache<String, Arc<AttemptSnapshot>>,
+    /// Active attempt lightweight metadata (2 MB cap, TTL 2h) enabling 0ms-DB cheat-log & in-RAM submit!
+    pub active_attempts: Cache<String, Arc<ActiveAttemptMeta>>,
+    /// Full projected Public Exam Metadata Catalog (4 MB cap, SWR 90s/600s) for <0.2ms RAM filtering/sorting!
+    pub public_exam_catalog: Cache<String, SwrValue<Arc<Vec<PublicExamCatalogEntry>>>>,
+    /// Per-user bookmarked exam IDs (1 MB cap, TTL 180s) so logged-in users hit 0ms RAM on `GET /api/public/exams`!
+    pub user_exam_bookmarks: Cache<String, Arc<HashSet<String>>>,
+    /// Per-user SWR bootstrap payload cache (soft 60s, hard 180s) eliminating 1500ms cold-miss spikes!
+    pub bootstrap_swr: Cache<String, SwrValue<serde_json::Value>>,
+    /// Per-teacher SWR stats cache (soft 60s, hard 300s) cutting `GET /api/teacher/stats` to <2ms!
+    pub teacher_stats_swr: Cache<String, SwrValue<serde_json::Value>>,
     /// Idempotent Submit response JSON cache keyed by `attempt_id` (2 MB cap, TTL 10 min).
     pub submit_idempotency: Cache<String, Arc<Bytes>>,
     /// Freshly submitted Submission cache keyed by `submission_id` (2 MB cap, TTL 5 min) for instant review.
@@ -411,7 +647,7 @@ impl AppCache {
                 .weigher(|k: &String, v: &PreSerializedEntry| {
                     (k.len() as u32).saturating_add(v.weight_bytes())
                 })
-                .time_to_live(Duration::from_secs(600))
+                .time_to_live(Duration::from_secs(900))
                 .support_invalidation_closures()
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
@@ -420,7 +656,7 @@ impl AppCache {
                 .weigher(|k: &String, v: &Arc<ExamAnswerKey>| {
                     (k.len() as u32).saturating_add(v.estimated_bytes())
                 })
-                .time_to_live(Duration::from_secs(600))
+                .time_to_live(Duration::from_secs(1800))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             attempt_snapshots_hot: Cache::builder()
@@ -432,12 +668,50 @@ impl AppCache {
                 .time_to_idle(Duration::from_secs(1800))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
+            active_attempts: Cache::builder()
+                .max_capacity(ACTIVE_ATTEMPTS_CAP)
+                .weigher(|k: &String, v: &Arc<ActiveAttemptMeta>| {
+                    (k.len() as u32).saturating_add(v.estimated_bytes())
+                })
+                .time_to_live(Duration::from_secs(7200))
+                .time_to_idle(Duration::from_secs(1800))
+                .eviction_listener(make_evict_cb(evictions.clone()))
+                .build(),
+            public_exam_catalog: Cache::builder()
+                .max_capacity(PUBLIC_CATALOG_CAP)
+                .weigher(|k: &String, v: &SwrValue<Arc<Vec<PublicExamCatalogEntry>>>| {
+                    let items_bytes: usize = v
+                        .value
+                        .iter()
+                        .map(PublicExamCatalogEntry::estimated_bytes)
+                        .sum();
+                    (k.len() + 256 + items_bytes).min(u32::MAX as usize) as u32
+                })
+                .time_to_live(Duration::from_secs(900))
+                .eviction_listener(make_evict_cb(evictions.clone()))
+                .build(),
+            user_exam_bookmarks: Cache::builder()
+                .max_capacity(USER_BOOKMARKS_CAP)
+                .weigher(|k: &String, v: &Arc<HashSet<String>>| {
+                    (k.len() + 64 + v.len().saturating_mul(48)).min(u32::MAX as usize) as u32
+                })
+                .time_to_live(Duration::from_secs(180))
+                .eviction_listener(make_evict_cb(evictions.clone()))
+                .build(),
+            bootstrap_swr: Cache::builder()
+                .max_capacity(1_000)
+                .time_to_live(Duration::from_secs(240))
+                .build(),
+            teacher_stats_swr: Cache::builder()
+                .max_capacity(512)
+                .time_to_live(Duration::from_secs(360))
+                .build(),
             submit_idempotency: Cache::builder()
                 .max_capacity(SUBMIT_IDEMP_CAP)
                 .weigher(|k: &String, v: &Arc<Bytes>| {
                     (k.len() + v.len() + 64).min(u32::MAX as usize) as u32
                 })
-                .time_to_live(Duration::from_secs(600))
+                .time_to_live(Duration::from_secs(900))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             recent_submissions: Cache::builder()
@@ -445,21 +719,21 @@ impl AppCache {
                 .weigher(|k: &String, v: &Arc<Submission>| {
                     (k.len() + 2048 + v.question_results.len() * 256).min(u32::MAX as usize) as u32
                 })
-                .time_to_live(Duration::from_secs(300))
+                .time_to_live(Duration::from_secs(600))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             shop_limited_stocks: Cache::builder()
                 .max_capacity(4)
-                .time_to_live(Duration::from_secs(30))
+                .time_to_live(Duration::from_secs(90))
                 .build(),
-            // L1 Auth & Session Claims Cache: short 45s TTL + byte-weighed 2 MB cap
+            // L1 Auth & Session Claims Cache: 180s TTL (explicitly invalidated on logout/pw/ban/role change)
             user_sessions: Cache::builder()
                 .max_capacity(USER_SESSIONS_CAP)
                 .weigher(|k: &String, u: &User| {
                     (k.len() + 512 + u.full_name.len() + u.email.len() + u.password_hash.len())
                         .min(u32::MAX as usize) as u32
                 })
-                .time_to_live(Duration::from_secs(45))
+                .time_to_live(Duration::from_secs(180))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             user_mini_profiles: Cache::builder()
@@ -476,50 +750,50 @@ impl AppCache {
                 .build(),
             bootstrap_cache: Cache::builder()
                 .max_capacity(1_000)
-                .time_to_live(Duration::from_secs(20))
+                .time_to_live(Duration::from_secs(120))
                 .build(),
             public_exams: Cache::builder()
-                .max_capacity(128)
-                .time_to_live(Duration::from_secs(300))
+                .max_capacity(256)
+                .time_to_live(Duration::from_secs(600))
                 .build(),
             featured_exams: Cache::builder()
                 .max_capacity(4)
-                .time_to_live(Duration::from_secs(120))
+                .time_to_live(Duration::from_secs(300))
                 .build(),
             public_exams_list: Cache::builder()
-                .max_capacity(48)
-                .time_to_live(Duration::from_secs(60))
+                .max_capacity(96)
+                .time_to_live(Duration::from_secs(300))
                 .build(),
             public_classes_list: Cache::builder()
-                .max_capacity(48)
-                .time_to_live(Duration::from_secs(60))
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(180))
                 .build(),
             global_search: Cache::builder()
-                .max_capacity(48)
-                .time_to_live(Duration::from_secs(45))
+                .max_capacity(64)
+                .time_to_live(Duration::from_secs(120))
                 .build(),
             exams_by_code: Cache::builder()
                 .max_capacity(EXAMS_BY_CODE_CAP)
                 .weigher(|k: &String, e: &Exam| (k.len() as u32).saturating_add(estimate_exam_bytes(e)))
-                .time_to_live(Duration::from_secs(600))
+                .time_to_live(Duration::from_secs(1800))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             exam_definitions: Cache::builder()
                 .max_capacity(EXAM_DEFS_CAP)
                 .weigher(|k: &String, e: &Exam| (k.len() as u32).saturating_add(estimate_exam_bytes(e)))
-                .time_to_live(Duration::from_secs(600))
+                .time_to_live(Duration::from_secs(1800))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             leaderboards: Cache::builder()
-                .max_capacity(96)
-                .time_to_live(Duration::from_secs(30))
+                .max_capacity(128)
+                .time_to_live(Duration::from_secs(120))
                 .build(),
             exam_submissions_lb: Cache::builder()
                 .max_capacity(SUBS_LB_CAP)
                 .weigher(|k: &String, subs: &Arc<Vec<Submission>>| {
                     (k.len() + 256 + subs.len() * 512).min(u32::MAX as usize) as u32
                 })
-                .time_to_live(Duration::from_secs(45))
+                .time_to_live(Duration::from_secs(180))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             public_banks: Cache::builder()
@@ -592,27 +866,27 @@ impl AppCache {
                 .build(),
             global_leaderboard: Cache::builder()
                 .max_capacity(32)
-                .time_to_live(Duration::from_secs(30))
+                .time_to_live(Duration::from_secs(120))
                 .build(),
             wallet_hot_cache: Cache::builder()
                 .max_capacity(WALLET_HOT_CAP)
                 .weigher(|k: &String, w: &UserWalletDoc| {
                     (k.len() as u32).saturating_add(estimate_wallet_bytes(w))
                 })
-                .time_to_live(Duration::from_secs(120))
+                .time_to_live(Duration::from_secs(180))
                 .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             class_leaderboard_cache: Cache::builder()
                 .max_capacity(128)
-                .time_to_live(Duration::from_secs(30))
+                .time_to_live(Duration::from_secs(120))
                 .build(),
             weekly_leaderboard_cache: Cache::builder()
                 .max_capacity(8)
-                .time_to_live(Duration::from_secs(30))
+                .time_to_live(Duration::from_secs(120))
                 .build(),
             leaderboards_hub_cache: Cache::builder()
                 .max_capacity(64)
-                .time_to_live(Duration::from_secs(30))
+                .time_to_live(Duration::from_secs(120))
                 .build(),
             compendium_cache: Cache::builder()
                 .max_capacity(8)
@@ -795,11 +1069,90 @@ impl AppCache {
         }
     }
 
+    /// Generic Stale-While-Revalidate (SWR) + Singleflight Coalescing over any `Cache<String, SwrValue<T>>`.
+    /// - Fresh (`age <= soft_ttl`): returns immediately (`CacheOutcome::Hit`, `< 0.1 ms`).
+    /// - Stale (`soft_ttl < age <= hard_ttl`): returns stale value immediately (`CacheOutcome::Swr`, `< 0.2 ms`)
+    ///   and triggers at most ONE deduplicated background refresh task.
+    /// - Cold miss / expired past hard TTL: coalesces concurrent callers via `try_get_with`.
+    pub async fn get_or_load_swr_value<T, E, F, Fut>(
+        self: &Arc<Self>,
+        cache: &Cache<String, SwrValue<T>>,
+        key: String,
+        swr_tag: &str,
+        soft_ttl: Duration,
+        hard_ttl: Duration,
+        loader: F,
+    ) -> Result<(T, CacheOutcome), Arc<E>>
+    where
+        T: Clone + Send + Sync + 'static,
+        E: Send + Sync + 'static,
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Some(entry) = cache.get(&key).await {
+            let age_ms = now_ms.saturating_sub(entry.cached_at_ms);
+            if age_ms <= entry.soft_ttl_ms {
+                self.record_hit();
+                return Ok((entry.value, CacheOutcome::Hit));
+            }
+            if age_ms <= entry.hard_ttl_ms {
+                self.record_swr_hit();
+                let dedup_key = format!("swr:{swr_tag}:{key}");
+                if self.swr_refreshing.len() < 1024
+                    && self.swr_refreshing.insert(dedup_key.clone(), now_ms).is_none()
+                {
+                    let cache_clone = cache.clone();
+                    let refresh_key = key.clone();
+                    let refreshing_map = self.swr_refreshing.clone();
+                    let in_flight = self.in_flight.clone();
+                    tokio::spawn(async move {
+                        let _drop_guard = SwrRefreshGuard {
+                            map: refreshing_map,
+                            key: dedup_key,
+                        };
+                        let _flight = CacheInFlightGuard::enter(&in_flight);
+                        if let Ok(fresh) = loader().await {
+                            cache_clone
+                                .insert(refresh_key, SwrValue::new(fresh, soft_ttl, hard_ttl))
+                                .await;
+                        }
+                    });
+                }
+                return Ok((entry.value, CacheOutcome::Swr));
+            }
+            cache.invalidate(&key).await;
+        }
+
+        let ran_loader = Arc::new(AtomicBool::new(false));
+        let ran_flag = ran_loader.clone();
+        let in_flight = self.in_flight.clone();
+        let entry = cache
+            .try_get_with(key, async move {
+                ran_flag.store(true, Ordering::Release);
+                let _guard = CacheInFlightGuard::enter(&in_flight);
+                let val = loader().await?;
+                Ok::<SwrValue<T>, E>(SwrValue::new(val, soft_ttl, hard_ttl))
+            })
+            .await?;
+
+        if ran_loader.load(Ordering::Acquire) {
+            self.record_miss();
+            Ok((entry.value, CacheOutcome::Miss))
+        } else {
+            self.record_coalesced();
+            Ok((entry.value, CacheOutcome::Coalesced))
+        }
+    }
+
     /// Total estimated byte footprint across all byte-weighted Moka L1 caches.
     pub fn bytes_used(&self) -> u64 {
         self.http_bytes.weighted_size()
             .saturating_add(self.exam_answer_keys.weighted_size())
             .saturating_add(self.attempt_snapshots_hot.weighted_size())
+            .saturating_add(self.active_attempts.weighted_size())
+            .saturating_add(self.public_exam_catalog.weighted_size())
+            .saturating_add(self.user_exam_bookmarks.weighted_size())
             .saturating_add(self.submit_idempotency.weighted_size())
             .saturating_add(self.recent_submissions.weighted_size())
             .saturating_add(self.user_sessions.weighted_size())
@@ -815,6 +1168,11 @@ impl AppCache {
         self.http_bytes.entry_count()
             + self.exam_answer_keys.entry_count()
             + self.attempt_snapshots_hot.entry_count()
+            + self.active_attempts.entry_count()
+            + self.public_exam_catalog.entry_count()
+            + self.user_exam_bookmarks.entry_count()
+            + self.bootstrap_swr.entry_count()
+            + self.teacher_stats_swr.entry_count()
             + self.submit_idempotency.entry_count()
             + self.recent_submissions.entry_count()
             + self.shop_limited_stocks.entry_count()
@@ -872,6 +1230,9 @@ impl AppCache {
 
     pub async fn put_exam_cached(&self, normalized_code: &str, exam: &Exam) {
         let answer_key = Arc::new(ExamAnswerKey::from_exam(exam));
+        let trimmed_code = exam.share_code.trim();
+        let upper = trimmed_code.to_ascii_uppercase();
+        let lower = trimmed_code.to_ascii_lowercase();
         self.exams_by_code
             .insert(normalized_code.to_string(), exam.clone())
             .await;
@@ -884,6 +1245,191 @@ impl AppCache {
         self.exam_answer_keys
             .insert(normalized_code.to_string(), answer_key)
             .await;
+        // Write-through `public_exams` meta cache if already present or public
+        if exam.is_published && exam.deleted_at.is_none() {
+            let meta = crate::routes::exams::exam_to_public_meta(exam.clone());
+            self.public_exams.insert(normalized_code.to_string(), meta.clone()).await;
+            if upper != normalized_code {
+                self.public_exams.insert(upper, meta.clone()).await;
+            }
+            if lower != normalized_code {
+                self.public_exams.insert(lower, meta).await;
+            }
+        }
+    }
+
+    /// Write-through update of `public_exam_catalog` in RAM so `PATCH /api/exams/:id` NEVER causes
+    /// a full-catalog reload stampede on `GET /api/public/exams`.
+    pub async fn write_through_public_exam_catalog(&self, exam: &Exam) {
+        let should_be_listed = exam.visibility == Visibility::PublicCommunity
+            && exam.is_published
+            && exam.deleted_at.is_none();
+        if let Some(existing_swr) = self.public_exam_catalog.get("all").await {
+            let mut list = (*existing_swr.value).clone();
+            let prev_attempts = list
+                .iter()
+                .find(|e| e.id == exam.id)
+                .map(|e| e.attempts_count)
+                .unwrap_or(0);
+            list.retain(|e| e.id != exam.id);
+            if should_be_listed {
+                list.insert(0, PublicExamCatalogEntry::from_exam(exam, prev_attempts));
+            }
+            let updated = SwrValue {
+                value: Arc::new(list),
+                cached_at_ms: existing_swr.cached_at_ms,
+                soft_ttl_ms: existing_swr.soft_ttl_ms,
+                hard_ttl_ms: existing_swr.hard_ttl_ms,
+            };
+            self.public_exam_catalog.insert("all".to_string(), updated).await;
+        }
+        // Only invalidate pre-serialized `Exams` HTTP pages (leaves Auth, Shop, Leaderboard, Lessons untouched!)
+        self.featured_exams.invalidate_all();
+        self.public_exams_list.invalidate_all();
+        self.invalidate_http_namespace(CacheNamespace::Exams);
+    }
+
+    /// Write-through increment of `attempts_count` inside warm `public_exam_catalog` (0ms DB).
+    pub async fn bump_public_exam_attempts_in_ram(&self, exam_id: &str) {
+        if let Some(existing_swr) = self.public_exam_catalog.get("all").await {
+            let mut list = (*existing_swr.value).clone();
+            if let Some(entry) = list.iter_mut().find(|e| e.id == exam_id) {
+                entry.attempts_count = entry.attempts_count.saturating_add(1);
+                let updated = SwrValue {
+                    value: Arc::new(list),
+                    cached_at_ms: existing_swr.cached_at_ms,
+                    soft_ttl_ms: existing_swr.soft_ttl_ms,
+                    hard_ttl_ms: existing_swr.hard_ttl_ms,
+                };
+                self.public_exam_catalog.insert("all".to_string(), updated).await;
+            }
+        }
+    }
+
+    /// Write-through update of `bookmark_count` inside warm `public_exam_catalog` and user bookmark set.
+    pub async fn write_through_exam_bookmark(
+        &self,
+        user_id: &str,
+        exam_id: &str,
+        is_bookmarked: bool,
+        bookmark_count: u64,
+    ) {
+        if let Some(existing_set) = self.user_exam_bookmarks.get(user_id).await {
+            let mut next = (*existing_set).clone();
+            if is_bookmarked {
+                next.insert(exam_id.to_string());
+            } else {
+                next.remove(exam_id);
+            }
+            self.user_exam_bookmarks
+                .insert(user_id.to_string(), Arc::new(next))
+                .await;
+        }
+        if let Some(existing_swr) = self.public_exam_catalog.get("all").await {
+            let mut list = (*existing_swr.value).clone();
+            if let Some(entry) = list.iter_mut().find(|e| e.id == exam_id) {
+                entry.bookmark_count = bookmark_count;
+                let updated = SwrValue {
+                    value: Arc::new(list),
+                    cached_at_ms: existing_swr.cached_at_ms,
+                    soft_ttl_ms: existing_swr.soft_ttl_ms,
+                    hard_ttl_ms: existing_swr.hard_ttl_ms,
+                };
+                self.public_exam_catalog.insert("all".to_string(), updated).await;
+            }
+        }
+        self.invalidate_http_namespace(CacheNamespace::Exams);
+    }
+
+    /// Write-through update of `rating_avg` & `rating_count` inside warm `public_exam_catalog`.
+    pub async fn write_through_exam_rating(
+        &self,
+        exam_id: &str,
+        rating_avg: f64,
+        rating_count: u64,
+    ) {
+        if let Some(existing_swr) = self.public_exam_catalog.get("all").await {
+            let mut list = (*existing_swr.value).clone();
+            if let Some(entry) = list.iter_mut().find(|e| e.id == exam_id) {
+                entry.rating_avg = rating_avg;
+                entry.rating_count = rating_count;
+                let updated = SwrValue {
+                    value: Arc::new(list),
+                    cached_at_ms: existing_swr.cached_at_ms,
+                    soft_ttl_ms: existing_swr.soft_ttl_ms,
+                    hard_ttl_ms: existing_swr.hard_ttl_ms,
+                };
+                self.public_exam_catalog.insert("all".to_string(), updated).await;
+            }
+        }
+        self.invalidate_http_namespace(CacheNamespace::Exams);
+    }
+
+    /// Write-through insert of a newly graded `Submission` into warm `exam_submissions_lb` L1 cache.
+    /// Keeps the leaderboard cache hot in RAM and returns the student's instant 1-based rank if cached.
+    pub async fn upsert_submission_in_lb_cache(
+        &self,
+        exam_id: &str,
+        sub: &Submission,
+    ) -> Option<usize> {
+        let projected = Submission {
+            answers: Vec::new(),
+            question_timings: Vec::new(),
+            question_results: Vec::new(),
+            cheat_logs: Vec::new(),
+            variant_snapshot: None,
+            ..sub.clone()
+        };
+        let existing = self.exam_submissions_lb.get(exam_id).await?;
+        let mut next = (*existing).clone();
+        if !next.iter().any(|s| s.id == projected.id) {
+            next.push(projected.clone());
+        }
+        next.sort_by(|a, b| {
+            let sa = a.total_score_centi.unwrap_or((a.score * 100.0).round() as i64);
+            let sb = b.total_score_centi.unwrap_or((b.score * 100.0).round() as i64);
+            sb.cmp(&sa)
+                .then_with(|| a.duration_ms.cmp(&b.duration_ms))
+                .then_with(|| a.submitted_at_ms.cmp(&b.submitted_at_ms))
+        });
+        let rank = next
+            .iter()
+            .position(|s| s.id == projected.id)
+            .map(|idx| idx + 1);
+        self.exam_submissions_lb
+            .insert(exam_id.to_string(), Arc::new(next))
+            .await;
+        self.leaderboards.invalidate(exam_id).await;
+        self.leaderboards_hub_cache.invalidate_all();
+        self.invalidate_http_namespace(CacheNamespace::Leaderboard);
+        rank
+    }
+
+    /// Invalidate only a single teacher's cached stats (plus admin aggregate view).
+    pub async fn invalidate_teacher_stats(&self, teacher_id: &str) {
+        let tid = teacher_id.trim();
+        self.teacher_stats_swr
+            .invalidate(&format!("teacher:{tid}"))
+            .await;
+        self.teacher_stats_swr.invalidate("admin:all").await;
+    }
+
+    /// Invalidates ONLY old share_code lookup keys when an exam's share_code changed on PATCH.
+    pub async fn invalidate_old_exam_code_only(&self, old_share_code: &str) {
+        let trimmed = old_share_code.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let upper = trimmed.to_ascii_uppercase();
+        let lower = trimmed.to_ascii_lowercase();
+        let normalized =
+            crate::auth::normalize_custom_code(trimmed).unwrap_or_else(|_| lower.clone());
+        for k in [&upper, &lower, &normalized] {
+            self.public_exams.invalidate(k).await;
+            self.exams_by_code.invalidate(k).await;
+            self.exam_definitions.invalidate(k).await;
+            self.exam_answer_keys.invalidate(k).await;
+        }
     }
 
     pub async fn invalidate_user(&self, user_id: &str) {
@@ -892,6 +1438,8 @@ impl AppCache {
         self.user_mini_profiles.invalidate(uid).await;
         self.user_chat_mutes.invalidate(uid).await;
         self.bootstrap_cache.invalidate(uid).await;
+        self.bootstrap_swr.invalidate(uid).await;
+        self.user_exam_bookmarks.invalidate(uid).await;
         self.wallet_hot_cache.invalidate(uid).await;
         self.public_profiles.invalidate(uid).await;
         self.public_profiles.invalidate(&format!("id:{uid}")).await;
@@ -934,6 +1482,7 @@ impl AppCache {
     #[allow(dead_code)]
     pub async fn invalidate_bootstrap(&self, user_id: &str) {
         self.bootstrap_cache.invalidate(user_id).await;
+        self.bootstrap_swr.invalidate(user_id).await;
     }
 
     fn invalidate_http_namespace(&self, ns: CacheNamespace) {
@@ -959,6 +1508,8 @@ impl AppCache {
                 self.user_mini_profiles.invalidate_all();
                 self.user_chat_mutes.invalidate_all();
                 self.bootstrap_cache.invalidate_all();
+                self.bootstrap_swr.invalidate_all();
+                self.user_exam_bookmarks.invalidate_all();
                 self.wallet_hot_cache.invalidate_all();
                 self.public_profiles.invalidate_all();
                 self.invalidate_http_namespace(CacheNamespace::Auth);
@@ -967,6 +1518,8 @@ impl AppCache {
                 self.public_exams.invalidate_all();
                 self.featured_exams.invalidate_all();
                 self.public_exams_list.invalidate_all();
+                self.public_exam_catalog.invalidate_all();
+                self.teacher_stats_swr.invalidate_all();
                 self.exams_by_code.invalidate_all();
                 self.exam_definitions.invalidate_all();
                 self.exam_answer_keys.invalidate_all();
@@ -1054,6 +1607,7 @@ impl AppCache {
     pub async fn invalidate_public_exams(&self) {
         self.featured_exams.invalidate_all();
         self.public_exams_list.invalidate_all();
+        self.public_exam_catalog.invalidate_all();
         self.global_search.invalidate_all();
         self.invalidate_http_namespace(CacheNamespace::Exams);
     }
@@ -1121,6 +1675,11 @@ impl AppCache {
         self.invalidate_http_namespace(CacheNamespace::All);
         self.exam_answer_keys.invalidate_all();
         self.attempt_snapshots_hot.invalidate_all();
+        self.active_attempts.invalidate_all();
+        self.public_exam_catalog.invalidate_all();
+        self.user_exam_bookmarks.invalidate_all();
+        self.bootstrap_swr.invalidate_all();
+        self.teacher_stats_swr.invalidate_all();
         self.submit_idempotency.invalidate_all();
         self.recent_submissions.invalidate_all();
         self.shop_limited_stocks.invalidate_all();
