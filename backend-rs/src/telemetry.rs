@@ -3,23 +3,220 @@
 //! - Lightweight fixed-size 512-sample ring buffers for exact live `P50` & `P95` latencies (general API + dedicated `exam_submit`)
 //! - Atomic request / status counters & Axum `telemetry_middleware` with `Server-Timing` header propagation.
 
-use crate::cpu_guard::{format_server_timing, with_db_timing};
+use crate::cpu_guard::{format_server_timing_full, with_db_timing};
 use crate::state::AppState;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tokio::sync::broadcast;
 
 const RING_CAPACITY: usize = 512;
+const ENDPOINT_RING_CAPACITY: usize = 128;
+const MAX_TRACKED_ENDPOINTS: usize = 96;
+const HISTORY_RING_CAPACITY: usize = 60;
 const RATE_WINDOW_SECS: usize = 60;
 const AUDIT_RING_CAPACITY: usize = 64;
 const AUDIT_BROADCAST_CAPACITY: usize = 128;
+
+static GLOBAL_DB_RTT: OnceLock<LatencyRingBuffer> = OnceLock::new();
+
+fn global_db_rtt_ring() -> &'static LatencyRingBuffer {
+    GLOBAL_DB_RTT.get_or_init(LatencyRingBuffer::new)
+}
+
+/// Records one real MongoDB round-trip latency (milliseconds) into the bounded global ring buffer.
+#[inline]
+pub fn record_global_db_rtt_ms(ms: f64) {
+    global_db_rtt_ring().record(ms);
+}
+
+/// Snapshot of real MongoDB round-trip latency (`P50 / P95 / max / avg / count`).
+pub fn global_db_rtt_snapshot() -> LatencySnapshot {
+    global_db_rtt_ring().snapshot()
+}
+
+/// Real time-series telemetry point stored in the bounded 60-point server Ring Buffer for SVG Sparklines.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryHistoryPoint {
+    pub ts_ms: i64,
+    pub rss_mb: f64,
+    pub api_p95_ms: f64,
+    pub submit_p95_ms: f64,
+    pub cache_hit_rate_pct: f64,
+}
+
+/// Per-endpoint real latency & cache hit metrics for the Top 5 Slow Endpoints diagnostic panel.
+#[derive(Debug, Clone, Serialize)]
+pub struct SlowEndpointMetric {
+    pub endpoint: String,
+    pub count: u64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub avg_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_hit_rate_pct: Option<f64>,
+}
+
+struct EndpointStats {
+    buf: [f64; ENDPOINT_RING_CAPACITY],
+    len: usize,
+    cursor: usize,
+    total_count: u64,
+    cache_hits: u64,
+    cache_total: u64,
+    last_seen_ms: i64,
+}
+
+impl EndpointStats {
+    fn new() -> Self {
+        Self {
+            buf: [0.0; ENDPOINT_RING_CAPACITY],
+            len: 0,
+            cursor: 0,
+            total_count: 0,
+            cache_hits: 0,
+            cache_total: 0,
+            last_seen_ms: 0,
+        }
+    }
+
+    fn record(&mut self, ms: f64, cache_status: Option<&str>, now_ms: i64) {
+        self.buf[self.cursor] = ms;
+        self.cursor = (self.cursor + 1) % ENDPOINT_RING_CAPACITY;
+        if self.len < ENDPOINT_RING_CAPACITY {
+            self.len += 1;
+        }
+        self.total_count = self.total_count.saturating_add(1);
+        self.last_seen_ms = now_ms;
+        if let Some(st) = cache_status {
+            let up = st.trim().to_ascii_uppercase();
+            if matches!(up.as_str(), "HIT" | "SWR" | "COALESCED") {
+                self.cache_hits = self.cache_hits.saturating_add(1);
+                self.cache_total = self.cache_total.saturating_add(1);
+            } else if matches!(up.as_str(), "MISS" | "BYPASS") {
+                self.cache_total = self.cache_total.saturating_add(1);
+            }
+        }
+    }
+
+    fn to_metric(&self, endpoint: String) -> SlowEndpointMetric {
+        let mut samples = self.buf[..self.len].to_vec();
+        let snap = compute_latency_snapshot(&mut samples);
+        let cache_hit_rate_pct = if self.cache_total > 0 {
+            Some((((self.cache_hits as f64) / (self.cache_total as f64)) * 1000.0).round() / 10.0)
+        } else {
+            None
+        };
+        SlowEndpointMetric {
+            endpoint,
+            count: self.total_count,
+            p50_ms: snap.p50_ms,
+            p95_ms: snap.p95_ms,
+            avg_ms: snap.avg_ms,
+            cache_hit_rate_pct,
+        }
+    }
+}
+
+/// Normalizes dynamic path segments (UUIDs, ObjectIds, share codes, usernames, numeric IDs)
+/// so endpoint telemetry stays strictly bounded (`<= 96` templates) with zero cardinality blow-up.
+pub fn normalize_endpoint_path(method: &str, raw_path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(8);
+    let segments: Vec<&str> = raw_path.split('/').filter(|s| !s.is_empty()).collect();
+    for (idx, seg) in segments.iter().enumerate() {
+        let prev = if idx > 0 { Some(segments[idx - 1]) } else { None };
+        let is_dynamic_after = matches!(
+            prev,
+            Some(
+                "exams"
+                    | "attempts"
+                    | "submissions"
+                    | "users"
+                    | "classes"
+                    | "groups"
+                    | "channels"
+                    | "messages"
+                    | "dm"
+                    | "events"
+                    | "inbox"
+                    | "quests"
+                    | "rooms"
+                    | "banks"
+                    | "matrices"
+                    | "decks"
+                    | "paths"
+                    | "library"
+                    | "items"
+                    | "giftcodes"
+                    | "snapshots"
+                    | "presets"
+                    | "combos"
+                    | "trades"
+                    | "listings"
+                    | "keys"
+                    | "u"
+                    | "media"
+            )
+        );
+        let is_static_keyword = matches!(
+            *seg,
+            "featured"
+                | "public"
+                | "stats"
+                | "health"
+                | "me"
+                | "login"
+                | "logout"
+                | "refresh"
+                | "register"
+                | "catalog"
+                | "wallet"
+                | "manifest"
+                | "hub"
+                | "global"
+                | "mine"
+                | "study-pass"
+                | "check-code"
+                | "search-students"
+                | "join"
+                | "bulk"
+                | "flush"
+                | "telemetry"
+                | "online-inspector"
+                | "submit"
+                | "start"
+                | "take"
+                | "review"
+                | "leaderboard"
+                | "analytics"
+                | "audit-logs"
+                | "claim"
+                | "claim-all"
+                | "active"
+                | "heartbeat"
+                | "profile"
+                | "public-profile"
+        );
+        let looks_like_id = seg.len() >= 16
+            || seg.chars().all(|c| c.is_ascii_digit())
+            || (seg.len() >= 6
+                && seg.chars().any(|c| c.is_ascii_digit())
+                && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+
+        if !is_static_keyword && (is_dynamic_after || looks_like_id) {
+            parts.push(":id");
+        } else {
+            parts.push(seg);
+        }
+    }
+    format!("{} /{}", method, parts.join("/"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveAuditEntry {
@@ -342,6 +539,10 @@ pub struct TelemetryTracker {
     error_5xx_count: AtomicU64,
     rate_limited_429_count: AtomicU64,
     maintenance_blocked_503_count: AtomicU64,
+    active_admin_ws_clients: AtomicUsize,
+    last_history_sample_ms: AtomicI64,
+    history_ring: Mutex<VecDeque<TelemetryHistoryPoint>>,
+    endpoint_stats: Mutex<HashMap<String, EndpointStats>>,
     cpu_sampler: Mutex<CpuSampleState>,
     recent_audits: Mutex<VecDeque<LiveAuditEntry>>,
     audit_tx: broadcast::Sender<LiveAuditEntry>,
@@ -360,10 +561,111 @@ impl TelemetryTracker {
             error_5xx_count: AtomicU64::new(0),
             rate_limited_429_count: AtomicU64::new(0),
             maintenance_blocked_503_count: AtomicU64::new(0),
+            active_admin_ws_clients: AtomicUsize::new(0),
+            last_history_sample_ms: AtomicI64::new(0),
+            history_ring: Mutex::new(VecDeque::with_capacity(HISTORY_RING_CAPACITY)),
+            endpoint_stats: Mutex::new(HashMap::with_capacity(MAX_TRACKED_ENDPOINTS)),
             cpu_sampler: Mutex::new(CpuSampleState::new()),
             recent_audits: Mutex::new(VecDeque::with_capacity(AUDIT_RING_CAPACITY)),
             audit_tx,
         }
+    }
+
+    pub fn inc_admin_ws(&self) -> usize {
+        self.active_admin_ws_clients.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub fn dec_admin_ws(&self) -> usize {
+        let prev = self.active_admin_ws_clients.load(Ordering::Relaxed);
+        let _ = self
+            .active_admin_ws_clients
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(1))
+            });
+        prev.saturating_sub(1)
+    }
+
+    pub fn active_admin_ws_count(&self) -> usize {
+        self.active_admin_ws_clients.load(Ordering::Relaxed)
+    }
+
+    /// Records a real telemetry point into the bounded 60-sample Sparkline Ring Buffer
+    /// (throttled to at most 1 sample every 1800ms so concurrent admin viewers never duplicate ticks).
+    pub fn record_history_point(&self, point: TelemetryHistoryPoint) {
+        let prev = self.last_history_sample_ms.load(Ordering::Relaxed);
+        if point.ts_ms.saturating_sub(prev) < 1800 {
+            return;
+        }
+        if self
+            .last_history_sample_ms
+            .compare_exchange(prev, point.ts_ms, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let mut guard = match self.history_ring.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if guard.len() >= HISTORY_RING_CAPACITY {
+            guard.pop_front();
+        }
+        guard.push_back(point);
+    }
+
+    pub fn history_snapshot(&self) -> Vec<TelemetryHistoryPoint> {
+        let guard = match self.history_ring.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.iter().cloned().collect()
+    }
+
+    /// Records bounded per-endpoint latency and cache hit statistics (`<= 96` normalized endpoints).
+    pub fn record_endpoint(&self, method: &str, raw_path: &str, ms: f64, cache_status: Option<&str>) {
+        if !ms.is_finite() || ms < 0.0 {
+            return;
+        }
+        let key = normalize_endpoint_path(method, raw_path);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let mut guard = match self.endpoint_stats.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !guard.contains_key(&key) && guard.len() >= MAX_TRACKED_ENDPOINTS {
+            // Evict least-recently-seen endpoint so memory stays strictly bounded forever
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, st)| st.last_seen_ms)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard
+            .entry(key)
+            .or_insert_with(EndpointStats::new)
+            .record(ms, cache_status, now_ms);
+    }
+
+    /// Returns Top `limit` slowest endpoints sorted by P95 descending (real measurements only).
+    pub fn top_slow_endpoints(&self, limit: usize) -> Vec<SlowEndpointMetric> {
+        let guard = match self.endpoint_stats.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut list: Vec<SlowEndpointMetric> = guard
+            .iter()
+            .filter(|(_, st)| st.len > 0)
+            .map(|(k, st)| st.to_metric(k.clone()))
+            .collect();
+        list.sort_by(|a, b| {
+            b.p95_ms
+                .total_cmp(&a.p95_ms)
+                .then_with(|| b.count.cmp(&a.count))
+        });
+        list.truncate(limit.clamp(1, 20));
+        list
     }
 
     pub fn record_api_ms(&self, ms: f64) {
@@ -572,6 +874,7 @@ pub async fn telemetry_middleware(
     req: Request,
     next: Next,
 ) -> Response {
+    let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
     let is_api = path.starts_with("/api/") || path == "/healthz";
     let skip_latency = is_long_lived_stream_path(&path);
@@ -590,9 +893,18 @@ pub async fn telemetry_middleware(
     let (mut resp, db_ms, wrapped_total_ms) = with_db_timing(next.run(req)).await;
     let total_ms = wrapped_total_ms.max(started.elapsed().as_secs_f64() * 1000.0);
     let status = resp.status().as_u16();
+    let cache_status_hdr = resp
+        .headers()
+        .get("x-cache")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
     state.telemetry.record_http_status(status);
     if is_api && !skip_latency {
         state.telemetry.record_api_ms(total_ms);
+        state
+            .telemetry
+            .record_endpoint(&method, &path, total_ms, cache_status_hdr.as_deref());
     }
 
     // For SUPER_ADMIN callers hitting a 500 error with InternalDebugDetail, append `debug_detail` in JSON
@@ -620,7 +932,7 @@ pub async fn telemetry_middleware(
         }
     }
 
-    let base_timing = format_server_timing(db_ms, total_ms);
+    let base_timing = format_server_timing_full(cache_status_hdr.as_deref(), db_ms, total_ms);
     let timing_name = header::HeaderName::from_static("server-timing");
     let merged_val = match resp
         .headers()
@@ -680,5 +992,40 @@ mod tests {
         assert_eq!(recent.len(), AUDIT_RING_CAPACITY);
         assert_eq!(recent[0].id, format!("a-{}", AUDIT_RING_CAPACITY + 4));
         assert!(rx.try_recv().is_ok());
+    }
+
+    /// Definition-of-Done Test (c): Sparkline 60-point ring buffer & endpoint tracker stay strictly bounded.
+    #[test]
+    fn telemetry_ring_buffers_enforce_hard_bounds_and_rank_slow_endpoints() {
+        let tracker = TelemetryTracker::new();
+        for i in 0..100_i64 {
+            tracker.record_history_point(TelemetryHistoryPoint {
+                ts_ms: 1_700_000_000_000 + i * 2_000,
+                rss_mb: 90.0 + (i as f64) * 0.1,
+                api_p95_ms: 45.0,
+                submit_p95_ms: 180.0,
+                cache_hit_rate_pct: 95.2,
+            });
+        }
+        let hist = tracker.history_snapshot();
+        assert_eq!(hist.len(), HISTORY_RING_CAPACITY);
+        assert_eq!(hist.last().unwrap().ts_ms, 1_700_000_000_000 + 99 * 2_000);
+
+        // Insert 150 distinct paths -> bounded strictly at MAX_TRACKED_ENDPOINTS (96)
+        for i in 0..150 {
+            tracker.record_endpoint("GET", &format!("/api/custom-route-{i}"), 15.0 + i as f64, Some("HIT"));
+        }
+        tracker.record_endpoint("POST", "/api/public/exams/TOAN12A/submit", 240.0, Some("MISS"));
+        tracker.record_endpoint("POST", "/api/public/exams/LY11B99/submit", 280.0, Some("MISS"));
+        tracker.record_endpoint("GET", "/api/shop/catalog", 2.0, Some("HIT"));
+
+        let map_len = tracker.endpoint_stats.lock().unwrap().len();
+        assert!(map_len <= MAX_TRACKED_ENDPOINTS);
+
+        let top5 = tracker.top_slow_endpoints(5);
+        assert!(!top5.is_empty());
+        assert_eq!(top5[0].endpoint, "POST /api/public/exams/:id/submit");
+        assert_eq!(top5[0].count, 2);
+        assert!(top5[0].p95_ms >= 240.0);
     }
 }

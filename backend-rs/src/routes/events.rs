@@ -76,28 +76,28 @@ pub fn compute_active_multipliers(events: &[ServerEventDoc], now_ms: i64) -> (f6
 }
 
 async fn load_all_events_cached(state: &AppState, db: &Database) -> AppResult<Vec<ServerEventDoc>> {
-    if let Some(cached) = state.cache.active_events.get(EVENTS_PUBLIC_CACHE_KEY).await {
-        if let Ok(list) = serde_json::from_value::<Vec<ServerEventDoc>>(cached) {
-            state.cache.record_hit();
-            return Ok(list);
-        }
-    }
-    state.cache.record_miss();
-    let list: Vec<ServerEventDoc> = db
-        .collection::<ServerEventDoc>("server_events")
-        .find(doc! {})
-        .sort(doc! { "priority": -1, "starts_at_ms": -1 })
-        .await?
-        .try_collect()
-        .await?;
-    if let Ok(val) = serde_json::to_value(&list) {
-        state
-            .cache
-            .active_events
-            .insert(EVENTS_PUBLIC_CACHE_KEY.to_string(), val)
-            .await;
-    }
-    Ok(list)
+    let db_c = db.clone();
+    let (val, _) = state
+        .cache
+        .get_or_load_coalesced(
+            &state.cache.active_events,
+            EVENTS_PUBLIC_CACHE_KEY.to_string(),
+            move || async move {
+                let list: Vec<ServerEventDoc> = crate::cpu_guard::measure_db(
+                    db_c.collection::<ServerEventDoc>("server_events")
+                        .find(doc! {})
+                        .sort(doc! { "priority": -1, "starts_at_ms": -1 }),
+                )
+                .await?
+                .try_collect()
+                .await?;
+                serde_json::to_value(&list)
+                    .map_err(|e| AppError::internal(format!("Events serialize error: {e}")))
+            },
+        )
+        .await
+        .map_err(|_| AppError::internal("Không thể tải danh sách sự kiện máy chủ."))?;
+    Ok(serde_json::from_value::<Vec<ServerEventDoc>>(val).unwrap_or_default())
 }
 
 #[allow(dead_code)]
@@ -109,27 +109,34 @@ pub async fn load_active_event_multipliers(state: &AppState, db: &Database) -> (
     }
 }
 
-/// `GET /api/events` — Lists active & upcoming Server Events with live multipliers and user claim status.
+/// `GET /api/events` — Lists active & upcoming Server Events with live multipliers, ETag 304, and claim status.
 pub async fn list_events(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
-) -> AppResult<Json<Value>> {
+    headers: axum::http::HeaderMap,
+) -> AppResult<axum::response::Response> {
     let db = state.db.get().await?;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let all_events = load_all_events_cached(&state, &db).await?;
+    let events_warm = state.cache.active_events.contains_key(EVENTS_PUBLIC_CACHE_KEY);
 
-    let claimed_ids: HashSet<String> = if let Some(ref user) = opt_auth.0 {
-        let claims: Vec<EventClaimDoc> = db
-            .collection::<EventClaimDoc>("event_claims")
-            .find(doc! { "user_id": &user.id })
-            .await?
-            .try_collect()
-            .await
-            .unwrap_or_default();
-        claims.into_iter().map(|c| c.event_id).collect()
-    } else {
-        HashSet::new()
-    };
+    let (all_events, claimed_ids) = tokio::try_join!(
+        load_all_events_cached(&state, &db),
+        async {
+            if let Some(ref user) = opt_auth.0 {
+                let claims: Vec<EventClaimDoc> = crate::cpu_guard::measure_db(
+                    db.collection::<EventClaimDoc>("event_claims")
+                        .find(doc! { "user_id": &user.id }),
+                )
+                .await?
+                .try_collect()
+                .await
+                .unwrap_or_default();
+                Ok::<HashSet<String>, AppError>(claims.into_iter().map(|c| c.event_id).collect())
+            } else {
+                Ok::<HashSet<String>, AppError>(HashSet::new())
+            }
+        }
+    )?;
 
     let (mlc_mult, mld_mult) = compute_active_multipliers(&all_events, now_ms);
 
@@ -155,14 +162,25 @@ pub async fn list_events(
         visible.push(obj);
     }
 
-    Ok(Json(json!({
+    let payload = json!({
         "events": visible,
         "active_multipliers": {
             "mlc": mlc_mult,
             "mld": mld_mult,
         },
         "server_now_ms": now_ms,
-    })))
+    });
+    let policy = if opt_auth.0.is_some() {
+        crate::http_cache::CachePolicy::PRIVATE_REVALIDATE
+    } else {
+        crate::http_cache::CachePolicy::PUBLIC_FAST
+    };
+    Ok(crate::http_cache::json_response_with_etag(
+        &headers,
+        &payload,
+        policy,
+        Some(if events_warm { "HIT" } else { "MISS" }),
+    ))
 }
 
 /// `POST /api/events/{id}/claim` — Idempotent server event reward claim (MLC + MLD + cosmetics).

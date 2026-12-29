@@ -3238,10 +3238,11 @@ pub fn build_unified_shop_catalog_payload_full(
 /// Loads live Limited Shop stock counters from MongoDB `shop_limited_stock`.
 pub async fn load_limited_stocks_map(db: &Database) -> HashMap<String, ShopLimitedStockDoc> {
     let mut map = HashMap::new();
-    if let Ok(mut cur) = db
-        .collection::<ShopLimitedStockDoc>("shop_limited_stock")
-        .find(doc! {})
-        .await
+    if let Ok(mut cur) = crate::cpu_guard::measure_db(
+        db.collection::<ShopLimitedStockDoc>("shop_limited_stock")
+            .find(doc! {}),
+    )
+    .await
     {
         while let Ok(Some(stock)) = cur.try_next().await {
             map.insert(stock.item_id.clone(), stock);
@@ -3250,7 +3251,30 @@ pub async fn load_limited_stocks_map(db: &Database) -> HashMap<String, ShopLimit
     map
 }
 
-/// `GET /api/shop/catalog` — Unified Shop & Exam Room Single Source of Truth (Moka cached + live overrides + live limited stock + Weak ETag 304).
+/// L1 cached + Singleflight coalesced Limited Shop stocks (`0 ms` DB when warm!).
+pub async fn load_limited_stocks_map_cached(
+    state: &AppState,
+    db: &Database,
+) -> std::sync::Arc<HashMap<String, ShopLimitedStockDoc>> {
+    let db_c = db.clone();
+    state
+        .cache
+        .get_or_load_coalesced(
+            &state.cache.shop_limited_stocks,
+            "all".to_string(),
+            move || async move {
+                Ok::<std::sync::Arc<HashMap<String, ShopLimitedStockDoc>>, String>(
+                    std::sync::Arc::new(load_limited_stocks_map(&db_c).await),
+                )
+            },
+        )
+        .await
+        .map(|(v, _)| v)
+        .unwrap_or_else(|_| std::sync::Arc::new(HashMap::new()))
+}
+
+/// `GET /api/shop/catalog` — Unified Shop & Exam Room Single Source of Truth
+/// (L1 Byte-Weighted SWR `Arc<Bytes>` + Coalesced Overrides/Stocks + Hot Wallet + Weak ETag 304).
 pub async fn get_unified_shop_catalog(
     State(state): State<AppState>,
     opt_auth: OptionalAuthUser,
@@ -3275,21 +3299,25 @@ pub async fn get_unified_shop_catalog(
         Ok(db) => {
             let (ov, stocks) = tokio::join!(
                 crate::routes::admin_v3::load_shop_overrides_cached(&state, &db),
-                load_limited_stocks_map(&db)
+                load_limited_stocks_map_cached(&state, &db)
             );
             (ov, stocks)
         }
-        Err(_) => (std::sync::Arc::new(Vec::new()), HashMap::new()),
+        Err(_) => (
+            std::sync::Arc::new(Vec::new()),
+            std::sync::Arc::new(HashMap::new()),
+        ),
     };
 
     if let Some(ref user) = opt_auth.0 {
         let db = state.db.get().await?;
-        let wallet = get_or_init_wallet(&db, &user.id).await?;
+        let wallet_warm = state.cache.wallet_hot_cache.contains_key(&user.id);
+        let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &user.id).await?;
         let payload = build_unified_shop_catalog_payload_full(
             &q,
             all_exam_items,
             &overrides,
-            Some(&limited_stocks),
+            Some(limited_stocks.as_ref()),
             Some(&wallet),
             now_ms,
         );
@@ -3297,7 +3325,7 @@ pub async fn get_unified_shop_catalog(
             &headers,
             &payload,
             CachePolicy::PRIVATE_REVALIDATE,
-            Some("BYPASS"),
+            Some(if wallet_warm { "HIT" } else { "MISS" }),
         ));
     }
 
@@ -3361,28 +3389,52 @@ pub async fn get_unified_shop_catalog(
         overrides.len(), q.page, q.limit
     );
 
-    let (payload, hit) = if let Some(cached) = state.cache.shop_catalog.get(&cache_key).await {
-        state.cache.record_hit();
-        (cached, true)
-    } else {
-        state.cache.record_miss();
-        let built = build_unified_shop_catalog_payload_full(
-            &q,
-            all_exam_items,
-            &overrides,
-            Some(&limited_stocks),
-            None,
-            now_ms,
-        );
-        state.cache.shop_catalog.insert(cache_key, built.clone()).await;
-        (built, false)
-    };
+    let soft = std::time::Duration::from_secs(60);
+    let hard = std::time::Duration::from_secs(300);
+    let q_clone = q.clone();
+    let ov_clone = overrides.clone();
+    let stk_clone = limited_stocks.clone();
 
-    Ok(json_response_with_etag(
+    let (entry, outcome) = state
+        .cache
+        .get_or_load_swr_bytes(
+            crate::cache::CacheNamespace::Shop,
+            &cache_key,
+            soft,
+            hard,
+            move || {
+                let q_i = q_clone.clone();
+                let ov_i = ov_clone.clone();
+                let stk_i = stk_clone.clone();
+                async move {
+                    let exam_items = bounty::all_exam_shop_items();
+                    let built = build_unified_shop_catalog_payload_full(
+                        &q_i,
+                        exam_items,
+                        &ov_i,
+                        Some(stk_i.as_ref()),
+                        None,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                    crate::cache::PreSerializedEntry::from_json_value(
+                        &built,
+                        crate::cache::CacheNamespace::Shop,
+                        soft,
+                        hard,
+                    )
+                    .map_err(|e| AppError::internal(format!("Shop catalog serialize error: {e}")))
+                }
+            },
+        )
+        .await
+        .map_err(|_| AppError::internal("Không thể tải danh mục cửa hàng."))?;
+
+    Ok(crate::http_cache::bytes_response_with_etag(
         &headers,
-        &payload,
+        entry.body,
+        &entry.etag,
         CachePolicy::PUBLIC_CATALOG,
-        Some(if hit { "HIT" } else { "MISS" }),
+        Some(outcome.header_str()),
     ))
 }
 
@@ -3982,7 +4034,7 @@ pub async fn unified_shop_purchase(
         state.cache.invalidate_user(&auth.user.id).await;
         state.cache.put_wallet_hot(&outcome.wallet).await;
         if is_limited {
-            state.cache.shop_catalog.invalidate_all();
+            state.cache.invalidate_shop_limited_stocks().await;
         }
         let ws_patch = build_wallet_ws_patch(&outcome.wallet, "shop_purchase", &item_keys);
         state.realtime.push_user(

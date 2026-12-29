@@ -10,8 +10,10 @@ use crate::models::{LiveParticipant, ProctorEvent};
 use crate::rate_limit::OtpRateLimiter;
 use crate::realtime::{ChatPersistHandle, RealtimeHub};
 use crate::singleflight::Singleflight;
+use crate::submit_pipeline::SubmitPipelineHandle;
 use crate::telemetry::TelemetryTracker;
 use crate::worker::BgWorkerHandle;
+use axum::body::Bytes;
 use dashmap::DashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -156,6 +158,28 @@ impl ProctorHub {
             self.rooms.remove(exam_id);
         }
     }
+
+    /// Prunes disconnected/stale proctor participants older than `max_idle_ms` and removes empty rooms
+    /// to prevent memory growth during long uptime.
+    pub fn prune_stale_participants(&self, now_ms: i64, max_idle_ms: i64) {
+        let cutoff = now_ms.saturating_sub(max_idle_ms);
+        let mut empty_rooms: Vec<String> = Vec::new();
+        for room_ref in self.rooms.iter() {
+            let room = room_ref.value();
+            room.participants.retain(|_, p| p.last_seen_ms >= cutoff);
+            if room.tx.receiver_count() == 0 && room.participants.is_empty() {
+                empty_rooms.push(room_ref.key().clone());
+            }
+        }
+        for key in empty_rooms {
+            self.rooms.remove(&key);
+        }
+    }
+
+    /// Approximate count of currently active live proctor participants across all exam rooms (0 DB I/O).
+    pub fn active_participant_count(&self) -> usize {
+        self.rooms.iter().map(|r| r.value().participants.len()).sum()
+    }
 }
 
 impl Default for ProctorHub {
@@ -179,6 +203,8 @@ pub struct AppState {
     pub otp_limiter: Arc<OtpRateLimiter>,
     pub singleflight_text: Arc<Singleflight<String>>,
     pub singleflight_lab: Arc<Singleflight<(String, String)>>,
+    pub singleflight_submit: Arc<Singleflight<Bytes>>,
+    pub submit_pipeline: SubmitPipelineHandle,
     pub worker: BgWorkerHandle,
     pub maintenance: Arc<MaintenanceHub>,
     pub telemetry: Arc<TelemetryTracker>,

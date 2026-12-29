@@ -277,23 +277,37 @@ impl AuthUser {
     }
 }
 
-/// Loads a user by ID through the in-RAM Moka `user_sessions` cache (with DB fallback).
+/// Loads a user by ID through the in-RAM byte-weighted Moka `user_sessions` cache (TTL 45s)
+/// with Singleflight coalescing (`try_get_with`) so concurrent API requests never hit MongoDB twice!
 pub async fn load_user_cached(state: &AppState, user_id: &str) -> AppResult<Option<User>> {
     if let Some(cached) = state.cache.user_sessions.get(user_id).await {
         state.cache.record_hit();
         return Ok(Some(cached));
     }
-    state.cache.record_miss();
     let db = state.db.get().await?;
-    let found = measure_db(db.col::<User>("users").find_one(doc! { "id": user_id })).await?;
-    if let Some(ref u) = found {
-        state
-            .cache
-            .user_sessions
-            .insert(user_id.to_string(), u.clone())
-            .await;
+    let uid = user_id.to_string();
+    match state
+        .cache
+        .get_or_load_coalesced(&state.cache.user_sessions, uid.clone(), move || async move {
+            let found = measure_db(db.col::<User>("users").find_one(doc! { "id": &uid }))
+                .await
+                .map_err(AppError::from)?;
+            found.ok_or_else(|| AppError::not_found("USER_NOT_FOUND"))
+        })
+        .await
+    {
+        Ok((user, _)) => Ok(Some(user)),
+        Err(arc_err) => {
+            if matches!(arc_err.as_ref(), AppError::NotFound { .. }) {
+                Ok(None)
+            } else {
+                Err(match std::sync::Arc::try_unwrap(arc_err) {
+                    Ok(e) => e,
+                    Err(shared) => AppError::internal(format!("Lỗi tải phiên người dùng: {shared}")),
+                })
+            }
+        }
     }
-    Ok(found)
 }
 
 impl FromRequestParts<AppState> for AuthUser {

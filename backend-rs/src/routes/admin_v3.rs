@@ -109,26 +109,29 @@ pub async fn load_runtime_config(
     state: &AppState,
     db: &mongodb::Database,
 ) -> SystemRuntimeConfigDoc {
-    if let Some(cached) = state.cache.system_config.get("runtime").await {
-        if let Ok(cfg) = serde_json::from_value::<SystemRuntimeConfigDoc>(cached) {
-            return cfg;
-        }
-    }
-    let cfg = db
-        .col::<SystemRuntimeConfigDoc>("system_runtime_config")
-        .find_one(doc! { "id": "global" })
+    let db_c = db.clone();
+    match state
+        .cache
+        .get_or_load_coalesced(
+            &state.cache.system_config,
+            "runtime".to_string(),
+            move || async move {
+                let cfg = crate::cpu_guard::measure_db(
+                    db_c.col::<SystemRuntimeConfigDoc>("system_runtime_config")
+                        .find_one(doc! { "id": "global" }),
+                )
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+                serde_json::to_value(&cfg).map_err(|e| e.to_string())
+            },
+        )
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    if let Ok(v) = serde_json::to_value(&cfg) {
-        state
-            .cache
-            .system_config
-            .insert("runtime".to_string(), v)
-            .await;
+    {
+        Ok((val, _)) => serde_json::from_value::<SystemRuntimeConfigDoc>(val).unwrap_or_default(),
+        Err(_) => SystemRuntimeConfigDoc::default(),
     }
-    cfg
 }
 
 // =========================================================================
@@ -2172,6 +2175,11 @@ fn push_live_audit_to_telemetry(
     });
 }
 
+static DB_ACTIVE_EXAMS_CACHED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static DB_ACTIVE_EXAMS_LAST_MS: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+
 async fn count_active_exam_and_pomodoro(state: &AppState) -> (usize, usize) {
     let online_ids = state.realtime.online_user_ids();
     let mut ws_in_exam = 0usize;
@@ -2183,24 +2191,43 @@ async fn count_active_exam_and_pomodoro(state: &AppState) -> (usize, usize) {
             _ => {}
         }
     }
+    let live_proctor = state.proctor_hub.active_participant_count();
 
-    let cutoff_ms = chrono::Utc::now().timestamp_millis() - 30 * 60 * 1000;
-    let db_recent_attempts = match state.db.get().await {
-        Ok(db) => db
-            .col::<Document>("exam_attempts")
-            .count_documents(doc! {
-                "submitted": { "$ne": true },
-                "$or": [
-                    { "updated_at_ms": { "$gte": cutoff_ms } },
-                    { "started_at_ms": { "$gte": cutoff_ms } },
-                ]
-            })
+    // Refresh DB recent-attempt count at most once every 30s (NEVER every 2s per WS viewer!)
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let prev_ms = DB_ACTIVE_EXAMS_LAST_MS.load(std::sync::atomic::Ordering::Relaxed);
+    let db_recent_attempts = if now_ms.saturating_sub(prev_ms) >= 30_000
+        && DB_ACTIVE_EXAMS_LAST_MS
+            .compare_exchange(
+                prev_ms,
+                now_ms,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+    {
+        let cutoff_ms = now_ms - 30 * 60 * 1000;
+        let fresh = match state.db.get().await {
+            Ok(db) => crate::cpu_guard::measure_db(
+                db.col::<Document>("exam_attempts").count_documents(doc! {
+                    "submitted": { "$ne": true },
+                    "$or": [
+                        { "updated_at_ms": { "$gte": cutoff_ms } },
+                        { "started_at_ms": { "$gte": cutoff_ms } },
+                    ]
+                }),
+            )
             .await
             .unwrap_or(0) as usize,
-        Err(_) => 0,
+            Err(_) => 0,
+        };
+        DB_ACTIVE_EXAMS_CACHED.store(fresh, std::sync::atomic::Ordering::Relaxed);
+        fresh
+    } else {
+        DB_ACTIVE_EXAMS_CACHED.load(std::sync::atomic::Ordering::Relaxed)
     };
 
-    (ws_in_exam.max(db_recent_attempts), ws_pomodoro)
+    (ws_in_exam.max(live_proctor).max(db_recent_attempts), ws_pomodoro)
 }
 
 async fn fetch_recent_audit_entries(
@@ -2215,12 +2242,13 @@ async fn fetch_recent_audit_entries(
         Some(ts) => doc! { "created_at_ms": { "$gt": ts } },
         None => doc! {},
     };
-    let docs = match db
-        .col::<AdminAuditLogDoc>("admin_audit_logs")
-        .find(filter)
-        .sort(doc! { "created_at_ms": -1 })
-        .limit(limit.clamp(1, 50))
-        .await
+    let docs = match crate::cpu_guard::measure_db(
+        db.col::<AdminAuditLogDoc>("admin_audit_logs")
+            .find(filter)
+            .sort(doc! { "created_at_ms": -1 })
+            .limit(limit.clamp(1, 50)),
+    )
+    .await
     {
         Ok(cur) => cur.try_collect::<Vec<_>>().await.unwrap_or_default(),
         Err(_) => Vec::new(),
@@ -2241,12 +2269,15 @@ async fn fetch_recent_audit_entries(
 }
 
 async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
+    let now_ms = chrono::Utc::now().timestamp_millis();
     let rss_mb = read_process_rss_mb();
     let cpu_percent = state.telemetry.read_process_cpu_pct();
     let uptime_seconds = state.uptime_seconds();
     let cache_stats = state.cache.stats();
     let api_latency = state.telemetry.api_latency_snapshot();
     let exam_submit_latency = state.telemetry.exam_submit_latency_snapshot();
+    let db_rtt = crate::telemetry::global_db_rtt_snapshot();
+    let submit_queue = state.submit_pipeline.snapshot();
     let counters = state.telemetry.counters();
     let error_rate_pct = state.telemetry.error_rate_pct();
     let (requests_last_60s, req_per_sec) = state.telemetry.request_rate_60s(uptime_seconds);
@@ -2257,7 +2288,23 @@ async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
     let gemini_pool = state.gemini.status_snapshot();
     let maintenance = state.maintenance.snapshot().to_public_json();
     let cache_hit_rate_pct = ((cache_stats.hit_rate * 100.0) * 10.0).round() / 10.0;
-    let cache_total = cache_stats.hits.saturating_add(cache_stats.misses);
+    let cache_bytes_used_mb =
+        ((cache_stats.bytes_used as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+    let cache_bytes_cap_mb =
+        ((cache_stats.bytes_cap as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+
+    // Append real sample into bounded 60-point Sparkline Ring Buffer (throttled to >=1.8s)
+    state
+        .telemetry
+        .record_history_point(crate::telemetry::TelemetryHistoryPoint {
+            ts_ms: now_ms,
+            rss_mb,
+            api_p95_ms: api_latency.p95_ms,
+            submit_p95_ms: exam_submit_latency.p95_ms,
+            cache_hit_rate_pct,
+        });
+    let history_60 = state.telemetry.history_snapshot();
+    let top_slow_endpoints = state.telemetry.top_slow_endpoints(5);
 
     json!({
         "rss_mb": rss_mb,
@@ -2275,21 +2322,36 @@ async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
         "exam_submit_p50_ms": exam_submit_latency.p50_ms,
         "exam_submit_p95_ms": exam_submit_latency.p95_ms,
         "l1_cache_hit_rate_pct": cache_hit_rate_pct,
-        "l1_cache_entries": cache_total,
+        "l1_cache_entries": cache_stats.entries,
+        "l1_cache_hits": cache_stats.hits,
+        "l1_cache_misses": cache_stats.misses,
+        "l1_cache_swr_hits": cache_stats.swr_hits,
+        "l1_cache_coalesced_hits": cache_stats.coalesced_hits,
+        "l1_cache_evictions": cache_stats.evictions,
+        "l1_cache_in_flight": cache_stats.in_flight,
+        "l1_cache_bytes_used": cache_stats.bytes_used,
+        "l1_cache_bytes_cap": cache_stats.bytes_cap,
+        "l1_cache_bytes_used_mb": cache_bytes_used_mb,
+        "l1_cache_bytes_cap_mb": cache_bytes_cap_mb,
         "ws_connections": online_ws_users,
         "sse_connections": online_sse_clients,
         "online_users": online_ws_users.max(online_sse_clients),
         "active_exam_takers": active_exam_takers,
         "active_pomodoro_users": active_pomodoro_users,
+        "admin_ws_viewers": state.telemetry.active_admin_ws_count(),
         "api_latency": api_latency,
         "exam_submit_latency": exam_submit_latency,
+        "db_rtt": db_rtt,
+        "submit_queue": submit_queue,
+        "history_60": history_60,
+        "top_slow_endpoints": top_slow_endpoints,
         "cache": cache_stats,
         "online_ws_users": online_ws_users,
         "online_sse_clients": online_sse_clients,
         "counters": counters,
         "gemini_pool": gemini_pool,
         "maintenance": maintenance,
-        "timestamp_ms": chrono::Utc::now().timestamp_millis(),
+        "timestamp_ms": now_ms,
     })
 }
 
@@ -2379,7 +2441,22 @@ pub async fn admin_telemetry_ws(
     Ok(ws.on_upgrade(move |socket| handle_admin_telemetry_socket(socket, state_ws)))
 }
 
+struct AdminWsViewerGuard {
+    state: AppState,
+}
+
+impl Drop for AdminWsViewerGuard {
+    fn drop(&mut self) {
+        self.state.telemetry.dec_admin_ws();
+    }
+}
+
 async fn handle_admin_telemetry_socket(socket: WebSocket, state: AppState) {
+    state.telemetry.inc_admin_ws();
+    let _viewer_guard = AdminWsViewerGuard {
+        state: state.clone(),
+    };
+
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut audit_rx = state.telemetry.subscribe_audit_logs();
 
@@ -2408,8 +2485,12 @@ async fn handle_admin_telemetry_socket(socket: WebSocket, state: AppState) {
         return;
     }
 
+    // Telemetry emits 2s/tick ONLY while this Admin WS is connected — ZERO MongoDB queries per 2s tick!
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut db_audit_sync_tick = tokio::time::interval(Duration::from_secs(20));
+    db_audit_sync_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    db_audit_sync_tick.tick().await; // consume immediate first tick
 
     loop {
         tokio::select! {
@@ -2423,9 +2504,10 @@ async fn handle_admin_telemetry_socket(socket: WebSocket, state: AppState) {
                 if ws_tx.send(Message::Text(frame.to_string().into())).await.is_err() {
                     break;
                 }
-
-                // Also catch newly persisted MongoDB audit entries written from other route modules
-                let newer = fetch_recent_audit_entries(&state, 15, Some(last_audit_ts_ms)).await;
+            }
+            _ = db_audit_sync_tick.tick() => {
+                // Lightweight 20s out-of-band audit catch-up for audit entries written by other modules
+                let newer = fetch_recent_audit_entries(&state, 12, Some(last_audit_ts_ms)).await;
                 for entry in newer.into_iter().rev() {
                     if entry.created_at_ms > last_audit_ts_ms {
                         last_audit_ts_ms = entry.created_at_ms;
@@ -2487,23 +2569,53 @@ async fn handle_admin_telemetry_socket(socket: WebSocket, state: AppState) {
     }
 }
 
-/// `POST /api/admin/cache/flush` — Flushes all L1 RAM Moka caches + shop overrides immediately.
+#[derive(Deserialize, Default)]
+pub struct FlushCacheRequest {
+    #[serde(default)]
+    pub namespace: Option<String>,
+}
+
+/// `POST /api/admin/cache/flush` — Flushes either a specific L1 Cache namespace
+/// (`auth`, `exams`, `shop`, `leaderboard`, `lessons`, `system`) or `all` (default, 100% backward compatible).
 pub async fn flush_l1_cache(
     State(state): State<AppState>,
     auth: AuthUser,
+    body: axum::body::Bytes,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
+    let req: FlushCacheRequest = if body.is_empty() {
+        FlushCacheRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    let ns = req
+        .namespace
+        .as_deref()
+        .and_then(crate::cache::CacheNamespace::from_str_flex)
+        .unwrap_or(crate::cache::CacheNamespace::All);
+
     let before_stats = state.cache.stats();
-    state.cache.invalidate_all().await;
+    state.cache.invalidate_namespace(ns).await;
+    let after_stats = state.cache.stats();
     let flushed_at = now_iso();
+
+    let ns_label = match ns {
+        crate::cache::CacheNamespace::All => "toàn bộ L1 Cache",
+        crate::cache::CacheNamespace::Auth => "nhóm Auth / Phiên người dùng",
+        crate::cache::CacheNamespace::Exams => "nhóm Đề thi & Đáp án",
+        crate::cache::CacheNamespace::Shop => "nhóm Cửa hàng & Kinh tế",
+        crate::cache::CacheNamespace::Leaderboard => "nhóm Bảng xếp hạng",
+        crate::cache::CacheNamespace::Lessons => "nhóm Bài học & Thư viện",
+        crate::cache::CacheNamespace::System => "nhóm Cấu hình & Sự kiện hệ thống",
+    };
 
     push_live_audit_to_telemetry(
         &state,
         &auth.user,
         "CACHE_FLUSH_L1",
         "system_cache",
-        Some("app_cache".into()),
-        "Xóa toàn bộ bộ nhớ đệm L1 RAM",
+        Some(ns.as_str().to_string()),
+        &format!("Làm mới L1 Cache ({ns_label})"),
     );
     if let Ok(db) = state.db.get().await {
         record_admin_audit_diff(
@@ -2511,50 +2623,52 @@ pub async fn flush_l1_cache(
             &auth.user,
             "CACHE_FLUSH_L1",
             "system_cache",
-            Some("app_cache".into()),
-            "Xóa toàn bộ bộ nhớ đệm L1 RAM (AppCache & Shop Overrides)",
+            Some(ns.as_str().to_string()),
+            &format!("Làm mới bộ nhớ đệm L1 RAM ({ns_label})"),
             Some(json!(before_stats)),
-            Some(json!({ "flushed_at": flushed_at })),
-            json!({ "flushed_at": flushed_at }),
+            Some(json!({ "namespace": ns.as_str(), "flushed_at": flushed_at })),
+            json!({ "namespace": ns.as_str(), "flushed_at": flushed_at }),
         )
         .await;
     }
 
     Ok(Json(json!({
         "ok": true,
+        "namespace": ns.as_str(),
         "flushed_at": flushed_at,
-        "message": "Đã làm mới toàn bộ bộ nhớ đệm L1 RAM thành công.",
+        "cache": after_stats,
+        "message": format!("Đã làm mới {ns_label} thành công."),
     })))
 }
 
-/// Loads live Admin `ShopItemOverrideDoc` records through L1 RAM `AppCache::shop_overrides`.
+/// Loads live Admin `ShopItemOverrideDoc` records through L1 RAM `AppCache::shop_overrides`
+/// with Singleflight coalescing (0ms DB when warm).
 pub async fn load_shop_overrides_cached(
     state: &AppState,
     db: &mongodb::Database,
 ) -> Arc<Vec<ShopItemOverrideDoc>> {
-    if let Some(cached) = state.cache.shop_overrides.get("all").await {
-        state.cache.record_hit();
-        return cached;
-    }
-    state.cache.record_miss();
-    let list = db
-        .col::<ShopItemOverrideDoc>("shop_item_overrides")
-        .find(doc! {})
-        .await
-        .ok()
-        .map(|cur| cur)
-        .map(|cur| async move { cur.try_collect::<Vec<_>>().await.unwrap_or_default() });
-    let resolved = match list {
-        Some(fut) => fut.await,
-        None => Vec::new(),
-    };
-    let arc = Arc::new(resolved);
+    let db_c = db.clone();
     state
         .cache
-        .shop_overrides
-        .insert("all".to_string(), arc.clone())
-        .await;
-    arc
+        .get_or_load_coalesced(
+            &state.cache.shop_overrides,
+            "all".to_string(),
+            move || async move {
+                let resolved = match crate::cpu_guard::measure_db(
+                    db_c.col::<ShopItemOverrideDoc>("shop_item_overrides")
+                        .find(doc! {}),
+                )
+                .await
+                {
+                    Ok(cur) => cur.try_collect::<Vec<_>>().await.unwrap_or_default(),
+                    Err(_) => Vec::new(),
+                };
+                Ok::<Arc<Vec<ShopItemOverrideDoc>>, String>(Arc::new(resolved))
+            },
+        )
+        .await
+        .map(|(v, _)| v)
+        .unwrap_or_else(|_| Arc::new(Vec::new()))
 }
 
 #[derive(Deserialize, Default)]

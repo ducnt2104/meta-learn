@@ -2471,8 +2471,18 @@ export const getAdminTelemetry = async (): Promise<import('@/types').AdminTeleme
   };
 };
 
-export const flushAdminCache = () =>
-  api.post<{ ok: boolean; flushed_entries?: number; message?: string }>('/api/admin/cache/flush', {});
+export const flushAdminCache = (
+  namespace?: import('@/types').CacheNamespaceKey
+) =>
+  api.post<{
+    ok: boolean;
+    namespace?: string;
+    flushed_entries?: number;
+    message?: string;
+  }>(
+    '/api/admin/cache/flush',
+    namespace && namespace !== 'all' ? { namespace } : {}
+  );
 
 export const exportAdminAuditLogsCsvUrl = (params?: { action?: string }) =>
   `/api/admin/audit-logs/export.csv${toQueryString({ action: params?.action })}`;

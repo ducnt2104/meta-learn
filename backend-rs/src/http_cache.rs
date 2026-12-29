@@ -1,11 +1,12 @@
 //! HTTP caching helpers: deterministic Weak ETag (SHA-256), `If-None-Match` -> `304 Not Modified`,
-//! and standardized `Cache-Control` policies for catalog, discovery, and private profile/wallet routes.
+//! zero-copy `Arc<Bytes>` response serving, and standardized `Cache-Control` policies.
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 pub struct CachePolicy;
 
@@ -59,20 +60,17 @@ pub fn if_none_match_matches(headers: &HeaderMap, current_etag: &str) -> bool {
     false
 }
 
-/// Serializes `value` once, attaches weak `ETag`, `Cache-Control`, `Vary`, and optional `X-Cache`,
-/// and short-circuits with `304 Not Modified` (empty body) when `If-None-Match` matches.
-pub fn json_response_with_etag<T: Serialize>(
+/// Zero-copy JSON response builder from pre-serialized `Arc<Bytes>` + pre-computed Weak `ETag`.
+/// Performs ZERO JSON serialization and ZERO SHA-256 hashing on hot L1 cache hits/SWR,
+/// and short-circuits with `304 Not Modified` when `If-None-Match` matches.
+pub fn bytes_response_with_etag(
     req_headers: &HeaderMap,
-    value: &T,
+    body: Arc<Bytes>,
+    etag: &str,
     cache_control: &'static str,
     cache_status: Option<&'static str>,
 ) -> Response {
-    let body_bytes = match serde_json::to_vec(value) {
-        Ok(b) => b,
-        Err(_) => b"{}".to_vec(),
-    };
-    let etag = compute_weak_etag(&body_bytes);
-    let is_not_modified = if_none_match_matches(req_headers, &etag);
+    let is_not_modified = if_none_match_matches(req_headers, etag);
 
     let mut builder = Response::builder()
         .status(if is_not_modified {
@@ -83,7 +81,7 @@ pub fn json_response_with_etag<T: Serialize>(
         .header(header::CACHE_CONTROL, cache_control)
         .header(header::VARY, "Accept-Encoding, Authorization");
 
-    if let Ok(hv) = HeaderValue::from_str(&etag) {
+    if let Ok(hv) = HeaderValue::from_str(etag) {
         builder = builder.header(header::ETAG, hv);
     }
     if let Some(status) = cache_status {
@@ -95,11 +93,34 @@ pub fn json_response_with_etag<T: Serialize>(
             .body(Body::empty())
             .unwrap_or_else(|_| Response::new(Body::empty()))
     } else {
+        // `Bytes::clone()` is an O(1) atomic refcount bump (zero byte copy).
         builder
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body_bytes))
+            .body(Body::from((*body).clone()))
             .unwrap_or_else(|_| Response::new(Body::empty()))
     }
+}
+
+/// Serializes `value` once, attaches weak `ETag`, `Cache-Control`, `Vary`, and optional `X-Cache`,
+/// and short-circuits with `304 Not Modified` (empty body) when `If-None-Match` matches.
+pub fn json_response_with_etag<T: Serialize>(
+    req_headers: &HeaderMap,
+    value: &T,
+    cache_control: &'static str,
+    cache_status: Option<&'static str>,
+) -> Response {
+    let body_bytes = match serde_json::to_vec(value) {
+        Ok(b) => Bytes::from(b),
+        Err(_) => Bytes::from_static(b"{}"),
+    };
+    let etag = compute_weak_etag(&body_bytes);
+    bytes_response_with_etag(
+        req_headers,
+        Arc::new(body_bytes),
+        &etag,
+        cache_control,
+        cache_status,
+    )
 }
 
 #[cfg(test)]
@@ -120,13 +141,11 @@ mod tests {
         h_exact.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&tag_a).unwrap());
         assert!(if_none_match_matches(&h_exact, &tag_a));
 
-        // Strong tag matches weak tag under weak comparison
         let strong = tag_a.strip_prefix("W/").unwrap();
         let mut h_strong = HeaderMap::new();
         h_strong.insert(header::IF_NONE_MATCH, HeaderValue::from_str(strong).unwrap());
         assert!(if_none_match_matches(&h_strong, &tag_a));
 
-        // Multi-tag list and wildcard
         let mut h_multi = HeaderMap::new();
         let multi_val = format!("W/\"0000\", {tag_a}, \"ffff\"");
         h_multi.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&multi_val).unwrap());
@@ -176,5 +195,32 @@ mod tests {
         assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(resp_304.headers().get(header::ETAG).unwrap(), &etag);
         assert_eq!(resp_304.headers().get("x-cache").unwrap(), "HIT");
+    }
+
+    #[test]
+    fn bytes_response_with_etag_serves_zero_copy_200_and_304() {
+        let bytes = Arc::new(Bytes::from_static(br#"{"cached":true}"#));
+        let etag = compute_weak_etag(&bytes);
+        let empty = HeaderMap::new();
+        let r200 = bytes_response_with_etag(
+            &empty,
+            bytes.clone(),
+            &etag,
+            CachePolicy::PUBLIC_FAST,
+            Some("SWR"),
+        );
+        assert_eq!(r200.status(), StatusCode::OK);
+        assert_eq!(r200.headers().get("x-cache").unwrap(), "SWR");
+
+        let mut h = HeaderMap::new();
+        h.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());
+        let r304 = bytes_response_with_etag(
+            &h,
+            bytes,
+            &etag,
+            CachePolicy::PUBLIC_FAST,
+            Some("HIT"),
+        );
+        assert_eq!(r304.status(), StatusCode::NOT_MODIFIED);
     }
 }

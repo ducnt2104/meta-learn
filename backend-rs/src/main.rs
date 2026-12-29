@@ -56,6 +56,7 @@ mod seed;
 mod seed_labs;
 mod singleflight;
 mod state;
+mod submit_pipeline;
 mod telemetry;
 mod tts;
 #[cfg(test)]
@@ -79,6 +80,7 @@ use crate::rate_limit::{rate_limit_middleware, OtpRateLimiter, RateLimiter};
 use crate::realtime::{ChatPersistHandle, RealtimeHub};
 use crate::singleflight::Singleflight;
 use crate::state::{AppState, ProctorHub};
+use crate::submit_pipeline::SubmitPipelineHandle;
 use crate::telemetry::{telemetry_middleware, TelemetryTracker};
 use crate::worker::BgWorkerHandle;
 use axum::extract::{DefaultBodyLimit, Request};
@@ -172,6 +174,8 @@ async fn async_main() {
     let otp_limiter = Arc::new(OtpRateLimiter::new());
     let singleflight_text = Arc::new(Singleflight::<String>::new());
     let singleflight_lab = Arc::new(Singleflight::<(String, String)>::new());
+    let singleflight_submit = Arc::new(Singleflight::<axum::body::Bytes>::new());
+    let (submit_pipeline, submit_rx) = SubmitPipelineHandle::channel();
     let (worker, worker_join) = BgWorkerHandle::spawn(db.clone(), cache.clone(), gemini.clone());
     let (audit_batcher, audit_batcher_join) = AuditBatcherHandle::spawn(db.clone());
     let maintenance = Arc::new(MaintenanceHub::new());
@@ -190,6 +194,8 @@ async fn async_main() {
         otp_limiter,
         singleflight_text,
         singleflight_lab,
+        singleflight_submit,
+        submit_pipeline: submit_pipeline.clone(),
         worker,
         maintenance,
         telemetry,
@@ -197,6 +203,8 @@ async fn async_main() {
         audit_batcher,
         started_at: Instant::now(),
     };
+
+    let submit_pipeline_join = submit_pipeline.spawn_consumer(submit_rx, state.clone());
 
     // Hydrate Hard Maintenance state from MongoDB -> RAM MaintenanceHub on startup
     if let Ok(database) = state.db.get().await {
@@ -1307,10 +1315,10 @@ async fn async_main() {
         .route("/api/audio/tts", post(routes::audio::synthesize_tts))
         // Return JSON 404 for unknown /api/* routes instead of SPA index.html
         .route("/api/{*rest}", any(api_not_found))
-        // Dynamic JSON only: NEVER burn 0.1 vCPU on on-the-fly Brotli; use fastest Gzip for payloads > 1KB
+        // Dynamic JSON compression: Brotli (Fastest) + Gzip (Fastest) for payloads > 1KB
         .layer(
             CompressionLayer::new()
-                .no_br()
+                .br(true)
                 .gzip(true)
                 .quality(CompressionLevel::Fastest)
                 .compress_when(SizeAbove::new(1024)),
@@ -1362,6 +1370,26 @@ async fn async_main() {
         .await
         .expect("Failed to bind TCP listener");
 
+    // Non-blocking startup L1 cache warming AFTER port bind so cold users never hit cold misses!
+    tokio::spawn(warm_hot_caches(state.clone()));
+
+    // Periodic 60s bounded RAM hygiene sweeper (prunes expired presence, slow-mode maps, idle proctor rooms)
+    {
+        let hygiene_state = state.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                hygiene_state.realtime.prune_stale_state(now_ms);
+                hygiene_state
+                    .proctor_hub
+                    .prune_stale_participants(now_ms, 10 * 60 * 1000);
+            }
+        });
+    }
+
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -1370,12 +1398,117 @@ async fn async_main() {
     .await
     .expect("HTTP server exited with error");
 
-    // Drop state (and background/chat persist senders) so workers drain cleanly before exit.
+    // Drop state (and background/submit/chat persist senders) so workers drain cleanly before exit.
     drop(state);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), submit_pipeline_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), chat_persist_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), audit_batcher_join).await;
     tracing::info!("MetaLearn AI backend shutdown complete");
+}
+
+/// Asynchronous Startup Cache Warming (`warm_hot_caches`):
+/// Runs strictly AFTER TCP bind succeeds so first users experience sub-5ms L1 cache HITs
+/// across system config, shop catalog overrides/stocks, featured exams, hot exam answer keys,
+/// library manifest, and study leaderboard.
+async fn warm_hot_caches(state: AppState) {
+    let Ok(db) = state.db.get().await else {
+        return;
+    };
+    let t0 = Instant::now();
+
+    let (
+        _,
+        _,
+        _,
+        _,
+        featured_res,
+        lib_res,
+        lb_res,
+        recent_exams_res,
+    ) = tokio::join!(
+        routes::admin_v3::load_runtime_config(&state, &db),
+        routes::bootstrap::load_active_broadcasts_cached(&state, &db),
+        routes::admin_v3::load_shop_overrides_cached(&state, &db),
+        routes::economy::load_limited_stocks_map_cached(&state, &db),
+        routes::exams::load_featured_exams_metas(&db),
+        routes::library::load_library_manifest_projected(&state),
+        routes::v7_social_events::build_leaderboards_hub_payload(&db, "study", "public", None),
+        async {
+            use crate::db_collections::ConsolidatedDbExt;
+            use futures_util::TryStreamExt;
+            use mongodb::bson::doc;
+            match crate::cpu_guard::measure_db(
+                db.col::<crate::models::Exam>("exams")
+                    .find(doc! {
+                        "is_published": true,
+                        "deleted_at": null,
+                    })
+                    .sort(doc! { "updated_at": -1 })
+                    .limit(10),
+            )
+            .await
+            {
+                Ok(cur) => cur.try_collect::<Vec<crate::models::Exam>>().await.unwrap_or_default(),
+                Err(_) => Vec::new(),
+            }
+        }
+    );
+
+    if let Ok(metas) = featured_res {
+        state
+            .cache
+            .featured_exams
+            .insert("default".to_string(), metas.clone())
+            .await;
+        if let Ok(entry) = crate::cache::PreSerializedEntry::from_json_value(
+            &metas,
+            crate::cache::CacheNamespace::Exams,
+            std::time::Duration::from_secs(45),
+            std::time::Duration::from_secs(300),
+        ) {
+            let key = state
+                .cache
+                .build_http_key(crate::cache::CacheNamespace::Exams, "featured_exams:default");
+            state.cache.http_bytes.insert(key, entry).await;
+        }
+    }
+    if let Ok((manifest, _)) = lib_res {
+        let visible: Vec<_> = manifest.into_iter().filter(|it| !it.is_hidden).collect();
+        if let Ok(entry) = crate::cache::PreSerializedEntry::from_json_value(
+            &visible,
+            crate::cache::CacheNamespace::Lessons,
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(300),
+        ) {
+            let key = state
+                .cache
+                .build_http_key(crate::cache::CacheNamespace::Lessons, "library_manifest:public");
+            state.cache.http_bytes.insert(key, entry).await;
+        }
+    }
+    if let Ok(lb_val) = lb_res {
+        state
+            .cache
+            .leaderboards_hub_cache
+            .insert("hub:study:public:all".to_string(), lb_val)
+            .await;
+    }
+
+    let mut warmed_exams = 0usize;
+    for exam in recent_exams_res {
+        let code_norm = crate::auth::normalize_custom_code(&exam.share_code)
+            .unwrap_or_else(|_| exam.share_code.to_ascii_lowercase());
+        state.cache.put_exam_cached(&code_norm, &exam).await;
+        warmed_exams += 1;
+    }
+
+    tracing::info!(
+        elapsed_ms = t0.elapsed().as_millis(),
+        warmed_exams,
+        cache_bytes_used = state.cache.bytes_used(),
+        "Startup L1 hot caches warmed successfully"
+    );
 }
 
 async fn api_not_found() -> AppError {

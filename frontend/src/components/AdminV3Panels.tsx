@@ -1279,6 +1279,149 @@ function formatOnlineDuration(sec: number): string {
   return `${h} giờ ${m % 60} phút`;
 }
 
+type SlaLevel = 'good' | 'warn' | 'bad' | 'idle';
+
+function slaBadgeClasses(level: SlaLevel): string {
+  switch (level) {
+    case 'good':
+      return 'border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300';
+    case 'warn':
+      return 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300';
+    case 'bad':
+      return 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300';
+    default:
+      return 'border-line bg-surface-muted/70 text-ink-muted';
+  }
+}
+
+function slaCardBorderClasses(level: SlaLevel): string {
+  switch (level) {
+    case 'good':
+      return 'border-emerald-500/30 bg-surface';
+    case 'warn':
+      return 'border-amber-500/45 bg-amber-500/[0.04]';
+    case 'bad':
+      return 'border-rose-500/50 bg-rose-500/[0.06]';
+    default:
+      return 'border-line bg-surface';
+  }
+}
+
+function slaStrokeHex(level: SlaLevel): string {
+  switch (level) {
+    case 'good':
+      return '#10b981';
+    case 'warn':
+      return '#f59e0b';
+    case 'bad':
+      return '#f43f5e';
+    default:
+      return '#6366f1';
+  }
+}
+
+function slaLabelVi(level: SlaLevel): string {
+  switch (level) {
+    case 'good':
+      return 'Tối ưu';
+    case 'warn':
+      return 'Cảnh báo';
+    case 'bad':
+      return 'Vượt ngưỡng';
+    default:
+      return 'Chờ mẫu';
+  }
+}
+
+const MiniSparkline: React.FC<{
+  values: number[];
+  stroke: string;
+  unit?: string;
+  ariaLabel: string;
+}> = ({ values, stroke, unit = '', ariaLabel }) => {
+  const clean = values.filter((v) => Number.isFinite(v) && v >= 0);
+  if (clean.length < 2) {
+    return (
+      <div className="mt-2 flex h-9 items-center justify-between rounded-lg border border-dashed border-line/70 bg-surface-muted/25 px-2.5 text-[10px] text-ink-muted">
+        <span>Biểu đồ 60 điểm đang tích lũy...</span>
+        <span className="font-mono tabular-nums">{clean.length}/60</span>
+      </div>
+    );
+  }
+
+  const w = 180;
+  const h = 34;
+  const pad = 3;
+  const minVal = Math.min(...clean);
+  const maxVal = Math.max(...clean);
+  const span = Math.max(maxVal - minVal, maxVal > 0 ? maxVal * 0.12 : 1);
+  const baseMin = Math.max(0, minVal - span * 0.1);
+  const baseMax = maxVal + span * 0.1;
+  const range = Math.max(baseMax - baseMin, 0.01);
+
+  const coords = clean.map((v, i) => {
+    const x = pad + (i / (clean.length - 1)) * (w - pad * 2);
+    const y = h - pad - ((v - baseMin) / range) * (h - pad * 2);
+    return { x, y };
+  });
+  const linePts = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const areaPts = `${pad},${h - pad} ${linePts} ${(w - pad).toFixed(1)},${h - pad}`;
+  const last = coords[coords.length - 1];
+  const gradId = `spark-${ariaLabel.replace(/[^a-zA-Z0-9]/g, '')}`;
+
+  return (
+    <div className="mt-2 space-y-0.5">
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className="h-9 w-full overflow-visible"
+        role="img"
+        aria-label={ariaLabel}
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
+            <stop offset="100%" stopColor={stroke} stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+        <polygon points={areaPts} fill={`url(#${gradId})`} />
+        <polyline
+          fill="none"
+          stroke={stroke}
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={linePts}
+        />
+        <circle cx={last.x} cy={last.y} r="2.6" fill={stroke} />
+      </svg>
+      <div className="flex items-center justify-between font-mono text-[9px] tabular-nums text-ink-muted">
+        <span>
+          Thấp: {minVal.toFixed(1)}
+          {unit}
+        </span>
+        <span>{clean.length} mẫu thực</span>
+        <span>
+          Đỉnh: {maxVal.toFixed(1)}
+          {unit}
+        </span>
+      </div>
+    </div>
+  );
+};
+
+const CACHE_NAMESPACE_ACTIONS: Array<{
+  key: 'auth' | 'exams' | 'shop' | 'leaderboard' | 'lessons' | 'system';
+  label: string;
+}> = [
+  { key: 'auth', label: 'Auth' },
+  { key: 'exams', label: 'Đề thi' },
+  { key: 'shop', label: 'Cửa hàng' },
+  { key: 'leaderboard', label: 'BXH' },
+  { key: 'lessons', label: 'Bài học' },
+  { key: 'system', label: 'Hệ thống' },
+];
+
 export const AdminLiveTelemetryPanel: React.FC = () => {
   const toast = useToast();
   const [telemetry, setTelemetry] = useState<AdminTelemetryV6Snapshot | null>(null);
@@ -1286,7 +1429,8 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
   const [wsState, setWsState] = useState<'connecting' | 'connected' | 'disconnected' | 'forbidden'>('connecting');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [flushing, setFlushing] = useState(false);
+  const [flushingNs, setFlushingNs] = useState<string | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(true);
 
   // Phase 6.1 Real-Time Online Inspector (Members vs Guests + Live Activity)
   const [inspector, setInspector] = useState<AdminOnlineInspectorResponse | null>(null);
@@ -1376,37 +1520,100 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
     return () => window.clearInterval(t);
   }, [wsState, loadTelemetryHttp]);
 
-  const handleFlushCache = async () => {
-    setFlushing(true);
+  const handleFlushCache = async (
+    namespace: 'all' | 'auth' | 'exams' | 'shop' | 'leaderboard' | 'lessons' | 'system' = 'all'
+  ) => {
+    setFlushingNs(namespace);
     try {
-      const res = await flushAdminCache();
-      toast.success(
-        res.message ||
-          `Đã xóa và làm mới bộ nhớ đệm L1${
-            typeof res.flushed_entries === 'number' ? ` (${res.flushed_entries} mục)` : ''
-          }!`
-      );
+      const res = await flushAdminCache(namespace);
+      toast.success(res.message || 'Đã làm mới bộ nhớ đệm L1 thành công!');
       await loadTelemetryHttp(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Chưa thể làm mới bộ nhớ đệm lúc này.');
     } finally {
-      setFlushing(false);
+      setFlushingNs(null);
     }
   };
 
   const rssMb = telemetry?.rss_mb ?? null;
   const memLimit = telemetry?.memory_limit_mb || 256;
   const rssPct = rssMb !== null ? Math.min(100, Math.round((rssMb / memLimit) * 100)) : 0;
+  const rssSla: SlaLevel =
+    rssMb === null ? 'idle' : rssMb > 205 ? 'bad' : rssMb >= 160 ? 'warn' : 'good';
   const rssTone =
-    rssPct >= 85
-      ? 'bg-rose-500'
-      : rssPct >= 70
-      ? 'bg-amber-500'
-      : 'bg-emerald-500';
+    rssSla === 'bad' ? 'bg-rose-500' : rssSla === 'warn' ? 'bg-amber-500' : 'bg-emerald-500';
 
-  const cpuPct = typeof telemetry?.cpu_percent === 'number' ? Math.min(100, Math.max(0, telemetry.cpu_percent)) : null;
+  const cpuPct =
+    typeof telemetry?.cpu_percent === 'number'
+      ? Math.min(100, Math.max(0, telemetry.cpu_percent))
+      : null;
   const cpuTone =
     (cpuPct ?? 0) >= 85 ? 'bg-rose-500' : (cpuPct ?? 0) >= 60 ? 'bg-amber-500' : 'bg-sky-500';
+
+  const apiSamples = telemetry?.api_latency?.count ?? 0;
+  const apiP95 = telemetry?.api_p95_ms ?? null;
+  const apiSla: SlaLevel =
+    apiP95 === null || (apiSamples === 0 && apiP95 === 0)
+      ? 'idle'
+      : apiP95 > 450
+      ? 'bad'
+      : apiP95 > 180
+      ? 'warn'
+      : 'good';
+
+  const submitSamples = telemetry?.exam_submit_latency?.count ?? 0;
+  const submitP95 = telemetry?.exam_submit_p95_ms ?? null;
+  const submitSla: SlaLevel =
+    submitP95 === null || (submitSamples === 0 && submitP95 === 0)
+      ? 'idle'
+      : submitP95 > 900
+      ? 'bad'
+      : submitP95 > 450
+      ? 'warn'
+      : 'good';
+
+  const cacheHits = telemetry?.l1_cache_hits ?? telemetry?.cache?.hits ?? 0;
+  const cacheMisses = telemetry?.l1_cache_misses ?? telemetry?.cache?.misses ?? 0;
+  const cacheSwr = telemetry?.l1_cache_swr_hits ?? telemetry?.cache?.swr_hits ?? 0;
+  const cacheCoalesced =
+    telemetry?.l1_cache_coalesced_hits ?? telemetry?.cache?.coalesced_hits ?? 0;
+  const cacheEvictions = telemetry?.l1_cache_evictions ?? telemetry?.cache?.evictions ?? 0;
+  const cacheInFlight = telemetry?.l1_cache_in_flight ?? telemetry?.cache?.in_flight ?? 0;
+  const cacheTotalLookups = cacheHits + cacheSwr + cacheCoalesced + cacheMisses;
+  const cacheHitRate = telemetry?.l1_cache_hit_rate_pct ?? null;
+  const cacheSla: SlaLevel =
+    cacheHitRate === null || cacheTotalLookups === 0
+      ? 'idle'
+      : cacheHitRate < 80
+      ? 'bad'
+      : cacheHitRate < 93
+      ? 'warn'
+      : 'good';
+
+  const cacheBytesUsedMb =
+    telemetry?.l1_cache_bytes_used_mb ??
+    (typeof telemetry?.cache?.bytes_used === 'number'
+      ? Math.round((telemetry.cache.bytes_used / (1024 * 1024)) * 100) / 100
+      : 0);
+  const cacheBytesCapMb =
+    telemetry?.l1_cache_bytes_cap_mb ??
+    (typeof telemetry?.cache?.bytes_cap === 'number' && telemetry.cache.bytes_cap > 0
+      ? Math.round((telemetry.cache.bytes_cap / (1024 * 1024)) * 100) / 100
+      : 56);
+  const cacheMemPct = Math.min(
+    100,
+    cacheBytesCapMb > 0 ? Math.round((cacheBytesUsedMb / cacheBytesCapMb) * 100) : 0
+  );
+
+  const history60 = Array.isArray(telemetry?.history_60) ? telemetry.history_60 : [];
+  const rssSeries = history60.map((pt) => pt.rss_mb);
+  const apiP95Series = history60.map((pt) => pt.api_p95_ms);
+  const submitP95Series = history60.map((pt) => pt.submit_p95_ms);
+  const slowEndpoints = Array.isArray(telemetry?.top_slow_endpoints)
+    ? telemetry.top_slow_endpoints
+    : [];
+  const dbRtt = telemetry?.db_rtt;
+  const submitQueue = telemetry?.submit_queue;
 
   const fmtMs = (val: number | null | undefined) =>
     typeof val === 'number' && Number.isFinite(val) ? `${val.toFixed(1)} ms` : '—';
@@ -1490,11 +1697,11 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={flushing}
-            onClick={() => void handleFlushCache()}
+            disabled={flushingNs !== null}
+            onClick={() => void handleFlushCache('all')}
             className="btn-secondary min-h-[34px] px-3 text-xs font-semibold"
           >
-            {flushing ? (
+            {flushingNs === 'all' ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Database className="h-3.5 w-3.5 text-amber-500" />
@@ -1519,11 +1726,20 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
         </div>
       ) : (
         <>
-          {/* RAM RSS & CPU Usage Progress Bars */}
+          {/* RAM RSS (with Sparkline & Dynamic SLA) & CPU Usage */}
           <div className="grid gap-3 md:grid-cols-2">
-            <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5">
+            <div className={`min-w-0 rounded-xl border p-3.5 ${slaCardBorderClasses(rssSla)}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-ink">RAM Máy chủ (RSS)</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-ink">RAM Máy chủ (RSS)</span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${slaBadgeClasses(
+                      rssSla
+                    )}`}
+                  >
+                    {slaLabelVi(rssSla)} · &lt;160 MB
+                  </span>
+                </div>
                 <span className="font-mono font-bold tabular-nums text-ink">
                   {rssMb !== null ? `${rssMb.toFixed(1)} MB` : '—'} / {memLimit} MB ({rssPct}%)
                 </span>
@@ -1534,32 +1750,55 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
                   style={{ width: `${rssPct}%` }}
                 />
               </div>
+              <MiniSparkline
+                values={rssSeries}
+                stroke={slaStrokeHex(rssSla)}
+                unit=" MB"
+                ariaLabel="Xu hướng RAM RSS 60 điểm gần nhất"
+              />
             </div>
 
-            <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-ink">Tải CPU Tiến trình</span>
-                <span className="font-mono font-bold tabular-nums text-ink">
-                  {cpuPct !== null ? `${cpuPct.toFixed(1)}%` : '—'}
-                  {typeof telemetry?.uptime_seconds === 'number' && (
-                    <span className="ml-2 text-[11px] font-normal text-ink-muted">
-                      Uptime {Math.floor(telemetry.uptime_seconds / 60)}p
-                    </span>
-                  )}
-                </span>
+            <div className="flex min-w-0 flex-col justify-between rounded-xl border border-line bg-surface-muted/40 p-3.5">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-ink">Tải CPU Tiến trình & MongoDB Atlas</span>
+                  <span className="font-mono font-bold tabular-nums text-ink">
+                    {cpuPct !== null ? `${cpuPct.toFixed(1)}%` : '—'}
+                    {typeof telemetry?.uptime_seconds === 'number' && (
+                      <span className="ml-2 text-[11px] font-normal text-ink-muted">
+                        Uptime {Math.floor(telemetry.uptime_seconds / 60)}p
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${cpuTone}`}
+                    style={{ width: `${Math.max(2, Math.round(cpuPct ?? 0))}%` }}
+                  />
+                </div>
               </div>
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-muted">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${cpuTone}`}
-                  style={{ width: `${Math.max(2, Math.round(cpuPct ?? 0))}%` }}
-                />
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface px-2.5 py-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      telemetry?.db_connected ? 'bg-emerald-500' : 'bg-rose-500'
+                    }`}
+                  />
+                  MongoDB RTT (P50 / P95):
+                </span>
+                <span className="font-mono font-bold tabular-nums text-ink">
+                  {dbRtt && dbRtt.count > 0
+                    ? `${dbRtt.p50_ms.toFixed(1)} ms / ${dbRtt.p95_ms.toFixed(1)} ms`
+                    : 'Chưa có mẫu DB'}
+                </span>
               </div>
             </div>
           </div>
 
-          {/* 6 Real-Time Telemetry KPI Cards */}
+          {/* 6 Real-Time Telemetry KPI Cards with Dynamic SLA + Sparklines */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3">
+            <div className="min-w-0 rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-muted">
                   <Radio className="h-3.5 w-3.5 text-emerald-500" /> Người đang online
@@ -1585,7 +1824,7 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
               </div>
             </div>
 
-            <div className="rounded-xl border border-line bg-surface p-3">
+            <div className="min-w-0 rounded-xl border border-line bg-surface p-3">
               <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
                 <Users className="h-3.5 w-3.5 text-accent-600" /> Đang làm đề thi
               </p>
@@ -1597,18 +1836,39 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
                   thí sinh (trực tiếp / 30p)
                 </span>
               </p>
+              <p className="mt-1.5 text-[10px] text-ink-muted">
+                Pomodoro đang chạy:{' '}
+                <strong className="font-mono text-ink">
+                  {telemetry?.active_pomodoro_users ?? 0}
+                </strong>
+              </p>
             </div>
 
-            <div className="rounded-xl border border-line bg-surface p-3">
-              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Gauge className="h-3.5 w-3.5 text-indigo-500" /> Độ trễ API (P50 / P95)
-              </p>
+            <div className={`min-w-0 rounded-xl border p-3 ${slaCardBorderClasses(apiSla)}`}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                  <Gauge className="h-3.5 w-3.5 text-indigo-500" /> Độ trễ API (P50 / P95)
+                </p>
+                <span
+                  className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${slaBadgeClasses(
+                    apiSla
+                  )}`}
+                >
+                  {slaLabelVi(apiSla)}
+                </span>
+              </div>
               <p className="mt-1 font-mono text-base font-extrabold tabular-nums text-ink">
                 {fmtMs(telemetry?.api_p50_ms)} / {fmtMs(telemetry?.api_p95_ms)}
               </p>
+              <MiniSparkline
+                values={apiP95Series}
+                stroke={slaStrokeHex(apiSla)}
+                unit=" ms"
+                ariaLabel="Xu hướng độ trễ API P95 60 điểm gần nhất"
+              />
             </div>
 
-            <div className="rounded-xl border border-line bg-surface p-3">
+            <div className="min-w-0 rounded-xl border border-line bg-surface p-3">
               <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
                 <Activity className="h-3.5 w-3.5 text-cyan-500" /> Lưu lượng & Tỷ lệ lỗi 5xx
               </p>
@@ -1618,36 +1878,340 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
                   : '—'}
                 <span
                   className={`ml-2 text-[11px] font-bold ${
-                    (telemetry?.error_rate_pct ?? 0) > 2 ? 'text-rose-600' : 'text-emerald-600'
+                    (telemetry?.error_rate_pct ?? 0) > 2 ? 'text-rose-500' : 'text-emerald-500'
                   }`}
                 >
                   · Lỗi {(telemetry?.error_rate_pct ?? 0).toFixed(2)}%
                 </span>
               </p>
-            </div>
-
-            <div className="rounded-xl border border-line bg-surface p-3">
-              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Activity className="h-3.5 w-3.5 text-emerald-500" /> Nộp bài thi (P50 / P95)
-              </p>
-              <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {fmtMs(telemetry?.exam_submit_p50_ms)} / {fmtMs(telemetry?.exam_submit_p95_ms)}
+              <p className="mt-1.5 font-mono text-[10px] tabular-nums text-ink-muted">
+                60s gần nhất: {formatExactNumber(telemetry?.requests_last_60s ?? 0)} req ·{' '}
+                {telemetry?.in_flight_requests ?? 0} đang xử lý
               </p>
             </div>
 
-            <div className="rounded-xl border border-line bg-surface p-3">
-              <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                <Database className="h-3.5 w-3.5 text-amber-500" /> L1 Cache & In-Flight
-              </p>
+            <div className={`min-w-0 rounded-xl border p-3 ${slaCardBorderClasses(submitSla)}`}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                  <Activity className="h-3.5 w-3.5 text-emerald-500" /> Nộp bài thi (P50 / P95)
+                </p>
+                <span
+                  className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${slaBadgeClasses(
+                    submitSla
+                  )}`}
+                >
+                  {slaLabelVi(submitSla)}
+                </span>
+              </div>
               <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
-                {typeof telemetry?.l1_cache_hit_rate_pct === 'number'
-                  ? `${telemetry.l1_cache_hit_rate_pct.toFixed(1)}%`
-                  : '—'}
+                {submitSamples > 0
+                  ? `${fmtMs(telemetry?.exam_submit_p50_ms)} / ${fmtMs(
+                      telemetry?.exam_submit_p95_ms
+                    )}`
+                  : 'Chưa có bài nộp'}
+              </p>
+              <MiniSparkline
+                values={submitP95Series}
+                stroke={slaStrokeHex(submitSla)}
+                unit=" ms"
+                ariaLabel="Xu hướng độ trễ nộp bài P95 60 điểm gần nhất"
+              />
+            </div>
+
+            <div className={`min-w-0 rounded-xl border p-3 ${slaCardBorderClasses(cacheSla)}`}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                  <Database className="h-3.5 w-3.5 text-amber-500" /> L1 Cache & In-Flight
+                </p>
+                <span
+                  className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${slaBadgeClasses(
+                    cacheSla
+                  )}`}
+                >
+                  {slaLabelVi(cacheSla)}
+                </span>
+              </div>
+              <p className="mt-1 font-mono text-base font-extrabold tabular-nums text-ink">
+                {typeof cacheHitRate === 'number' ? `${cacheHitRate.toFixed(1)}%` : '—'}
                 <span className="ml-1.5 text-[11px] font-normal text-ink-muted">
-                  · {telemetry?.in_flight_requests ?? 0} đang xử lý
+                  · {cacheInFlight} nạp nền · {cacheBytesUsedMb.toFixed(1)}/{cacheBytesCapMb} MB
                 </span>
               </p>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    cacheMemPct >= 90 ? 'bg-amber-500' : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${Math.max(2, cacheMemPct)}%` }}
+                />
+              </div>
+              <p className="mt-1 font-mono text-[10px] tabular-nums text-ink-muted">
+                SWR: {formatExactNumber(cacheSwr)} · Coalesced: {formatExactNumber(cacheCoalesced)}
+              </p>
             </div>
+          </div>
+
+          {/* Collapsible Deep Diagnostics Panel (Top 5 Slow Endpoints, L1 Cache Breakdown & Namespaces, Async Submit Queue & DB RTT) */}
+          <div className="overflow-hidden rounded-xl border border-line bg-surface-muted/25">
+            <button
+              type="button"
+              onClick={() => setDiagnosticsOpen((v) => !v)}
+              className="flex min-h-[42px] w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-surface-muted/50"
+            >
+              <div className="flex items-center gap-2">
+                <BarChart3 className="h-4 w-4 text-indigo-500" />
+                <span className="text-xs font-bold text-ink">
+                  Chẩn đoán Sâu Hiệu năng (Top Slow Endpoints · L1 Cache · Hàng đợi Nộp bài & DB)
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-ink-muted">
+                {diagnosticsOpen ? (
+                  <>
+                    Thu gọn <ChevronUp className="h-3.5 w-3.5" />
+                  </>
+                ) : (
+                  <>
+                    Mở rộng <ChevronDown className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </span>
+            </button>
+
+            {diagnosticsOpen && (
+              <div className="space-y-3 border-t border-line p-3.5">
+                {/* 1. Top 5 Slow Endpoints */}
+                <div className="rounded-xl border border-line bg-surface p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-ink">
+                      Top 5 Endpoint có P95 cao nhất (Đo thực tế)
+                    </h3>
+                    <span className="text-[10px] text-ink-muted">
+                      Ngưỡng SLA: Xanh &le; 180ms · Vàng &le; 450ms · Đỏ &gt; 450ms
+                    </span>
+                  </div>
+                  {slowEndpoints.length === 0 ? (
+                    <p className="py-3 text-center text-[11px] text-ink-muted">
+                      Chưa ghi nhận đủ mẫu API kể từ lúc khởi động máy chủ.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[480px] text-left text-xs">
+                        <thead className="border-b border-line text-[10px] uppercase tracking-wider text-ink-muted">
+                          <tr>
+                            <th className="py-1.5 pr-2 font-semibold">Endpoint</th>
+                            <th className="px-2 py-1.5 text-right font-semibold">Lượt gọi</th>
+                            <th className="px-2 py-1.5 text-right font-semibold">P50</th>
+                            <th className="px-2 py-1.5 text-right font-semibold">P95</th>
+                            <th className="pl-2 py-1.5 text-right font-semibold">Cache Hit</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line/60 font-mono text-[11px]">
+                          {slowEndpoints.map((ep) => {
+                            const epTone: SlaLevel =
+                              ep.p95_ms > 450 ? 'bad' : ep.p95_ms > 180 ? 'warn' : 'good';
+                            return (
+                              <tr key={ep.endpoint} className="hover:bg-surface-muted/30">
+                                <td className="max-w-[260px] truncate py-1.5 pr-2 font-semibold text-ink">
+                                  {ep.endpoint}
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums text-ink-secondary">
+                                  {formatExactNumber(ep.count)}
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums text-ink-secondary">
+                                  {ep.p50_ms.toFixed(1)} ms
+                                </td>
+                                <td className="px-2 py-1.5 text-right tabular-nums">
+                                  <span
+                                    className={`inline-block rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${slaBadgeClasses(
+                                      epTone
+                                    )}`}
+                                  >
+                                    {ep.p95_ms.toFixed(1)} ms
+                                  </span>
+                                </td>
+                                <td className="pl-2 py-1.5 text-right tabular-nums text-ink-secondary">
+                                  {typeof ep.cache_hit_rate_pct === 'number'
+                                    ? `${ep.cache_hit_rate_pct.toFixed(1)}%`
+                                    : '—'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. L1 Cache Detailed Breakdown + Namespace Flush + Async Submit Queue & DB RTT */}
+                <div className="grid gap-3 lg:grid-cols-2">
+                  {/* L1 Cache Breakdown */}
+                  <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold text-ink">
+                        Chi tiết Bộ nhớ đệm L1 (Byte-Weighted)
+                      </h3>
+                      <span className="font-mono text-[11px] font-bold tabular-nums text-ink">
+                        {cacheBytesUsedMb.toFixed(2)} MB / {cacheBytesCapMb} MB ({cacheMemPct}%)
+                      </span>
+                    </div>
+
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          cacheMemPct >= 90 ? 'bg-amber-500' : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${Math.max(2, cacheMemPct)}%` }}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-center sm:grid-cols-5">
+                      <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-2 py-1.5">
+                        <p className="text-[10px] text-ink-muted">Hit</p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-300">
+                          {formatExactNumber(cacheHits)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-cyan-500/25 bg-cyan-500/5 px-2 py-1.5">
+                        <p className="text-[10px] text-ink-muted">SWR</p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-cyan-600 dark:text-cyan-300">
+                          {formatExactNumber(cacheSwr)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-indigo-500/25 bg-indigo-500/5 px-2 py-1.5">
+                        <p className="text-[10px] text-ink-muted">Coalesced</p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-indigo-600 dark:text-indigo-300">
+                          {formatExactNumber(cacheCoalesced)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-2 py-1.5">
+                        <p className="text-[10px] text-ink-muted">Miss</p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-amber-600 dark:text-amber-300">
+                          {formatExactNumber(cacheMisses)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-line bg-surface-muted/40 px-2 py-1.5">
+                        <p className="text-[10px] text-ink-muted">Evicted</p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-ink">
+                          {formatExactNumber(cacheEvictions)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <p className="text-[10px] font-semibold text-ink-muted">
+                        Làm mới nhanh theo nhóm (Namespace Invalidation):
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {CACHE_NAMESPACE_ACTIONS.map((ns) => (
+                          <button
+                            key={ns.key}
+                            type="button"
+                            disabled={flushingNs !== null}
+                            onClick={() => void handleFlushCache(ns.key)}
+                            className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-line bg-surface-muted/60 px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-amber-500/50 hover:bg-amber-500/10 disabled:opacity-50"
+                          >
+                            {flushingNs === ns.key ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3 w-3 text-amber-500" />
+                            )}
+                            {ns.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Async Submit Pipeline & MongoDB RTT */}
+                  <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold text-ink">
+                        Hàng đợi Nộp bài nền & MongoDB Atlas RTT
+                      </h3>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          telemetry?.db_connected
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {telemetry?.db_connected ? 'MongoDB Trực tuyến' : 'MongoDB Gián đoạn'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      <div className="rounded-lg border border-line bg-surface-muted/40 px-2.5 py-1.5">
+                        <p className="text-[10px] text-ink-muted">Đang chờ</p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-ink">
+                          {formatExactNumber(submitQueue?.pending ?? 0)}
+                          <span className="ml-1 text-[9px] font-normal text-ink-muted">
+                            /{submitQueue?.capacity ?? 2048}
+                          </span>
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-1.5">
+                        <p className="text-[10px] text-ink-muted">Đã xử lý</p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-300">
+                          {formatExactNumber(submitQueue?.processed ?? 0)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5">
+                        <p className="text-[10px] text-ink-muted">Thử lại</p>
+                        <p className="font-mono text-xs font-bold tabular-nums text-amber-600 dark:text-amber-300">
+                          {formatExactNumber(submitQueue?.retried ?? 0)}
+                        </p>
+                      </div>
+                      <div
+                        className={`rounded-lg border px-2.5 py-1.5 ${
+                          (submitQueue?.failed ?? 0) > 0
+                            ? 'border-rose-500/40 bg-rose-500/10'
+                            : 'border-line bg-surface-muted/40'
+                        }`}
+                      >
+                        <p className="text-[10px] text-ink-muted">Lỗi</p>
+                        <p
+                          className={`font-mono text-xs font-bold tabular-nums ${
+                            (submitQueue?.failed ?? 0) > 0 ? 'text-rose-500' : 'text-ink'
+                          }`}
+                        >
+                          {formatExactNumber(submitQueue?.failed ?? 0)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-line/80 bg-surface-muted/30 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-ink">Độ trễ vòng lặp MongoDB (RTT)</span>
+                        <span className="font-mono text-[10px] text-ink-muted">
+                          {formatExactNumber(dbRtt?.count ?? 0)} truy vấn gần nhất
+                        </span>
+                      </div>
+                      <div className="mt-1.5 grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+                        <div>
+                          <span className="block text-[10px] text-ink-muted">P50</span>
+                          <strong className="text-ink">
+                            {dbRtt && dbRtt.count > 0 ? `${dbRtt.p50_ms.toFixed(1)} ms` : '—'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] text-ink-muted">P95</span>
+                          <strong className="text-ink">
+                            {dbRtt && dbRtt.count > 0 ? `${dbRtt.p95_ms.toFixed(1)} ms` : '—'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="block text-[10px] text-ink-muted">Trung bình</span>
+                          <strong className="text-ink">
+                            {dbRtt && dbRtt.count > 0 ? `${dbRtt.avg_ms.toFixed(1)} ms` : '—'}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Phase 6.1: Live Online Inspector (Members vs Guests + Live Activity Table & Mobile Accordion Cards) */}

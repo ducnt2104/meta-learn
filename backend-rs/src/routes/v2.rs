@@ -35,9 +35,9 @@ use crate::models::{
 use crate::pagination::{compute_total_pages, PageQuery, PageResponse};
 use crate::routes::exams::{
     apply_student_theme_to_public_meta, bank_item_to_question, build_remedial_practice_exam,
-    exam_to_public_meta, find_owned_exam, load_exam_by_code_cached, sanitize_questions,
-    serialize_rich_submission_detail, snapshot_q_to_started, start_exam_inner, unique_share_code,
-    StartExamRequest,
+    exam_to_public_meta, find_owned_exam, load_exam_by_code_cached, load_exam_by_id_or_code_cached,
+    sanitize_questions, serialize_rich_submission_detail, snapshot_q_to_started, start_exam_inner,
+    unique_share_code, StartExamRequest,
 };
 use crate::scoring::{
     centi_to_points, is_short_answer_match, points_to_centi, recompute_submission_totals,
@@ -93,42 +93,7 @@ pub async fn get_exam_take(
     Path(id): Path<String>,
 ) -> AppResult<Json<crate::routes::exams::PublicExamMeta>> {
     let db = state.db.get().await?;
-    let cleaned = crate::routes::exams::sanitize_exam_lookup_code(&id);
-    let raw = cleaned.as_str();
-    let lower = raw.to_ascii_lowercase();
-    let upper = raw.to_ascii_uppercase();
-    let norm = normalize_custom_code(raw).unwrap_or_else(|_| lower.clone());
-    let col = db.col::<Exam>("exams");
-    let found = col
-        .find_one(doc! {
-            "$or": [
-                { "id": raw },
-                { "share_code": raw },
-                { "share_code": &upper },
-                { "share_code": &lower },
-                { "share_code_normalized": &norm },
-                { "share_code_normalized": &lower },
-                { "custom_slug": &norm },
-            ]
-        })
-        .await?;
-    let exam = match found {
-        Some(e) => e,
-        None => {
-            let pattern = format!("^{}$", regex::escape(raw));
-            col.find_one(doc! {
-                "$or": [
-                    { "share_code": { "$regex": &pattern, "$options": "i" } },
-                    { "custom_slug": { "$regex": &pattern, "$options": "i" } },
-                ]
-            })
-            .await?
-            .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?
-        }
-    };
-    if exam.deleted_at.is_some() {
-        return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
-    }
+    let exam = load_exam_by_id_or_code_cached(&state, &db, &id).await?;
     if exam.visibility == Visibility::Private {
         let allowed = opt_auth
             .0
@@ -146,7 +111,7 @@ pub async fn get_exam_take(
     if let Some(ref user) = opt_auth.0 {
         if meta.allow_student_theme {
             let loadout =
-                crate::routes::economy::load_user_exam_loadout_readonly(&db, &user.id).await;
+                crate::economy_tx::load_user_exam_loadout_cached(&state, &db, &user.id).await;
             apply_student_theme_to_public_meta(&mut meta, Some(&loadout.exam_theme));
         }
     }
@@ -161,42 +126,7 @@ pub async fn start_exam_by_id(
     Json(req): Json<StartExamRequest>,
 ) -> AppResult<Json<crate::routes::exams::StartExamResponse>> {
     let db = state.db.get().await?;
-    let cleaned = crate::routes::exams::sanitize_exam_lookup_code(&id);
-    let raw = cleaned.as_str();
-    let lower = raw.to_ascii_lowercase();
-    let upper = raw.to_ascii_uppercase();
-    let norm = normalize_custom_code(raw).unwrap_or_else(|_| lower.clone());
-    let col = db.col::<Exam>("exams");
-    let found = col
-        .find_one(doc! {
-            "$or": [
-                { "id": raw },
-                { "share_code": raw },
-                { "share_code": &upper },
-                { "share_code": &lower },
-                { "share_code_normalized": &norm },
-                { "share_code_normalized": &lower },
-                { "custom_slug": &norm },
-            ]
-        })
-        .await?;
-    let exam = match found {
-        Some(e) => e,
-        None => {
-            let pattern = format!("^{}$", regex::escape(raw));
-            col.find_one(doc! {
-                "$or": [
-                    { "share_code": { "$regex": &pattern, "$options": "i" } },
-                    { "custom_slug": { "$regex": &pattern, "$options": "i" } },
-                ]
-            })
-            .await?
-            .ok_or_else(|| AppError::not_found("Không tìm thấy đề thi."))?
-        }
-    };
-    if exam.deleted_at.is_some() {
-        return Err(AppError::gone("EXAM_DELETED", "Đề thi này đã bị xóa."));
-    }
+    let exam = load_exam_by_id_or_code_cached(&state, &db, &id).await?;
     start_exam_inner(&state, &db, exam, opt_auth, headers, req).await
 }
 
@@ -559,36 +489,60 @@ pub async fn get_submission_review(
     Path(submission_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
-    let sub = db
-        .col::<Submission>("submissions")
-        .find_one(doc! { "id": submission_id.trim() })
+    let sub_id = submission_id.trim();
+    // L1 write-through check so immediate post-submit review returns cleanly with 0ms DB read on submission!
+    let sub = if let Some(cached) = state.cache.recent_submissions.get(sub_id).await {
+        state.cache.record_hit();
+        (*cached).clone()
+    } else {
+        crate::cpu_guard::measure_db(
+            db.col::<Submission>("submissions")
+                .find_one(doc! { "id": sub_id }),
+        )
         .await?
-        .ok_or_else(|| AppError::not_found("Không tìm thấy bài nộp."))?;
+        .ok_or_else(|| AppError::not_found("Không tìm thấy bài nộp."))?
+    };
 
-    // NEVER 404 if parent exam was deleted — gracefully fall back to AttemptSnapshot!
-    let exam_opt = db
-        .col::<Exam>("exams")
-        .find_one(doc! { "id": &sub.exam_id })
-        .await?;
-    let snap_opt = if let Some(ref sid) = sub.snapshot_id.as_ref().or(sub.attempt_id.as_ref()) {
-        match db
-            .col::<ExamAttempt>("exam_attempts")
-            .find_one(doc! { "attempt_id": sid })
+    // NEVER 404 if parent exam was deleted — fetch cached Exam & AttemptSnapshot IN PARALLEL!
+    let snap_lookup_id = sub.snapshot_id.as_ref().or(sub.attempt_id.as_ref()).cloned();
+    let (exam_opt, snap_opt) = tokio::join!(
+        async {
+            if let Some(cached_ex) = state.cache.exam_definitions.get(&sub.exam_id).await {
+                state.cache.record_hit();
+                Some(cached_ex)
+            } else {
+                crate::cpu_guard::measure_db(
+                    db.col::<Exam>("exams").find_one(doc! { "id": &sub.exam_id }),
+                )
+                .await
+                .ok()
+                .flatten()
+            }
+        },
+        async {
+            let sid = snap_lookup_id?;
+            if let Some(hot) = state.cache.attempt_snapshots_hot.get(&sid).await {
+                return Some((*hot).clone());
+            }
+            match crate::cpu_guard::measure_db(
+                db.col::<ExamAttempt>("exam_attempts")
+                    .find_one(doc! { "attempt_id": &sid }),
+            )
             .await
             .ok()
             .flatten()
-        {
-            Some(att) if att.snapshot.is_some() => att.snapshot,
-            _ => db
-                .col::<AttemptSnapshot>("attempt_snapshots")
-                .find_one(doc! { "attempt_id": sid })
+            {
+                Some(att) if att.snapshot.is_some() => att.snapshot,
+                _ => crate::cpu_guard::measure_db(
+                    db.col::<AttemptSnapshot>("attempt_snapshots")
+                        .find_one(doc! { "attempt_id": &sid }),
+                )
                 .await
                 .ok()
                 .flatten(),
+            }
         }
-    } else {
-        None
-    };
+    );
 
     let is_owner_or_admin = opt_auth
         .0
@@ -1353,34 +1307,37 @@ pub async fn get_public_leaderboard(
         ));
     }
 
-    // Moka-cached projected submissions (explicitly invalidated on every submit/override/settle!)
-    let (subs_arc, cache_status) =
-        if let Some(cached) = state.cache.exam_submissions_lb.get(&exam.id).await {
-            state.cache.record_hit();
-            (cached, "HIT")
-        } else {
-            state.cache.record_miss();
-            let subs = db
-                .col::<Submission>("submissions")
-                .find(doc! { "exam_id": &exam.id })
-                .projection(doc! {
-                    "answers": 0,
-                    "question_results": 0,
-                    "question_timings": 0,
-                    "cheat_logs": 0,
-                })
-                .sort(doc! { "total_score_centi": -1, "duration_ms": 1, "submitted_at_ms": 1 })
+    // Moka-cached projected submissions with Singleflight coalescing (explicitly invalidated on submit/override/settle!)
+    let db_lb = db.clone();
+    let exam_id_lb = exam.id.clone();
+    let (subs_arc, outcome) = state
+        .cache
+        .get_or_load_coalesced(
+            &state.cache.exam_submissions_lb,
+            exam_id_lb.clone(),
+            move || async move {
+                let subs = crate::cpu_guard::measure_db(
+                    db_lb
+                        .col::<Submission>("submissions")
+                        .find(doc! { "exam_id": &exam_id_lb })
+                        .projection(doc! {
+                            "answers": 0,
+                            "question_results": 0,
+                            "question_timings": 0,
+                            "cheat_logs": 0,
+                            "variant_snapshot": 0,
+                        })
+                        .sort(doc! { "total_score_centi": -1, "duration_ms": 1, "submitted_at_ms": 1 }),
+                )
                 .await?
                 .try_collect::<Vec<_>>()
                 .await?;
-            let arc = std::sync::Arc::new(subs);
-            state
-                .cache
-                .exam_submissions_lb
-                .insert(exam.id.clone(), arc.clone())
-                .await;
-            (arc, "MISS")
-        };
+                Ok::<std::sync::Arc<Vec<Submission>>, AppError>(std::sync::Arc::new(subs))
+            },
+        )
+        .await
+        .map_err(|_| AppError::internal("Không thể tải bảng xếp hạng đề thi."))?;
+    let cache_status = outcome.header_str();
 
     if let Some(override_mode) = query.mode {
         let primary = crate::models::LeaderboardCriterion::from_legacy_mode(override_mode);
@@ -2946,17 +2903,27 @@ pub async fn create_matrix(
     }
     let db = state.db.get().await?;
     let col = db.col::<ExamMatrix>("exam_matrices");
-    for bank_id in &req.bank_ids {
-        let bank = db
-            .col::<QuestionBank>("question_banks")
-            .find_one(doc! { "id": bank_id })
-            .await?
-            .ok_or_else(|| AppError::not_found(format!("Không tìm thấy ngân hàng {bank_id}.")))?;
-        if !can_view_bank_with_db(&db, &bank, &auth.user).await {
-            return Err(AppError::forbidden(
-                "FORBIDDEN",
-                "Bạn không có quyền sử dụng ngân hàng câu hỏi riêng tư của người khác.",
-            ));
+    if !req.bank_ids.is_empty() {
+        let banks = crate::cpu_guard::measure_db(
+            db.col::<QuestionBank>("question_banks")
+                .find(doc! { "id": { "$in": &req.bank_ids } }),
+        )
+        .await?
+        .try_collect::<Vec<_>>()
+        .await?;
+        let bank_map: std::collections::HashMap<&str, &QuestionBank> =
+            banks.iter().map(|b| (b.id.as_str(), b)).collect();
+        for bank_id in &req.bank_ids {
+            let bank = bank_map
+                .get(bank_id.as_str())
+                .copied()
+                .ok_or_else(|| AppError::not_found(format!("Không tìm thấy ngân hàng {bank_id}.")))?;
+            if !can_view_bank_with_db(&db, bank, &auth.user).await {
+                return Err(AppError::forbidden(
+                    "FORBIDDEN",
+                    "Bạn không có quyền sử dụng ngân hàng câu hỏi riêng tư của người khác.",
+                ));
+            }
         }
     }
     let (share_slug, share_slug_normalized) = resolve_optional_matrix_slug(
@@ -3050,17 +3017,27 @@ pub async fn update_matrix(
         }
     }
     if let Some(bids) = req.bank_ids {
-        for bank_id in &bids {
-            let bank = db
-                .col::<QuestionBank>("question_banks")
-                .find_one(doc! { "id": bank_id })
-                .await?
-                .ok_or_else(|| AppError::not_found(format!("Không tìm thấy ngân hàng {bank_id}.")))?;
-            if !can_view_bank_with_db(&db, &bank, &auth.user).await {
-                return Err(AppError::forbidden(
-                    "FORBIDDEN",
-                    "Bạn không có quyền sử dụng ngân hàng riêng tư của người khác.",
-                ));
+        if !bids.is_empty() {
+            let banks = crate::cpu_guard::measure_db(
+                db.col::<QuestionBank>("question_banks")
+                    .find(doc! { "id": { "$in": &bids } }),
+            )
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+            let bank_map: std::collections::HashMap<&str, &QuestionBank> =
+                banks.iter().map(|b| (b.id.as_str(), b)).collect();
+            for bank_id in &bids {
+                let bank = bank_map
+                    .get(bank_id.as_str())
+                    .copied()
+                    .ok_or_else(|| AppError::not_found(format!("Không tìm thấy ngân hàng {bank_id}.")))?;
+                if !can_view_bank_with_db(&db, bank, &auth.user).await {
+                    return Err(AppError::forbidden(
+                        "FORBIDDEN",
+                        "Bạn không có quyền sử dụng ngân hàng riêng tư của người khác.",
+                    ));
+                }
             }
         }
         set_doc.insert("bank_ids", bids);
@@ -3550,25 +3527,42 @@ pub async fn generate_sub_exams_endpoint(
         pool.extend(ex.questions);
     }
     if !matrix.bank_ids.is_empty() {
-        for bank_id in &matrix.bank_ids {
-            let bank = db
-                .col::<QuestionBank>("question_banks")
-                .find_one(doc! { "id": bank_id })
+        let (banks, items) = tokio::try_join!(
+            async {
+                crate::cpu_guard::measure_db(
+                    db.col::<QuestionBank>("question_banks")
+                        .find(doc! { "id": { "$in": &matrix.bank_ids } }),
+                )
                 .await?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(AppError::from)
+            },
+            async {
+                crate::cpu_guard::measure_db(
+                    db.col::<QuestionBankItem>("question_bank")
+                        .find(doc! { "bank_id": { "$in": &matrix.bank_ids } }),
+                )
+                .await?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(AppError::from)
+            }
+        )?;
+        let bank_map: std::collections::HashMap<&str, &QuestionBank> =
+            banks.iter().map(|b| (b.id.as_str(), b)).collect();
+        for bank_id in &matrix.bank_ids {
+            let bank = bank_map
+                .get(bank_id.as_str())
+                .copied()
                 .ok_or_else(|| AppError::not_found(format!("Không tìm thấy ngân hàng {bank_id}.")))?;
-            if !can_view_bank_with_db(&db, &bank, &auth.user).await {
+            if !can_view_bank_with_db(&db, bank, &auth.user).await {
                 return Err(AppError::forbidden(
                     "FORBIDDEN",
                     "Bạn không có quyền truy cập ngân hàng câu hỏi trong ma trận này.",
                 ));
             }
         }
-        let items = db
-            .col::<QuestionBankItem>("question_bank")
-            .find(doc! { "bank_id": { "$in": &matrix.bank_ids } })
-            .await?
-            .try_collect::<Vec<_>>()
-            .await?;
         pool.extend(items.into_iter().map(bank_item_to_question));
     }
 
@@ -3579,8 +3573,8 @@ pub async fn generate_sub_exams_endpoint(
 
     let generated = generate_static_sub_exams(&parent_id, &matrix, &pool, req.count, req.start_code)?;
     let col = db.col::<SubExam>("sub_exams");
-    for se in &generated {
-        col.insert_one(se).await?;
+    if !generated.is_empty() {
+        crate::cpu_guard::measure_db(col.insert_many(&generated)).await?;
     }
     Ok(Json(generated))
 }

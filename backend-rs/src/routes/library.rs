@@ -161,30 +161,67 @@ fn normalize_asset_type(raw: Option<&str>) -> String {
     }
 }
 
-/// Loads all non-empty shared_library items using `shared_library_all_items` Moka cache.
+/// Loads all non-empty shared_library items using `shared_library_all_items` Moka cache
+/// with Singleflight coalescing (prevents stampede under concurrent AI match / library browsing).
 pub async fn load_all_library_items(state: &AppState) -> AppResult<(Vec<SharedLabItem>, bool)> {
-    let key = "all".to_string();
-    if let Some(cached) = state.cache.shared_library_all_items.get(&key).await {
-        state.cache.record_hit();
-        return Ok((cached, true));
-    }
-    state.cache.record_miss();
+    let st = state.clone();
+    let (items, outcome) = state
+        .cache
+        .get_or_load_coalesced(
+            &state.cache.shared_library_all_items,
+            "all".to_string(),
+            move || async move {
+                let db = st.db.get().await?;
+                let items = crate::cpu_guard::measure_db(
+                    db.col::<SharedLabItem>("shared_library")
+                        .find(doc! {})
+                        .sort(doc! { "is_verified": -1, "usage_count": -1, "upvotes": -1 }),
+                )
+                .await?
+                .try_collect::<Vec<_>>()
+                .await?;
+                Ok::<Vec<SharedLabItem>, AppError>(items)
+            },
+        )
+        .await
+        .map_err(|_| AppError::internal("Không thể tải thư viện chia sẻ."))?;
+    Ok((items, outcome != crate::cache::CacheOutcome::Miss))
+}
 
-    let db = state.db.get().await?;
-    let items = db
-        .col::<SharedLabItem>("shared_library")
-        .find(doc! {})
-        .sort(doc! { "is_verified": -1, "usage_count": -1, "upvotes": -1 })
-        .await?
-        .try_collect::<Vec<_>>()
-        .await?;
-
+/// Loads lightweight projected shared_library manifest items (excludes massive `html_content`,
+/// `content_markdown`, `mindmap_tree`, `model_3d_config` payloads!) with Singleflight coalescing.
+pub async fn load_library_manifest_projected(
+    state: &AppState,
+) -> AppResult<(Vec<SharedLabManifestItem>, crate::cache::CacheOutcome)> {
+    let st = state.clone();
     state
         .cache
-        .shared_library_all_items
-        .insert(key, items.clone())
-        .await;
-    Ok((items, false))
+        .get_or_load_coalesced(
+            &state.cache.shared_library_manifest,
+            "projected:all".to_string(),
+            move || async move {
+                let db = st.db.get().await?;
+                let items = crate::cpu_guard::measure_db(
+                    db.col::<SharedLabItem>("shared_library")
+                        .find(doc! {})
+                        .projection(doc! {
+                            "html_content": 0,
+                            "content_markdown": 0,
+                            "mindmap_tree": 0,
+                            "model_3d_config": 0,
+                        })
+                        .sort(doc! { "is_verified": -1, "usage_count": -1, "upvotes": -1 }),
+                )
+                .await?
+                .try_collect::<Vec<_>>()
+                .await?;
+                Ok::<Vec<SharedLabManifestItem>, AppError>(
+                    items.iter().map(SharedLabManifestItem::from).collect(),
+                )
+            },
+        )
+        .await
+        .map_err(|_| AppError::internal("Không thể tải danh mục thư viện chia sẻ."))
 }
 
 fn actor_key_opt(opt_auth: &OptionalAuthUser) -> Option<String> {
@@ -336,6 +373,46 @@ pub async fn list_library_manifest(
 ) -> AppResult<Response> {
     let show_hidden = can_view_hidden(&opt_auth, q.include_hidden);
     let actor = actor_key_opt(&opt_auth);
+
+    // Public guest fast path: Zero-Copy Pre-Serialized `Arc<Bytes>` + SWR (never pulls HTML/Markdown!)
+    if actor.is_none() && !show_hidden {
+        let soft = std::time::Duration::from_secs(60);
+        let hard = std::time::Duration::from_secs(300);
+        let st = state.clone();
+        let (entry, outcome) = state
+            .cache
+            .get_or_load_swr_bytes(
+                crate::cache::CacheNamespace::Lessons,
+                "library_manifest:public",
+                soft,
+                hard,
+                move || {
+                    let st_i = st.clone();
+                    async move {
+                        let (items, _) = load_library_manifest_projected(&st_i).await?;
+                        let visible: Vec<SharedLabManifestItem> =
+                            items.into_iter().filter(|it| !it.is_hidden).collect();
+                        crate::cache::PreSerializedEntry::from_json_value(
+                            &visible,
+                            crate::cache::CacheNamespace::Lessons,
+                            soft,
+                            hard,
+                        )
+                        .map_err(|e| AppError::internal(format!("Library manifest serialize: {e}")))
+                    }
+                },
+            )
+            .await
+            .map_err(|_| AppError::internal("Không thể tải danh mục thư viện chia sẻ."))?;
+        return Ok(crate::http_cache::bytes_response_with_etag(
+            &headers,
+            entry.body,
+            &entry.etag,
+            CachePolicy::PUBLIC_DISCOVERY,
+            Some(outcome.header_str()),
+        ));
+    }
+
     let (all_items, hit) = load_all_library_items(&state).await?;
     let manifest: Vec<SharedLabManifestItem> = all_items
         .iter()

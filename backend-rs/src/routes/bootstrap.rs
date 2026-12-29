@@ -9,58 +9,58 @@
 use crate::auth::OptionalAuthUser;
 use crate::cpu_guard::measure_db;
 use crate::db_collections::ConsolidatedDbExt;
+use crate::economy_tx::get_wallet_hot;
 use crate::error::AppResult;
 use crate::http_cache::{json_response_with_etag, CachePolicy};
-use crate::models::{Classroom, NotificationItem, Role};
-use crate::models_v3::{ChatChannelDoc, MailDoc, MembershipRequestDoc, SystemBroadcastDoc, UserMailClaimDoc};
+use crate::models::{NotificationItem, Role};
+use crate::models_v3::{MailDoc, MembershipRequestDoc, SystemBroadcastDoc, UserMailClaimDoc};
 use crate::routes::admin_v3::load_runtime_config;
-use crate::routes::economy::get_or_init_wallet;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use futures_util::TryStreamExt;
-use mongodb::bson::doc;
+use mongodb::bson::{doc, Document};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-async fn load_active_broadcasts_cached(
+pub async fn load_active_broadcasts_cached(
     state: &AppState,
     db: &mongodb::Database,
 ) -> Vec<SystemBroadcastDoc> {
-    if let Some(cached) = state.cache.active_broadcasts.get("active").await {
-        state.cache.record_hit();
-        if let Ok(list) = serde_json::from_value::<Vec<SystemBroadcastDoc>>(cached) {
-            return list;
-        }
-    }
-    state.cache.record_miss();
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let list: Vec<SystemBroadcastDoc> = match measure_db(
-        db.col::<SystemBroadcastDoc>("system_broadcasts")
-            .find(doc! {
-                "is_active": true,
-                "$or": [
-                    { "expires_at_ms": null },
-                    { "expires_at_ms": { "$gt": now_ms } }
-                ]
-            })
-            .sort(doc! { "created_at_ms": -1 })
-            .limit(5),
-    )
-    .await
+    let db_c = db.clone();
+    match state
+        .cache
+        .get_or_load_coalesced(
+            &state.cache.active_broadcasts,
+            "active".to_string(),
+            move || async move {
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let list: Vec<SystemBroadcastDoc> = match measure_db(
+                    db_c.col::<SystemBroadcastDoc>("system_broadcasts")
+                        .find(doc! {
+                            "is_active": true,
+                            "$or": [
+                                { "expires_at_ms": null },
+                                { "expires_at_ms": { "$gt": now_ms } }
+                            ]
+                        })
+                        .sort(doc! { "created_at_ms": -1 })
+                        .limit(5),
+                )
+                .await
+                {
+                    Ok(cur) => cur.try_collect().await.unwrap_or_default(),
+                    Err(_) => Vec::new(),
+                };
+                serde_json::to_value(&list).map_err(|e| e.to_string())
+            },
+        )
+        .await
     {
-        Ok(cur) => cur.try_collect().await.unwrap_or_default(),
+        Ok((val, _)) => serde_json::from_value::<Vec<SystemBroadcastDoc>>(val).unwrap_or_default(),
         Err(_) => Vec::new(),
-    };
-    if let Ok(val) = serde_json::to_value(&list) {
-        state
-            .cache
-            .active_broadcasts
-            .insert("active".to_string(), val)
-            .await;
     }
-    list
 }
 
 /// `GET /api/bootstrap` — Single startup hydration payload for guest or authenticated users.
@@ -151,88 +151,96 @@ pub async fn get_app_bootstrap(
         pinned_channels,
         classes_summary,
     ) = tokio::join!(
-        // 1. Wallet & equipped theme/loadout
-        measure_db(get_or_init_wallet(&db, &uid)),
-        // 2. Latest 30 notifications + unread count
+        // 1. Wallet via L1 Moka `wallet_hot_cache` (0ms DB when warm!)
+        get_wallet_hot(&state, &db, &uid),
+        // 2. Latest 30 notifications + unread count IN PARALLEL
         async {
-            let unread = measure_db(
-                db.col::<NotificationItem>("notifications")
-                    .count_documents(doc! { "user_id": &uid, "is_read": false }),
-            )
-            .await
-            .unwrap_or(0);
-            let items: Vec<NotificationItem> = match measure_db(
-                db.col::<NotificationItem>("notifications")
-                    .find(doc! { "user_id": &uid })
-                    .sort(doc! { "created_at": -1 })
-                    .limit(30),
-            )
-            .await
-            {
-                Ok(cur) => cur.try_collect().await.unwrap_or_default(),
-                Err(_) => Vec::new(),
-            };
-            (unread, items)
+            let notif_col = db.col::<NotificationItem>("notifications");
+            let (unread_res, items_res) = tokio::join!(
+                measure_db(notif_col.count_documents(doc! { "user_id": &uid, "is_read": false })),
+                async {
+                    match measure_db(
+                        notif_col
+                            .find(doc! { "user_id": &uid })
+                            .sort(doc! { "created_at": -1 })
+                            .limit(30),
+                    )
+                    .await
+                    {
+                        Ok(cur) => cur.try_collect::<Vec<NotificationItem>>().await.unwrap_or_default(),
+                        Err(_) => Vec::new(),
+                    }
+                }
+            );
+            (unread_res.unwrap_or(0), items_res)
         },
-        // 3. Inbox unread/unclaimed summary (1 cached global scan + user direct + claims)
+        // 3. Inbox unread/unclaimed summary — ALL 3 queries IN PARALLEL (with coalesced global mails!)
         async {
-            let global_mails: Vec<MailDoc> =
-                if let Some(cached) = state.cache.active_global_mails.get("active_global").await {
-                    cached
-                } else {
+            let (global_mails, direct_mails, claims) = tokio::join!(
+                async {
+                    let db_m = db.clone();
+                    state
+                        .cache
+                        .get_or_load_coalesced(
+                            &state.cache.active_global_mails,
+                            "active_global".to_string(),
+                            move || async move {
+                                let list: Vec<MailDoc> = match measure_db(
+                                    db_m.col::<MailDoc>("mails")
+                                        .find(doc! {
+                                            "scope": "global",
+                                            "$or": [
+                                                { "expires_at_ms": null },
+                                                { "expires_at_ms": { "$gt": now_ms } }
+                                            ]
+                                        })
+                                        .sort(doc! { "created_at_ms": -1 })
+                                        .limit(30),
+                                )
+                                .await
+                                {
+                                    Ok(cur) => cur.try_collect().await.unwrap_or_default(),
+                                    Err(_) => Vec::new(),
+                                };
+                                Ok::<Vec<MailDoc>, String>(list)
+                            },
+                        )
+                        .await
+                        .map(|(v, _)| v)
+                        .unwrap_or_default()
+                },
+                async {
                     match measure_db(
                         db.col::<MailDoc>("mails")
                             .find(doc! {
-                                "scope": "global",
+                                "scope": { "$in": ["users", "classroom"] },
+                                "target_user_ids": &uid,
                                 "$or": [
                                     { "expires_at_ms": null },
                                     { "expires_at_ms": { "$gt": now_ms } }
                                 ]
                             })
                             .sort(doc! { "created_at_ms": -1 })
-                            .limit(30),
+                            .limit(40),
                     )
                     .await
                     {
-                        Ok(cur) => {
-                            let list: Vec<MailDoc> = cur.try_collect().await.unwrap_or_default();
-                            state
-                                .cache
-                                .active_global_mails
-                                .insert("active_global".to_string(), list.clone())
-                                .await;
-                            list
-                        }
+                        Ok(cur) => cur.try_collect::<Vec<MailDoc>>().await.unwrap_or_default(),
                         Err(_) => Vec::new(),
                     }
-                };
-            let direct_mails: Vec<MailDoc> = match measure_db(
-                db.col::<MailDoc>("mails")
-                    .find(doc! {
-                        "scope": { "$in": ["users", "classroom"] },
-                        "target_user_ids": &uid,
-                        "$or": [
-                            { "expires_at_ms": null },
-                            { "expires_at_ms": { "$gt": now_ms } }
-                        ]
-                    })
-                    .sort(doc! { "created_at_ms": -1 })
-                    .limit(40),
-            )
-            .await
-            {
-                Ok(cur) => cur.try_collect().await.unwrap_or_default(),
-                Err(_) => Vec::new(),
-            };
-            let claims: Vec<UserMailClaimDoc> = match measure_db(
-                db.col::<UserMailClaimDoc>("user_mail_claims")
-                    .find(doc! { "user_id": &uid }),
-            )
-            .await
-            {
-                Ok(cur) => cur.try_collect().await.unwrap_or_default(),
-                Err(_) => Vec::new(),
-            };
+                },
+                async {
+                    match measure_db(
+                        db.col::<UserMailClaimDoc>("user_mail_claims")
+                            .find(doc! { "user_id": &uid }),
+                    )
+                    .await
+                    {
+                        Ok(cur) => cur.try_collect::<Vec<UserMailClaimDoc>>().await.unwrap_or_default(),
+                        Err(_) => Vec::new(),
+                    }
+                }
+            );
             let claim_map: std::collections::HashMap<String, UserMailClaimDoc> =
                 claims.into_iter().map(|c| (c.mail_id.clone(), c)).collect();
             let mut unread = 0usize;
@@ -267,10 +275,10 @@ pub async fn get_app_bootstrap(
             .await
             .unwrap_or(0)
         },
-        // 5. Top 12 recent chat channels (projected summary)
+        // 5. Top 12 recent chat channels — minimal projection (omits heavy member_ids / banned_users!)
         async {
-            let list: Vec<ChatChannelDoc> = match measure_db(
-                db.col::<ChatChannelDoc>("chat_channels")
+            let docs: Vec<Document> = match measure_db(
+                db.col::<Document>("chat_channels")
                     .find(doc! {
                         "is_disbanded": { "$ne": true },
                         "banned_users.user_id": { "$ne": &uid },
@@ -280,6 +288,15 @@ pub async fn get_app_bootstrap(
                             { "owner_id": &uid },
                         ]
                     })
+                    .projection(doc! {
+                        "_id": 0,
+                        "id": 1,
+                        "kind": 1,
+                        "name": 1,
+                        "subject": 1,
+                        "last_message_preview": 1,
+                        "last_message_at_ms": 1,
+                    })
                     .sort(doc! { "last_message_at_ms": -1 })
                     .limit(12),
             )
@@ -288,20 +305,20 @@ pub async fn get_app_bootstrap(
                 Ok(cur) => cur.try_collect().await.unwrap_or_default(),
                 Err(_) => Vec::new(),
             };
-            list.into_iter()
+            docs.into_iter()
                 .map(|c| {
                     json!({
-                        "id": c.id,
-                        "kind": c.kind,
-                        "name": c.name,
-                        "subject": c.subject,
-                        "last_message_preview": c.last_message_preview,
-                        "last_message_at_ms": c.last_message_at_ms,
+                        "id": c.get_str("id").unwrap_or_default(),
+                        "kind": c.get_str("kind").unwrap_or_default(),
+                        "name": c.get_str("name").unwrap_or_default(),
+                        "subject": c.get_str("subject").ok(),
+                        "last_message_preview": c.get_str("last_message_preview").ok(),
+                        "last_message_at_ms": c.get_i64("last_message_at_ms").unwrap_or(0),
                     })
                 })
                 .collect::<Vec<Value>>()
         },
-        // 6. User's active classes summary (projected, max 12)
+        // 6. User's active classes summary — minimal projection (omits heavy student_ids array!)
         async {
             let filter = if is_admin {
                 doc! { "is_disbanded": { "$ne": true } }
@@ -315,9 +332,17 @@ pub async fn get_app_bootstrap(
                     ]
                 }
             };
-            let list: Vec<Classroom> = match measure_db(
-                db.col::<Classroom>("classes")
+            let docs: Vec<Document> = match measure_db(
+                db.col::<Document>("classes")
                     .find(filter)
+                    .projection(doc! {
+                        "_id": 0,
+                        "id": 1,
+                        "name": 1,
+                        "subject": 1,
+                        "grade": 1,
+                        "join_code": 1,
+                    })
                     .sort(doc! { "updated_at": -1 })
                     .limit(12),
             )
@@ -327,16 +352,19 @@ pub async fn get_app_bootstrap(
                 Err(_) => Vec::new(),
             };
             let mut seen = HashSet::new();
-            list.into_iter()
-                .filter(|c| seen.insert(c.id.clone()))
-                .map(|c| {
-                    json!({
-                        "id": c.id,
-                        "name": c.name,
-                        "subject": c.subject,
-                        "grade": c.grade,
-                        "join_code": c.join_code,
-                    })
+            docs.into_iter()
+                .filter_map(|c| {
+                    let cid = c.get_str("id").ok()?.to_string();
+                    if !seen.insert(cid.clone()) {
+                        return None;
+                    }
+                    Some(json!({
+                        "id": cid,
+                        "name": c.get_str("name").unwrap_or_default(),
+                        "subject": c.get_str("subject").unwrap_or_default(),
+                        "grade": c.get_str("grade").unwrap_or_default(),
+                        "join_code": c.get_str("join_code").unwrap_or_default(),
+                    }))
                 })
                 .collect::<Vec<Value>>()
         },
