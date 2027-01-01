@@ -281,6 +281,20 @@ export function ExamPreviewModal({
                     </div>
                   ))}
                 </div>
+                {Array.isArray(preview.sections) && preview.sections.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-line pt-2.5">
+                    {preview.sections.map((sec) => (
+                      <span key={sec.id} className="badge-accent text-[10px]">
+                        {sec.title} ({sec.question_ids?.length ?? 0} câu)
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {Array.isArray(preview.passage_groups) && preview.passage_groups.length > 0 && (
+                  <p className="mt-1.5 text-[11px] text-ink-muted">
+                    Gồm <strong>{preview.passage_groups.length}</strong> ngữ liệu đọc hiểu / điền từ gắn chặt với nhóm câu hỏi con.
+                  </p>
+                )}
               </div>
 
               {/* Sanitized Sample Questions (strictly NO answers) */}

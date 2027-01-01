@@ -661,6 +661,51 @@ impl Default for SectionScoringConfig {
     }
 }
 
+pub fn default_grace_buffer_sec() -> u32 {
+    15
+}
+
+/// Custom multi-section exam definition (`[PHAN: ...]`) — 100% backward compatible with legacy flat exams.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ExamSectionDef {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub order: usize,
+    #[serde(default = "default_true_v2")]
+    pub shuffle_items: bool,
+    #[serde(default)]
+    pub part: Option<ExamSection>,
+    #[serde(default)]
+    pub question_ids: Vec<String>,
+    #[serde(default)]
+    pub passage_group_ids: Vec<String>,
+}
+
+/// Reading / Cloze passage group that stays tightly bound to all its child questions during shuffle.
+/// `shuffle_inner_questions`: `true` for main-idea reading comprehension, `false` (LOCKED) for Cloze Test `(1)...(2)...`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ExamPassageGroup {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub section_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub passage_content: String,
+    #[serde(default)]
+    pub media_urls: Vec<String>,
+    #[serde(default)]
+    pub shuffle_inner_questions: bool,
+    #[serde(default)]
+    pub question_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SubExamConfig {
     #[serde(default)]
@@ -685,6 +730,12 @@ pub struct SubExamConfig {
     pub hide_group_titles: bool,
     #[serde(default)]
     pub restart_numbering_per_part: bool,
+    /// v8.0 Multi-Section exam definitions (`[PHAN: ...]`) — backward compatible, default empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ExamSectionDef>,
+    /// v8.0 Passage-grouped reading/cloze definitions (`[DOAN_VAN]...[/DOAN_VAN]`) — backward compatible, default empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passage_groups: Vec<ExamPassageGroup>,
 }
 
 impl Default for SubExamConfig {
@@ -701,6 +752,8 @@ impl Default for SubExamConfig {
             shuffle_groups: ShuffleGroupsMode::None,
             hide_group_titles: false,
             restart_numbering_per_part: false,
+            sections: Vec::new(),
+            passage_groups: Vec::new(),
         }
     }
 }
@@ -821,6 +874,21 @@ pub struct AntiCheatConfig {
     pub max_violations: Option<u32>,
     #[serde(default)]
     pub auto_submit_on_max: bool,
+    /// v8.0 Detect DevTools & screenshot shortcuts (`F12`, `Ctrl+Shift+I/J/C`, `PrintScreen`).
+    #[serde(default = "default_true_v2")]
+    pub detect_devtools_shortcuts: bool,
+    /// v8.0 Render subtle diagonal student-identity watermark over exam canvas.
+    #[serde(default = "default_true_v2")]
+    pub show_watermark: bool,
+    /// v8.0 Enforce single active session token per attempt (rejects concurrent 2nd tab/device with `409 SESSION_CONFLICT`).
+    #[serde(default = "default_true_v2")]
+    pub enforce_single_session: bool,
+    /// v8.0 Server-authoritative submission grace buffer in seconds (default 15s).
+    #[serde(default = "default_grace_buffer_sec")]
+    pub grace_buffer_seconds: u32,
+    /// v8.0 Strictly reject submissions received after `expires_at_ms + grace_buffer_seconds * 1000`.
+    #[serde(default)]
+    pub strict_timer_reject_late: bool,
 }
 
 impl Default for AntiCheatConfig {
@@ -833,6 +901,11 @@ impl Default for AntiCheatConfig {
             block_copy_context: false,
             max_violations: None,
             auto_submit_on_max: false,
+            detect_devtools_shortcuts: true,
+            show_watermark: true,
+            enforce_single_session: true,
+            grace_buffer_seconds: default_grace_buffer_sec(),
+            strict_timer_reject_late: false,
         }
     }
 }

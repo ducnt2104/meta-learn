@@ -10,11 +10,13 @@
 //!
 //! Zero placeholder/mock text, zero internal technical jargon.
 
+use crate::error::{AppError, AppResult};
 use crate::models::{Question, ReadingPassage};
 use crate::models_v2::{
     CognitiveLevel, ExamSection, MatrixRule, QuestionType, RubricCriterion, TrueFalseSubItem,
 };
 use serde::Serialize;
+use std::io::{Cursor, Write};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StarterBlueprintResponse {
@@ -1312,9 +1314,162 @@ pub fn build_starter_exam_blueprint(
     }
 }
 
+fn xml_escape_docx(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn make_docx_para(text: &str, bold: bool, half_pts: u32) -> String {
+    let b = if bold { "<w:b/>" } else { "" };
+    format!(
+        "<w:p><w:r><w:rPr>{b}<w:sz w:val=\"{half_pts}\"/><w:szCs w:val=\"{half_pts}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+        xml_escape_docx(text)
+    )
+}
+
+/// Generates a clean, valid OOXML `.docx` sample template showcasing `[PHAN: ...]`,
+/// `[DOAN_VAN]...[/DOAN_VAN]` (both comprehension `shuffle=true` and Cloze Test `khoa_thu_tu`),
+/// `[/NHOM_CAU]`, and standard Part I/II/III markers for 1-click download in Exam Studio.
+pub fn build_sections_and_passages_docx_template() -> AppResult<Vec<u8>> {
+    let mut body = String::new();
+    let lines: &[(&str, bool, u32)] = &[
+        ("MẪU ĐỀ THI NHIỀU PHẦN & BÀI ĐỌC HIỂU — MetaLearn AI", true, 28),
+        ("Hướng dẫn nhanh: Dùng [PHAN: Tên phần] để tách phần thi; dùng [DOAN_VAN: Tiêu đề | shuffle=true] (đọc hiểu) hoặc [DOAN_VAN: Tiêu đề | khoa_thu_tu] (Cloze Test (1)...(2)...) và kết thúc đoạn bằng [/DOAN_VAN]. Dùng [/NHOM_CAU] để quay lại câu đơn lẻ.", false, 20),
+        ("@TIEU_DE: Đề mẫu Đa phần & Bài đọc hiểu (Tiếng Anh / Ngữ văn)", false, 22),
+        ("@MON: Tiếng Anh", false, 22),
+        ("@KHOI: Lớp 12", false, 22),
+        ("@THOI_GIAN: 50", false, 22),
+        ("", false, 20),
+        ("[PHAN: Phần 1 — Kiến thức nền tảng (Trắc nghiệm đơn lẻ)]", true, 24),
+        ("Câu 1 (Điểm: 0.5 | Chủ đề: Ngữ pháp): Choose the correct verb form: By the time we arrived, the lecture ____ already started.", false, 22),
+        ("A. has", false, 22),
+        ("*B. had", true, 22),
+        ("C. was", false, 22),
+        ("D. is", false, 22),
+        ("@LOI_GIAI: Hành động xảy ra trước một mốc quá khứ dùng thì quá khứ hoàn thành (had + V3).", false, 20),
+        ("Câu 2 (Điểm: 0.5 | Chủ đề: Từ vựng): Which word is closest in meaning to 'sustainable'?", false, 22),
+        ("*A. eco-friendly", true, 22),
+        ("B. temporary", false, 22),
+        ("C. fragile", false, 22),
+        ("D. outdated", false, 22),
+        ("", false, 20),
+        ("[PHAN: Phần 2 — Bài đọc hiểu & Điền từ Cloze Test]", true, 24),
+        ("[DOAN_VAN: Bài đọc 1 — Đọc hiểu ý chính | shuffle=true]", true, 22),
+        ("Solar microgrids are helping rural schools maintain reliable electricity throughout the school year. By combining rooftop panels with local battery storage, classrooms can run interactive projectors and evening study rooms even during grid outages.", false, 22),
+        ("Teachers report that stable lighting and digital resources improve student attendance and allow science labs to operate safely on schedule.", false, 22),
+        ("[/DOAN_VAN]", true, 22),
+        ("Câu 3 (Điểm: 0.5 | Chủ đề: Đọc hiểu): What is the main benefit of solar microgrids mentioned in the passage?", false, 22),
+        ("*A. Providing reliable electricity for rural classrooms", true, 22),
+        ("B. Replacing teachers with automated robots", false, 22),
+        ("C. Reducing the length of the school year", false, 22),
+        ("D. Eliminating science laboratories", false, 22),
+        ("Câu 4 (Điểm: 0.5 | Chủ đề: Đọc hiểu): According to the passage, how do schools keep power during grid outages?", false, 22),
+        ("A. By importing diesel fuel weekly", false, 22),
+        ("B. By closing evening study rooms", false, 22),
+        ("*C. By combining rooftop panels with local battery storage", true, 22),
+        ("D. By relocating classes outdoors", false, 22),
+        ("", false, 20),
+        ("[DOAN_VAN: Bài đọc 2 — Cloze Test điền từ (Khóa thứ tự câu con) | khoa_thu_tu]", true, 22),
+        ("Effective note-taking turns passive reading into active learning. First, students should summarize key concepts in their own (1) ______. Second, reviewing notes within 24 hours significantly improves long-term (2) ______.", false, 22),
+        ("[/DOAN_VAN]", true, 22),
+        ("Câu 5 (Điểm: 0.5 | Chủ đề: Cloze Test): Choose the best option for blank (1):", false, 22),
+        ("*A. words", true, 22),
+        ("B. clocks", false, 22),
+        ("C. stairs", false, 22),
+        ("D. windows", false, 22),
+        ("Câu 6 (Điểm: 0.5 | Chủ đề: Cloze Test): Choose the best option for blank (2):", false, 22),
+        ("A. silence", false, 22),
+        ("*B. retention", true, 22),
+        ("C. traffic", false, 22),
+        ("D. height", false, 22),
+        ("[/NHOM_CAU]", true, 20),
+        ("", false, 20),
+        ("[PHAN: Phần 3 — Trắc nghiệm Đúng/Sai]", true, 24),
+        ("Câu 7 (Điểm: 1.0 | Chủ đề: Tư duy đọc hiểu): Dựa trên thông tin học thuật, xét tính đúng sai của các mệnh đề sau:", false, 22),
+        ("*a) Ôn tập ngắt quãng giúp củng cố trí nhớ dài hạn hiệu quả hơn học dồn.", false, 22),
+        ("b) Đọc lướt một lần duy nhất luôn đủ để nhớ chi tiết sau 1 tháng.", false, 22),
+        ("*c) Tự kiểm tra (active recall) tăng khả năng vận dụng kiến thức khi thi.", false, 22),
+        ("d) Ghi chép nguyên văn mọi câu chữ luôn tốt hơn tự tóm tắt.", false, 22),
+        ("", false, 20),
+        ("[PHAN: Phần 4 — Trả lời ngắn]", true, 24),
+        ("Câu 8 (Điểm: 0.5 | Chủ đề: Tính toán nhanh): Một bài kiểm tra gồm 40 câu hỏi làm trong 50 phút. Trung bình mỗi câu có bao nhiêu phút (nhập số thập phân, ví dụ 1,25)?", false, 22),
+        ("@DAP_AN: 1,25", false, 22),
+        ("@LOI_GIAI: 50 / 40 = 1,25 phút mỗi câu.", false, 20),
+    ];
+
+    for &(txt, bold, sz) in lines {
+        body.push_str(&make_docx_para(txt, bold, sz));
+    }
+
+    let document_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body>
+</w:document>"#
+    );
+    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#;
+    let rels_root = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#;
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file("[Content_Types].xml", opts)
+            .map_err(|e| AppError::internal(format!("DOCX zip error: {e}")))?;
+        zw.write_all(content_types.as_bytes())
+            .map_err(|e| AppError::internal(format!("DOCX write error: {e}")))?;
+
+        zw.start_file("_rels/.rels", opts)
+            .map_err(|e| AppError::internal(format!("DOCX zip error: {e}")))?;
+        zw.write_all(rels_root.as_bytes())
+            .map_err(|e| AppError::internal(format!("DOCX write error: {e}")))?;
+
+        zw.start_file("word/document.xml", opts)
+            .map_err(|e| AppError::internal(format!("DOCX zip error: {e}")))?;
+        zw.write_all(document_xml.as_bytes())
+            .map_err(|e| AppError::internal(format!("DOCX write error: {e}")))?;
+
+        zw.start_file("word/_rels/document.xml.rels", opts)
+            .map_err(|e| AppError::internal(format!("DOCX zip error: {e}")))?;
+        zw.write_all(doc_rels.as_bytes())
+            .map_err(|e| AppError::internal(format!("DOCX write error: {e}")))?;
+
+        zw.finish()
+            .map_err(|e| AppError::internal(format!("DOCX finalize error: {e}")))?;
+    }
+    Ok(cursor.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_and_passages_docx_template_roundtrips_cleanly() {
+        let bytes = build_sections_and_passages_docx_template().expect("build docx template");
+        assert!(bytes.starts_with(b"PK\x03\x04"));
+        let parsed = crate::docx_parser::parse_docx_smart(&bytes, None)
+            .expect("parse sections & passages docx template");
+        assert_eq!(parsed.sections.len(), 4);
+        assert_eq!(parsed.passage_groups.len(), 2);
+        assert!(parsed.passage_groups[0].shuffle_inner_questions);
+        assert!(!parsed.passage_groups[1].shuffle_inner_questions);
+        assert_eq!(parsed.questions.len(), 8);
+    }
 
     #[test]
     fn generates_10_point_blueprints_for_all_9_subjects_and_durations() {

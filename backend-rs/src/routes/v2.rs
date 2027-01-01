@@ -38,13 +38,16 @@ use crate::models::{
 use crate::pagination::{compute_total_pages, PageQuery, PageResponse};
 use crate::routes::exams::{
     apply_student_theme_to_public_meta, bank_item_to_question, build_remedial_practice_exam,
-    exam_to_public_meta, find_owned_exam, load_exam_by_code_cached, load_exam_by_id_or_code_cached,
-    sanitize_questions, serialize_rich_submission_detail, snapshot_q_to_started, start_exam_inner,
-    unique_share_code, StartExamRequest,
+    exam_to_public_meta, extract_attempt_session_token, find_owned_exam,
+    get_cached_attempt_session_token, issue_attempt_session_token, load_exam_by_code_cached,
+    load_exam_by_id_or_code_cached, sanitize_questions, serialize_rich_submission_detail,
+    snapshot_q_to_started, start_exam_inner, unique_share_code, validate_attempt_session_token,
+    StartExamRequest,
 };
 use crate::scoring::{
-    centi_to_points, is_short_answer_match, points_to_centi, recompute_submission_totals,
-    round_and_clamp_centi, score_true_false_group,
+    centi_to_points, evaluate_server_timer, is_short_answer_match, points_to_centi,
+    rebuild_attempt_hierarchy_from_snapshot, recompute_submission_totals, round_and_clamp_centi,
+    score_true_false_group,
 };
 use crate::state::AppState;
 use axum::body::to_bytes;
@@ -136,6 +139,8 @@ pub async fn start_exam_by_id(
 #[derive(Deserialize)]
 pub struct AutosaveRequest {
     #[serde(default)]
+    pub attempt_session_token: Option<String>,
+    #[serde(default)]
     pub answers: Vec<AnswerEntry>,
     #[serde(default)]
     pub question_timings: Vec<QuestionTiming>,
@@ -170,9 +175,28 @@ pub async fn autosave_attempt(
     if attempt.submitted {
         return Err(AppError::conflict("Phiên làm bài đã được nộp."));
     }
+    let exam = load_exam_by_id_or_code_cached(&state, &db, &attempt.exam_id).await?;
+    // Enforce single-session lock on autosave (`409 SESSION_CONFLICT` if superseded by newer tab/device)
+    let provided_session_token =
+        extract_attempt_session_token(&headers, req.attempt_session_token.as_deref());
+    let expected_session_token = get_cached_attempt_session_token(att_id)
+        .or_else(|| attempt.session_token.clone());
+    validate_attempt_session_token(
+        expected_session_token.as_deref(),
+        provided_session_token.as_deref(),
+        exam.anti_cheat_config.enforce_single_session,
+    )?;
+
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let timer_eval = evaluate_server_timer(
+        attempt.started_at_ms,
+        attempt.expires_at_ms,
+        exam.duration_minutes,
+        now_ms,
+        exam.anti_cheat_config.grace_buffer_seconds,
+    );
     // Unlimited time (`expires_at_ms <= 0`): NEVER expire!
-    if attempt.expires_at_ms > 0 && now_ms > attempt.expires_at_ms + 15_000 {
+    if timer_eval.exceeds_grace_buffer {
         return Err(AppError::forbidden("ATTEMPT_EXPIRED", "Phiên làm bài đã hết giờ."));
     }
     if let Some(meta) = state.cache.active_attempts.get(att_id).await {
@@ -200,7 +224,12 @@ pub async fn autosave_attempt(
         doc! { "$set": set_doc },
     ))
     .await?;
-    Ok(Json(json!({ "ok": true, "saved_at_ms": now_ms })))
+    Ok(Json(json!({
+        "ok": true,
+        "saved_at_ms": now_ms,
+        "server_time_ms": now_ms,
+        "remaining_seconds": timer_eval.remaining_seconds,
+    })))
 }
 
 fn ensure_attempt_access(
@@ -264,6 +293,14 @@ pub async fn resume_attempt(
         .ok_or_else(|| AppError::not_found("Không tìm thấy snapshot đề thi."))?,
     };
 
+    // Rotate unique single-session lock token on resume so any stale tab/device gets 409 SESSION_CONFLICT!
+    let next_session_token = issue_attempt_session_token(&attempt.attempt_id);
+    let _ = measure_db(db.col::<ExamAttempt>("exam_attempts").update_one(
+        doc! { "attempt_id": &attempt.attempt_id, "submitted": false },
+        doc! { "$set": { "session_token": &next_session_token } },
+    ))
+    .await;
+
     // Hydrate L1 hot attempt & snapshot caches so subsequent cheat-log & submit hit 0ms DB path!
     state
         .cache
@@ -279,7 +316,18 @@ pub async fn resume_attempt(
         )
         .await;
 
-    let started_questions: Vec<_> = snap.questions.iter().map(snapshot_q_to_started).collect();
+    let (rebuilt_sections, rebuilt_passage_groups, q_sec_map) =
+        rebuild_attempt_hierarchy_from_snapshot(&exam, &snap);
+    let started_questions: Vec<_> = snap
+        .questions
+        .iter()
+        .map(|q| {
+            let mut sq = snapshot_q_to_started(q);
+            sq.section_id = q_sec_map.get(&q.id).cloned();
+            sq.passage_group_id = q.passage_id.clone();
+            sq
+        })
+        .collect();
     let mut section_order = snap.section_order.clone();
     if section_order.is_empty() {
         for q in &snap.questions {
@@ -297,18 +345,29 @@ pub async fn resume_attempt(
         Some(attempt.expires_at_ms)
     };
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let timer_eval = evaluate_server_timer(
+        attempt.started_at_ms,
+        attempt.expires_at_ms,
+        exam.duration_minutes,
+        now_ms,
+        exam.anti_cheat_config.grace_buffer_seconds,
+    );
     Ok(Json(json!({
         "attempt_id": attempt.attempt_id,
+        "attempt_session_token": next_session_token,
         "exam_id": exam.id,
         "title": exam.title,
         "duration_minutes": exam.duration_minutes,
         "started_at_ms": attempt.started_at_ms,
         "expires_at_ms": expires_at_opt,
         "server_time_ms": now_ms,
+        "remaining_seconds": timer_eval.remaining_seconds,
         "exam_mode": snap.exam_mode,
         "review_policy": snap.review_policy,
         "sub_exam_code": snap.sub_exam_code,
         "section_order": section_order,
+        "sections": rebuilt_sections,
+        "passage_groups": rebuilt_passage_groups,
         "hide_group_titles": snap.hide_group_titles,
         "restart_numbering_per_part": snap.restart_numbering_per_part,
         "total_score_centi": total_score_centi,
@@ -838,8 +897,17 @@ pub async fn get_submission_review(
                 correct_orig_index.map(crate::routes::exams::option_index_to_letter);
 
             let mut obj = serialize_rich_submission_detail(&hydrated);
+            let passage_id_resolved = snap_q_map
+                .get(d.question_id.as_str())
+                .and_then(|sq| sq.passage_id.clone())
+                .or_else(|| {
+                    exam_q_map
+                        .get(d.question_id.as_str())
+                        .and_then(|eq| eq.passage_id.clone())
+                });
             if let Some(map) = obj.as_object_mut() {
                 map.insert("question_index".to_string(), json!(idx));
+                map.insert("passage_id".to_string(), json!(passage_id_resolved));
                 map.insert(
                     "display_question_number".to_string(),
                     json!(display_question_number),
@@ -900,6 +968,13 @@ pub async fn get_submission_review(
         .or_else(|| sub.max_score_centi.map(centi_to_points))
         .unwrap_or(10.0);
 
+    let review_passages: Vec<crate::models::ReadingPassage> = snap_opt
+        .as_ref()
+        .map(|s| s.passages.clone())
+        .filter(|v| !v.is_empty())
+        .or_else(|| exam_opt.as_ref().map(|e| e.passages.clone()))
+        .unwrap_or_default();
+
     if is_owner_or_admin {
         let mut sub_val = serde_json::to_value(&sub).unwrap_or_else(|_| json!({}));
         if let Some(m) = sub_val.as_object_mut() {
@@ -924,6 +999,7 @@ pub async fn get_submission_review(
             "submitted_at": sub.submitted_at,
             "variant_snapshot": effective_variant_snapshot,
             "original_question_order": original_question_order,
+            "passages": review_passages,
             "question_results": rich_details,
             "details": rich_details,
             "diagnostic_report": diagnostic_report,
@@ -971,6 +1047,7 @@ pub async fn get_submission_review(
                 "submitted_at": sub.submitted_at,
                 "variant_snapshot": effective_variant_snapshot,
                 "original_question_order": original_question_order,
+                "passages": review_passages,
                 "question_results": rich_details,
                 "details": rich_details,
                 "diagnostic_report": diagnostic_report,

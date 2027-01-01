@@ -7,12 +7,24 @@ import { A50ShortAnswerInput, validateA50ShortAnswer } from './A50ShortAnswerInp
 import { optionLetter } from '@/lib/format';
 import { createId } from '@/lib/id';
 import { getWasmSync } from '@/lib/wasmRuntime';
-import type { CognitiveLevel, Difficulty, Question, QuestionType } from '@/types';
+import type {
+  CognitiveLevel,
+  Difficulty,
+  ExamPassageGroup,
+  ExamSectionDef,
+  Question,
+  QuestionType,
+} from '@/types';
 import { COGNITIVE_LABELS } from '@/types/v2';
 
 interface ExamQuestionEditorProps {
   question: Question;
   index: number;
+  sections?: ExamSectionDef[];
+  passageGroups?: ExamPassageGroup[];
+  currentSectionId?: string | null;
+  onAssignSection?: (sectionId: string | null) => void;
+  onAssignPassageGroup?: (passageGroupId: string | null) => void;
   onChange: (updated: Question) => void;
   onDelete: () => void;
 }
@@ -24,7 +36,17 @@ function defaultCentiFor(t: QuestionType): number {
   return 25;
 }
 
-export function ExamQuestionEditor({ question, index, onChange, onDelete }: ExamQuestionEditorProps) {
+export function ExamQuestionEditor({
+  question,
+  index,
+  sections,
+  passageGroups,
+  currentSectionId,
+  onAssignSection,
+  onAssignPassageGroup,
+  onChange,
+  onDelete,
+}: ExamQuestionEditorProps) {
   const [preview, setPreview] = useState(false);
   const [inserterOpen, setInserterOpen] = useState(false);
   const qt: QuestionType = question.question_type || 'MCQ_SINGLE';
@@ -162,6 +184,37 @@ export function ExamQuestionEditor({ question, index, onChange, onDelete }: Exam
             placeholder="Chủ đề"
             className="hidden w-32 rounded-lg border border-line bg-surface px-2 py-1 text-xs text-ink placeholder:text-ink-muted sm:block"
           />
+          {sections && sections.length > 0 && onAssignSection && (
+            <select
+              value={currentSectionId || ''}
+              onChange={(e) => onAssignSection(e.target.value || null)}
+              title="Gán vào Phần thi"
+              className="max-w-[150px] truncate rounded-lg border border-line bg-surface px-2 py-1 text-xs font-medium text-ink-secondary"
+            >
+              <option value="">Phần mặc định</option>
+              {sections.map((sec) => (
+                <option key={sec.id} value={sec.id}>
+                  {sec.title}
+                </option>
+              ))}
+            </select>
+          )}
+          {passageGroups && passageGroups.length > 0 && onAssignPassageGroup && (
+            <select
+              value={question.passage_id || ''}
+              onChange={(e) => onAssignPassageGroup(e.target.value || null)}
+              title="Gắn với Bài đọc / Cloze Test"
+              className="max-w-[170px] truncate rounded-lg border border-indigo-300/70 bg-indigo-50/60 px-2 py-1 text-xs font-medium text-indigo-800 dark:border-indigo-700/70 dark:bg-indigo-950/40 dark:text-indigo-200"
+            >
+              <option value="">Câu đơn lẻ (không bài đọc)</option>
+              {passageGroups.map((pg) => (
+                <option key={pg.id} value={pg.id}>
+                  {pg.shuffle_inner_questions ? '📖 ' : '🔒 '}
+                  {pg.title}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
         <div className="flex items-center gap-1">
           <button

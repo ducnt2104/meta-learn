@@ -51,6 +51,43 @@ export interface ExamReadingPassageSummary {
   question_indices?: number[];
 }
 
+export interface ExamSectionDef {
+  id: string;
+  title: string;
+  description?: string;
+  order: number;
+  shuffle_items: boolean;
+  part?: import('./v2').ExamSection | null;
+  question_ids: string[];
+  passage_group_ids: string[];
+}
+
+export interface ExamPassageGroup {
+  id: string;
+  section_id?: string | null;
+  title: string;
+  passage_content: string;
+  media_urls?: string[];
+  /** `true` for reading comprehension (shuffle child questions), `false` (LOCKED) for Cloze Test (1)...(2)... */
+  shuffle_inner_questions: boolean;
+  question_ids: string[];
+}
+
+export interface AntiCheatConfigV8 {
+  enabled: boolean;
+  track_tab_switch: boolean;
+  track_blur: boolean;
+  require_fullscreen: boolean;
+  block_copy_context: boolean;
+  max_violations?: number | null;
+  auto_submit_on_max: boolean;
+  detect_devtools_shortcuts?: boolean;
+  show_watermark?: boolean;
+  enforce_single_session?: boolean;
+  grace_buffer_seconds?: number;
+  strict_timer_reject_late?: boolean;
+}
+
 export interface PublicExamPreview {
   id: string;
   code: string;
@@ -63,6 +100,8 @@ export interface PublicExamPreview {
   school_year?: string;
   original_code?: string;
   passages?: ExamReadingPassageSummary[];
+  sections?: ExamSectionDef[];
+  passage_groups?: ExamPassageGroup[];
   difficulty: ExamDifficulty;
   duration_minutes: number;
   question_count: number;

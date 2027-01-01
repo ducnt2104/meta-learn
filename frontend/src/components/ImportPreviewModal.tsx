@@ -14,12 +14,15 @@ import { aiEnrichExam } from '@/lib/api';
 import { getWasmSync } from '@/lib/wasmRuntime';
 import { useToast } from '@/contexts/ToastContext';
 import { validateA50ShortAnswer } from './A50ShortAnswerInput';
-import type { Question } from '@/types';
+import type { ExamPassageGroup, ExamSectionDef, Question, ReadingPassage } from '@/types';
 import type { ExamParseV2Metadata, QuestionBank } from '@/types/v2';
 import { SECTION_SHORT_LABELS } from '@/types/v2';
 
 export interface UnifiedImportPreview {
   metadata?: ExamParseV2Metadata;
+  sections?: ExamSectionDef[];
+  passage_groups?: ExamPassageGroup[];
+  passages?: ReadingPassage[];
   questions: Question[];
   warnings: string[];
   extracted_media_count: number;
@@ -31,14 +34,25 @@ export interface UnifiedImportPreview {
 interface ImportPreviewModalProps {
   preview: UnifiedImportPreview;
   banks: QuestionBank[];
+  existingQuestionCount?: number;
   onClose: () => void;
-  onSaveToExam: (edited: Question[], metadata?: ExamParseV2Metadata) => void;
+  onSaveToExam: (
+    edited: Question[],
+    metadata?: ExamParseV2Metadata,
+    options?: {
+      mergeMode?: 'append' | 'replace';
+      sections?: ExamSectionDef[];
+      passageGroups?: ExamPassageGroup[];
+      passages?: ReadingPassage[];
+    }
+  ) => void;
   onSaveToBank: (bankId: string, edited: Question[]) => Promise<void>;
 }
 
 export function ImportPreviewModal({
   preview,
   banks,
+  existingQuestionCount = 0,
   onClose,
   onSaveToExam,
   onSaveToBank,
@@ -46,6 +60,13 @@ export function ImportPreviewModal({
   const toast = useToast();
   const [items, setItems] = useState<Question[]>(preview.questions || []);
   const [metadata, setMetadata] = useState<ExamParseV2Metadata>(preview.metadata || {});
+  const [mergeMode, setMergeMode] = useState<'append' | 'replace'>(
+    existingQuestionCount > 0 ? 'append' : 'replace'
+  );
+  const [passageGroups, setPassageGroups] = useState<ExamPassageGroup[]>(
+    preview.passage_groups || []
+  );
+  const [sections] = useState<ExamSectionDef[]>(preview.sections || []);
   const [shortDrafts, setShortDrafts] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {};
     for (const q of preview.questions || []) {
@@ -134,6 +155,12 @@ export function ImportPreviewModal({
               <span className="badge-accent">Phần II: {partCounts.PART_II}</span>
               <span className="badge-accent">Phần III: {partCounts.PART_III}</span>
               {partCounts.PART_IV > 0 && <span className="badge-accent">Phần IV: {partCounts.PART_IV}</span>}
+              {sections.length > 0 && (
+                <span className="badge-accent">{sections.length} Phần thi</span>
+              )}
+              {passageGroups.length > 0 && (
+                <span className="badge-accent">{passageGroups.length} Nhóm bài đọc</span>
+              )}
               {preview.extracted_media_count > 0 && (
                 <span className="badge-success">
                   <ImageIcon className="h-3 w-3" /> {preview.extracted_media_count} ảnh trích xuất
@@ -244,6 +271,61 @@ export function ImportPreviewModal({
               </div>
             </div>
           </div>
+
+          {/* Detected Sections & Passage Groups summary */}
+          {(sections.length > 0 || passageGroups.length > 0) && (
+            <div className="rounded-xl border border-indigo-300/60 bg-indigo-50/40 p-3.5 text-xs space-y-2 dark:border-indigo-800/60 dark:bg-indigo-950/25">
+              <p className="font-semibold text-ink">
+                Cấu trúc Phần thi & Nhóm bài đọc phát hiện được
+              </p>
+              {sections.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {sections.map((s) => (
+                    <span key={s.id} className="badge-accent">
+                      {s.title} ({s.question_ids.length} câu)
+                    </span>
+                  ))}
+                </div>
+              )}
+              {passageGroups.length > 0 && (
+                <div className="space-y-1.5">
+                  {passageGroups.map((pg, idx) => (
+                    <div
+                      key={pg.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-semibold text-ink">
+                          {pg.title} ({pg.question_ids.length} câu gắn liền)
+                        </p>
+                        <p className="line-clamp-1 text-[11px] text-ink-muted">
+                          {pg.passage_content}
+                        </p>
+                      </div>
+                      <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-medium text-ink-secondary">
+                        <input
+                          type="checkbox"
+                          checked={pg.shuffle_inner_questions}
+                          onChange={(e) =>
+                            setPassageGroups((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, shuffle_inner_questions: e.target.checked }
+                                  : item
+                              )
+                            )
+                          }
+                        />
+                        {pg.shuffle_inner_questions
+                          ? 'Trộn câu con (Đọc hiểu)'
+                          : 'Khóa thứ tự câu con (Cloze)'}
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Warnings */}
           {liveWarnings.length > 0 && (
@@ -443,21 +525,54 @@ export function ImportPreviewModal({
               </>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {existingQuestionCount > 0 && (
+              <div className="inline-flex rounded-lg border border-line bg-surface-muted/60 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setMergeMode('append')}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    mergeMode === 'append'
+                      ? 'bg-accent-600 text-white'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  Nối thêm (+{items.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMergeMode('replace')}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    mergeMode === 'replace'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  Thay thế câu hỏi (giữ cấu hình)
+                </button>
+              </div>
+            )}
             <button type="button" onClick={onClose} className="btn-ghost text-xs">
               Hủy
             </button>
             <button
               type="button"
               onClick={() => {
-                onSaveToExam(items, metadata);
+                onSaveToExam(items, metadata, {
+                  mergeMode,
+                  sections,
+                  passageGroups,
+                  passages: preview.passages,
+                });
                 onClose();
               }}
               disabled={items.length === 0}
               className="btn-accent text-xs"
             >
               <FileCheck2 className="h-3.5 w-3.5" />
-              Áp dụng {items.length} câu vào Đề thi
+              {mergeMode === 'append' && existingQuestionCount > 0
+                ? `Nối thêm ${items.length} câu (giữ cấu hình)`
+                : `Áp dụng ${items.length} câu vào Đề thi`}
             </button>
           </div>
         </div>

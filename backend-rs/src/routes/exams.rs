@@ -33,7 +33,7 @@ use crate::gemini::{
 use crate::http_cache::{bytes_response_with_etag, json_response_with_etag, CachePolicy};
 use crate::leaderboard::{build_azota_leaderboard_v2, build_azota_leaderboard_v3};
 use crate::matrix::{
-    build_attempt_snapshot_for_user, build_attempt_snapshot_seeded, draw_fresh_sub_exam_questions,
+    build_attempt_snapshot_for_user, draw_fresh_sub_exam_questions,
     draw_sub_exam_questions_seeded, generate_exam_variants_blake3, parse_group_id,
     sample_questions_by_matrix, validate_sub_exam_config,
 };
@@ -41,8 +41,8 @@ use crate::models::{
     default_duration, default_exam_theme_id, default_max_attempts, default_ranking_criteria,
     default_schema_v1, default_true, normalize_ranking_criteria, now_iso,
     resolve_effective_exam_theme_id, sanitize_exam_theme_id, AnswerEntry, AntiCheatConfig,
-    AttemptSnapshot, Exam, ExamAttempt, ExamBountyPool, ExamMatrix, ExamMode, ExamSection,
-    InteractiveGraphSpec,
+    AttemptSnapshot, Exam, ExamAttempt, ExamBountyPool, ExamMatrix, ExamMode, ExamPassageGroup,
+    ExamSection, ExamSectionDef, InteractiveGraphSpec,
     LeaderboardConfig, LeaderboardMode, LiveParticipant, ProctorEvent, PublicQuestion,
     PublicTrueFalseSubItem, Question, QuestionBankItem, QuestionSnapshot, QuestionTiming,
     QuestionType, RankingCriterion,
@@ -51,7 +51,12 @@ use crate::models::{
     SubmissionVariantSnapshot, TrueFalseSubItem, User, Visibility,
 };
 use crate::pagination::{compute_total_pages, PageResponse};
-use crate::scoring::{build_cognitive_and_topic_breakdown, centi_to_points, grade_snapshot};
+use crate::scoring::{
+    build_cognitive_and_topic_breakdown, build_hierarchical_attempt_snapshot, centi_to_points,
+    decide_late_submit_action, evaluate_server_timer, grade_snapshot, LateSubmitAction,
+};
+use dashmap::DashMap;
+use std::sync::OnceLock;
 use crate::state::AppState;
 use crate::submit_pipeline::{run_idempotent_submit, SubmitPostProcessJob};
 use crate::worker::BgJob;
@@ -333,6 +338,12 @@ pub struct CreateExamRequest {
     pub questions: Vec<Question>,
     #[serde(default)]
     pub passages: Vec<ReadingPassage>,
+    /// v8.0 Multi-Section exam definitions (merged cleanly into `sub_exam_config.sections`)
+    #[serde(default)]
+    pub sections: Vec<ExamSectionDef>,
+    /// v8.0 Passage-grouped reading/cloze definitions (merged cleanly into `sub_exam_config.passage_groups` & synced with `passages`)
+    #[serde(default)]
+    pub passage_groups: Vec<ExamPassageGroup>,
     #[serde(default)]
     pub organization: String,
     #[serde(default)]
@@ -409,6 +420,8 @@ pub struct UpdateExamRequest {
     pub is_published: Option<bool>,
     pub questions: Option<Vec<Question>>,
     pub passages: Option<Vec<ReadingPassage>>,
+    pub sections: Option<Vec<ExamSectionDef>>,
+    pub passage_groups: Option<Vec<ExamPassageGroup>>,
     pub organization: Option<String>,
     pub school_year: Option<String>,
     pub original_code: Option<String>,
@@ -488,6 +501,10 @@ pub struct PublicExamMeta {
     pub question_count: usize,
     pub questions: Vec<PublicQuestion>,
     pub passages: Vec<ReadingPassage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ExamSectionDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passage_groups: Vec<ExamPassageGroup>,
     pub organization: String,
     pub school_year: String,
     pub original_code: String,
@@ -550,6 +567,10 @@ pub struct StartedQuestion {
     pub image_url: Option<String>,
     pub media_urls: Vec<String>,
     pub passage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage_group_id: Option<String>,
     pub mermaid_diagram: Option<String>,
     pub interactive_graph: Option<InteractiveGraphSpec>,
     pub media_blocks: Vec<crate::models::QuestionMediaBlock>,
@@ -558,6 +579,8 @@ pub struct StartedQuestion {
 #[derive(Serialize)]
 pub struct StartExamResponse {
     pub attempt_id: String,
+    /// v8.0 Single-session lock token that must be echoed on autosave & submit (`409 SESSION_CONFLICT` on concurrent tab/device).
+    pub attempt_session_token: String,
     pub exam_id: String,
     pub title: String,
     pub duration_minutes: u32,
@@ -565,11 +588,17 @@ pub struct StartExamResponse {
     /// `None` (`null` in JSON) when `duration_minutes == 0` (unlimited time!).
     pub expires_at_ms: Option<i64>,
     pub server_time_ms: i64,
+    /// Server-authoritative remaining seconds (`None` when unlimited time).
+    pub remaining_seconds: Option<i64>,
     pub show_result_immediately: bool,
     pub exam_mode: ExamMode,
     pub review_policy: ReviewPolicy,
     pub sub_exam_code: Option<String>,
     pub section_order: Vec<ExamSection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ExamSectionDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passage_groups: Vec<ExamPassageGroup>,
     pub hide_group_titles: bool,
     pub restart_numbering_per_part: bool,
     pub total_score_centi: Option<i64>,
@@ -585,6 +614,145 @@ pub struct StartExamResponse {
     pub attempt_seed: String,
 }
 
+/// Process-local fast map of active `attempt_id -> latest session_token` for O(1) single-session
+/// lock enforcement without modifying `cache.rs`. Persisted in MongoDB `exam_attempts.session_token` too.
+static ATTEMPT_SESSION_TOKENS: OnceLock<DashMap<String, String>> = OnceLock::new();
+
+fn session_token_store() -> &'static DashMap<String, String> {
+    ATTEMPT_SESSION_TOKENS.get_or_init(DashMap::new)
+}
+
+pub fn issue_attempt_session_token(attempt_id: &str) -> String {
+    let token = format!("ast_{}", Uuid::new_v4().simple());
+    session_token_store().insert(attempt_id.to_string(), token.clone());
+    token
+}
+
+pub fn get_cached_attempt_session_token(attempt_id: &str) -> Option<String> {
+    session_token_store().get(attempt_id).map(|v| v.value().clone())
+}
+
+pub fn clear_attempt_session_token(attempt_id: &str) {
+    session_token_store().remove(attempt_id);
+}
+
+pub fn extract_attempt_session_token(
+    headers: &axum::http::HeaderMap,
+    body_token: Option<&str>,
+) -> Option<String> {
+    body_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            headers
+                .get("x-attempt-session-token")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+}
+
+/// Validates that a client's `attempt_session_token` matches the active single-session lock
+/// whenever `enforce_single_session` is enabled AND the client supplies a token (or strict check).
+/// Returns HTTP `409 SESSION_CONFLICT` when a stale/second tab tries to autosave or submit.
+pub fn validate_attempt_session_token(
+    expected_token: Option<&str>,
+    provided_token: Option<&str>,
+    enforce_single_session: bool,
+) -> AppResult<()> {
+    if !enforce_single_session {
+        return Ok(());
+    }
+    let Some(expected) = expected_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let Some(provided) = provided_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        // Legacy clients created before v8 didn't send a token — allow seamlessly if omitted,
+        // while any v8 client that holds an outdated token is strictly rejected with 409!
+        return Ok(());
+    };
+    if provided != expected {
+        return Err(AppError::conflict_code(
+            "SESSION_CONFLICT",
+            "Phiên làm bài này đang được mở ở tab hoặc thiết bị khác. Vui lòng tiếp tục ở phiên mới nhất hoặc tải lại trang để đồng bộ.",
+        ));
+    }
+    Ok(())
+}
+
+/// Syncs v8 `sections` and `passage_groups` into `sub_exam_config` and keeps legacy `passages[]`
+/// and `questions[].passage_id` 100% consistent.
+fn merge_sections_and_passage_groups(
+    sub_cfg: &mut SubExamConfig,
+    passages: &mut Vec<ReadingPassage>,
+    questions: &mut [Question],
+    incoming_sections: Option<Vec<ExamSectionDef>>,
+    incoming_passage_groups: Option<Vec<ExamPassageGroup>>,
+) {
+    if let Some(secs) = incoming_sections {
+        if !secs.is_empty() || !sub_cfg.sections.is_empty() {
+            sub_cfg.sections = secs
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut s)| {
+                    if s.id.trim().is_empty() {
+                        s.id = format!("sec_{}", i + 1);
+                    }
+                    s.order = i;
+                    s
+                })
+                .collect();
+        }
+    }
+    if let Some(pgs) = incoming_passage_groups {
+        if !pgs.is_empty() || !sub_cfg.passage_groups.is_empty() {
+            let clean_pgs: Vec<ExamPassageGroup> = pgs
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut pg)| {
+                    if pg.id.trim().is_empty() {
+                        pg.id = format!("p{}", i + 1);
+                    }
+                    pg
+                })
+                .collect();
+
+            // Sync question.passage_id for every child question listed in a passage_group
+            for pg in &clean_pgs {
+                for qid in &pg.question_ids {
+                    if let Some(q) = questions.iter_mut().find(|q| &q.id == qid) {
+                        q.passage_id = Some(pg.id.clone());
+                    }
+                }
+            }
+            // Rebuild legacy `passages` array in exact sync so older views keep working!
+            if !clean_pgs.is_empty() {
+                *passages = clean_pgs
+                    .iter()
+                    .map(|pg| {
+                        let q_indices: Vec<usize> = questions
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, q)| q.passage_id.as_deref() == Some(pg.id.as_str()))
+                            .map(|(idx, _)| idx)
+                            .collect();
+                        ReadingPassage {
+                            id: pg.id.clone(),
+                            title: pg.title.clone(),
+                            content: pg.passage_content.clone(),
+                            media_urls: pg.media_urls.clone(),
+                            question_indices: q_indices,
+                        }
+                    })
+                    .collect();
+            }
+            sub_cfg.passage_groups = clean_pgs;
+        }
+    }
+}
+
 /// Accepts BOTH compact v5.0 answer tuple arrays (`[[idx, value], ...]`) AND legacy/map
 /// payloads (`{ "question_id": value }`) without ever returning HTTP 422 on submit.
 #[derive(Debug, Clone, Deserialize)]
@@ -597,6 +765,8 @@ pub enum CompactAnswersInput {
 #[derive(Deserialize)]
 pub struct SubmitExamRequest {
     pub attempt_id: String,
+    #[serde(default)]
+    pub attempt_session_token: Option<String>,
     #[serde(default)]
     pub student_name: String,
     #[serde(default)]
@@ -1114,8 +1284,20 @@ pub async fn create_exam(
     let legacy_lb_mode = lb_cfg.primary_as_legacy_mode();
     let legacy_lb_public = lb_cfg.enabled;
 
-    // Validate & optionally initialize fixed sub-exam IDs
+    // Validate & optionally initialize fixed sub-exam IDs + v8 multi-section & passage groups
     let mut sub_cfg = req.sub_exam_config.unwrap_or_default();
+    let mut passages = req.passages;
+    merge_sections_and_passage_groups(
+        &mut sub_cfg,
+        &mut passages,
+        &mut questions,
+        if req.sections.is_empty() { None } else { Some(req.sections) },
+        if req.passage_groups.is_empty() {
+            None
+        } else {
+            Some(req.passage_groups)
+        },
+    );
     if sub_cfg.enabled {
         validate_sub_exam_config(&questions, &sub_cfg)?;
         if sub_cfg.fixed_questions {
@@ -1225,7 +1407,7 @@ pub async fn create_exam(
         max_attempts: req.max_attempts.min(100), // 0 = Unlimited!
         is_published: req.is_published,
         questions,
-        passages: req.passages,
+        passages,
         organization: req.organization.trim().to_string(),
         school_year: req.school_year.trim().to_string(),
         original_code: req.original_code.trim().to_string(),
@@ -1535,7 +1717,9 @@ pub async fn update_exam(
             && req.leaderboard_config.is_none())
         || (req.section_scoring.is_some() && req.questions.is_none())
         || (req.sub_exam_config.is_some() && req.questions.is_none())
-        || (req.questions.is_some() && req.section_scoring.is_none());
+        || (req.questions.is_some() && req.section_scoring.is_none())
+        || req.sections.is_some()
+        || req.passage_groups.is_some();
 
     let existing_opt: Option<Exam> = if let Some(cached) = cached_existing {
         if cached.creator_id != auth.user.id && !auth.user.role.is_admin() {
@@ -1681,8 +1865,9 @@ pub async fn update_exam(
             set_doc.insert("section_scores", b);
         }
     }
-    if let Some(passages) = req.passages {
-        if let Ok(b) = mongodb::bson::to_bson(&passages) {
+    let mut req_passages = req.passages;
+    if let Some(ref passages) = req_passages {
+        if let Ok(b) = mongodb::bson::to_bson(passages) {
             set_doc.insert("passages", b);
         }
     }
@@ -1863,7 +2048,7 @@ pub async fn update_exam(
     if let Some(v) = req.allow_student_theme {
         set_doc.insert("allow_student_theme", v);
     }
-    let sanitized_questions_opt = if let Some(qs) = req.questions {
+    let mut sanitized_questions_opt = if let Some(qs) = req.questions {
         let mut clean = sanitize_questions(qs)?;
         for q in &mut clean {
             let _ = crate::rich_content::enrich_single_question_media(q);
@@ -1883,25 +2068,46 @@ pub async fn update_exam(
         None
     };
 
-    if req.sub_exam_config.is_some() || sanitized_questions_opt.is_some() {
-        let empty_qs: Vec<Question> = Vec::new();
-        let effective_qs = sanitized_questions_opt
-            .as_deref()
-            .or_else(|| existing_opt.as_ref().map(|e| e.questions.as_slice()))
-            .unwrap_or(&empty_qs);
+    if req.sub_exam_config.is_some()
+        || sanitized_questions_opt.is_some()
+        || req.sections.is_some()
+        || req.passage_groups.is_some()
+    {
+        let mut working_qs: Vec<Question> = sanitized_questions_opt
+            .clone()
+            .or_else(|| existing_opt.as_ref().map(|e| e.questions.clone()))
+            .unwrap_or_default();
+        let mut working_passages: Vec<ReadingPassage> = req_passages
+            .take()
+            .or_else(|| existing_opt.as_ref().map(|e| e.passages.clone()))
+            .unwrap_or_default();
         let mut sub_cfg = req.sub_exam_config.unwrap_or_else(|| {
             existing_opt
                 .as_ref()
                 .map(Exam::effective_sub_exam_config)
                 .unwrap_or_default()
         });
+        let had_v8_hierarchy = req.sections.is_some() || req.passage_groups.is_some();
+        merge_sections_and_passage_groups(
+            &mut sub_cfg,
+            &mut working_passages,
+            &mut working_qs,
+            req.sections,
+            req.passage_groups,
+        );
+        if had_v8_hierarchy {
+            sanitized_questions_opt = Some(working_qs.clone());
+            if let Ok(b) = mongodb::bson::to_bson(&working_passages) {
+                set_doc.insert("passages", b);
+            }
+        }
         if sub_cfg.enabled {
-            validate_sub_exam_config(effective_qs, &sub_cfg)?;
+            validate_sub_exam_config(&working_qs, &sub_cfg)?;
             if sub_cfg.fixed_questions {
                 let valid_existing: Vec<String> = sub_cfg
                     .fixed_question_ids
                     .iter()
-                    .filter(|qid| effective_qs.iter().any(|q| &q.id == *qid))
+                    .filter(|qid| working_qs.iter().any(|q| &q.id == *qid))
                     .cloned()
                     .collect();
                 let target_len = match sub_cfg.mode {
@@ -1909,7 +2115,7 @@ pub async fn update_exam(
                     SubExamMode::ByGroup => sub_cfg.group_counts.iter().map(|g| g.count).sum(),
                 };
                 if valid_existing.is_empty() || valid_existing.len() != target_len {
-                    let drawn = draw_fresh_sub_exam_questions(effective_qs, &sub_cfg)?;
+                    let drawn = draw_fresh_sub_exam_questions(&working_qs, &sub_cfg)?;
                     sub_cfg.fixed_question_ids = drawn.into_iter().map(|q| q.id).collect();
                 } else {
                     sub_cfg.fixed_question_ids = valid_existing;
@@ -2316,6 +2522,8 @@ pub async fn load_featured_exams_metas(db: &mongodb::Database) -> AppResult<Vec<
                 question_count: effective_q_count,
                 questions: Vec::new(),
                 passages: Vec::new(),
+                sections: Vec::new(),
+                passage_groups: Vec::new(),
                 organization: item.organization,
                 school_year: item.school_year,
                 original_code: item.original_code,
@@ -2404,6 +2612,22 @@ pub fn exam_to_public_meta(exam: Exam) -> PublicExamMeta {
         .as_deref()
         .map(|s| !s.is_empty())
         .unwrap_or(false);
+    let exam_sections = if has_password {
+        Vec::new()
+    } else {
+        exam.effective_sections()
+    };
+    let exam_passage_groups = if has_password {
+        Vec::new()
+    } else {
+        exam.effective_passage_groups()
+    };
+    let mut q_to_sec_id: HashMap<String, String> = HashMap::new();
+    for sec in &exam_sections {
+        for qid in &sec.question_ids {
+            q_to_sec_id.insert(qid.clone(), sec.id.clone());
+        }
+    }
     let questions = if has_password {
         // Don't even leak question text before password verification!
         Vec::new()
@@ -2419,6 +2643,8 @@ pub fn exam_to_public_meta(exam: Exam) -> PublicExamMeta {
                 image_url: q.image_url.clone(),
                 media_urls: q.media_urls.clone(),
                 passage_id: q.passage_id.clone(),
+                section_id: q_to_sec_id.get(&q.id).cloned(),
+                passage_group_id: q.passage_id.clone(),
                 question_type: q.question_type,
                 section: q.effective_section(),
                 points_centi: q.effective_points_centi(),
@@ -2484,6 +2710,8 @@ pub fn exam_to_public_meta(exam: Exam) -> PublicExamMeta {
         question_count: effective_q_count,
         questions,
         passages: if has_password { Vec::new() } else { exam.passages },
+        sections: exam_sections,
+        passage_groups: exam_passage_groups,
         organization: exam.organization,
         school_year: exam.school_year,
         original_code: exam.original_code,
@@ -2974,20 +3202,50 @@ pub async fn start_exam_inner(
     };
 
     let available_to_ms = parse_iso_ms(exam.available_to.as_deref());
-    let snapshot = build_attempt_snapshot_seeded(
-        &attempt_id,
-        &exam,
-        &pool_questions,
-        sub_exam_code.clone(),
-        available_to_ms,
-        now_ms,
-        &attempt_seed,
-    );
+    let has_v8_hierarchy = !exam.effective_sections().is_empty()
+        || !sub_cfg.passage_groups.is_empty();
+    let (snapshot, started_sections, started_passage_groups, question_section_map) =
+        if has_v8_hierarchy {
+            let hier = build_hierarchical_attempt_snapshot(
+                &attempt_id,
+                &exam,
+                &pool_questions,
+                sub_exam_code.clone(),
+                available_to_ms,
+                now_ms,
+                &attempt_seed,
+            );
+            (
+                hier.snapshot,
+                hier.sections,
+                hier.passage_groups,
+                hier.question_section_map,
+            )
+        } else {
+            // Byte-identical legacy flat-exam path via `matrix::build_attempt_snapshot_seeded`
+            let snap = crate::matrix::build_attempt_snapshot_seeded(
+                &attempt_id,
+                &exam,
+                &pool_questions,
+                sub_exam_code.clone(),
+                available_to_ms,
+                now_ms,
+                &attempt_seed,
+            );
+            let (secs, pgs, q_sec_map) =
+                crate::scoring::rebuild_attempt_hierarchy_from_snapshot(&exam, &snap);
+            (snap, secs, pgs, q_sec_map)
+        };
 
     let started_questions: Vec<StartedQuestion> = snapshot
         .questions
         .iter()
-        .map(snapshot_q_to_started)
+        .map(|q| {
+            let mut sq = snapshot_q_to_started(q);
+            sq.section_id = question_section_map.get(&q.id).cloned();
+            sq.passage_group_id = q.passage_id.clone();
+            sq
+        })
         .collect();
     let q_order: Vec<usize> = (0..snapshot.questions.len()).collect();
     let option_orders: Vec<Vec<usize>> = snapshot
@@ -3002,6 +3260,14 @@ pub async fn start_exam_inner(
     } else {
         Some(now_ms + (exam.duration_minutes as i64) * 60 * 1000)
     };
+    let attempt_session_token = issue_attempt_session_token(&attempt_id);
+    let timer_eval = evaluate_server_timer(
+        now_ms,
+        expires_at_ms_opt.unwrap_or(0),
+        exam.duration_minutes,
+        now_ms,
+        exam.anti_cheat_config.grace_buffer_seconds,
+    );
     let attempt = ExamAttempt {
         attempt_id: attempt_id.clone(),
         exam_id: exam.id.clone(),
@@ -3023,6 +3289,7 @@ pub async fn start_exam_inner(
         draft_timings: Vec::new(),
         draft_updated_at_ms: None,
         cheat_violation_count: 0,
+        session_token: Some(attempt_session_token.clone()),
         snapshot: Some(snapshot.clone()),
         created_at: BsonDateTime::now(),
     };
@@ -3064,17 +3331,21 @@ pub async fn start_exam_inner(
 
     Ok(Json(StartExamResponse {
         attempt_id,
+        attempt_session_token,
         exam_id: exam.id,
         title: exam.title,
         duration_minutes: exam.duration_minutes,
         started_at_ms: now_ms,
         expires_at_ms: expires_at_ms_opt,
         server_time_ms: now_ms,
+        remaining_seconds: timer_eval.remaining_seconds,
         show_result_immediately: exam.show_result_immediately,
         exam_mode: exam.exam_mode,
         review_policy: exam.review_policy,
         sub_exam_code,
         section_order: snapshot.section_order,
+        sections: started_sections,
+        passage_groups: started_passage_groups,
         hide_group_titles: snapshot.hide_group_titles,
         restart_numbering_per_part: snapshot.restart_numbering_per_part,
         total_score_centi: snapshot.total_score_centi,
@@ -3134,6 +3405,8 @@ pub fn snapshot_q_to_started(q: &crate::models::QuestionSnapshot) -> StartedQues
         image_url: q.image_url.clone(),
         media_urls: q.media_urls.clone(),
         passage_id: q.passage_id.clone(),
+        section_id: None,
+        passage_group_id: q.passage_id.clone(),
         mermaid_diagram: q.mermaid_diagram.clone(),
         interactive_graph: q.interactive_graph.clone(),
         media_blocks: q
@@ -3352,6 +3625,31 @@ pub async fn submit_public_exam(
         true,
     )?;
 
+    // Single-session lock enforcement BEFORE claiming `submitted = true`:
+    // Reject stale second-tab / second-device submit with HTTP `409 SESSION_CONFLICT`!
+    let provided_session_token =
+        extract_attempt_session_token(&headers, req.attempt_session_token.as_deref());
+    if exam.anti_cheat_config.enforce_single_session && provided_session_token.is_some() {
+        let expected_tok = if let Some(cached_tok) = get_cached_attempt_session_token(&attempt_id_trimmed) {
+            Some(cached_tok)
+        } else {
+            measure_db(
+                db.col::<mongodb::bson::Document>("exam_attempts")
+                    .find_one(doc! { "attempt_id": &attempt_id_trimmed })
+                    .projection(doc! { "_id": 0, "session_token": 1 }),
+            )
+            .await
+            .ok()
+            .flatten()
+            .and_then(|d| d.get_str("session_token").ok().map(str::to_string))
+        };
+        validate_attempt_session_token(
+            expected_tok.as_deref(),
+            provided_session_token.as_deref(),
+            exam.anti_cheat_config.enforce_single_session,
+        )?;
+    }
+
     // Coalesce simultaneous double-click submits for the SAME `attempt_id` via Singleflight!
     let sf_cache = state.cache.clone();
     let sf_flight = state.singleflight_submit.clone();
@@ -3462,6 +3760,32 @@ async fn execute_submit_critical_path(
         .await;
     let has_inline_answers = !req.answers.is_empty() || req.compact_answers.is_some();
 
+    // Server-authoritative timer & grace-buffer check BEFORE claiming in RAM
+    let grace_sec = exam.anti_cheat_config.grace_buffer_seconds;
+    if let Some(ref meta) = hot_meta {
+        let pre_timer = evaluate_server_timer(
+            meta.started_at_ms,
+            meta.expires_at_ms,
+            exam.duration_minutes,
+            now_ms,
+            grace_sec,
+        );
+        let pre_action = decide_late_submit_action(
+            &pre_timer,
+            exam.anti_cheat_config.strict_timer_reject_late,
+            !meta.clone_draft_answers().is_empty(),
+            now_ms,
+            meta.expires_at_ms,
+            grace_sec,
+        );
+        if pre_action == LateSubmitAction::RejectLate {
+            return Err(AppError::forbidden(
+                "SUBMISSION_TOO_LATE",
+                "Đã quá thời hạn làm bài theo đồng hồ máy chủ (vượt quá thời gian ân hạn). Bài nộp bị từ chối.",
+            ));
+        }
+    }
+
     // Resolved attempt fields (either 0ms from L1 RAM or 1-RTT DB fallback after server restart)
     struct ResolvedAttempt {
         attempt_id: String,
@@ -3473,6 +3797,7 @@ async fn execute_submit_critical_path(
         expires_at_ms: i64,
         cheat_violation_count: u32,
         draft_answers: Vec<AnswerEntry>,
+        draft_updated_at_ms: Option<i64>,
         snapshot: AttemptSnapshot,
         claimed_in_ram_only: bool,
     }
@@ -3523,6 +3848,7 @@ async fn execute_submit_critical_path(
         }
 
         state.cache.record_hit();
+        let ram_drafts = meta.clone_draft_answers();
         ResolvedAttempt {
             attempt_id: meta.attempt_id.clone(),
             student_id: meta.student_id.clone(),
@@ -3532,11 +3858,8 @@ async fn execute_submit_critical_path(
             started_at_ms: meta.started_at_ms,
             expires_at_ms: meta.expires_at_ms,
             cheat_violation_count: meta.violation_count.load(Ordering::Acquire),
-            draft_answers: if has_inline_answers {
-                Vec::new()
-            } else {
-                meta.clone_draft_answers()
-            },
+            draft_answers: ram_drafts,
+            draft_updated_at_ms: None,
             snapshot: (*hot_snap).clone(),
             claimed_in_ram_only: true,
         }
@@ -3646,25 +3969,56 @@ async fn execute_submit_critical_path(
             expires_at_ms: attempt.expires_at_ms,
             cheat_violation_count: attempt.cheat_violation_count,
             draft_answers: attempt.draft_answers,
+            draft_updated_at_ms: attempt.draft_updated_at_ms,
             snapshot,
             claimed_in_ram_only: false,
         }
     };
 
-    let is_unlimited_time = exam.duration_minutes == 0 || resolved.expires_at_ms <= 0;
-    let elapsed_ms_attempt = (now_ms - resolved.started_at_ms).max(0) as u64;
-    let (is_late, duration_ms) = if is_unlimited_time {
-        (false, elapsed_ms_attempt)
-    } else {
-        let late = now_ms > resolved.expires_at_ms + 15_000;
-        let max_ms = ((exam.duration_minutes as u64) * 60 + 15) * 1000;
-        (late, elapsed_ms_attempt.min(max_ms))
-    };
+    clear_attempt_session_token(&resolved.attempt_id);
+
+    let timer_eval = evaluate_server_timer(
+        resolved.started_at_ms,
+        resolved.expires_at_ms,
+        exam.duration_minutes,
+        now_ms,
+        grace_sec,
+    );
+    let is_late = timer_eval.is_late;
+    let duration_ms = timer_eval.capped_duration_ms;
     let time_spent_seconds = duration_ms / 1000;
+
+    let has_valid_draft_before_cutoff = !resolved.draft_answers.is_empty()
+        && resolved
+            .draft_updated_at_ms
+            .map(|ts| {
+                resolved.expires_at_ms <= 0
+                    || ts <= resolved.expires_at_ms + (grace_sec.clamp(5, 300) as i64) * 1000
+            })
+            .unwrap_or(true);
+    let late_action = decide_late_submit_action(
+        &timer_eval,
+        exam.anti_cheat_config.strict_timer_reject_late,
+        has_valid_draft_before_cutoff,
+        now_ms,
+        resolved.expires_at_ms,
+        grace_sec,
+    );
+    if late_action == LateSubmitAction::RejectLate {
+        return Err(AppError::forbidden(
+            "SUBMISSION_TOO_LATE",
+            "Đã quá thời hạn làm bài theo đồng hồ máy chủ (vượt quá thời gian ân hạn). Bài nộp bị từ chối.",
+        ));
+    }
 
     let snapshot = resolved.snapshot;
     let has_healthy_ai = state.gemini.summary().await.healthy > 0;
-    let effective_answers = if !req.answers.is_empty() {
+    let effective_answers = if late_action == LateSubmitAction::AutoFinalizeDraftAnswers
+        && !resolved.draft_answers.is_empty()
+    {
+        // Auto-finalize using authoritative server-saved draft prior to deadline cutoff!
+        resolved.draft_answers
+    } else if !req.answers.is_empty() {
         req.answers.clone()
     } else if let Some(ref compact) = req.compact_answers {
         let expanded = match compact {
@@ -4791,6 +5145,26 @@ pub async fn download_exam_template(Path(format): Path<String>) -> AppResult<Res
                     (
                         header::CONTENT_DISPOSITION,
                         "attachment; filename=\"MetaLearnAI-Mau-De-Thi-A50.docx\"".to_string(),
+                    ),
+                ],
+                bytes,
+            )
+                .into_response())
+        }
+        "docx-sections" | "docx_sections" | "sections-docx" | "sections" => {
+            let bytes = crate::exam_template_generator::build_sections_and_passages_docx_template()?;
+            Ok((
+                StatusCode::OK,
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            .to_string(),
+                    ),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"MetaLearnAI-Mau-De-Thi-Phan-Va-Bai-Doc.docx\""
+                            .to_string(),
                     ),
                 ],
                 bytes,
@@ -6292,17 +6666,21 @@ mod tests {
         let started_qs: Vec<StartedQuestion> = snap.questions.iter().map(snapshot_q_to_started).collect();
         let resp = StartExamResponse {
             attempt_id: "att-1".into(),
+            attempt_session_token: "ast_test_1".into(),
             exam_id: exam.id,
             title: exam.title,
             duration_minutes: exam.duration_minutes,
             started_at_ms: 1_000,
             expires_at_ms: Some(5_401_000),
             server_time_ms: 1_000,
+            remaining_seconds: Some(5_400),
             show_result_immediately: exam.show_result_immediately,
             exam_mode: exam.exam_mode,
             review_policy: exam.review_policy,
             sub_exam_code: Some("101".into()),
             section_order: snap.section_order,
+            sections: Vec::new(),
+            passage_groups: Vec::new(),
             hide_group_titles: snap.hide_group_titles,
             restart_numbering_per_part: snap.restart_numbering_per_part,
             total_score_centi: snap.total_score_centi,
@@ -6675,7 +7053,7 @@ mod tests {
         let mut exam = rich_exam_with_secrets();
         exam.shuffle_questions = true;
         exam.shuffle_options = true;
-        let snap = build_attempt_snapshot_seeded(
+        let snap = crate::matrix::build_attempt_snapshot_seeded(
             "att-shuffle-1",
             &exam,
             &exam.questions,
@@ -6705,5 +7083,127 @@ mod tests {
         assert_eq!(sel.display_index, Some(chosen_disp));
         assert_eq!(sel.display_label, Some(option_index_to_letter(chosen_disp)));
         assert_eq!(sel.orig_label, Some(option_index_to_letter(chosen_orig)));
+    }
+
+    #[test]
+    fn zero_answer_leakage_audit_across_public_meta_start_and_resume_payloads() {
+        let mut exam = rich_exam_with_secrets();
+        exam.access_password_hash = None;
+
+        // 1. PublicExamMeta (get_public_exam & get_exam_take)
+        let meta = exam_to_public_meta(exam.clone());
+        let meta_val = serde_json::to_value(&meta).expect("meta json");
+        crate::scoring::assert_json_has_no_answer_leakage(&meta_val)
+            .expect("PublicExamMeta must have zero answer leakage");
+
+        // 2. StartExamResponse (start_public_exam & start_exam_by_id)
+        let hier = build_hierarchical_attempt_snapshot(
+            "att-audit-1",
+            &exam,
+            &exam.questions,
+            Some("101".into()),
+            None,
+            1_000,
+            "audit-seed-1",
+        );
+        let started_qs: Vec<StartedQuestion> = hier
+            .snapshot
+            .questions
+            .iter()
+            .map(|q| {
+                let mut sq = snapshot_q_to_started(q);
+                sq.section_id = hier.question_section_map.get(&q.id).cloned();
+                sq.passage_group_id = q.passage_id.clone();
+                sq
+            })
+            .collect();
+        let start_resp = StartExamResponse {
+            attempt_id: "att-audit-1".into(),
+            attempt_session_token: "ast_audit".into(),
+            exam_id: exam.id.clone(),
+            title: exam.title.clone(),
+            duration_minutes: exam.duration_minutes,
+            started_at_ms: 1_000,
+            expires_at_ms: Some(5_401_000),
+            server_time_ms: 1_000,
+            remaining_seconds: Some(5_400),
+            show_result_immediately: exam.show_result_immediately,
+            exam_mode: exam.exam_mode,
+            review_policy: exam.review_policy,
+            sub_exam_code: Some("101".into()),
+            section_order: hier.snapshot.section_order.clone(),
+            sections: hier.sections.clone(),
+            passage_groups: hier.passage_groups.clone(),
+            hide_group_titles: hier.snapshot.hide_group_titles,
+            restart_numbering_per_part: hier.snapshot.restart_numbering_per_part,
+            total_score_centi: hier.snapshot.total_score_centi,
+            anti_cheat_config: exam.anti_cheat_config.clone(),
+            passages: hier.snapshot.passages.clone(),
+            questions: started_qs,
+            exam_theme_id: exam.exam_theme_id.clone(),
+            allow_student_theme: exam.allow_student_theme,
+            effective_exam_theme_id: exam.exam_theme_id.clone(),
+            theme_locked_by_teacher: !exam.allow_student_theme,
+            guest_session_id: None,
+            attempt_seed: "audit-seed-1".into(),
+        };
+        let start_val = serde_json::to_value(&start_resp).expect("start json");
+        crate::scoring::assert_json_has_no_answer_leakage(&start_val)
+            .expect("StartExamResponse must have zero answer leakage");
+
+        // 3. Resume payload structure (same StartedQuestion DTOs)
+        let (rebuilt_secs, rebuilt_pgs, rebuilt_map) =
+            crate::scoring::rebuild_attempt_hierarchy_from_snapshot(&exam, &hier.snapshot);
+        let resumed_qs: Vec<StartedQuestion> = hier
+            .snapshot
+            .questions
+            .iter()
+            .map(|q| {
+                let mut sq = snapshot_q_to_started(q);
+                sq.section_id = rebuilt_map.get(&q.id).cloned();
+                sq.passage_group_id = q.passage_id.clone();
+                sq
+            })
+            .collect();
+        let resume_val = serde_json::json!({
+            "attempt_id": "att-audit-1",
+            "attempt_session_token": "ast_resumed",
+            "sections": rebuilt_secs,
+            "passage_groups": rebuilt_pgs,
+            "passages": hier.snapshot.passages,
+            "questions": resumed_qs,
+        });
+        crate::scoring::assert_json_has_no_answer_leakage(&resume_val)
+            .expect("resume_attempt payload must have zero answer leakage");
+    }
+
+    #[test]
+    fn single_session_lock_rejects_stale_second_tab_with_409_session_conflict() {
+        let tok1 = issue_attempt_session_token("att-lock-1");
+        assert_eq!(
+            get_cached_attempt_session_token("att-lock-1").as_deref(),
+            Some(tok1.as_str())
+        );
+
+        // Active tab with matching token passes
+        assert!(validate_attempt_session_token(Some(&tok1), Some(&tok1), true).is_ok());
+
+        // Second tab resumes -> rotates session token
+        let tok2 = issue_attempt_session_token("att-lock-1");
+        assert_ne!(tok1, tok2);
+
+        // Stale Tab 1 sends old token -> MUST fail with 409 SESSION_CONFLICT!
+        let err = validate_attempt_session_token(Some(&tok2), Some(&tok1), true)
+            .expect_err("stale session token must be rejected");
+        assert_eq!(err.code_str(), "SESSION_CONFLICT");
+
+        // Tab 2 with newest token passes
+        assert!(validate_attempt_session_token(Some(&tok2), Some(&tok2), true).is_ok());
+
+        // When enforce_single_session is disabled by teacher -> old token is allowed
+        assert!(validate_attempt_session_token(Some(&tok2), Some(&tok1), false).is_ok());
+
+        clear_attempt_session_token("att-lock-1");
+        assert!(get_cached_attempt_session_token("att-lock-1").is_none());
     }
 }

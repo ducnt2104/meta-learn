@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowLeft,
+  ArrowRight,
+  BookOpen,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
+  Eye,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -21,7 +25,10 @@ import {
   Save,
   ShieldAlert,
   Shuffle,
+  SlidersHorizontal,
   Sparkles,
+  Trash2,
+  Unlock,
   Upload,
   Wand2,
   XCircle,
@@ -30,6 +37,7 @@ import { Layout } from '@/components/Layout';
 import { ExamQuestionEditor } from '@/components/ExamQuestionEditor';
 import { SectionScoringPanel } from '@/components/SectionScoringPanel';
 import { ImportPreviewModal, type UnifiedImportPreview } from '@/components/ImportPreviewModal';
+import { MathText } from '@/components/MathText';
 import {
   ExamSplitViewInspector,
   type SplitViewPublishPayload,
@@ -63,21 +71,39 @@ import {
   type AutoBuiltExamDraft,
   type IngestProgress,
 } from '@/lib/examFileIngest';
+import {
+  addPassageGroupToDraft,
+  addSectionToDraft,
+  assignQuestionToPassageGroup,
+  assignQuestionToSection,
+  createInitialExamDraft,
+  hydrateDraftFromExam,
+  mergeImportedIntoDraft,
+  syncLegacyPassages,
+  updateDraftConfig,
+  type ExamDraftConfig,
+  type ExamDraftState,
+  type ExamStudioStep,
+  type ImportMergeMode,
+} from '@/lib/examDraftStore';
+import { optionLetter } from '@/lib/format';
 import { triggerDownload } from '@/lib/export';
 import { createId } from '@/lib/id';
 import { getWasmSync } from '@/lib/wasmRuntime';
 import {
   EXAM_THEME_PRESETS,
+  type AntiCheatConfigV8,
   type CodeAvailabilityResponse,
   type Difficulty,
   type Exam,
   type ExamParseV2Metadata,
+  type ExamPassageGroup,
+  type ExamSectionDef,
   type Question,
   type QuestionType,
   type ReadingPassage,
 } from '@/types';
 import type {
-  AntiCheatConfig,
   ExamMode,
   ExamSection,
   LeaderboardConfig,
@@ -91,15 +117,10 @@ import type {
   Visibility,
 } from '@/types/v2';
 import {
-  DEFAULT_ANTI_CHEAT,
-  DEFAULT_LEADERBOARD_CONFIG,
-  DEFAULT_RANKING_CRITERIA,
-  DEFAULT_SCORING_RULE,
-  DEFAULT_SECTION_SCORING_CONFIG,
-  DEFAULT_SUB_EXAM_CONFIG,
   normalizeRankingCriteria,
   rankingCriteriaToLegacyPriority,
   REVIEW_POLICY_LABELS,
+  SECTION_LABELS,
   SECTION_SHORT_LABELS,
   SHUFFLE_GROUPS_LABELS,
   VISIBILITY_LABELS,
@@ -139,60 +160,145 @@ export function ExamCreatorPage() {
   const [exportingPrint, setExportingPrint] = useState<'docx' | 'html' | null>(null);
   const [variantModalOpen, setVariantModalOpen] = useState(false);
   const [downloadingTemplate, setDownloadingTemplate] = useState<string | null>(null);
+  // Unified 3-Step Exam Studio sharing ONE authoritative ExamDraftStore!
+  const [studioStep, setStudioStep] = useState<ExamStudioStep>(() =>
+    searchParams.get('mode') === 'upload' ? 2 : 1
+  );
   const [activeTab, setActiveTab] = useState<CreatorTab>(() => {
     if (searchParams.get('mode') === 'upload') return 'upload';
     return isEditing ? 'manual' : 'upload';
   });
+  const [importMergeMode, setImportMergeMode] = useState<ImportMergeMode>('append');
   const [uploadHighlight, setUploadHighlight] = useState(false);
   const dropZoneRef = useRef<HTMLDivElement | null>(null);
   const questionsListScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Core metadata & config
-  const [title, setTitle] = useState('');
-  const [subject, setSubject] = useState('');
-  const [grade, setGrade] = useState('');
-  const [organization, setOrganization] = useState('');
-  const [schoolYear, setSchoolYear] = useState('');
-  const [originalCode, setOriginalCode] = useState('');
-  const [description, setDescription] = useState('');
-  const [customSlug, setCustomSlug] = useState('');
+  // Single authoritative ExamDraftStore state shared seamlessly across Steps 1, 2, and 3
+  const [draft, setDraft] = useState<ExamDraftState>(() => createInitialExamDraft());
+  const { config, sections, passageGroups, passages, questions } = draft;
+  const {
+    title,
+    subject,
+    grade,
+    organization,
+    schoolYear,
+    originalCode,
+    description,
+    customSlug,
+    durationMinutes,
+    shuffleQuestions,
+    shuffleOptions,
+    shuffleTfItems,
+    requireLogin,
+    askClassName,
+    maxAttempts,
+    visibility,
+    examMode,
+    reviewPolicy,
+    leaderboardConfig,
+    rankingCriteria,
+    subExamConfig,
+    accessPassword,
+    availableFrom,
+    availableTo,
+    antiCheat,
+    scoringRule,
+    sectionScoring,
+    examThemeId,
+    allowStudentTheme,
+  } = config;
+
+  const patchConfig = (patch: Partial<ExamDraftConfig>) =>
+    setDraft((prev) => updateDraftConfig(prev, patch));
+
+  const setTitle = (v: string) => patchConfig({ title: v });
+  const setSubject = (v: string) => patchConfig({ subject: v });
+  const setGrade = (v: string) => patchConfig({ grade: v });
+  const setOrganization = (v: string) => patchConfig({ organization: v });
+  const setSchoolYear = (v: string) => patchConfig({ schoolYear: v });
+  const setOriginalCode = (v: string) => patchConfig({ originalCode: v });
+  const setDescription = (v: string) => patchConfig({ description: v });
+  const setCustomSlug = (v: string) => patchConfig({ customSlug: v });
+  const setDurationMinutes = (v: number) => patchConfig({ durationMinutes: v });
+  const setShuffleQuestions = (v: boolean) => patchConfig({ shuffleQuestions: v });
+  const setShuffleOptions = (v: boolean) => patchConfig({ shuffleOptions: v });
+  const setShuffleTfItems = (v: boolean) => patchConfig({ shuffleTfItems: v });
+  const setRequireLogin = (v: boolean) => patchConfig({ requireLogin: v });
+  const setAskClassName = (v: boolean) => patchConfig({ askClassName: v });
+  const setMaxAttempts = (v: number) => patchConfig({ maxAttempts: v });
+  const setVisibility = (v: Visibility) => patchConfig({ visibility: v });
+  const setExamMode = (v: ExamMode) => patchConfig({ examMode: v });
+  const setReviewPolicy = (v: ReviewPolicy) => patchConfig({ reviewPolicy: v });
+  const setLeaderboardConfig = (
+    updater: LeaderboardConfig | ((prev: LeaderboardConfig) => LeaderboardConfig)
+  ) =>
+    setDraft((prev) =>
+      updateDraftConfig(prev, {
+        leaderboardConfig:
+          typeof updater === 'function' ? updater(prev.config.leaderboardConfig) : updater,
+      })
+    );
+  const setRankingCriteria = (v: RankingCriterion[]) => patchConfig({ rankingCriteria: v });
+  const setSubExamConfig = (
+    updater: SubExamConfig | ((prev: SubExamConfig) => SubExamConfig)
+  ) =>
+    setDraft((prev) =>
+      updateDraftConfig(prev, {
+        subExamConfig:
+          typeof updater === 'function' ? updater(prev.config.subExamConfig) : updater,
+      })
+    );
+  const setAccessPassword = (v: string) => patchConfig({ accessPassword: v });
+  const setAvailableFrom = (v: string) => patchConfig({ availableFrom: v });
+  const setAvailableTo = (v: string) => patchConfig({ availableTo: v });
+  const setAntiCheat = (v: AntiCheatConfigV8) => patchConfig({ antiCheat: v });
+  const setScoringRule = (v: ScoringRule) => patchConfig({ scoringRule: v });
+  const setSectionScoring = (
+    updater: SectionScoringConfig | ((prev: SectionScoringConfig) => SectionScoringConfig)
+  ) =>
+    setDraft((prev) =>
+      updateDraftConfig(prev, {
+        sectionScoring:
+          typeof updater === 'function' ? updater(prev.config.sectionScoring) : updater,
+      })
+    );
+  const setExamThemeId = (v: string) => patchConfig({ examThemeId: v });
+  const setAllowStudentTheme = (v: boolean) => patchConfig({ allowStudentTheme: v });
+  const setQuestions = (updater: Question[] | ((prev: Question[]) => Question[])) =>
+    setDraft((prev) => {
+      const nextQs = typeof updater === 'function' ? updater(prev.questions) : updater;
+      return {
+        ...prev,
+        questions: nextQs,
+        passages: syncLegacyPassages(prev.passageGroups, nextQs),
+      };
+    });
+
+  // New Section / Passage Group quick composer state in Step 2
+  const [newSectionTitle, setNewSectionTitle] = useState('');
+  const [newSectionDesc, setNewSectionDesc] = useState('');
+  const [newPassageTitle, setNewPassageTitle] = useState('');
+  const [newPassageContent, setNewPassageContent] = useState('');
+  const [newPassageSectionId, setNewPassageSectionId] = useState('');
+  const [newPassageShuffleInner, setNewPassageShuffleInner] = useState(false);
+
   const [codeCheck, setCodeCheck] = useState<CodeAvailabilityResponse | null>(null);
   const [checkingCode, setCheckingCode] = useState(false);
-
-  const [durationMinutes, setDurationMinutes] = useState(45);
-  const [shuffleQuestions, setShuffleQuestions] = useState(true);
-  const [shuffleOptions, setShuffleOptions] = useState(true);
-  const [shuffleTfItems, setShuffleTfItems] = useState(false);
-  const [requireLogin, setRequireLogin] = useState(false);
-  const [askClassName, setAskClassName] = useState(true);
-  const [maxAttempts, setMaxAttempts] = useState(0);
-  const [visibility, setVisibility] = useState<Visibility>('LINK_ONLY');
-  const [examMode, setExamMode] = useState<ExamMode>('EXAM');
-  const [reviewPolicy, setReviewPolicy] = useState<ReviewPolicy>('IMMEDIATE_FULL');
-  const [leaderboardConfig, setLeaderboardConfig] = useState<LeaderboardConfig>(
-    DEFAULT_LEADERBOARD_CONFIG
-  );
-  const [rankingCriteria, setRankingCriteria] = useState<RankingCriterion[]>(
-    DEFAULT_RANKING_CRITERIA
-  );
-  const [subExamConfig, setSubExamConfig] = useState<SubExamConfig>(DEFAULT_SUB_EXAM_CONFIG);
   const [redrawingFixed, setRedrawingFixed] = useState(false);
-  const [accessPassword, setAccessPassword] = useState('');
-  const [availableFrom, setAvailableFrom] = useState('');
-  const [availableTo, setAvailableTo] = useState('');
-  const [antiCheat, setAntiCheat] = useState<AntiCheatConfig>(DEFAULT_ANTI_CHEAT);
-  const [scoringRule, setScoringRule] = useState<ScoringRule>(DEFAULT_SCORING_RULE);
-  const [sectionScoring, setSectionScoring] = useState<SectionScoringConfig>(
-    DEFAULT_SECTION_SCORING_CONFIG
-  );
-  const [questions, setQuestions] = useState<Question[]>([]);
-  const [passages, setPassages] = useState<ReadingPassage[]>([]);
   const [banks, setBanks] = useState<QuestionBank[]>([]);
   const [bountyPool, setBountyPool] = useState<ExamBountyPoolV7>(DEFAULT_EXAM_BOUNTY_POOL);
   const [lockedBountyFunded, setLockedBountyFunded] = useState<number>(0);
   const [lockedBountyFundedMld, setLockedBountyFundedMld] = useState<number>(0);
-  const [examThemeId, setExamThemeId] = useState<string>('exam_theme_default');
-  const [allowStudentTheme, setAllowStudentTheme] = useState<boolean>(true);
+
+  const questionSectionLookup = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of sections) {
+      for (const qid of s.question_ids) {
+        map.set(qid, s.id);
+      }
+    }
+    return map;
+  }, [sections]);
 
   // Batch point setter per Part
   const [batchPoints, setBatchPoints] = useState<Record<ExamSection, string>>({
@@ -232,9 +338,10 @@ export function ExamCreatorPage() {
     overscan: 4,
   });
 
-  // Honor ?mode=upload deep link (e.g. from Ctrl+K "Tạo đề từ File (Kéo-thả)")
+  // Honor ?mode=upload deep link -> jump cleanly to Step 2 Upload tab inside the Unified Studio!
   useEffect(() => {
     if (searchParams.get('mode') !== 'upload') return;
+    setStudioStep(2);
     setActiveTab('upload');
     setUploadHighlight(true);
     const scrollTimer = window.setTimeout(() => {
@@ -262,58 +369,7 @@ export function ExamCreatorPage() {
       try {
         const res = await api.get<Exam>(`/api/exams/${id}`);
         if (!active) return;
-        setTitle(res.title || '');
-        setSubject(res.subject || '');
-        setGrade(res.grade_level || res.grade || '');
-        setOrganization(res.organization || '');
-        setSchoolYear(res.school_year || '');
-        setOriginalCode(res.original_code || '');
-        setDescription(res.description || '');
-        setCustomSlug(res.custom_slug || res.share_code || '');
-        setPassages(Array.isArray(res.passages) ? res.passages : []);
-        setDurationMinutes(res.duration_minutes ?? 45);
-        setShuffleQuestions(res.shuffle_questions ?? true);
-        setShuffleOptions(res.shuffle_options ?? true);
-        setShuffleTfItems(res.shuffle_true_false_items ?? false);
-        setRequireLogin(res.require_login ?? false);
-        setAskClassName(res.ask_class_name ?? true);
-        setMaxAttempts(res.max_attempts ?? 0);
-        setVisibility(res.visibility || 'LINK_ONLY');
-        setExamMode(res.exam_mode || 'EXAM');
-        setReviewPolicy(
-          res.review_policy ||
-            (res.show_result_immediately === false ? 'SCORE_ONLY' : 'IMMEDIATE_FULL')
-        );
-        const resolvedCriteria =
-          Array.isArray(res.ranking_criteria) && res.ranking_criteria.length > 0
-            ? normalizeRankingCriteria(res.ranking_criteria)
-            : Array.isArray(res.leaderboard_config?.ranking_criteria) &&
-                res.leaderboard_config.ranking_criteria.length > 0
-              ? normalizeRankingCriteria(res.leaderboard_config.ranking_criteria)
-              : [...DEFAULT_RANKING_CRITERIA];
-        setRankingCriteria(resolvedCriteria);
-        setLeaderboardConfig({
-          enabled: res.leaderboard_config?.enabled ?? res.leaderboard_public ?? true,
-          priority_order: rankingCriteriaToLegacyPriority(resolvedCriteria),
-          tie_breaker:
-            resolvedCriteria.includes('earliest_submit') &&
-            !resolvedCriteria.includes('fastest_time')
-              ? 'submitted_asc'
-              : 'duration_asc',
-          ranking_criteria: resolvedCriteria,
-        });
-        if (res.sub_exam_config) {
-          setSubExamConfig({
-            ...DEFAULT_SUB_EXAM_CONFIG,
-            ...res.sub_exam_config,
-            group_counts: res.sub_exam_config.group_counts || [],
-            fixed_question_ids: res.sub_exam_config.fixed_question_ids || [],
-          });
-        }
-        setAvailableFrom(res.available_from ? res.available_from.slice(0, 16) : '');
-        setAvailableTo(res.available_to ? res.available_to.slice(0, 16) : '');
-        setExamThemeId(res.exam_theme_id || 'exam_theme_default');
-        setAllowStudentTheme(res.allow_student_theme !== false);
+        setDraft(hydrateDraftFromExam(res));
         if (res.bounty_pool) {
           const bp = res.bounty_pool as ExamBountyPoolV7;
           setBountyPool({
@@ -328,20 +384,6 @@ export function ExamCreatorPage() {
           setLockedBountyFunded(0);
           setLockedBountyFundedMld(0);
         }
-        if (res.anti_cheat_config) setAntiCheat(res.anti_cheat_config);
-        if (res.scoring_rule) setScoringRule(res.scoring_rule);
-        if (res.section_scoring) {
-          setSectionScoring(res.section_scoring);
-        } else if (res.scoring_rule?.true_false_points_centi?.length === 5) {
-          const tiersMilli = res.scoring_rule.true_false_points_centi.map(
-            (c) => Math.round(c * 10)
-          ) as [number, number, number, number, number];
-          setSectionScoring((prev) => ({
-            ...prev,
-            tf_tiers_milli: tiersMilli,
-          }));
-        }
-        setQuestions(Array.isArray(res.questions) ? res.questions : []);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'Không tải được đề thi.');
       } finally {
@@ -379,12 +421,23 @@ export function ExamCreatorPage() {
     };
   }, [customSlug, id]);
 
-  const handleDownloadTemplate = async (format: 'docx' | 'xlsx' | 'json') => {
+  const handleDownloadTemplate = async (format: 'docx' | 'docx-sections' | 'xlsx' | 'json') => {
     setDownloadingTemplate(format);
     try {
-      const blob = await downloadExamTemplate(format);
-      triggerDownload(blob, `mau-de-thi-metalearn-a50.${format}`);
-      toast.success(`Đã tải tệp mẫu .${format.toUpperCase()} chuẩn Bộ GD&ĐT!`);
+      const blob =
+        format === 'docx-sections'
+          ? await api.downloadBlob('/api/exams/templates/docx-sections')
+          : await downloadExamTemplate(format);
+      const fname =
+        format === 'docx-sections'
+          ? 'mau-de-thi-phan-va-bai-doc-metalearn.docx'
+          : `mau-de-thi-metalearn-a50.${format}`;
+      triggerDownload(blob, fname);
+      toast.success(
+        format === 'docx-sections'
+          ? 'Đã tải file mẫu (.docx) có Phần thi & Bài đọc hiểu / Cloze Test!'
+          : `Đã tải tệp mẫu .${format.toUpperCase()} chuẩn Bộ GD&ĐT!`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Không tải được tệp mẫu.');
     } finally {
@@ -435,9 +488,21 @@ export function ExamCreatorPage() {
     try {
       const hasZip = files.some((f) => f.name.toLowerCase().endsWith('.zip'));
       if (hasZip && files.length === 1) {
-        const res = await parseExamFileV2(files[0], autoEnrichOnImport);
+        const res = (await parseExamFileV2(files[0], autoEnrichOnImport)) as unknown as {
+          metadata?: ExamParseV2Metadata;
+          sections?: ExamSectionDef[];
+          passage_groups?: ExamPassageGroup[];
+          passages?: ReadingPassage[];
+          questions?: Question[];
+          warnings?: string[];
+          extracted_media_count?: number;
+          missing_fields?: string[];
+        };
         setImportPreview({
           metadata: res.metadata,
+          sections: Array.isArray(res.sections) ? res.sections : [],
+          passage_groups: Array.isArray(res.passage_groups) ? res.passage_groups : [],
+          passages: Array.isArray(res.passages) ? res.passages : [],
           questions: Array.isArray(res.questions) ? res.questions : [],
           warnings: Array.isArray(res.warnings) ? res.warnings : [],
           extracted_media_count: res.extracted_media_count || 0,
@@ -448,24 +513,36 @@ export function ExamCreatorPage() {
         return;
       }
 
-      const draft = await ingestExamFiles(files, {
+      const parsedDraft = await ingestExamFiles(files, {
         onProgress: setIngestProgress,
         signal: ctrl.signal,
         subjectHint: subject,
       });
 
       // Fallback cleanly to server parser if a single non-text file yielded 0 local questions
-      if (draft.questions.length === 0 && files.length === 1 && navigator.onLine) {
+      if (parsedDraft.questions.length === 0 && files.length === 1 && navigator.onLine) {
         try {
           setIngestProgress({
             stage: 'ast_parse',
             percent: 90,
             message: 'Đang dùng máy chủ phân tích sâu định dạng tệp...',
           });
-          const res = await parseExamFileV2(files[0], autoEnrichOnImport);
+          const res = (await parseExamFileV2(files[0], autoEnrichOnImport)) as unknown as {
+            metadata?: ExamParseV2Metadata;
+            sections?: ExamSectionDef[];
+            passage_groups?: ExamPassageGroup[];
+            passages?: ReadingPassage[];
+            questions?: Question[];
+            warnings?: string[];
+            extracted_media_count?: number;
+            missing_fields?: string[];
+          };
           if (Array.isArray(res.questions) && res.questions.length > 0) {
             setImportPreview({
               metadata: res.metadata,
+              sections: Array.isArray(res.sections) ? res.sections : [],
+              passage_groups: Array.isArray(res.passage_groups) ? res.passage_groups : [],
+              passages: Array.isArray(res.passages) ? res.passages : [],
               questions: res.questions,
               warnings: Array.isArray(res.warnings) ? res.warnings : [],
               extracted_media_count: res.extracted_media_count || 0,
@@ -480,11 +557,20 @@ export function ExamCreatorPage() {
         }
       }
 
-      setAutoBuiltDraft(draft);
+      // Unified Studio: Open ImportPreviewModal directly inside Step 2 (NEVER reset Step 1 settings!)
+      setImportPreview({
+        metadata: parsedDraft.metadata as unknown as ExamParseV2Metadata,
+        sections: parsedDraft.sections || [],
+        passage_groups: parsedDraft.passage_groups || [],
+        passages: parsedDraft.passages || [],
+        questions: parsedDraft.questions || [],
+        warnings: parsedDraft.warnings || [],
+        extracted_media_count: parsedDraft.extractedMedia.length,
+        confidence: parsedDraft.confidence,
+        source: files.map((f) => f.name).join(', '),
+      });
       toast.success(
-        `Đã tự động dựng ${draft.questions.length} câu hỏi (${draft.greenCount} chuẩn${
-          draft.yellowCount > 0 ? `, ${draft.yellowCount} cần kiểm tra` : ''
-        })!`
+        `Đã phân tích ${parsedDraft.questions.length} câu hỏi (${parsedDraft.sections?.length || 0} phần, ${parsedDraft.passage_groups?.length || 0} bài đọc) — toàn bộ cấu hình Bước 1 được giữ nguyên!`
       );
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
@@ -521,9 +607,21 @@ export function ExamCreatorPage() {
     }
     setParsing(true);
     try {
-      const draft = await ingestRawExamText(rawPaste, 'Văn bản dán trực tiếp');
-      setAutoBuiltDraft(draft);
-      toast.success(`Đã dựng cấu trúc ${draft.questions.length} câu hỏi trong trình duyệt!`);
+      const parsedDraft = await ingestRawExamText(rawPaste, 'Văn bản dán trực tiếp');
+      setImportPreview({
+        metadata: parsedDraft.metadata as unknown as ExamParseV2Metadata,
+        sections: parsedDraft.sections || [],
+        passage_groups: parsedDraft.passage_groups || [],
+        passages: parsedDraft.passages || [],
+        questions: parsedDraft.questions || [],
+        warnings: parsedDraft.warnings || [],
+        extracted_media_count: parsedDraft.extractedMedia.length,
+        confidence: parsedDraft.confidence,
+        source: 'Văn bản dán trực tiếp',
+      });
+      toast.success(
+        `Đã dựng cấu trúc ${parsedDraft.questions.length} câu hỏi (${parsedDraft.sections?.length || 0} phần, ${parsedDraft.passage_groups?.length || 0} bài đọc) — giữ nguyên cấu hình Bước 1!`
+      );
     } catch (err) {
       toast.error(toFriendlyErrorMessage(err, 'Không thể phân tích nội dung đề thi.'));
     } finally {
@@ -532,63 +630,76 @@ export function ExamCreatorPage() {
   };
 
   const applySplitViewPayload = (p: SplitViewPublishPayload) => {
-    if (p.metadata.title) setTitle(p.metadata.title);
-    if (p.metadata.subject) setSubject(p.metadata.subject);
-    if (p.metadata.grade) setGrade(p.metadata.grade);
-    if (p.metadata.organization) setOrganization(p.metadata.organization);
-    if (p.metadata.school_year) setSchoolYear(p.metadata.school_year);
-    if (p.metadata.original_code) setOriginalCode(p.metadata.original_code);
-    if (typeof p.metadata.duration_minutes === 'number') {
-      setDurationMinutes(Math.max(0, p.metadata.duration_minutes));
-    }
-    if (p.metadata.custom_slug) setCustomSlug(p.metadata.custom_slug);
-    setShuffleQuestions(p.metadata.shuffle_questions);
-    setShuffleOptions(p.metadata.shuffle_options);
-    setPassages(p.passages || []);
-    setQuestions(p.questions || []);
+    // Merge into unified ExamDraftStore WITHOUT overwriting teacher's Step 1 settings!
+    setDraft((prev) =>
+      mergeImportedIntoDraft(
+        prev,
+        {
+          metadata: p.metadata,
+          passages: p.passages || [],
+          questions: p.questions || [],
+        },
+        importMergeMode
+      )
+    );
     setAutoBuiltDraft(null);
+    setStudioStep(2);
     setActiveTab('manual');
-    toast.success(`Đã đưa ${p.questions.length} câu hỏi và siêu dữ liệu vào trình biên tập!`);
+    toast.success(
+      `Đã đưa ${p.questions.length} câu hỏi vào đề thi (toàn bộ cấu hình Bước 1 được bảo toàn)!`
+    );
   };
 
   const handleSplitViewPublishNow = async (p: SplitViewPublishPayload) => {
+    const merged = mergeImportedIntoDraft(
+      draft,
+      {
+        metadata: p.metadata,
+        passages: p.passages || [],
+        questions: p.questions || [],
+      },
+      importMergeMode
+    );
     const payload = JSON.parse(
       getWasmSync().exam_creator_op_json(
         'build_save_payload',
         JSON.stringify({
-          title: p.metadata.title || title || 'Đề thi mới',
-          subject: p.metadata.subject || subject || '',
-          grade: p.metadata.grade || grade || '',
-          organization: p.metadata.organization || organization || '',
-          schoolYear: p.metadata.school_year || schoolYear || '',
-          originalCode: p.metadata.original_code || originalCode || '',
-          description,
-          durationMinutes: Number(p.metadata.duration_minutes ?? durationMinutes) || 0,
-          shuffleQuestions: p.metadata.shuffle_questions,
-          shuffleOptions: p.metadata.shuffle_options,
-          shuffleTfItems,
-          requireLogin,
-          askClassName,
-          maxAttempts,
-          visibility,
-          examMode,
-          reviewPolicy,
-          leaderboardConfig,
-          subExamConfig,
-          antiCheat,
-          scoringRule,
-          sectionScoring,
-          examThemeId,
-          allowStudentTheme,
-          passages: p.passages || [],
-          questions: p.questions,
-          customSlug: p.metadata.custom_slug || '',
+          title: merged.config.title || p.metadata.title || 'Đề thi mới',
+          subject: merged.config.subject || p.metadata.subject || '',
+          grade: merged.config.grade || p.metadata.grade || '',
+          organization: merged.config.organization || p.metadata.organization || '',
+          schoolYear: merged.config.schoolYear || p.metadata.school_year || '',
+          originalCode: merged.config.originalCode || p.metadata.original_code || '',
+          description: merged.config.description,
+          durationMinutes: Number(merged.config.durationMinutes) || 0,
+          shuffleQuestions: merged.config.shuffleQuestions,
+          shuffleOptions: merged.config.shuffleOptions,
+          shuffleTfItems: merged.config.shuffleTfItems,
+          requireLogin: merged.config.requireLogin,
+          askClassName: merged.config.askClassName,
+          maxAttempts: merged.config.maxAttempts,
+          visibility: merged.config.visibility,
+          examMode: merged.config.examMode,
+          reviewPolicy: merged.config.reviewPolicy,
+          leaderboardConfig: merged.config.leaderboardConfig,
+          subExamConfig: merged.config.subExamConfig,
+          antiCheat: merged.config.antiCheat,
+          scoringRule: merged.config.scoringRule,
+          sectionScoring: merged.config.sectionScoring,
+          examThemeId: merged.config.examThemeId,
+          allowStudentTheme: merged.config.allowStudentTheme,
+          passages: merged.passages,
+          questions: merged.questions,
+          customSlug: merged.config.customSlug || p.metadata.custom_slug || '',
         })
       )
     ) as Record<string, unknown>;
+    payload.sections = merged.sections;
+    payload.passage_groups = merged.passageGroups;
+    payload.anti_cheat_config = merged.config.antiCheat;
 
     const created = await api.post<Exam & { code?: string }>('/api/exams', payload);
-    const resolvedCode = created?.share_code || created?.code || p.metadata.custom_slug || '';
+    const resolvedCode = created?.share_code || created?.code || merged.config.customSlug || '';
     awardMetaLearnCoin({
       reason: 'create_content',
       idempotencyKey: `create_exam_${created?.id || Date.now()}`,
@@ -598,24 +709,9 @@ export function ExamCreatorPage() {
     setPublishedModal({
       title: String(payload.title),
       shareCode: resolvedCode,
-      questionCount: p.questions.length,
+      questionCount: merged.questions.length,
     });
     toast.success('Đã xuất bản đề thi & tạo phòng thi thành công!');
-  };
-
-  const applyImportMetadata = (meta?: ExamParseV2Metadata) => {
-    if (!meta) return;
-    if (meta.title && (!title.trim() || !isEditing)) setTitle(meta.title);
-    if (meta.subject) setSubject(meta.subject);
-    if (meta.grade_level) setGrade(meta.grade_level);
-    if (meta.description) setDescription(meta.description);
-    if (meta.custom_slug) setCustomSlug(meta.custom_slug);
-    if (typeof meta.duration_minutes === 'number') setDurationMinutes(Math.max(0, meta.duration_minutes));
-    if (meta.mode) setExamMode(meta.mode);
-    if (meta.review_policy) setReviewPolicy(meta.review_policy);
-    if (meta.sub_exam_config) {
-      setSubExamConfig((prev) => ({ ...prev, ...meta.sub_exam_config! }));
-    }
   };
 
   const handleGenerateAi = async () => {
@@ -850,6 +946,11 @@ export function ExamCreatorPage() {
       if (accessPassword.trim()) {
         payload.access_password = accessPassword.trim();
       }
+      // Always attach v8 hierarchical sections, passage_groups, and full anti-cheat guard config
+      payload.sections = sections;
+      payload.passage_groups = passageGroups;
+      payload.passages = syncLegacyPassages(passageGroups, questions);
+      payload.anti_cheat_config = antiCheat;
       const cleanRankingCriteria = normalizeRankingCriteria(rankingCriteria);
       payload.ranking_criteria = cleanRankingCriteria;
       payload.leaderboard_public = leaderboardConfig.enabled;
@@ -1002,54 +1103,71 @@ export function ExamCreatorPage() {
           </div>
         </div>
 
-        {/* 3 Official Template Downloads Strip */}
-        <div className="card border-accent-200/80 bg-accent-50/40 p-4 dark:border-accent-900/60 dark:bg-accent-950/25">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-ink">
-                Tải bộ tệp mẫu nhập đề chính thức
-              </h2>
-              <p className="text-xs text-ink-muted">
-                Điền sẵn cấu trúc Phần I / II / III, điểm câu hỏi và siêu dữ liệu để tải lên 1 chạm.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => handleDownloadTemplate('docx')}
-                disabled={downloadingTemplate !== null}
-                className="btn-secondary px-3 py-1.5 text-xs"
-              >
-                <FileText className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                {downloadingTemplate === 'docx' ? 'Đang tải...' : 'Word (.docx) có ảnh mẫu'}
-                <Download className="h-3 w-3 opacity-60" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDownloadTemplate('xlsx')}
-                disabled={downloadingTemplate !== null}
-                className="btn-secondary px-3 py-1.5 text-xs"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                {downloadingTemplate === 'xlsx' ? 'Đang tải...' : 'Excel (.xlsx) 2 sheet'}
-                <Download className="h-3 w-3 opacity-60" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDownloadTemplate('json')}
-                disabled={downloadingTemplate !== null}
-                className="btn-secondary px-3 py-1.5 text-xs"
-              >
-                <FileCode2 className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-                {downloadingTemplate === 'json' ? 'Đang tải...' : 'Tệp dữ liệu (.json)'}
-                <Download className="h-3 w-3 opacity-60" />
-              </button>
-            </div>
+        {/* Unified 3-Step Exam Studio Stepper (Shares ONE authoritative ExamDraftStore) */}
+        <div className="card p-2">
+          <div className="grid gap-2 sm:grid-cols-3">
+            {[
+              {
+                step: 1 as ExamStudioStep,
+                title: 'Bước 1: Thông tin & Cấu hình thi',
+                subtitle: `${durationMinutes === 0 ? 'Không giới hạn' : `${durationMinutes} phút`} · ${
+                  shuffleQuestions ? 'Có trộn đề' : 'Giữ nguyên thứ tự'
+                } · ${antiCheat.enabled ? 'Giám sát bật' : 'Tự do'}`,
+                icon: SlidersHorizontal,
+              },
+              {
+                step: 2 as ExamStudioStep,
+                title: 'Bước 2: Nội dung & Phần thi',
+                subtitle: `${questions.length} câu · ${sections.length} phần · ${passageGroups.length} bài đọc`,
+                icon: Edit3,
+              },
+              {
+                step: 3 as ExamStudioStep,
+                title: 'Bước 3: Xem trước & Xuất bản',
+                subtitle: 'Xem trước như thí sinh, kiểm tra watermark & đồng hồ',
+                icon: Eye,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = studioStep === item.step;
+              return (
+                <button
+                  key={item.step}
+                  type="button"
+                  onClick={() => setStudioStep(item.step)}
+                  className={`flex items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-all ${
+                    active
+                      ? 'border-accent-500 bg-accent-50/70 shadow-sm dark:bg-accent-950/35'
+                      : 'border-transparent bg-surface-muted/40 hover:border-line hover:bg-surface-muted/80'
+                  }`}
+                >
+                  <span
+                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                      active
+                        ? 'bg-accent-600 text-white'
+                        : 'bg-surface text-ink-muted border border-line'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`truncate text-xs font-bold ${
+                        active ? 'text-accent-700 dark:text-accent-300' : 'text-ink'
+                      }`}
+                    >
+                      {item.title}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-ink-muted">{item.subtitle}</p>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Metadata & Settings */}
-        <div className="card space-y-5 p-5">
+        {/* STEP 1: Metadata & Settings */}
+        <div className={studioStep === 1 ? 'card space-y-5 p-5' : 'hidden'}>
           <div className="grid gap-4 md:grid-cols-4">
             <div className="md:col-span-2">
               <label className="label">Tiêu đề đề thi</label>
@@ -1633,7 +1751,43 @@ export function ExamCreatorPage() {
                       setAntiCheat({ ...antiCheat, block_copy_context: e.target.checked })
                     }
                   />
-                  Chặn sao chép
+                  Chặn sao chép / dán / chuột phải
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={antiCheat.detect_devtools_shortcuts !== false}
+                    onChange={(e) =>
+                      setAntiCheat({
+                        ...antiCheat,
+                        detect_devtools_shortcuts: e.target.checked,
+                      })
+                    }
+                  />
+                  Chặn phím tắt DevTools & chụp màn hình
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={antiCheat.show_watermark !== false}
+                    onChange={(e) =>
+                      setAntiCheat({ ...antiCheat, show_watermark: e.target.checked })
+                    }
+                  />
+                  Hiển thị Watermark danh tính thí sinh
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={antiCheat.enforce_single_session !== false}
+                    onChange={(e) =>
+                      setAntiCheat({
+                        ...antiCheat,
+                        enforce_single_session: e.target.checked,
+                      })
+                    }
+                  />
+                  Khóa 1 phiên duy nhất (chặn mở 2 tab/thiết bị)
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-4 pt-1">
@@ -1651,6 +1805,20 @@ export function ExamCreatorPage() {
                     }}
                   />
                 </label>
+                <label className="inline-flex items-center gap-1.5">
+                  Ân hạn nộp bài (giây):
+                  <input
+                    type="number"
+                    min={5}
+                    max={300}
+                    className="input w-16 py-1 font-mono text-xs"
+                    value={antiCheat.grace_buffer_seconds ?? 15}
+                    onChange={(e) => {
+                      const v = Math.max(5, Math.min(300, Number(e.target.value) || 15));
+                      setAntiCheat({ ...antiCheat, grace_buffer_seconds: v });
+                    }}
+                  />
+                </label>
                 <label className="inline-flex cursor-pointer items-center gap-1.5">
                   <input
                     type="checkbox"
@@ -1660,6 +1828,19 @@ export function ExamCreatorPage() {
                     }
                   />
                   Tự nộp bài khi vượt ngưỡng
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(antiCheat.strict_timer_reject_late)}
+                    onChange={(e) =>
+                      setAntiCheat({
+                        ...antiCheat,
+                        strict_timer_reject_late: e.target.checked,
+                      })
+                    }
+                  />
+                  Từ chối bài nộp trễ quá ân hạn
                 </label>
               </div>
             </div>
@@ -1673,33 +1854,122 @@ export function ExamCreatorPage() {
             lockedFundedMld={lockedBountyFundedMld}
             onChange={setBountyPool}
           />
+
+          <div className="flex items-center justify-end border-t border-line pt-4">
+            <button
+              type="button"
+              onClick={() => setStudioStep(2)}
+              className="btn-accent text-xs"
+            >
+              Tiếp tục sang Bước 2: Nội dung & Phần thi
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
-        {/* 3-Way Creator Tabs */}
-        <div className="flex flex-wrap gap-1 border-b border-line">
-          {[
-            { id: 'upload' as CreatorTab, label: 'Nhập tệp thông minh (Word/Excel/PDF/Ảnh/ZIP)', icon: FileUp },
-            { id: 'ai' as CreatorTab, label: 'Sinh đề bằng AI', icon: Sparkles },
-            { id: 'manual' as CreatorTab, label: `Biên tập câu hỏi (${questions.length})`, icon: Edit3 },
-          ].map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setActiveTab(t.id)}
-                className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
-                  activeTab === t.id
-                    ? 'border-accent-600 text-accent-600 dark:border-accent-400 dark:text-accent-400'
-                    : 'border-transparent text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
+        {/* STEP 2: Content, Sections, Passage Groups & Direct File Import (Never Resets Step 1 Config!) */}
+        <div className={studioStep === 2 ? 'space-y-6' : 'hidden'}>
+          {/* Official Template Downloads + Syntax Guide Strip */}
+          <div className="card border-accent-200/80 bg-accent-50/40 p-4 dark:border-accent-900/60 dark:bg-accent-950/25 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-ink">
+                  Nhập trực tiếp vào đề thi đang mở (giữ nguyên toàn bộ cấu hình Bước 1)
+                </h2>
+                <p className="text-xs text-ink-muted">
+                  Tải tệp mẫu hoặc dùng thẻ <code className="font-mono font-semibold">[PHAN: Tên phần]</code> và{' '}
+                  <code className="font-mono font-semibold">[DOAN_VAN]...[/DOAN_VAN]</code> (thêm{' '}
+                  <code className="font-mono font-semibold">khoa_thu_tu</code> cho Cloze Test hoặc{' '}
+                  <code className="font-mono font-semibold">shuffle=true</code> cho Đọc hiểu).
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadTemplate('docx-sections')}
+                  disabled={downloadingTemplate !== null}
+                  className="btn-accent px-3 py-1.5 text-xs"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  {downloadingTemplate === 'docx-sections'
+                    ? 'Đang tải...'
+                    : 'Tải file mẫu (.docx) có Phần & Bài đọc'}
+                  <Download className="h-3 w-3 opacity-80" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadTemplate('docx')}
+                  disabled={downloadingTemplate !== null}
+                  className="btn-secondary px-3 py-1.5 text-xs"
+                >
+                  <FileText className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  {downloadingTemplate === 'docx' ? 'Đang tải...' : 'Word (.docx) A50'}
+                  <Download className="h-3 w-3 opacity-60" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadTemplate('xlsx')}
+                  disabled={downloadingTemplate !== null}
+                  className="btn-secondary px-3 py-1.5 text-xs"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  {downloadingTemplate === 'xlsx' ? 'Đang tải...' : 'Excel (.xlsx)'}
+                  <Download className="h-3 w-3 opacity-60" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadTemplate('json')}
+                  disabled={downloadingTemplate !== null}
+                  className="btn-secondary px-3 py-1.5 text-xs"
+                >
+                  <FileCode2 className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                  {downloadingTemplate === 'json' ? 'Đang tải...' : 'Dữ liệu (.json)'}
+                  <Download className="h-3 w-3 opacity-60" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 3-Way Authoring Tabs inside Step 2 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line">
+            <div className="flex flex-wrap gap-1">
+              {[
+                { id: 'upload' as CreatorTab, label: 'Nhập tệp thông minh (Word/Excel/PDF/Ảnh)', icon: FileUp },
+                { id: 'ai' as CreatorTab, label: 'Sinh đề bằng AI', icon: Sparkles },
+                { id: 'manual' as CreatorTab, label: `Biên tập trực tiếp (${questions.length})`, icon: Edit3 },
+              ].map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setActiveTab(t.id)}
+                    className={`inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+                      activeTab === t.id
+                        ? 'border-accent-600 text-accent-600 dark:border-accent-400 dark:text-accent-400'
+                        : 'border-transparent text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
+            {questions.length > 0 && (
+              <div className="flex items-center gap-1.5 pb-2 text-xs">
+                <span className="text-ink-muted">Khi nhập tệp:</span>
+                <select
+                  className="rounded-lg border border-line bg-surface px-2 py-1 text-xs font-medium text-ink"
+                  value={importMergeMode}
+                  onChange={(e) => setImportMergeMode(e.target.value as ImportMergeMode)}
+                >
+                  <option value="append">Nối thêm câu hỏi</option>
+                  <option value="replace">Thay thế câu hỏi (giữ cấu hình)</option>
+                </select>
+              </div>
+            )}
+          </div>
 
         {activeTab === 'upload' && (
           <div className="card space-y-4 p-5">
@@ -1838,8 +2108,263 @@ export function ExamCreatorPage() {
           </div>
         )}
 
-        {/* Batch Points Per Part + Questions List */}
-        <section className="space-y-4">
+          {/* Multi-Section & Passage-Group Manager inside Step 2 */}
+          <div className="grid gap-4 lg:grid-cols-2">
+            {/* Sections Manager */}
+            <div className="card space-y-3 p-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-ink">
+                  <Layers className="h-4 w-4 text-accent-600" />
+                  <span>Các Phần thi tùy chỉnh ({sections.length})</span>
+                </div>
+                <span className="text-[11px] text-ink-muted">Thẻ Word: [PHAN: Tên phần]</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  className="input flex-1 py-1.5 text-xs"
+                  value={newSectionTitle}
+                  onChange={(e) => setNewSectionTitle(e.target.value)}
+                  placeholder="VD: Phần 1 — Ngữ pháp & Từ vựng"
+                />
+                <input
+                  className="input w-44 py-1.5 text-xs"
+                  value={newSectionDesc}
+                  onChange={(e) => setNewSectionDesc(e.target.value)}
+                  placeholder="Mô tả ngắn (tùy chọn)"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newSectionTitle.trim()) {
+                      toast.warning('Nhập tên Phần thi trước khi thêm.');
+                      return;
+                    }
+                    setDraft((prev) => addSectionToDraft(prev, newSectionTitle, newSectionDesc));
+                    setNewSectionTitle('');
+                    setNewSectionDesc('');
+                  }}
+                  className="btn-secondary px-3 py-1.5 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Thêm Phần
+                </button>
+              </div>
+              {sections.length > 0 && (
+                <div className="space-y-1.5">
+                  {sections.map((sec, sIdx) => (
+                    <div
+                      key={sec.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-muted/40 px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-semibold text-ink">
+                          {sIdx + 1}. {sec.title}{' '}
+                          <span className="font-normal text-ink-muted">
+                            ({sec.question_ids.length} câu)
+                          </span>
+                        </p>
+                        {sec.description && (
+                          <p className="truncate text-[11px] text-ink-muted">{sec.description}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <label className="inline-flex cursor-pointer items-center gap-1 text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={sec.shuffle_items}
+                            onChange={(e) =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                sections: prev.sections.map((item) =>
+                                  item.id === sec.id
+                                    ? { ...item, shuffle_items: e.target.checked }
+                                    : item
+                                ),
+                              }))
+                            }
+                          />
+                          Trộn trong phần
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              sections: prev.sections
+                                .filter((item) => item.id !== sec.id)
+                                .map((item, i) => ({ ...item, order: i })),
+                            }))
+                          }
+                          className="rounded p-1 text-rose-500 hover:bg-rose-500/10"
+                          title="Xóa Phần thi"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Passage Groups Manager (Reading Comprehension & Cloze Test) */}
+            <div className="card space-y-3 p-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-ink">
+                  <BookOpen className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>Nhóm Bài đọc / Cloze Test ({passageGroups.length})</span>
+                </div>
+                <span className="text-[11px] text-ink-muted">[DOAN_VAN]...[/DOAN_VAN]</span>
+              </div>
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    className="input flex-1 py-1.5 text-xs"
+                    value={newPassageTitle}
+                    onChange={(e) => setNewPassageTitle(e.target.value)}
+                    placeholder="Tiêu đề bài đọc (VD: Bài đọc 1 — Cloze Test)"
+                  />
+                  {sections.length > 0 && (
+                    <select
+                      className="input w-40 py-1.5 text-xs"
+                      value={newPassageSectionId}
+                      onChange={(e) => setNewPassageSectionId(e.target.value)}
+                    >
+                      <option value="">Không gắn phần</option>
+                      {sections.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.title}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <textarea
+                  className="input min-h-[68px] text-xs"
+                  value={newPassageContent}
+                  onChange={(e) => setNewPassageContent(e.target.value)}
+                  placeholder="Nhập nội dung đoạn văn đọc hiểu hoặc đoạn điền từ (1) ____ (2) ____ (hỗ trợ Markdown & LaTeX)..."
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-secondary">
+                    <input
+                      type="checkbox"
+                      checked={newPassageShuffleInner}
+                      onChange={(e) => setNewPassageShuffleInner(e.target.checked)}
+                    />
+                    <span>
+                      {newPassageShuffleInner
+                        ? 'Cho phép trộn câu con (Đọc hiểu ý chính)'
+                        : 'Khóa thứ tự câu con (Cloze Test (1)...(2)...)'}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!newPassageContent.trim()) {
+                        toast.warning('Nhập nội dung đoạn văn trước khi thêm.');
+                        return;
+                      }
+                      setDraft((prev) =>
+                        addPassageGroupToDraft(prev, {
+                          title: newPassageTitle,
+                          passageContent: newPassageContent,
+                          sectionId: newPassageSectionId || null,
+                          shuffleInnerQuestions: newPassageShuffleInner,
+                        }).state
+                      );
+                      setNewPassageTitle('');
+                      setNewPassageContent('');
+                      setNewPassageShuffleInner(false);
+                      toast.success('Đã thêm nhóm Bài đọc — bạn có thể gắn các câu hỏi con ngay bên dưới!');
+                    }}
+                    className="btn-secondary px-3 py-1.5 text-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Thêm Bài đọc
+                  </button>
+                </div>
+              </div>
+              {passageGroups.length > 0 && (
+                <div className="space-y-1.5">
+                  {passageGroups.map((pg) => (
+                    <div
+                      key={pg.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-300/50 bg-indigo-50/40 px-3 py-2 dark:border-indigo-800/50 dark:bg-indigo-950/25"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-semibold text-ink">
+                          {pg.title}{' '}
+                          <span className="font-normal text-ink-muted">
+                            ({pg.question_ids.length} câu gắn liền)
+                          </span>
+                        </p>
+                        <p className="line-clamp-1 text-[11px] text-ink-muted">
+                          {pg.passage_content}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              passageGroups: prev.passageGroups.map((item) =>
+                                item.id === pg.id
+                                  ? {
+                                      ...item,
+                                      shuffle_inner_questions: !item.shuffle_inner_questions,
+                                    }
+                                  : item
+                              ),
+                            }))
+                          }
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold ${
+                            pg.shuffle_inner_questions
+                              ? 'border-emerald-400/60 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                              : 'border-amber-400/60 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                          }`}
+                          title="Bật cho bài Đọc hiểu ý chính; Khóa cho bài Cloze Test (1)...(2)..."
+                        >
+                          {pg.shuffle_inner_questions ? (
+                            <>
+                              <Unlock className="h-3 w-3" /> Trộn câu con
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="h-3 w-3" /> Khóa Cloze
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => {
+                              const nextPgs = prev.passageGroups.filter((p) => p.id !== pg.id);
+                              const nextQs = prev.questions.map((q) =>
+                                q.passage_id === pg.id ? { ...q, passage_id: null } : q
+                              );
+                              return {
+                                ...prev,
+                                passageGroups: nextPgs,
+                                questions: nextQs,
+                                passages: syncLegacyPassages(nextPgs, nextQs),
+                              };
+                            })
+                          }
+                          className="rounded p-1 text-rose-500 hover:bg-rose-500/10"
+                          title="Xóa Bài đọc"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Batch Points Per Part + Questions List */}
+          <section className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold text-ink">
               Danh sách câu hỏi ({questions.length})
@@ -1970,6 +2495,15 @@ export function ExamCreatorPage() {
                         <ExamQuestionEditor
                           question={q}
                           index={vRow.index}
+                          sections={sections}
+                          passageGroups={passageGroups}
+                          currentSectionId={questionSectionLookup.get(q.id) ?? null}
+                          onAssignSection={(secId) =>
+                            setDraft((prev) => assignQuestionToSection(prev, q.id, secId))
+                          }
+                          onAssignPassageGroup={(pgId) =>
+                            setDraft((prev) => assignQuestionToPassageGroup(prev, q.id, pgId))
+                          }
                           onChange={(updated) =>
                             setQuestions((prev) =>
                               prev.map((item, i) => (i === vRow.index ? updated : item))
@@ -1992,6 +2526,15 @@ export function ExamCreatorPage() {
                   key={q.id}
                   question={q}
                   index={idx}
+                  sections={sections}
+                  passageGroups={passageGroups}
+                  currentSectionId={questionSectionLookup.get(q.id) ?? null}
+                  onAssignSection={(secId) =>
+                    setDraft((prev) => assignQuestionToSection(prev, q.id, secId))
+                  }
+                  onAssignPassageGroup={(pgId) =>
+                    setDraft((prev) => assignQuestionToPassageGroup(prev, q.id, pgId))
+                  }
                   onChange={(updated) =>
                     setQuestions((prev) => prev.map((item, i) => (i === idx ? updated : item)))
                   }
@@ -2000,7 +2543,233 @@ export function ExamCreatorPage() {
               ))}
             </div>
           )}
-        </section>
+          </section>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+            <button
+              type="button"
+              onClick={() => setStudioStep(1)}
+              className="btn-secondary text-xs"
+            >
+              <ArrowLeft className="h-4 w-4" /> Quay lại Bước 1 (Cấu hình)
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioStep(3)}
+              className="btn-accent text-xs"
+            >
+              Tiếp tục sang Bước 3: Xem trước như thí sinh
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* STEP 3: Live Student-Perspective Preview & Publish */}
+        {studioStep === 3 && (
+          <div className="space-y-5">
+            {/* Exam Room Header Simulation */}
+            <div className="card relative overflow-hidden p-5">
+              {antiCheat.enabled && antiCheat.show_watermark !== false && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 grid grid-cols-3 gap-6 overflow-hidden opacity-[0.06] select-none"
+                >
+                  {Array.from({ length: 6 }).map((_, wi) => (
+                    <div
+                      key={wi}
+                      className="flex items-center justify-center -rotate-24 font-mono text-xs font-bold whitespace-nowrap text-ink"
+                    >
+                      {user?.full_name || 'Thí sinh mẫu'} · {customSlug || 'PREVIEW'}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="relative flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="badge-accent">Xem trước góc nhìn thí sinh</span>
+                    {subject && <span className="badge-neutral">{subject}</span>}
+                    {grade && <span className="badge-neutral">{grade}</span>}
+                    <span className="badge-neutral">{VISIBILITY_LABELS[visibility]}</span>
+                  </div>
+                  <h2 className="text-xl font-bold text-ink">
+                    {title.trim() || 'Chưa nhập tiêu đề đề thi'}
+                  </h2>
+                  {description && <p className="text-xs text-ink-muted">{description}</p>}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-surface-muted/60 px-3 py-2 font-mono font-bold text-ink">
+                    <Clock className="h-4 w-4 text-accent-600" />
+                    {durationMinutes === 0 ? 'Không giới hạn' : `${durationMinutes}:00`}
+                  </div>
+                  {antiCheat.enabled && (
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-50/70 px-3 py-2 font-semibold text-amber-800 dark:border-amber-700/50 dark:bg-amber-950/35 dark:text-amber-200">
+                      <ShieldAlert className="h-4 w-4" />
+                      Giám sát bật
+                      {antiCheat.require_fullscreen ? ' · Toàn màn hình' : ''}
+                      {antiCheat.show_watermark !== false ? ' · Watermark' : ''}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="relative mt-4 flex flex-wrap gap-2 text-xs">
+                <span className="badge-neutral">Tổng {questions.length} câu hỏi</span>
+                <span className="badge-neutral">
+                  {shuffleQuestions ? 'Trộn câu theo Phần & Giữ chặt Bài đọc' : 'Giữ nguyên thứ tự câu'}
+                </span>
+                <span className="badge-neutral">
+                  {shuffleOptions ? 'Trộn phương án A/B/C/D' : 'Giữ nguyên phương án'}
+                </span>
+                {sections.length > 0 && (
+                  <span className="badge-accent">{sections.length} Phần thi</span>
+                )}
+                {passageGroups.length > 0 && (
+                  <span className="badge-accent">{passageGroups.length} Nhóm bài đọc</span>
+                )}
+              </div>
+            </div>
+
+            {/* Live Student Question & Passage Rendering */}
+            {questions.length === 0 ? (
+              <div className="card-muted p-8 text-center text-sm text-ink-muted">
+                Đề thi chưa có câu hỏi nào. Hãy quay lại Bước 2 để nhập tệp hoặc soạn câu hỏi.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {(() => {
+                  const previewSections: Array<{
+                    id: string;
+                    title: string;
+                    description?: string;
+                    qs: Question[];
+                  }> =
+                    sections.length > 0
+                      ? [
+                          ...sections.map((s) => ({
+                            id: s.id,
+                            title: s.title,
+                            description: s.description,
+                            qs: questions.filter(
+                              (q) => questionSectionLookup.get(q.id) === s.id
+                            ),
+                          })),
+                          {
+                            id: '__unassigned__',
+                            title: 'Câu hỏi chưa gán Phần',
+                            qs: questions.filter((q) => !questionSectionLookup.has(q.id)),
+                          },
+                        ].filter((s) => s.qs.length > 0)
+                      : (['PART_I', 'PART_II', 'PART_III', 'PART_IV'] as ExamSection[])
+                          .map((sec) => ({
+                            id: sec,
+                            title: SECTION_LABELS[sec],
+                            qs: questions.filter((q) => (q.section || 'PART_I') === sec),
+                          }))
+                          .filter((s) => s.qs.length > 0);
+
+                  let runningNum = 0;
+                  return previewSections.map((sec) => (
+                    <div key={sec.id} className="space-y-3">
+                      <div className="rounded-xl border border-accent-200 bg-accent-50/60 px-4 py-2.5 text-sm font-semibold text-accent-900 dark:border-accent-900/60 dark:bg-accent-950/35 dark:text-accent-200">
+                        {sec.title} ({sec.qs.length} câu)
+                        {sec.description && (
+                          <p className="mt-0.5 text-xs font-normal text-ink-muted">
+                            {sec.description}
+                          </p>
+                        )}
+                      </div>
+
+                      {sec.qs.map((q, qLocalIdx) => {
+                        runningNum += 1;
+                        const prevPid = qLocalIdx > 0 ? sec.qs[qLocalIdx - 1]?.passage_id : null;
+                        const pg =
+                          q.passage_id && q.passage_id !== prevPid
+                            ? passageGroups.find((p) => p.id === q.passage_id) || null
+                            : null;
+                        return (
+                          <div key={q.id} className="space-y-3">
+                            {pg && (
+                              <div className="rounded-2xl border border-indigo-300/60 bg-indigo-50/40 p-4 dark:border-indigo-800/60 dark:bg-indigo-950/25">
+                                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-800 dark:text-indigo-200">
+                                    <BookOpen className="h-4 w-4" />
+                                    {pg.title}
+                                  </span>
+                                  <span className="badge-neutral text-[10px]">
+                                    {pg.shuffle_inner_questions
+                                      ? 'Trộn câu con khi thi'
+                                      : 'Khóa thứ tự câu con (Cloze)'}
+                                  </span>
+                                </div>
+                                <MathText
+                                  text={pg.passage_content}
+                                  block
+                                  className="text-sm leading-relaxed text-ink"
+                                />
+                              </div>
+                            )}
+                            <div className="card space-y-2.5 p-4 text-sm">
+                              <div className="flex items-center gap-2">
+                                <span className="rounded bg-ink px-2 py-0.5 font-mono text-xs font-bold text-ink-inverse">
+                                  Câu {runningNum}
+                                </span>
+                                <span className="text-xs text-ink-muted">
+                                  {((q.points_centi ?? 25) / 100).toFixed(2)}đ
+                                </span>
+                              </div>
+                              <MathText text={q.content} block className="text-ink" />
+                              {(q.question_type || 'MCQ_SINGLE') === 'MCQ_SINGLE' && (
+                                <div className="grid gap-2 sm:grid-cols-2">
+                                  {(q.options || []).map((opt, oi) => (
+                                    <div
+                                      key={oi}
+                                      className="rounded-lg border border-line bg-surface-muted/40 px-3 py-2 text-xs text-ink-secondary"
+                                    >
+                                      <strong className="mr-1.5 font-mono text-ink">
+                                        {optionLetter(oi)}.
+                                      </strong>
+                                      <MathText text={opt} />
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ));
+                })()}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+              <button
+                type="button"
+                onClick={() => setStudioStep(2)}
+                className="btn-secondary text-xs"
+              >
+                <ArrowLeft className="h-4 w-4" /> Quay lại Bước 2 (Chỉnh sửa câu hỏi)
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveExam}
+                disabled={saving}
+                className="btn-accent"
+              >
+                <Save className="h-4 w-4" />
+                {saving
+                  ? 'Đang xuất bản...'
+                  : isEditing
+                  ? 'Lưu thay đổi đề thi'
+                  : `Xuất bản đề thi (${questions.length} câu)`}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {autoBuiltDraft && (
@@ -2032,12 +2801,30 @@ export function ExamCreatorPage() {
         <ImportPreviewModal
           preview={importPreview}
           banks={banks}
+          existingQuestionCount={questions.length}
           onClose={() => setImportPreview(null)}
-          onSaveToExam={(edited, meta) => {
-            applyImportMetadata(meta);
-            setQuestions((prev) => [...prev, ...edited]);
+          onSaveToExam={(edited, meta, opts) => {
+            const chosenMode = opts?.mergeMode ?? importMergeMode;
+            setDraft((prev) =>
+              mergeImportedIntoDraft(
+                prev,
+                {
+                  metadata: meta,
+                  sections: opts?.sections,
+                  passage_groups: opts?.passageGroups,
+                  passages: opts?.passages,
+                  questions: edited,
+                },
+                chosenMode
+              )
+            );
+            setStudioStep(2);
             setActiveTab('manual');
-            toast.success(`Đã đưa ${edited.length} câu hỏi vào đề thi!`);
+            toast.success(
+              chosenMode === 'replace'
+                ? `Đã thay thế bằng ${edited.length} câu hỏi mới (giữ nguyên toàn bộ cấu hình Bước 1)!`
+                : `Đã nối thêm ${edited.length} câu hỏi vào đề thi (giữ nguyên toàn bộ cấu hình Bước 1)!`
+            );
           }}
           onSaveToBank={handleSaveToBank}
         />

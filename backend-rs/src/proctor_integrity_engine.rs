@@ -96,7 +96,10 @@ fn friendly_event_label_vi(raw: &str) -> &'static str {
         "fullscreen_exit" => "Thoát chế độ toàn màn hình",
         "copy_attempt" | "context_menu" => "Thao tác sao chép/chuột phải",
         "paste_attempt" => "Thao tác dán nội dung",
-        "devtools" => "Mở công cụ trình duyệt",
+        "drag_attempt" => "Kéo thả nội dung đề thi",
+        "devtools" | "devtools_shortcut" => "Mở công cụ kiểm tra trình duyệt",
+        "screenshot_attempt" => "Thao tác chụp ảnh màn hình",
+        "session_conflict" => "Mở đồng thời nhiều phiên làm bài",
         _ => "Sự kiện rời tập trung khác",
     }
 }
