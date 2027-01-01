@@ -3,8 +3,13 @@
 
 use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
+use crate::cache::CacheOutcome;
 use crate::catalog_registry;
-use crate::economy_tx::{build_wallet_ws_patch, run_mlc_transaction, MlcTxSpec};
+use crate::cpu_guard::measure_db;
+use crate::economy_tx::{
+    build_wallet_ws_patch, get_wallet_hot, run_mlc_transaction, run_mlc_transaction_cached,
+    MlcTxSpec,
+};
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::now_iso;
@@ -23,8 +28,33 @@ use futures_util::TryStreamExt;
 use mongodb::bson::{doc, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use uuid::Uuid;
+
+const QUESTS_SOFT_TTL: Duration = Duration::from_secs(45);
+const QUESTS_HARD_TTL: Duration = Duration::from_secs(240);
+const ACHIEVEMENTS_SOFT_TTL: Duration = Duration::from_secs(60);
+const ACHIEVEMENTS_HARD_TTL: Duration = Duration::from_secs(300);
+const MOTIVATION_SOFT_TTL: Duration = Duration::from_secs(45);
+const MOTIVATION_HARD_TTL: Duration = Duration::from_secs(240);
+const STUDY_PASS_SOFT_TTL: Duration = Duration::from_secs(60);
+const STUDY_PASS_HARD_TTL: Duration = Duration::from_secs(240);
+
+fn extract_facet_count(fdoc: &Document, field: &str) -> u64 {
+    fdoc.get_array(field)
+        .ok()
+        .and_then(|arr| arr.first())
+        .and_then(|b| b.as_document())
+        .and_then(|d| {
+            d.get_i64("c")
+                .ok()
+                .or_else(|| d.get_i32("c").ok().map(|v| v as i64))
+        })
+        .unwrap_or(0)
+        .max(0) as u64
+}
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct QuestDefinition {
@@ -206,6 +236,54 @@ pub fn current_utc7_periods(now_ms: i64) -> (String, String, i64, i64) {
     (daily_key, weekly_key, next_daily_dt, next_weekly_dt)
 }
 
+fn empty_period_doc(user_id: &str, period_key: &str, cadence: &str) -> UserQuestProgressDoc {
+    UserQuestProgressDoc {
+        id: String::new(),
+        user_id: user_id.to_string(),
+        period_key: period_key.to_string(),
+        cadence: cadence.to_string(),
+        progress: HashMap::new(),
+        claimed_quest_ids: Vec::new(),
+        claimed_milestones: Vec::new(),
+        updated_at: String::new(),
+        updated_at_ms: 0,
+    }
+}
+
+/// Fetches BOTH daily and weekly quest progress docs in 1 SINGLE indexed MongoDB query (zero writes on read!).
+async fn load_daily_and_weekly_quest_docs(
+    db: &mongodb::Database,
+    user_id: &str,
+    daily_key: &str,
+    weekly_key: &str,
+) -> AppResult<(UserQuestProgressDoc, UserQuestProgressDoc)> {
+    let docs: Vec<UserQuestProgressDoc> = measure_db(
+        db.col::<UserQuestProgressDoc>("user_quests")
+            .find(doc! {
+                "user_id": user_id,
+                "period_key": { "$in": [daily_key, weekly_key] }
+            })
+            .limit(2),
+    )
+    .await?
+    .try_collect()
+    .await?;
+
+    let mut daily_doc = None;
+    let mut weekly_doc = None;
+    for d in docs {
+        if d.period_key == daily_key && daily_doc.is_none() {
+            daily_doc = Some(d);
+        } else if d.period_key == weekly_key && weekly_doc.is_none() {
+            weekly_doc = Some(d);
+        }
+    }
+    Ok((
+        daily_doc.unwrap_or_else(|| empty_period_doc(user_id, daily_key, "daily")),
+        weekly_doc.unwrap_or_else(|| empty_period_doc(user_id, weekly_key, "weekly")),
+    ))
+}
+
 async fn get_or_init_period_doc(
     db: &mongodb::Database,
     user_id: &str,
@@ -213,9 +291,8 @@ async fn get_or_init_period_doc(
     cadence: &str,
 ) -> AppResult<UserQuestProgressDoc> {
     let col = db.col::<UserQuestProgressDoc>("user_quests");
-    if let Some(doc_item) = col
-        .find_one(doc! { "user_id": user_id, "period_key": period_key })
-        .await?
+    if let Some(doc_item) =
+        measure_db(col.find_one(doc! { "user_id": user_id, "period_key": period_key })).await?
     {
         return Ok(doc_item);
     }
@@ -230,14 +307,16 @@ async fn get_or_init_period_doc(
         updated_at: now_iso(),
         updated_at_ms: chrono::Utc::now().timestamp_millis(),
     };
-    let _ = col.insert_one(&fresh).await;
-    Ok(col
-        .find_one(doc! { "user_id": user_id, "period_key": period_key })
-        .await?
-        .unwrap_or(fresh))
+    let _ = measure_db(col.insert_one(&fresh)).await;
+    Ok(
+        measure_db(col.find_one(doc! { "user_id": user_id, "period_key": period_key }))
+            .await?
+            .unwrap_or(fresh),
+    )
 }
 
 /// Reusable helper callable from any backend handler (exams, labs, mistakes, chat, checkin) to increment quest progress.
+/// Executes daily upsert, weekly upsert, and Study Pass XP increment IN PARALLEL (1 RTT instead of 5 sequential RTTs!).
 pub async fn record_quest_action(
     db: &mongodb::Database,
     realtime: &crate::realtime::RealtimeHub,
@@ -253,28 +332,18 @@ pub async fn record_quest_action(
     let col = db.col::<UserQuestProgressDoc>("user_quests");
     let now = now_iso();
 
-    for (pkey, cadence) in [(&daily_key, "daily"), (&weekly_key, "weekly")] {
-        let _ = get_or_init_period_doc(db, user_id, pkey, cadence).await?;
-        let mut inc_doc = doc! {};
-        for def in QUEST_DEFINITIONS {
-            if def.cadence == cadence && def.action_key == action_key {
-                inc_doc.insert(format!("progress.{}", def.id), delta as i64);
+    let mut daily_inc = doc! {};
+    let mut weekly_inc = doc! {};
+    for def in QUEST_DEFINITIONS {
+        if def.action_key == action_key {
+            if def.cadence == "daily" {
+                daily_inc.insert(format!("progress.{}", def.id), delta as i64);
+            } else if def.cadence == "weekly" {
+                weekly_inc.insert(format!("progress.{}", def.id), delta as i64);
             }
-        }
-        if !inc_doc.is_empty() {
-            let _ = col
-                .update_one(
-                    doc! { "user_id": user_id, "period_key": pkey },
-                    doc! {
-                        "$inc": inc_doc,
-                        "$set": { "updated_at": &now, "updated_at_ms": now_ms }
-                    },
-                )
-                .await;
         }
     }
 
-    // Also award real Study Pass bonus XP for sustained daily actions
     let pass_xp_delta: i64 = match action_key {
         "exam_submit" => 60 * (delta as i64),
         "pomodoro_complete" => 40 * (delta as i64),
@@ -284,27 +353,85 @@ pub async fn record_quest_action(
         "social_interact" => 10 * (delta as i64),
         _ => 0,
     };
-    if pass_xp_delta > 0 {
-        let pass_col = db.collection::<UserStudyPassDoc>("user_study_pass");
-        let _ = pass_col
-            .update_one(
-                doc! { "user_id": user_id, "season_id": STUDY_PASS_SEASON_ID },
-                doc! {
-                    "$inc": { "bonus_xp": pass_xp_delta },
-                    "$set": { "updated_at": &now, "updated_at_ms": now_ms },
-                    "$setOnInsert": {
-                        "_id": format!("sp:{}:{}", STUDY_PASS_SEASON_ID, user_id),
-                        "id": Uuid::new_v4().to_string(),
-                        "user_id": user_id,
-                        "season_id": STUDY_PASS_SEASON_ID,
-                        "claimed_tiers": Vec::<i32>::new(),
-                        "created_at": &now,
-                    }
-                },
+
+    let daily_fut = async {
+        if !daily_inc.is_empty() {
+            let _ = measure_db(
+                col.update_one(
+                    doc! { "user_id": user_id, "period_key": &daily_key },
+                    doc! {
+                        "$inc": daily_inc,
+                        "$set": { "updated_at": &now, "updated_at_ms": now_ms },
+                        "$setOnInsert": {
+                            "id": Uuid::new_v4().to_string(),
+                            "user_id": user_id,
+                            "period_key": &daily_key,
+                            "cadence": "daily",
+                            "claimed_quest_ids": Vec::<String>::new(),
+                            "claimed_milestones": Vec::<i64>::new(),
+                        }
+                    },
+                )
+                .upsert(true),
             )
-            .upsert(true)
             .await;
-    }
+        }
+    };
+
+    let weekly_fut = async {
+        if !weekly_inc.is_empty() {
+            let _ = measure_db(
+                col.update_one(
+                    doc! { "user_id": user_id, "period_key": &weekly_key },
+                    doc! {
+                        "$inc": weekly_inc,
+                        "$set": { "updated_at": &now, "updated_at_ms": now_ms },
+                        "$setOnInsert": {
+                            "id": Uuid::new_v4().to_string(),
+                            "user_id": user_id,
+                            "period_key": &weekly_key,
+                            "cadence": "weekly",
+                            "claimed_quest_ids": Vec::<String>::new(),
+                            "claimed_milestones": Vec::<i64>::new(),
+                        }
+                    },
+                )
+                .upsert(true),
+            )
+            .await;
+        }
+    };
+
+    let pass_fut = async {
+        if pass_xp_delta > 0 {
+            let (month_key, _) = current_monthly_pass_key_and_theme(now_ms);
+            let season_id = format!("PASS-{month_key}");
+            let pass_col = db.collection::<UserStudyPassDoc>("user_study_pass");
+            let _ = measure_db(
+                pass_col
+                    .update_one(
+                        doc! { "user_id": user_id, "season_id": &season_id },
+                        doc! {
+                            "$inc": { "bonus_xp": pass_xp_delta },
+                            "$set": { "updated_at": &now, "updated_at_ms": now_ms },
+                            "$setOnInsert": {
+                                "_id": format!("sp:{}:{}", season_id, user_id),
+                                "id": Uuid::new_v4().to_string(),
+                                "user_id": user_id,
+                                "season_id": &season_id,
+                                "claimed_tiers": Vec::<i32>::new(),
+                                "claimed_premium_tiers": Vec::<i32>::new(),
+                                "created_at": &now,
+                            }
+                        },
+                    )
+                    .upsert(true),
+            )
+            .await;
+        }
+    };
+
+    tokio::join!(daily_fut, weekly_fut, pass_fut);
 
     realtime.push_user(
         user_id,
@@ -365,66 +492,133 @@ fn compute_daily_percent(daily_doc: &UserQuestProgressDoc) -> u32 {
     ((completed * 100) / daily_defs.len()) as u32
 }
 
-/// `GET /api/quests`
+/// `GET /api/quests` — SWR + Singleflight cached (`< 2 ms` warm/SWR) with exact UTC+7 rollover check
+/// and 1-RTT parallel cold hydration (fetches daily+weekly in 1 query in parallel with achievements).
 pub async fn get_quests(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> AppResult<Json<serde_json::Value>> {
+    headers: HeaderMap,
+) -> AppResult<Response> {
     let db = state.db.get().await?;
+    let uid = auth.user.id.clone();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let (daily_key, weekly_key, next_daily_ms, next_weekly_ms) = current_utc7_periods(now_ms);
+    let (daily_key, weekly_key, _, _) = current_utc7_periods(now_ms);
 
-    let (daily_doc, weekly_doc) = tokio::try_join!(
-        get_or_init_period_doc(&db, &auth.user.id, &daily_key, "daily"),
-        get_or_init_period_doc(&db, &auth.user.id, &weekly_key, "weekly"),
-    )?;
+    // Ensure midnight UTC+7 period rollover never serves yesterday's cached quest board
+    if let Some(cached) = state.cache.quests_swr.get(&uid).await {
+        let same_day = cached
+            .value
+            .get("daily_period")
+            .and_then(|v| v.as_str())
+            == Some(daily_key.as_str());
+        let same_week = cached
+            .value
+            .get("weekly_period")
+            .and_then(|v| v.as_str())
+            == Some(weekly_key.as_str());
+        if !same_day || !same_week {
+            state.cache.quests_swr.invalidate(&uid).await;
+        }
+    }
 
-    let daily_quests: Vec<serde_json::Value> = QUEST_DEFINITIONS
-        .iter()
-        .filter(|d| d.cadence == "daily")
-        .map(|d| build_quest_view(d, &daily_doc))
-        .collect();
-    let weekly_quests: Vec<serde_json::Value> = QUEST_DEFINITIONS
-        .iter()
-        .filter(|d| d.cadence == "weekly")
-        .map(|d| build_quest_view(d, &weekly_doc))
-        .collect();
+    let st_c = state.clone();
+    let db_c = db.clone();
+    let uid_c = uid.clone();
 
-    let daily_percent = compute_daily_percent(&daily_doc);
-    let milestones: Vec<serde_json::Value> = DAILY_MILESTONE_CHESTS
-        .iter()
-        .map(|&(pct, mlc, exp)| {
-            let claimed = daily_doc.claimed_milestones.contains(&pct);
-            let unlocked = daily_percent >= pct;
-            let reward_mld = if pct == 100 { 2_i64 } else { 0_i64 };
-            json!({
-                "percent": pct,
-                "reward_mlc": mlc,
-                "reward_mld": reward_mld,
-                "reward_exp": exp,
-                "unlocked": unlocked,
-                "claimed": claimed,
-                "claimable": unlocked && !claimed,
-            })
-        })
-        .collect();
+    let (payload, outcome) = state
+        .cache
+        .get_or_load_swr_value(
+            &state.cache.quests_swr,
+            uid,
+            "quests",
+            QUESTS_SOFT_TTL,
+            QUESTS_HARD_TTL,
+            move || {
+                let st = st_c.clone();
+                let db_i = db_c.clone();
+                let u = uid_c.clone();
+                async move {
+                    let ts_ms = chrono::Utc::now().timestamp_millis();
+                    let (d_key, w_key, next_daily_ms, next_weekly_ms) =
+                        current_utc7_periods(ts_ms);
 
-    let ach_views = load_achievements_view(&db, &auth.user.id).await.unwrap_or_default();
+                    let (docs_res, ach_views) = tokio::join!(
+                        load_daily_and_weekly_quest_docs(&db_i, &u, &d_key, &w_key),
+                        async {
+                            // Reuse warm achievements L1 cache (0ms DB!) if available
+                            if let Some(cached_ach) = st.cache.achievements_swr.get(&u).await {
+                                if let Some(items) = cached_ach
+                                    .value
+                                    .get("items")
+                                    .and_then(|v| v.as_array())
+                                {
+                                    return items.clone();
+                                }
+                            }
+                            load_achievements_view_with_state(Some(&st), &db_i, &u)
+                                .await
+                                .unwrap_or_default()
+                        }
+                    );
 
-    Ok(Json(json!({
-        "daily_period": daily_key,
-        "weekly_period": weekly_key,
-        "daily_reset_at_ms": next_daily_ms,
-        "weekly_reset_at_ms": next_weekly_ms,
-        "next_daily_reset_ms": next_daily_ms,
-        "next_weekly_reset_ms": next_weekly_ms,
-        "daily_progress_percent": daily_percent,
-        "daily_percent": daily_percent,
-        "daily": daily_quests,
-        "weekly": weekly_quests,
-        "achievements": ach_views,
-        "milestones": milestones,
-    })))
+                    let (daily_doc, weekly_doc) = docs_res.map_err(|e| format!("{e:?}"))?;
+
+                    let daily_quests: Vec<serde_json::Value> = QUEST_DEFINITIONS
+                        .iter()
+                        .filter(|d| d.cadence == "daily")
+                        .map(|d| build_quest_view(d, &daily_doc))
+                        .collect();
+                    let weekly_quests: Vec<serde_json::Value> = QUEST_DEFINITIONS
+                        .iter()
+                        .filter(|d| d.cadence == "weekly")
+                        .map(|d| build_quest_view(d, &weekly_doc))
+                        .collect();
+
+                    let daily_percent = compute_daily_percent(&daily_doc);
+                    let milestones: Vec<serde_json::Value> = DAILY_MILESTONE_CHESTS
+                        .iter()
+                        .map(|&(pct, mlc, exp)| {
+                            let claimed = daily_doc.claimed_milestones.contains(&pct);
+                            let unlocked = daily_percent >= pct;
+                            let reward_mld = if pct == 100 { 2_i64 } else { 0_i64 };
+                            json!({
+                                "percent": pct,
+                                "reward_mlc": mlc,
+                                "reward_mld": reward_mld,
+                                "reward_exp": exp,
+                                "unlocked": unlocked,
+                                "claimed": claimed,
+                                "claimable": unlocked && !claimed,
+                            })
+                        })
+                        .collect();
+
+                    Ok::<serde_json::Value, String>(json!({
+                        "daily_period": d_key,
+                        "weekly_period": w_key,
+                        "daily_reset_at_ms": next_daily_ms,
+                        "weekly_reset_at_ms": next_weekly_ms,
+                        "next_daily_reset_ms": next_daily_ms,
+                        "next_weekly_reset_ms": next_weekly_ms,
+                        "daily_progress_percent": daily_percent,
+                        "daily_percent": daily_percent,
+                        "daily": daily_quests,
+                        "weekly": weekly_quests,
+                        "achievements": ach_views,
+                        "milestones": milestones,
+                    }))
+                }
+            },
+        )
+        .await
+        .map_err(|e| AppError::internal(format!("Quests load error: {e}")))?;
+
+    Ok(json_response_with_etag(
+        &headers,
+        &payload,
+        CachePolicy::PRIVATE_REVALIDATE,
+        Some(outcome.header_str()),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -463,6 +657,7 @@ pub async fn track_quest(
     let db = state.db.get().await?;
     let delta = req.delta.clamp(1, 5);
     record_quest_action(&db, &state.realtime, &auth.user.id, &key, delta).await?;
+    state.cache.invalidate_user_quests(&auth.user.id).await;
     Ok(Json(json!({ "ok": true, "action_key": key, "delta": delta })))
 }
 
@@ -514,17 +709,13 @@ pub async fn claim_quest(
         return Err(AppError::conflict("Bạn đã nhận thưởng nhiệm vụ này rồi."));
     }
 
-    let w_opt = db
-        .col::<UserWalletDoc>("user_wallets")
-        .find_one(doc! { "user_id": &auth.user.id })
-        .await
-        .ok()
-        .flatten();
+    let w_opt = get_wallet_hot(&state, &db, &auth.user.id).await.ok();
     let buffs = compute_pet_buffs_for_wallet(w_opt.as_ref());
     let boosted_mlc = apply_bonus_pct_i64(def.reward_mlc, buffs.mlc_bonus_pct);
     let boosted_exp = apply_bonus_pct_u64(def.reward_exp, buffs.exp_bonus_pct);
 
-    let outcome = run_mlc_transaction(
+    let outcome = run_mlc_transaction_cached(
+        &state,
         &db,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
@@ -543,6 +734,10 @@ pub async fn claim_quest(
         },
     )
     .await?;
+
+    state.cache.invalidate_user_quests(&auth.user.id).await;
+    state.cache.invalidate_user_bootstrap(&auth.user.id).await;
+    state.cache.invalidate_user_profile(&auth.user.id).await;
 
     state.realtime.push_user(
         &auth.user.id,
@@ -576,17 +771,11 @@ pub async fn claim_all_quests(
     let now_ms = chrono::Utc::now().timestamp_millis();
     let (daily_key, weekly_key, _, _) = current_utc7_periods(now_ms);
 
-    let (daily_doc, weekly_doc) = tokio::try_join!(
-        get_or_init_period_doc(&db, &auth.user.id, &daily_key, "daily"),
-        get_or_init_period_doc(&db, &auth.user.id, &weekly_key, "weekly"),
-    )?;
-
-    let w_opt = db
-        .col::<UserWalletDoc>("user_wallets")
-        .find_one(doc! { "user_id": &auth.user.id })
-        .await
-        .ok()
-        .flatten();
+    let (docs_res, w_opt) = tokio::join!(
+        load_daily_and_weekly_quest_docs(&db, &auth.user.id, &daily_key, &weekly_key),
+        async { get_wallet_hot(&state, &db, &auth.user.id).await.ok() }
+    );
+    let (daily_doc, weekly_doc) = docs_res?;
     let buffs = compute_pet_buffs_for_wallet(w_opt.as_ref());
 
     let mut total_mlc = 0i64;
@@ -622,7 +811,8 @@ pub async fn claim_all_quests(
         if upd.modified_count > 0 {
             let boosted_mlc = apply_bonus_pct_i64(def.reward_mlc, buffs.mlc_bonus_pct);
             let boosted_exp = apply_bonus_pct_u64(def.reward_exp, buffs.exp_bonus_pct);
-            let outcome = run_mlc_transaction(
+            let outcome = run_mlc_transaction_cached(
+                &state,
                 &db,
                 MlcTxSpec {
                     user_id: auth.user.id.clone(),
@@ -647,6 +837,12 @@ pub async fn claim_all_quests(
             claimed_ids.push(def.id);
             latest_wallet = Some(outcome.wallet);
         }
+    }
+
+    if !claimed_ids.is_empty() {
+        state.cache.invalidate_user_quests(&auth.user.id).await;
+        state.cache.invalidate_user_bootstrap(&auth.user.id).await;
+        state.cache.invalidate_user_profile(&auth.user.id).await;
     }
 
     if let Some(ref wallet) = latest_wallet {
@@ -715,18 +911,14 @@ pub async fn claim_daily_milestone(
         return Err(AppError::conflict("Rương mốc ngày này đã được mở rồi."));
     }
 
-    let w_opt = db
-        .col::<UserWalletDoc>("user_wallets")
-        .find_one(doc! { "user_id": &auth.user.id })
-        .await
-        .ok()
-        .flatten();
+    let w_opt = get_wallet_hot(&state, &db, &auth.user.id).await.ok();
     let buffs = compute_pet_buffs_for_wallet(w_opt.as_ref());
     let boosted_mlc = apply_bonus_pct_i64(reward_mlc, buffs.mlc_bonus_pct);
     let boosted_exp = apply_bonus_pct_u64(reward_exp, buffs.exp_bonus_pct);
 
     let reward_mld = if milestone_pct == 100 { 2_i64 } else { 0_i64 };
-    let outcome = run_mlc_transaction(
+    let outcome = run_mlc_transaction_cached(
+        &state,
         &db,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
@@ -748,6 +940,10 @@ pub async fn claim_daily_milestone(
         },
     )
     .await?;
+
+    state.cache.invalidate_user_quests(&auth.user.id).await;
+    state.cache.invalidate_user_bootstrap(&auth.user.id).await;
+    state.cache.invalidate_user_profile(&auth.user.id).await;
 
     state.realtime.push_user(
         &auth.user.id,
@@ -861,149 +1057,217 @@ pub fn build_motivation_next_actions(
     actions
 }
 
-/// `GET /api/quests/motivation-summary` — Single parallel live snapshot connecting the 4-stage
-/// MetaLearn Motivation Loop (Learn -> Earn EXP/MLC -> Upgrade Pet/Inventory -> Shine in Community).
+/// `GET /api/quests/motivation-summary` — SWR + Singleflight cached parallel live snapshot connecting
+/// the 4-stage MetaLearn Motivation Loop (uses L1 wallet + 1-query quests + `$facet` shared_library!).
 pub async fn get_motivation_summary(
     State(state): State<AppState>,
     auth: AuthUser,
     headers: HeaderMap,
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
-    let uid = &auth.user.id;
+    let uid = auth.user.id.clone();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let (daily_key, weekly_key, _, _) = current_utc7_periods(now_ms);
+    let (daily_key, _, _, _) = current_utc7_periods(now_ms);
 
-    let wallet_col = db.col::<UserWalletDoc>("user_wallets");
-    let lab_col = db.col::<Document>("lab_progress");
-    let sub_col = db.col::<Document>("submissions");
-    let mistake_col = db.col::<Document>("mistake_notebook");
-    let class_col = db.col::<Document>("classes");
+    if let Some(cached) = state.cache.motivation_swr.get(&uid).await {
+        if cached.value.get("daily_period").and_then(|v| v.as_str()) != Some(daily_key.as_str()) {
+            state.cache.motivation_swr.invalidate(&uid).await;
+        }
+    }
 
-    let (
-        wallet_res,
-        daily_res,
-        weekly_res,
-        labs_res,
-        exams_res,
-        mistakes_res,
-        classes_res,
-    ) = tokio::join!(
-        wallet_col.find_one(doc! { "user_id": uid }),
-        get_or_init_period_doc(&db, uid, &daily_key, "daily"),
-        get_or_init_period_doc(&db, uid, &weekly_key, "weekly"),
-        lab_col.count_documents(doc! { "user_id": uid, "quiz_passed": true }),
-        sub_col.count_documents(doc! { "student_id": uid }),
-        mistake_col.count_documents(doc! {
-            "user_id": uid,
-            "mastered": false,
-            "next_review_at_ms": { "$lte": now_ms },
-        }),
-        class_col.count_documents(doc! {
-            "is_disbanded": { "$ne": true },
-            "$or": [
-                { "student_ids": uid },
-                { "teacher_id": uid },
-                { "co_teacher_ids": uid },
-            ]
-        }),
-    );
+    let st_c = state.clone();
+    let db_c = db.clone();
+    let uid_c = uid.clone();
 
-    let wallet_opt = wallet_res.ok().flatten();
-    let daily_doc = daily_res?;
-    let weekly_doc = weekly_res?;
-    let labs_completed_count = labs_res.unwrap_or(0);
-    let exams_completed_count = exams_res.unwrap_or(0);
-    let mistakes_due_count = mistakes_res.unwrap_or(0);
-    let joined_classes_count = classes_res.unwrap_or(0);
+    let (payload, outcome) = state
+        .cache
+        .get_or_load_swr_value(
+            &state.cache.motivation_swr,
+            uid,
+            "motivation",
+            MOTIVATION_SOFT_TTL,
+            MOTIVATION_HARD_TTL,
+            move || {
+                let st = st_c.clone();
+                let db_i = db_c.clone();
+                let u = uid_c.clone();
+                async move {
+                    let ts_ms = chrono::Utc::now().timestamp_millis();
+                    let (d_key, w_key, _, _) = current_utc7_periods(ts_ms);
 
-    let exp = wallet_opt.as_ref().map(|w| w.exp).unwrap_or(0);
-    let mlc_balance = wallet_opt.as_ref().map(|w| w.balance).unwrap_or(0);
-    let streak_days = wallet_opt.as_ref().map(|w| w.daily_streak).unwrap_or(0);
-    let level_info = compute_rpg_level(exp);
-    let pet_buffs = compute_pet_buffs_for_wallet(wallet_opt.as_ref());
-    let pet_id = if !pet_buffs.pet_id.is_empty() {
-        Some(pet_buffs.pet_id.clone())
-    } else {
-        None
-    };
-    let pet_stage = if pet_id.is_some() { pet_buffs.stage } else { 0 };
+                    let sub_col = db_i.col::<Document>("submissions");
+                    let class_col = db_i.col::<Document>("classes");
 
-    let all_catalog = catalog_registry::all_items();
-    let total_catalog_count = all_catalog.len();
-    let owned_items_count = match wallet_opt.as_ref() {
-        Some(w) => all_catalog
-            .iter()
-            .filter(|it| it.free || catalog_registry::is_item_owned(&w.owned_items, it.id))
-            .count(),
-        None => all_catalog.iter().filter(|it| it.free).count(),
-    };
+                    let (wallet_opt, quests_res, lib_counts, exams_res, classes_res) = tokio::join!(
+                        async { get_wallet_hot(&st, &db_i, &u).await.ok() },
+                        load_daily_and_weekly_quest_docs(&db_i, &u, &d_key, &w_key),
+                        async {
+                            let pipeline = vec![
+                                doc! {
+                                    "$match": {
+                                        "doc_kind": { "$in": ["lab_progress", "mistake"] },
+                                        "user_id": &u,
+                                    }
+                                },
+                                doc! {
+                                    "$facet": {
+                                        "labs": [
+                                            { "$match": { "doc_kind": "lab_progress", "quiz_passed": true } },
+                                            { "$count": "c" }
+                                        ],
+                                        "mistakes_due": [
+                                            {
+                                                "$match": {
+                                                    "doc_kind": "mistake",
+                                                    "mastered": false,
+                                                    "next_review_at_ms": { "$lte": ts_ms }
+                                                }
+                                            },
+                                            { "$count": "c" }
+                                        ]
+                                    }
+                                },
+                            ];
+                            let fdoc = match measure_db(
+                                db_i.collection::<Document>("shared_library")
+                                    .aggregate(pipeline),
+                            )
+                            .await
+                            {
+                                Ok(cur) => cur
+                                    .try_collect::<Vec<Document>>()
+                                    .await
+                                    .ok()
+                                    .and_then(|mut v| v.pop()),
+                                Err(e) => {
+                                    tracing::warn!(user_id = %u, error = %e, "Motivation summary shared_library facet failed");
+                                    None
+                                }
+                            };
+                            match fdoc {
+                                Some(d) => (
+                                    extract_facet_count(&d, "labs"),
+                                    extract_facet_count(&d, "mistakes_due"),
+                                ),
+                                None => (0u64, 0u64),
+                            }
+                        },
+                        measure_db(sub_col.count_documents(doc! { "student_id": &u })),
+                        measure_db(class_col.count_documents(doc! {
+                            "is_disbanded": { "$ne": true },
+                            "$or": [
+                                { "student_ids": &u },
+                                { "teacher_id": &u },
+                                { "co_teacher_ids": &u },
+                            ]
+                        })),
+                    );
 
-    let daily_defs: Vec<&QuestDefinition> = QUEST_DEFINITIONS
-        .iter()
-        .filter(|d| d.cadence == "daily")
-        .collect();
-    let quests_total_today = daily_defs.len();
-    let quests_completed_today = daily_defs
-        .iter()
-        .filter(|d| daily_doc.progress.get(d.id).copied().unwrap_or(0) >= d.target)
-        .count();
+                    let (daily_doc, weekly_doc) =
+                        quests_res.map_err(|e| format!("{e:?}"))?;
+                    let (labs_completed_count, mistakes_due_count) = lib_counts;
+                    let exams_completed_count = exams_res.unwrap_or(0);
+                    let joined_classes_count = classes_res.unwrap_or(0);
 
-    let daily_claimable = daily_defs
-        .iter()
-        .filter(|d| {
-            daily_doc.progress.get(d.id).copied().unwrap_or(0) >= d.target
-                && !daily_doc.claimed_quest_ids.iter().any(|x| x == d.id)
-        })
-        .count();
-    let weekly_claimable = QUEST_DEFINITIONS
-        .iter()
-        .filter(|d| d.cadence == "weekly")
-        .filter(|d| {
-            weekly_doc.progress.get(d.id).copied().unwrap_or(0) >= d.target
-                && !weekly_doc.claimed_quest_ids.iter().any(|x| x == d.id)
-        })
-        .count();
-    let daily_pct = compute_daily_percent(&daily_doc);
-    let milestones_claimable = DAILY_MILESTONE_CHESTS
-        .iter()
-        .filter(|&&(pct, _, _)| daily_pct >= pct && !daily_doc.claimed_milestones.contains(&pct))
-        .count();
-    let quests_claimable_count = daily_claimable + weekly_claimable + milestones_claimable;
+                    let exp = wallet_opt.as_ref().map(|w| w.exp).unwrap_or(0);
+                    let mlc_balance = wallet_opt.as_ref().map(|w| w.balance).unwrap_or(0);
+                    let streak_days = wallet_opt.as_ref().map(|w| w.daily_streak).unwrap_or(0);
+                    let level_info = compute_rpg_level(exp);
+                    let pet_buffs = compute_pet_buffs_for_wallet(wallet_opt.as_ref());
+                    let pet_id = if !pet_buffs.pet_id.is_empty() {
+                        Some(pet_buffs.pet_id.clone())
+                    } else {
+                        None
+                    };
+                    let pet_stage = if pet_id.is_some() { pet_buffs.stage } else { 0 };
 
-    let next_actions = build_motivation_next_actions(
-        quests_claimable_count,
-        mistakes_due_count,
-        labs_completed_count,
-        exams_completed_count,
-        joined_classes_count,
-        mlc_balance,
-    );
+                    let all_catalog = catalog_registry::all_items();
+                    let total_catalog_count = all_catalog.len();
+                    let owned_items_count = match wallet_opt.as_ref() {
+                        Some(w) => all_catalog
+                            .iter()
+                            .filter(|it| {
+                                it.free || catalog_registry::is_item_owned(&w.owned_items, it.id)
+                            })
+                            .count(),
+                        None => all_catalog.iter().filter(|it| it.free).count(),
+                    };
 
-    let payload = json!({
-        "streak_days": streak_days,
-        "level_info": level_info,
-        "exp": exp,
-        "mlc_balance": mlc_balance,
-        "owned_items_count": owned_items_count,
-        "total_catalog_count": total_catalog_count,
-        "pet_id": pet_id,
-        "pet_stage": pet_stage,
-        "pet_buffs": pet_buffs,
-        "quests_claimable_count": quests_claimable_count,
-        "quests_completed_today": quests_completed_today,
-        "quests_total_today": quests_total_today,
-        "labs_completed_count": labs_completed_count,
-        "exams_completed_count": exams_completed_count,
-        "mistakes_due_count": mistakes_due_count,
-        "joined_classes_count": joined_classes_count,
-        "next_actions": next_actions,
-    });
+                    let daily_defs: Vec<&QuestDefinition> = QUEST_DEFINITIONS
+                        .iter()
+                        .filter(|d| d.cadence == "daily")
+                        .collect();
+                    let quests_total_today = daily_defs.len();
+                    let quests_completed_today = daily_defs
+                        .iter()
+                        .filter(|d| daily_doc.progress.get(d.id).copied().unwrap_or(0) >= d.target)
+                        .count();
+
+                    let daily_claimable = daily_defs
+                        .iter()
+                        .filter(|d| {
+                            daily_doc.progress.get(d.id).copied().unwrap_or(0) >= d.target
+                                && !daily_doc.claimed_quest_ids.iter().any(|x| x == d.id)
+                        })
+                        .count();
+                    let weekly_claimable = QUEST_DEFINITIONS
+                        .iter()
+                        .filter(|d| d.cadence == "weekly")
+                        .filter(|d| {
+                            weekly_doc.progress.get(d.id).copied().unwrap_or(0) >= d.target
+                                && !weekly_doc.claimed_quest_ids.iter().any(|x| x == d.id)
+                        })
+                        .count();
+                    let daily_pct = compute_daily_percent(&daily_doc);
+                    let milestones_claimable = DAILY_MILESTONE_CHESTS
+                        .iter()
+                        .filter(|&&(pct, _, _)| {
+                            daily_pct >= pct && !daily_doc.claimed_milestones.contains(&pct)
+                        })
+                        .count();
+                    let quests_claimable_count =
+                        daily_claimable + weekly_claimable + milestones_claimable;
+
+                    let next_actions = build_motivation_next_actions(
+                        quests_claimable_count,
+                        mistakes_due_count,
+                        labs_completed_count,
+                        exams_completed_count,
+                        joined_classes_count,
+                        mlc_balance,
+                    );
+
+                    Ok::<serde_json::Value, String>(json!({
+                        "daily_period": d_key,
+                        "streak_days": streak_days,
+                        "level_info": level_info,
+                        "exp": exp,
+                        "mlc_balance": mlc_balance,
+                        "owned_items_count": owned_items_count,
+                        "total_catalog_count": total_catalog_count,
+                        "pet_id": pet_id,
+                        "pet_stage": pet_stage,
+                        "pet_buffs": pet_buffs,
+                        "quests_claimable_count": quests_claimable_count,
+                        "quests_completed_today": quests_completed_today,
+                        "quests_total_today": quests_total_today,
+                        "labs_completed_count": labs_completed_count,
+                        "exams_completed_count": exams_completed_count,
+                        "mistakes_due_count": mistakes_due_count,
+                        "joined_classes_count": joined_classes_count,
+                        "next_actions": next_actions,
+                    }))
+                }
+            },
+        )
+        .await
+        .map_err(|e| AppError::internal(format!("Motivation summary error: {e}")))?;
 
     Ok(json_response_with_etag(
         &headers,
         &payload,
         CachePolicy::PRIVATE_REVALIDATE,
-        None,
+        Some(outcome.header_str()),
     ))
 }
 
@@ -1011,6 +1275,7 @@ pub async fn get_motivation_summary(
 // PHASE 7 — ROTATING MONTHLY STUDY PASS (12 THEMES, 280 MLD PREMIUM) & 5-BRANCH ACHIEVEMENTS
 // =========================================================================
 
+#[allow(dead_code)]
 pub const STUDY_PASS_SEASON_ID: &str = "S7-MONTHLY";
 #[allow(dead_code)]
 pub const STUDY_PASS_SEASON_NAME: &str = "Vé Học Tập Theo Tháng · MetaLearn v7";
@@ -1260,6 +1525,7 @@ async fn get_or_init_study_pass_doc(
 }
 
 async fn build_study_pass_payload(
+    state: Option<&AppState>,
     db: &mongodb::Database,
     user_id: &str,
 ) -> AppResult<serde_json::Value> {
@@ -1267,18 +1533,38 @@ async fn build_study_pass_payload(
     let (month_key, theme) = current_monthly_pass_key_and_theme(now_ms);
     let season_id = format!("PASS-{month_key}");
 
+    let pass_col = db.collection::<UserStudyPassDoc>("user_study_pass");
     let wallet_col = db.col::<UserWalletDoc>("user_wallets");
     let focus_col = db.col::<Document>("focus_sessions");
     let sub_col = db.col::<Document>("submissions");
-    let (pass_doc_res, wallet_res, pomodoro_res, exams_res) = tokio::join!(
-        get_or_init_study_pass_doc(db, user_id, &season_id),
-        wallet_col.find_one(doc! { "user_id": user_id }),
-        focus_col.count_documents(doc! { "user_id": user_id, "completed": true }),
-        sub_col.count_documents(doc! { "student_id": user_id }),
+
+    let (pass_doc_res, wallet_opt, pomodoro_res, exams_res) = tokio::join!(
+        measure_db(pass_col.find_one(doc! { "user_id": user_id, "season_id": &season_id })),
+        async {
+            if let Some(st) = state {
+                get_wallet_hot(st, db, user_id).await.ok()
+            } else {
+                measure_db(wallet_col.find_one(doc! { "user_id": user_id }))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        },
+        measure_db(focus_col.count_documents(doc! { "user_id": user_id, "completed": true })),
+        measure_db(sub_col.count_documents(doc! { "student_id": user_id })),
     );
 
-    let pass_doc = pass_doc_res?;
-    let wallet_opt = wallet_res.ok().flatten();
+    let pass_doc = pass_doc_res?.unwrap_or_else(|| UserStudyPassDoc {
+        id: String::new(),
+        user_id: user_id.to_string(),
+        season_id: season_id.clone(),
+        bonus_xp: 0,
+        claimed_tiers: Vec::new(),
+        claimed_premium_tiers: Vec::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+        updated_at_ms: 0,
+    });
     let is_premium = wallet_opt
         .as_ref()
         .map(|w| w.study_pass_premium_months.iter().any(|m| m == &month_key))
@@ -1367,14 +1653,55 @@ async fn build_study_pass_payload(
     }))
 }
 
-/// `GET /api/quests/study-pass` — Live rotating Monthly Study Pass (`YYYY-MM`) with Free & Premium tracks.
+/// `GET /api/quests/study-pass` — SWR + Singleflight cached rotating Monthly Study Pass (`YYYY-MM`).
 pub async fn get_study_pass(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> AppResult<Json<serde_json::Value>> {
+    headers: HeaderMap,
+) -> AppResult<Response> {
     let db = state.db.get().await?;
-    let payload = build_study_pass_payload(&db, &auth.user.id).await?;
-    Ok(Json(payload))
+    let uid = auth.user.id.clone();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (month_key, _) = current_monthly_pass_key_and_theme(now_ms);
+
+    if let Some(cached) = state.cache.study_pass_swr.get(&uid).await {
+        if cached.value.get("month_key").and_then(|v| v.as_str()) != Some(month_key.as_str()) {
+            state.cache.study_pass_swr.invalidate(&uid).await;
+        }
+    }
+
+    let st_c = state.clone();
+    let db_c = db.clone();
+    let uid_c = uid.clone();
+
+    let (payload, outcome) = state
+        .cache
+        .get_or_load_swr_value(
+            &state.cache.study_pass_swr,
+            uid,
+            "study_pass",
+            STUDY_PASS_SOFT_TTL,
+            STUDY_PASS_HARD_TTL,
+            move || {
+                let st = st_c.clone();
+                let db_i = db_c.clone();
+                let u = uid_c.clone();
+                async move {
+                    build_study_pass_payload(Some(&st), &db_i, &u)
+                        .await
+                        .map_err(|e| format!("{e:?}"))
+                }
+            },
+        )
+        .await
+        .map_err(|e| AppError::internal(format!("Study pass error: {e}")))?;
+
+    Ok(json_response_with_etag(
+        &headers,
+        &payload,
+        CachePolicy::PRIVATE_REVALIDATE,
+        Some(outcome.header_str()),
+    ))
 }
 
 #[derive(Deserialize, Default)]
@@ -1397,7 +1724,7 @@ pub async fn activate_study_pass_premium(
     let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
 
     if wallet.study_pass_premium_months.iter().any(|m| m == &month_key) {
-        let pass = build_study_pass_payload(&db, &auth.user.id).await?;
+        let pass = build_study_pass_payload(Some(&state), &db, &auth.user.id).await?;
         return Ok(Json(json!({
             "ok": true,
             "is_premium": true,
@@ -1451,6 +1778,9 @@ pub async fn activate_study_pass_premium(
         updated_wallet.study_pass_premium_months.push(month_key.clone());
     }
     state.cache.put_wallet_hot(&updated_wallet).await;
+    state.cache.invalidate_user_quests(&auth.user.id).await;
+    state.cache.invalidate_user_bootstrap(&auth.user.id).await;
+    state.cache.invalidate_user_profile(&auth.user.id).await;
     state.realtime.push_user(
         &auth.user.id,
         RealtimeEvent::new(
@@ -1460,7 +1790,7 @@ pub async fn activate_study_pass_premium(
         ),
     );
 
-    let pass = build_study_pass_payload(&db, &auth.user.id).await?;
+    let pass = build_study_pass_payload(Some(&state), &db, &auth.user.id).await?;
     Ok(Json(json!({
         "ok": true,
         "is_premium": true,
@@ -1507,7 +1837,7 @@ pub async fn claim_study_pass_tier(
     let season_id = format!("PASS-{month_key}");
 
     let _ = get_or_init_study_pass_doc(&db, &auth.user.id, &season_id).await?;
-    let pass_snapshot = build_study_pass_payload(&db, &auth.user.id).await?;
+    let pass_snapshot = build_study_pass_payload(Some(&state), &db, &auth.user.id).await?;
     let total_xp = pass_snapshot
         .get("total_xp")
         .and_then(|v| v.as_u64())
@@ -1627,6 +1957,9 @@ pub async fn claim_study_pass_tier(
     )
     .await?;
 
+    state.cache.invalidate_user_quests(&auth.user.id).await;
+    state.cache.invalidate_user_bootstrap(&auth.user.id).await;
+    state.cache.invalidate_user_profile(&auth.user.id).await;
     state.realtime.push_user(
         &auth.user.id,
         RealtimeEvent::new(
@@ -1636,7 +1969,7 @@ pub async fn claim_study_pass_tier(
         ),
     );
 
-    let updated_pass = build_study_pass_payload(&db, &auth.user.id).await?;
+    let updated_pass = build_study_pass_payload(Some(&state), &db, &auth.user.id).await?;
     Ok(Json(json!({
         "ok": true,
         "tier": tier_def.tier,
@@ -1858,80 +2191,205 @@ pub fn progress_for_achievement(def: &AchievementDef, stats: &UserAchievementSta
     }
 }
 
-async fn load_user_achievement_stats(
+/// Loads ALL user achievement stats AND existing unlocked achievement docs in 1 SINGLE parallel RTT
+/// (L1 wallet + `$facet` on submissions + `$facet` on shared_library + focus count + friends count + user_achievements).
+async fn load_user_achievement_stats_and_unlocked(
+    state: Option<&AppState>,
     db: &mongodb::Database,
     user_id: &str,
-) -> UserAchievementStats {
+) -> (UserAchievementStats, HashMap<String, UserAchievementDoc>) {
     let wallet_col = db.col::<UserWalletDoc>("user_wallets");
     let sub_col = db.col::<Document>("submissions");
     let focus_col = db.col::<Document>("focus_sessions");
-    let lab_col = db.col::<Document>("lab_progress");
-    let cur_col = db.col::<Document>("curriculum_progress");
     let fr_col = db.col::<Document>("friendships");
-    let (wallet_res, exams_res, perfect_res, pomo_res, labs_res, cur_res, fr_res) = tokio::join!(
-        wallet_col.find_one(doc! { "user_id": user_id }),
-        sub_col.count_documents(doc! { "student_id": user_id }),
-        sub_col.count_documents(doc! {
-            "student_id": user_id,
-            "$or": [
-                { "score": { "$gte": 9.99 } },
-                { "percentage": { "$gte": 99.9 } },
-                { "score_percent": { "$gte": 99.9 } },
-            ]
-        }),
-        focus_col.count_documents(doc! { "user_id": user_id, "completed": true }),
-        lab_col.count_documents(doc! { "user_id": user_id, "quiz_passed": true }),
-        cur_col.count_documents(doc! { "user_id": user_id, "status": { "$in": ["completed", "mastered"] } }),
-        fr_col.count_documents(doc! {
+    let ach_col = db.collection::<UserAchievementDoc>("user_achievements");
+
+    let (wallet_opt, sub_counts, pomo_res, lib_counts, fr_res, docs_res) = tokio::join!(
+        async {
+            if let Some(st) = state {
+                get_wallet_hot(st, db, user_id).await.ok()
+            } else {
+                measure_db(wallet_col.find_one(doc! { "user_id": user_id }))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        },
+        async {
+            let pipeline = vec![
+                doc! { "$match": { "student_id": user_id } },
+                doc! {
+                    "$facet": {
+                        "total": [{ "$count": "c" }],
+                        "perfect": [
+                            {
+                                "$match": {
+                                    "$or": [
+                                        { "score": { "$gte": 9.99 } },
+                                        { "percentage": { "$gte": 99.9 } },
+                                        { "score_percent": { "$gte": 99.9 } },
+                                    ]
+                                }
+                            },
+                            { "$count": "c" }
+                        ]
+                    }
+                },
+            ];
+            let fdoc = match measure_db(sub_col.aggregate(pipeline)).await {
+                Ok(cur) => cur
+                    .try_collect::<Vec<Document>>()
+                    .await
+                    .ok()
+                    .and_then(|mut v| v.pop()),
+                Err(e) => {
+                    tracing::warn!(user_id = %user_id, error = %e, "Achievement submissions facet failed");
+                    None
+                }
+            };
+            match fdoc {
+                Some(d) => (
+                    extract_facet_count(&d, "total"),
+                    extract_facet_count(&d, "perfect"),
+                ),
+                None => (0u64, 0u64),
+            }
+        },
+        measure_db(focus_col.count_documents(doc! { "user_id": user_id, "completed": true })),
+        async {
+            let pipeline = vec![
+                doc! {
+                    "$match": {
+                        "doc_kind": { "$in": ["lab_progress", "curriculum_progress"] },
+                        "user_id": user_id,
+                    }
+                },
+                doc! {
+                    "$facet": {
+                        "labs": [
+                            { "$match": { "doc_kind": "lab_progress", "quiz_passed": true } },
+                            { "$count": "c" }
+                        ],
+                        "curriculum": [
+                            {
+                                "$match": {
+                                    "doc_kind": "curriculum_progress",
+                                    "status": { "$in": ["completed", "mastered"] }
+                                }
+                            },
+                            { "$count": "c" }
+                        ]
+                    }
+                },
+            ];
+            let fdoc = match measure_db(
+                db.collection::<Document>("shared_library").aggregate(pipeline),
+            )
+            .await
+            {
+                Ok(cur) => cur
+                    .try_collect::<Vec<Document>>()
+                    .await
+                    .ok()
+                    .and_then(|mut v| v.pop()),
+                Err(e) => {
+                    tracing::warn!(user_id = %user_id, error = %e, "Achievement shared_library facet failed");
+                    None
+                }
+            };
+            match fdoc {
+                Some(d) => (
+                    extract_facet_count(&d, "labs"),
+                    extract_facet_count(&d, "curriculum"),
+                ),
+                None => (0u64, 0u64),
+            }
+        },
+        measure_db(fr_col.count_documents(doc! {
             "status": "accepted",
             "$or": [{ "requester_id": user_id }, { "addressee_id": user_id }]
-        }),
+        })),
+        async {
+            match measure_db(ach_col.find(doc! { "user_id": user_id })).await {
+                Ok(cur) => cur.try_collect::<Vec<UserAchievementDoc>>().await.unwrap_or_default(),
+                Err(e) => {
+                    tracing::warn!(user_id = %user_id, error = %e, "Achievement docs find failed");
+                    Vec::new()
+                }
+            }
+        },
     );
 
-    let wallet_opt = wallet_res.ok().flatten();
     let owned_items_count = wallet_opt
         .as_ref()
         .map(|w| w.inventory.len().max(w.owned_items.len()) as u64)
         .unwrap_or(0);
 
-    UserAchievementStats {
+    let stats = UserAchievementStats {
         daily_streak: wallet_opt.as_ref().map(|w| w.daily_streak as u64).unwrap_or(0),
-        perfect_scores: perfect_res.unwrap_or(0),
-        exams_completed: exams_res.unwrap_or(0),
+        perfect_scores: sub_counts.1,
+        exams_completed: sub_counts.0,
         owned_items_count,
         pomodoro_completed: pomo_res.unwrap_or(0),
-        labs_completed: labs_res.unwrap_or(0),
-        curriculum_completed: cur_res.unwrap_or(0),
+        labs_completed: lib_counts.0,
+        curriculum_completed: lib_counts.1,
         friends_count: fr_res.unwrap_or(0),
-    }
+    };
+    let unlocked_map: HashMap<String, UserAchievementDoc> = docs_res
+        .into_iter()
+        .map(|d| (d.achievement_id.clone(), d))
+        .collect();
+    (stats, unlocked_map)
+}
+
+fn format_achievement_items(
+    stats: &UserAchievementStats,
+    unlocked_map: &HashMap<String, UserAchievementDoc>,
+) -> Vec<serde_json::Value> {
+    ACHIEVEMENT_DEFS
+        .iter()
+        .map(|def| {
+            let cur = progress_for_achievement(def, stats).min(def.target);
+            let unlocked_doc = unlocked_map.get(def.id);
+            let unlocked = unlocked_doc.is_some();
+            json!({
+                "id": def.id,
+                "kind": "achievement",
+                "category": def.category,
+                "title": def.title,
+                "description": def.description,
+                "progress": cur,
+                "target": def.target,
+                "completed": unlocked || cur >= def.target,
+                "claimed": unlocked,
+                "unlocked": unlocked,
+                "unlocked_at": unlocked_doc.map(|d| d.unlocked_at.as_str()),
+                "reward_mlc": def.reward_mlc,
+                "reward_mld": def.reward_mld,
+                "reward_exp": 100,
+                "reward_item_id": def.reward_item_id,
+                "reward_item_name": def.reward_item_name,
+            })
+        })
+        .collect()
 }
 
 /// Evaluates all real user milestones in MongoDB and atomically grants any newly earned achievements
 /// (badges/titles + MLC/MLD) with strict idempotency (`_id: ach:{user_id}:{ach_id}`).
+#[allow(dead_code)]
 pub async fn evaluate_and_grant_achievements(
     db: &mongodb::Database,
     user_id: &str,
 ) -> AppResult<Vec<NewlyUnlockedAchievement>> {
-    let stats = load_user_achievement_stats(db, user_id).await;
+    let (stats, unlocked_map) = load_user_achievement_stats_and_unlocked(None, db, user_id).await;
     let ach_col = db.collection::<UserAchievementDoc>("user_achievements");
-
-    let existing_docs = ach_col
-        .find(doc! { "user_id": user_id })
-        .await?
-        .try_collect::<Vec<_>>()
-        .await
-        .unwrap_or_default();
-    let existing_ids: HashSet<String> = existing_docs
-        .into_iter()
-        .map(|d| d.achievement_id)
-        .collect();
 
     let mut newly_unlocked = Vec::new();
     let now = now_iso();
     let now_ms = chrono::Utc::now().timestamp_millis();
 
     for def in ACHIEVEMENT_DEFS {
-        if existing_ids.contains(def.id) {
+        if unlocked_map.contains_key(def.id) {
             continue;
         }
         let progress = progress_for_achievement(def, &stats);
@@ -1952,7 +2410,7 @@ pub async fn evaluate_and_grant_achievements(
         };
 
         // Deterministic `_id` ensures only ONE concurrent caller can insert & trigger reward grant
-        if ach_col.insert_one(&doc_item).await.is_err() {
+        if measure_db(ach_col.insert_one(&doc_item)).await.is_err() {
             continue;
         }
 
@@ -1994,93 +2452,125 @@ pub async fn evaluate_and_grant_achievements(
     Ok(newly_unlocked)
 }
 
-async fn load_achievements_view(
+async fn load_achievements_view_with_state(
+    state: Option<&AppState>,
     db: &mongodb::Database,
     user_id: &str,
 ) -> AppResult<Vec<serde_json::Value>> {
-    let ach_col = db.collection::<UserAchievementDoc>("user_achievements");
-    let (stats, docs_res) = tokio::join!(
-        load_user_achievement_stats(db, user_id),
-        ach_col.find(doc! { "user_id": user_id })
-    );
-    let unlocked_map: HashMap<String, UserAchievementDoc> = match docs_res {
-        Ok(cur) => cur
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|d| (d.achievement_id.clone(), d))
-            .collect(),
-        Err(_) => HashMap::new(),
-    };
-
-    Ok(ACHIEVEMENT_DEFS
-        .iter()
-        .map(|def| {
-            let cur = progress_for_achievement(def, &stats).min(def.target);
-            let unlocked_doc = unlocked_map.get(def.id);
-            let unlocked = unlocked_doc.is_some();
-            json!({
-                "id": def.id,
-                "kind": "achievement",
-                "category": def.category,
-                "title": def.title,
-                "description": def.description,
-                "progress": cur,
-                "target": def.target,
-                "completed": unlocked || cur >= def.target,
-                "claimed": unlocked,
-                "unlocked": unlocked,
-                "unlocked_at": unlocked_doc.map(|d| d.unlocked_at.as_str()),
-                "reward_mlc": def.reward_mlc,
-                "reward_mld": def.reward_mld,
-                "reward_exp": 100,
-                "reward_item_id": def.reward_item_id,
-                "reward_item_name": def.reward_item_name,
-            })
-        })
-        .collect())
+    let (stats, unlocked_map) = load_user_achievement_stats_and_unlocked(state, db, user_id).await;
+    Ok(format_achievement_items(&stats, &unlocked_map))
 }
 
-/// `GET /api/achievements/mine` — Evaluates milestones, auto-grants any newly reached achievements,
-/// pushes live WS celebration if unlocked, and returns full achievement progress.
-pub async fn get_my_achievements(
-    State(state): State<AppState>,
-    auth: AuthUser,
-) -> AppResult<Json<serde_json::Value>> {
-    let db = state.db.get().await?;
-    let newly_unlocked = evaluate_and_grant_achievements(&db, &auth.user.id).await?;
+/// Single-pass achievement evaluation + grant + view builder (eliminates the duplicate 16-query reload!).
+async fn evaluate_and_build_achievements_payload(
+    state: &AppState,
+    db: &mongodb::Database,
+    user_id: &str,
+) -> Result<(serde_json::Value, Vec<NewlyUnlockedAchievement>), String> {
+    let (stats, mut unlocked_map) =
+        load_user_achievement_stats_and_unlocked(Some(state), db, user_id).await;
+    let ach_col = db.collection::<UserAchievementDoc>("user_achievements");
+
+    let mut newly_unlocked = Vec::new();
+    let mut latest_wallet: Option<UserWalletDoc> = None;
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    for def in ACHIEVEMENT_DEFS {
+        if unlocked_map.contains_key(def.id) {
+            continue;
+        }
+        let progress = progress_for_achievement(def, &stats);
+        if progress < def.target {
+            continue;
+        }
+
+        let doc_item = UserAchievementDoc {
+            doc_id: format!("ach:{}:{}", user_id, def.id),
+            user_id: user_id.to_string(),
+            achievement_id: def.id.to_string(),
+            title: def.title.to_string(),
+            reward_mlc: def.reward_mlc,
+            reward_mld: def.reward_mld,
+            reward_item_id: def.reward_item_id.map(str::to_string),
+            unlocked_at: now.clone(),
+            unlocked_at_ms: now_ms,
+        };
+
+        if measure_db(ach_col.insert_one(&doc_item)).await.is_err() {
+            continue;
+        }
+
+        let grant_items: Vec<String> = def
+            .reward_item_id
+            .map(|s| vec![s.to_string()])
+            .unwrap_or_default();
+
+        if let Ok(outcome) = run_mlc_transaction_cached(
+            state,
+            db,
+            MlcTxSpec {
+                user_id: user_id.to_string(),
+                idempotency_key: format!("achievement:{}:{}", user_id, def.id),
+                kind: "achievement_reward".to_string(),
+                delta_mlc: def.reward_mlc,
+                delta_mld: def.reward_mld,
+                delta_exp: 100,
+                grant_items,
+                metadata: json!({
+                    "achievement_id": def.id,
+                    "title": def.title,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        {
+            latest_wallet = Some(outcome.wallet);
+        }
+
+        unlocked_map.insert(def.id.to_string(), doc_item);
+        newly_unlocked.push(NewlyUnlockedAchievement {
+            id: def.id.to_string(),
+            title: def.title.to_string(),
+            description: def.description.to_string(),
+            reward_mlc: def.reward_mlc,
+            reward_mld: def.reward_mld,
+            reward_item_id: def.reward_item_id.map(str::to_string),
+            reward_item_name: def.reward_item_name.map(str::to_string),
+        });
+    }
 
     if !newly_unlocked.is_empty() {
-        if let Ok(Some(wallet)) = db
-            .col::<UserWalletDoc>("user_wallets")
-            .find_one(doc! { "user_id": &auth.user.id })
-            .await
-        {
+        if let Some(ref wallet) = latest_wallet {
             let granted_items: Vec<String> = newly_unlocked
                 .iter()
                 .filter_map(|a| a.reward_item_id.clone())
                 .collect();
             state.realtime.push_user(
-                &auth.user.id,
+                user_id,
                 RealtimeEvent::new(
                     "wallet:updated",
                     None,
-                    build_wallet_ws_patch(&wallet, "achievement_reward", &granted_items),
+                    build_wallet_ws_patch(wallet, "achievement_reward", &granted_items),
                 ),
             );
         }
         state.realtime.push_user(
-            &auth.user.id,
+            user_id,
             RealtimeEvent::new(
                 "achievement:unlocked",
                 None,
                 json!({ "items": &newly_unlocked }),
             ),
         );
+        // Invalidate dependent quest/profile/bootstrap caches since wallet & achievements changed
+        state.cache.quests_swr.invalidate(user_id).await;
+        state.cache.invalidate_user_profile(user_id).await;
+        state.cache.invalidate_user_bootstrap(user_id).await;
     }
 
-    let items = load_achievements_view(&db, &auth.user.id).await?;
+    let items = format_achievement_items(&stats, &unlocked_map);
     let unlocked_count = items
         .iter()
         .filter(|it| it.get("unlocked").and_then(|v| v.as_bool()).unwrap_or(false))
@@ -2096,16 +2586,83 @@ pub async fn get_my_achievements(
         .filter_map(|it| it.get("reward_mld").and_then(|v| v.as_i64()))
         .sum();
 
-    Ok(Json(json!({
+    // Base cached payload always stores `newly_unlocked: []` so subsequent cached hits never replay toasts
+    let base_payload = json!({
         "items": items,
-        "newly_unlocked": newly_unlocked,
+        "newly_unlocked": [],
         "summary": {
             "unlocked_count": unlocked_count,
             "total_count": ACHIEVEMENT_DEFS.len(),
             "total_mlc_earned": total_mlc_earned,
             "total_mld_earned": total_mld_earned,
         }
-    })))
+    });
+
+    Ok((base_payload, newly_unlocked))
+}
+
+/// `GET /api/achievements/mine` — SWR + Singleflight cached (`< 2 ms` warm/SWR), single-pass parallel
+/// cold evaluation with auto-grant and live WS celebration.
+pub async fn get_my_achievements(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let db = state.db.get().await?;
+    let uid = auth.user.id.clone();
+    let st_c = state.clone();
+    let db_c = db.clone();
+    let uid_c = uid.clone();
+    let fresh_unlocked: Arc<Mutex<Vec<NewlyUnlockedAchievement>>> = Arc::new(Mutex::new(Vec::new()));
+    let fresh_unlocked_loader = fresh_unlocked.clone();
+
+    let (mut payload, outcome) = state
+        .cache
+        .get_or_load_swr_value(
+            &state.cache.achievements_swr,
+            uid,
+            "achievements",
+            ACHIEVEMENTS_SOFT_TTL,
+            ACHIEVEMENTS_HARD_TTL,
+            move || {
+                let st = st_c.clone();
+                let db_i = db_c.clone();
+                let u = uid_c.clone();
+                let unlocked_slot = fresh_unlocked_loader.clone();
+                async move {
+                    let (base, newly) =
+                        evaluate_and_build_achievements_payload(&st, &db_i, &u).await?;
+                    if !newly.is_empty() {
+                        if let Ok(mut guard) = unlocked_slot.lock() {
+                            *guard = newly;
+                        }
+                    }
+                    Ok::<serde_json::Value, String>(base)
+                }
+            },
+        )
+        .await
+        .map_err(|e| AppError::internal(format!("Achievements load error: {e}")))?;
+
+    if outcome == CacheOutcome::Miss {
+        let newly = fresh_unlocked
+            .lock()
+            .ok()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+        if !newly.is_empty() {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("newly_unlocked".to_string(), json!(newly));
+            }
+        }
+    }
+
+    Ok(json_response_with_etag(
+        &headers,
+        &payload,
+        CachePolicy::PRIVATE_REVALIDATE,
+        Some(outcome.header_str()),
+    ))
 }
 
 #[cfg(test)]

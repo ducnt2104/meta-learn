@@ -3,9 +3,9 @@ use crate::config::AppConfig;
 use crate::db_collections::ConsolidatedDbExt;
 use crate::error::{AppError, AppResult};
 use crate::models::{now_iso, Role, User};
-use mongodb::bson::doc;
-use mongodb::options::{Acknowledgment, ClientOptions, Compressor, WriteConcern};
-use mongodb::{Client, Database};
+use mongodb::bson::{doc, Document};
+use mongodb::options::{Acknowledgment, ClientOptions, Compressor, IndexOptions, WriteConcern};
+use mongodb::{Client, Database, IndexModel};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,18 +26,18 @@ pub struct DbManager {
 }
 
 /// Resolves MongoDB connection pool bounds tuned for Atlas M0 + 256 MB RAM + warm TLS pool:
-/// defaults to `min_pool_size = 4`, `max_pool_size = 20`
+/// defaults to `min_pool_size = 6`, `max_pool_size = 32`
 /// (overridable via `MONGODB_MIN_POOL_SIZE` / `MONGODB_MAX_POOL_SIZE`).
 pub fn resolve_mongo_pool_bounds() -> (u32, u32) {
     let min_pool = std::env::var("MONGODB_MIN_POOL_SIZE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(4)
+        .unwrap_or(6)
         .clamp(1, 50);
     let max_pool = std::env::var("MONGODB_MAX_POOL_SIZE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(20)
+        .unwrap_or(32)
         .clamp(min_pool, 200);
     (min_pool, max_pool)
 }
@@ -157,7 +157,7 @@ impl DbManager {
         })?;
 
         let (min_pool, max_pool) = resolve_mongo_pool_bounds();
-        let max_idle_secs = self.config.mongodb_max_idle_secs.clamp(60, 600);
+        let max_idle_secs = self.config.mongodb_max_idle_secs.clamp(120, 600);
         let mut opts = ClientOptions::parse(uri)
             .await
             .map_err(|e| format!("Invalid MONGODB_URI: {e}"))?;
@@ -168,7 +168,7 @@ impl DbManager {
             Compressor::Zstd { level: None },
             Compressor::Snappy,
         ]);
-        opts.heartbeat_freq = Some(Duration::from_secs(10));
+        opts.heartbeat_freq = Some(Duration::from_secs(15));
         opts.connect_timeout = Some(Duration::from_secs(8));
         opts.server_selection_timeout = Some(Duration::from_secs(8));
         opts.app_name = Some("metalearn-ai-backend".to_string());
@@ -181,12 +181,13 @@ impl DbManager {
             .await
             .map_err(|e| format!("MongoDB ping failed: {e}"))?;
 
-        // Run idempotent migrations, compound indexes (`ensure_indexes`), shop seeding & admin bootstrap
-        // in background once on startup so server TCP port binding is NEVER blocked on cold boots!
+        // Run idempotent migrations, compound indexes (`ensure_indexes` + hot v8 compound indexes),
+        // shop seeding & admin bootstrap in background once on startup so TCP bind is NEVER blocked!
         let db_bg = db.clone();
         let cfg_bg = self.config.clone();
         tokio::spawn(async move {
             crate::migrations::run_startup_migrations(&db_bg).await;
+            ensure_hot_compound_indexes(&db_bg).await;
             crate::bounty::seed_exam_shop_items(&db_bg).await;
             if let Err(e) = bootstrap_admin_if_configured(&db_bg, &cfg_bg).await {
                 tracing::warn!(error = %e, "Failed to bootstrap initial Super Admin account");
@@ -277,4 +278,179 @@ async fn bootstrap_admin_if_configured(db: &Database, config: &AppConfig) -> App
     users.insert_one(admin).await?;
     tracing::info!(username = %username, "Bootstrapped initial Super Admin account from environment");
     Ok(())
+}
+
+/// Builds v8 hot-path compound index specs targeting the top 5 slowest production endpoints
+/// (`/public-profile`, `/achievements/mine`, `/analytics/overview`, `/quests`, `/bootstrap`)
+/// plus dedicated `user_achievements` and `user_study_pass` collections.
+pub fn build_hot_compound_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> {
+    vec![
+        (
+            "users",
+            vec![IndexModel::builder()
+                .keys(doc! { "doc_kind": 1, "username": 1 })
+                .build()],
+        ),
+        (
+            "exams",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "category": 1, "status": 1, "created_at": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "exam_id": 1, "created_at": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "exam_attempts",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "submitted_at_ms": -1, "student_id": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "student_id": 1, "score": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "student_id": 1, "submitted_at": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "exam_id": 1, "status": 1, "created_at": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "system_logs",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "completed": 1, "started_at": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "completed": 1, "started_at": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "shared_library",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "mastered": 1, "next_review_at_ms": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "quiz_passed": 1, "updated_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "status": 1, "updated_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "updated_at_ms": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "classes",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "class_id": 1, "due_at": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "student_id": 1, "class_id": 1 })
+                    .build(),
+            ],
+        ),
+        (
+            "social_inbox",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "created_at": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "requester_id": 1, "status": 1 })
+                    .build(),
+            ],
+        ),
+        (
+            "economy_ledger",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "user_id": 1, "cadence": 1, "period_key": 1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "category": 1, "status": 1, "created_at_ms": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "user_achievements",
+            vec![
+                IndexModel::builder()
+                    .keys(doc! { "user_id": 1, "achievement_id": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "user_id": 1, "unlocked_at_ms": -1 })
+                    .build(),
+            ],
+        ),
+        (
+            "user_study_pass",
+            vec![IndexModel::builder()
+                .keys(doc! { "user_id": 1, "season_id": 1 })
+                .options(IndexOptions::builder().unique(true).build())
+                .build()],
+        ),
+    ]
+}
+
+/// Idempotently creates all hot-path compound indexes without ever failing startup on existing/conflicting indexes.
+pub async fn ensure_hot_compound_indexes(db: &Database) {
+    let mut ensured = 0usize;
+    for (col_name, indexes) in build_hot_compound_index_specs() {
+        let col = db.collection::<Document>(col_name);
+        for idx in indexes {
+            match col.create_index(idx).await {
+                Ok(_) => ensured += 1,
+                Err(e) => {
+                    tracing::warn!(
+                        collection = col_name,
+                        error = %e,
+                        "Failed to ensure v8 hot compound index (continuing)"
+                    );
+                }
+            }
+        }
+    }
+    tracing::info!(ensured, "Verified v8 hot-path MongoDB compound indexes");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hot_compound_index_specs_cover_top_5_slow_endpoint_collections() {
+        let specs = build_hot_compound_index_specs();
+        let has = |col: &str, keys: &[&str]| -> bool {
+            specs
+                .iter()
+                .filter(|(c, _)| *c == col)
+                .flat_map(|(_, idxs)| idxs.iter())
+                .any(|idx| keys.iter().all(|k| idx.keys.contains_key(*k)))
+        };
+
+        assert!(has("users", &["doc_kind", "username"]));
+        assert!(has("exams", &["doc_kind", "category", "status", "created_at"]));
+        assert!(has("exam_attempts", &["doc_kind", "submitted_at_ms", "student_id"]));
+        assert!(has("exam_attempts", &["doc_kind", "student_id", "score"]));
+        assert!(has("system_logs", &["doc_kind", "user_id", "completed", "started_at"]));
+        assert!(has("shared_library", &["doc_kind", "user_id", "mastered", "next_review_at_ms"]));
+        assert!(has("shared_library", &["doc_kind", "user_id", "quiz_passed", "updated_at_ms"]));
+        assert!(has("shared_library", &["doc_kind", "user_id", "status", "updated_at_ms"]));
+        assert!(has("classes", &["doc_kind", "class_id", "due_at"]));
+        assert!(has("classes", &["doc_kind", "student_id", "class_id"]));
+        assert!(has("social_inbox", &["doc_kind", "requester_id", "status"]));
+        assert!(has("economy_ledger", &["doc_kind", "user_id", "cadence", "period_key"]));
+        assert!(has("user_achievements", &["user_id", "achievement_id"]));
+        assert!(has("user_study_pass", &["user_id", "season_id"]));
+    }
 }
