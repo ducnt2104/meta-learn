@@ -1,6 +1,8 @@
 import type { CurriculumLesson } from './types';
+import { VAT_LI_THCS_IMPORT_LESSONS } from './vatLiThcsImport';
 
 export const VAT_LI_LESSONS: CurriculumLesson[] = [
+  ...VAT_LI_THCS_IMPORT_LESSONS,
   {
     id: 'cur-vatli-09-dinh-luat-ohm-mach-dien',
     subject: 'vat_li',
@@ -90,6 +92,25 @@ export const VAT_LI_LESSONS: CurriculumLesson[] = [
           ],
         },
       },
+      {
+        id: 'sec-dien-tro-day-hoa-don-dien',
+        heading: '4. Yếu tố ảnh hưởng Điện trở dây dẫn và Tính hóa đơn tiền điện thực tế',
+        body: 'Từ công thức $R = \\rho\\frac{l}{S}$, dây đồng ($\\rho = 1{,}7 \\cdot 10^{-8}\\,\\Omega\\cdot\\text{m}$) dẫn điện rất tốt nên được chọn làm lõi dây tải điện sinh hoạt, còn hợp kim Nikelin hay Nicrom có điện trở suất lớn gấp hàng chục lần được dùng làm **dây đốt tỏa nhiệt** trong bàn là, bếp điện và biến trở.\n\nTrong gia đình, tổng công suất tiêu thụ cùng lúc bằng tổng công suất các thiết bị mắc song song ($P_{\\text{tổng}} = \\sum P_i$), và số đếm công tơ điện tính bằng $\\text{kWh}$ theo công thức $A = \\frac{P(\\text{W}) \\cdot t(\\text{h})}{1000}$.',
+        callouts: [
+          {
+            kind: 'formula',
+            title: 'Tính số điện tiêu thụ hằng tháng và tiền điện gia đình',
+            content: '$$A_{\\text{kWh}} = P_{\\text{kW}} \\cdot t_{\\text{giờ}}, \\qquad \\text{Tiền điện} = A_{\\text{kWh}} \\cdot \\text{Đơn giá}$$ Ví dụ $4$ đèn LED $15\\text{ W}$ bật $5\\text{ giờ/ngày}$ trong $30\\text{ ngày}$ chỉ tiêu thụ $A = 4 \\cdot 0{,}015 \\cdot 5 \\cdot 30 = 9\\text{ kWh}$.',
+            copyableFormula: 'A_{\\text{kWh}} = P_{\\text{kW}} \\cdot t_{\\text{h}}',
+          },
+          {
+            kind: 'tip',
+            title: 'Quy tắc đổi tiết diện dây từ $\\text{mm}^2$ sang $\\text{m}^2$ không bao giờ nhầm',
+            content: 'Vì $1\\text{ mm} = 10^{-3}\\text{ m}$ nên **$1\\text{ mm}^2 = (10^{-3}\\text{ m})^2 = 10^{-6}\\text{ m}^2$**! Khi tính $R = \\rho l / S$, thiếu hệ số $10^{-6}$ là lỗi sai phổ biến nhất trong đề thi lớp 9.',
+          },
+        ],
+        embeddedLabId: 'vat-li-9-cong-suat-dien-joule-lenz',
+      },
     ],
     workedExamples: [
       {
@@ -139,6 +160,30 @@ export const VAT_LI_LESSONS: CurriculumLesson[] = [
           },
         ],
         finalAnswer: '$R = 44\\,\\Omega$ và thời gian đun $t \\approx 763{,}6\\text{ s}$ (khoảng $12{,}7$ phút).',
+      },
+      {
+        id: 'ex-vl9-3',
+        level: 'van_dung',
+        title: 'Tính điện trở dây dẫn đồng và hóa đơn tiền điện sinh hoạt 30 ngày',
+        problem: '(a) Tính điện trở của cuộn dây đồng dài $l = 100\\text{ m}$, tiết diện $S = 1\\text{ mm}^2$, biết điện trở suất của đồng là $\\rho = 1{,}7 \\cdot 10^{-8}\\,\\Omega\\cdot\\text{m}$.\n(b) Một gia đình dùng $1$ nồi cơm điện $800\\text{ W}$ ($1{,}5\\text{ h/ngày}$) và $2$ quạt điện $50\\text{ W}$ ($6\\text{ h/ngày}$). Tính điện năng tiêu thụ trong $30\\text{ ngày}$ theo $\\text{kWh}$.',
+        steps: [
+          {
+            title: 'Bước 1: Đổi tiết diện $S$ sang $\\text{m}^2$ và tính $R$ ở câu (a)',
+            hint: '$1\\text{ mm}^2 = 10^{-6}\\text{ m}^2$ rồi áp dụng $R = \\rho\\frac{l}{S}$.',
+            detail: '$R = 1{,}7 \\cdot 10^{-8} \\cdot \\frac{100}{10^{-6}} = 1{,}7\\,\\Omega$.',
+          },
+          {
+            title: 'Bước 2: Tính điện năng tiêu thụ mỗi ngày của từng nhóm thiết bị ở câu (b)',
+            hint: 'Đổi công suất sang $\\text{kW}$ ($\\div 1000$) rồi nhân số giờ dùng trong ngày.',
+            detail: 'Nồi cơm: $0{,}8 \\cdot 1{,}5 = 1{,}2\\text{ kWh/ngày}$. Hai quạt: $2 \\cdot 0{,}05 \\cdot 6 = 0{,}6\\text{ kWh/ngày}$. Tổng mỗi ngày: $1{,}8\\text{ kWh}$.',
+          },
+          {
+            title: 'Bước 3: Nhân cho $30\\text{ ngày}$',
+            hint: 'Lấy điện năng $1$ ngày nhân $30$.',
+            detail: '$A_{30} = 1{,}8 \\cdot 30 = 54\\text{ kWh}$ ($54$ số điện).',
+          },
+        ],
+        finalAnswer: '(a) $R = 1{,}7\\,\\Omega$; (b) Tổng điện năng $30\\text{ ngày}$ là $54\\text{ kWh}$.',
       },
     ],
     checkpoints: [

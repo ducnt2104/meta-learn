@@ -1,20 +1,22 @@
 import type { CurriculumLesson } from './types';
+import { HOA_HOC_THCS_LESSONS } from './hoaHocThcs';
+import { HOA_HOC_THPT_IMPORT_LESSONS } from './hoaHocThptImport';
 
-export const HOA_HOC_LESSONS: CurriculumLesson[] = [
+const HOA_HOC_CORE_LESSONS: CurriculumLesson[] = [
   {
     id: 'cur-hoahoc-09-phan-ung-oxi-hoa-khu-kim-loai',
     subject: 'hoa_hoc',
     subjectLabel: 'Hóa học',
     grade: 9,
     educationLevel: 'THCS',
-    chapter: 'Kim loại và Phản ứng oxi hóa – khử cơ bản',
+    chapter: 'Kim loại, Phi kim và Phản ứng oxi hóa – khử cơ bản',
     chapterOrder: 1,
     lessonOrder: 1,
-    title: 'Dãy hoạt động hóa học của Kim loại, Phản ứng thế và Bảo toàn khối lượng',
-    subtitle: 'Dự đoán chính xác chiều phản ứng kim loại – acid – muối, cân bằng phương trình hóa học và tính toán nhanh theo mol ở điều kiện chuẩn',
+    title: 'Kim loại – Phi kim, Lò cao luyện gang, Dãy hoạt động và Bảo toàn khối lượng',
+    subtitle: 'So sánh kim loại – phi kim, quy trình lò cao sản xuất gang thép, dự đoán chiều phản ứng thế và tính toán nhanh theo mol ở điều kiện chuẩn',
     level: 'co_ban',
-    estimatedMinutes: 18,
-    tags: ['dãy hoạt động kim loại', 'phản ứng thế', 'cân bằng phương trình', 'bảo toàn khối lượng', 'lớp 9'],
+    estimatedMinutes: 21,
+    tags: ['dãy hoạt động kim loại', 'phi kim', 'lò cao', 'gang thép', 'phản ứng thế', 'bảo toàn khối lượng', 'lớp 9'],
     warmup: {
       hookQuestion: 'Tại sao khi nhúng một chiếc đinh sắt sạch vào dung dịch đồng(II) sulfate màu xanh lam, màu xanh nhạt dần và một lớp kim loại màu đỏ bám kín lên chiếc đinh?',
       realWorldContext: 'Sắt hoạt động hóa học mạnh hơn đồng nên đã "đẩy" ion $\\text{Cu}^{2+}$ ra khỏi dung dịch muối để kết tủa thành kim loại $\\text{Cu}$ đỏ ánh kim. Nắm vững dãy hoạt động kim loại giúp bạn dự đoán hàng trăm phản ứng hóa học mà không cần học thuộc lòng rời rạc.',
@@ -80,6 +82,26 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
           ],
         },
       },
+      {
+        id: 'sec-lo-cao-gang-thep-phi-kim',
+        heading: '4. Quy trình Lò cao (Gang – Thép) và So sánh Kim loại với Phi kim',
+        body: 'Trong công nghiệp, kim loại hoạt động mạnh ($\\text{K, Na, Ca, Mg, Al}$) được tách bằng **điện phân nóng chảy**, còn sắt ($\\text{Fe}$) được sản xuất trong **Lò cao** từ nguyên liệu quặng hematite ($\\text{Fe}_2\\text{O}_3$), than cốc ($\\text{C}$) và đá vôi ($\\text{CaCO}_3$): than cốc cháy tạo $\\text{CO}_2$ rồi khử thành khí $\\text{CO}$ ($\\text{C} + \\text{CO}_2 \\xrightarrow{t^\\circ} 2\\text{CO}$), sau đó $\\text{CO}$ khử $\\text{Fe}_2\\text{O}_3$ thành sắt nóng chảy ($\\text{Fe}_2\\text{O}_3 + 3\\text{CO} \\xrightarrow{t^\\circ} 2\\text{Fe} + 3\\text{CO}_2$), đồng thời đá vôi phân hủy tạo $\\text{CaO}$ kết hợp tạp chất $\\text{SiO}_2$ thành xỉ nhẹ nổi lên trên. Hợp kim **gang** chứa $2\\text{–}5\\%$ carbon (cứng và giòn), còn **thép** chứa dưới $2\\%$ carbon (dẻo, bền, đàn hồi).\n\nNgược lại với kim loại (dẫn điện/nhiệt tốt: $\\text{Ag} > \\text{Cu} > \\text{Au} > \\text{Al} > \\text{Fe}$; $\\text{Au}$ dẻo nhất; $\\text{Hg}$ duy nhất lỏng ở nhiệt độ thường; xu hướng nhường electron tạo cation và oxide base), các **phi kim** tiêu biểu như **Carbon** (kim cương siêu cứng, graphite dẫn điện, than hoạt tính hấp phụ khí độc trong mặt nạ phòng độc), **Sulfur** (rắn màu vàng, sản xuất $\\text{H}_2\\text{SO}_4$ và lưu hóa cao su) và **Chlorine** (khí màu vàng lục, khử trùng nước) thường dẫn điện kém (trừ graphite), có xu hướng nhận electron và tạo oxide acid.',
+        callouts: [
+          {
+            kind: 'tip',
+            title: 'Bốn phản ứng cốt lõi trong Lò cao luyện gang & Phân biệt Gang vs Thép',
+            content: '1) $\\text{C} + \\text{O}_2 \\xrightarrow{t^\\circ} \\text{CO}_2$; 2) $\\text{C} + \\text{CO}_2 \\xrightarrow{t^\\circ} 2\\text{CO}$; 3) $3\\text{CO} + \\text{Fe}_2\\text{O}_3 \\xrightarrow{t^\\circ} 2\\text{Fe} + 3\\text{CO}_2$; 4) $\\text{CaCO}_3 \\xrightarrow{t^\\circ} \\text{CaO} + \\text{CO}_2$. Nhớ nhanh: **Gang ($2\\text{–}5\\%\\text{ C}$, giòn) vs Thép ($<2\\%\\text{ C}$, dẻo đàn hồi)**!',
+          },
+        ],
+        comparisonTable: {
+          headers: ['Tiêu chí', 'Kim loại (VD: $\\text{Fe, Cu, Al, Na}$)', 'Phi kim (VD: $\\text{C, S, Cl}_2$)'],
+          rows: [
+            ['Tính dẫn điện, dẫn nhiệt', 'Tốt ($\\text{Ag} > \\text{Cu} > \\text{Au} > \\text{Al} > \\text{Fe}$)', 'Kém (ngoại lệ than chì graphite dẫn điện)'],
+            ['Trạng thái & Nhiệt độ nóng chảy', 'Thường rắn (trừ $\\text{Hg}$ lỏng), $t^\\circ_{\\text{nc}}$ thường cao', 'Có đủ rắn ($\\text{C, S}$), lỏng ($\\text{Br}_2$), khí ($\\text{Cl}_2, \\text{O}_2$)'],
+            ['Xu hướng electron & Oxide', 'Nhường electron $\\to$ cation $M^{n+}$; tạo oxide base', 'Nhận electron $\\to$ anion $X^{n-}$; tạo oxide acid'],
+          ],
+        },
+      },
     ],
     workedExamples: [
       {
@@ -136,13 +158,31 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
         id: 'cp-hh9-1',
         kind: 'single_choice',
         question: 'Kim loại nào sau đây KHÔNG tác dụng với dung dịch $\\text{HCl}$ loãng ở điều kiện thường?',
-        options: ['$\\text{Cu}$', '$\\text{Zn}$', '$\\text{Fe}$', '$\\text{Mg}$'],
-        answerIndex: 0,
+        options: ['$\\text{Zn}$', '$\\text{Cu}$', '$\\text{Fe}$', '$\\text{Mg}$'],
+        answerIndex: 1,
         optionExplanations: [
-          'Chính xác! $\\text{Cu}$ đứng sau $\\text{H}$ trong dãy hoạt động hóa học nên không đẩy được $\\text{H}_2$ khỏi dung dịch $\\text{HCl}$ loãng.',
           'Sai: $\\text{Zn}$ đứng trước $\\text{H}$, phản ứng mạnh tạo $\\text{ZnCl}_2$ và $\\text{H}_2$.',
+          'Chính xác! $\\text{Cu}$ đứng sau $\\text{H}$ trong dãy hoạt động hóa học nên không đẩy được $\\text{H}_2$ khỏi dung dịch $\\text{HCl}$ loãng.',
           'Sai: $\\text{Fe}$ đứng trước $\\text{H}$, phản ứng tạo $\\text{FeCl}_2$ và $\\text{H}_2$.',
           'Sai: $\\text{Mg}$ đứng trước $\\text{H}$, phản ứng rất nhanh tạo $\\text{MgCl}_2$ và $\\text{H}_2$.',
+        ],
+      },
+      {
+        id: 'cp-hh9-1b',
+        kind: 'single_choice',
+        question: 'Sự khác biệt chính về thành phần giữa **gang** và **thép** là:',
+        options: [
+          'Gang chứa hoàn toàn sắt nguyên chất không có carbon',
+          'Thép chứa nhiều carbon hơn gang',
+          'Gang chứa $2\\%\\text{–}5\\%$ carbon (giòn), còn thép chứa dưới $2\\%$ carbon (dẻo, đàn hồi)',
+          'Gang không thể luyện từ quặng sắt trong lò cao',
+        ],
+        answerIndex: 2,
+        optionExplanations: [
+          'Sai: Gang là hợp kim sắt – carbon, không phải sắt nguyên chất.',
+          'Sai: Ngược lại, hàm lượng carbon trong thép luôn nhỏ hơn $2\\%$, ít hơn gang.',
+          'Chính xác! Hàm lượng carbon quyết định tính chất cơ học: gang ($2\\text{–}5\\%\\text{ C}$) giòn, còn thép ($<2\\%\\text{ C}$) dẻo và đàn hồi.',
+          'Sai: Gang lỏng chính là sản phẩm trực tiếp của quá trình nhiệt luyện quặng sắt trong lò cao.',
         ],
       },
       {
@@ -238,8 +278,8 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
     sections: [
       {
         id: 'sec-cau-hinh-electron',
-        heading: '1. Orbital nguyên tử và Nguyên tắc viết cấu hình electron',
-        body: 'Electron chuyển động trong các vùng không gian xác suất lớn gọi là **orbital nguyên tử (AO)**: phân lớp $s$ có $1$ AO (tối đa $2e$), $p$ có $3$ AO ($6e$), $d$ có $5$ AO ($10e$), $f$ có $7$ AO ($14e$). Electron điền vào các phân lớp theo thứ tự mức năng lượng tăng dần (quy tắc Klechkowski): $1s \\to 2s \\to 2p \\to 3s \\to 3p \\to 4s \\to 3d \\to 4p\\dots$, sau đó sắp xếp lại theo đúng thứ tự lớp từ trong ra ngoài để viết **cấu hình electron**.',
+        heading: '1. Thí nghiệm lịch sử, Đồng vị – Nguyên tử khối trung bình và Cấu hình Electron',
+        body: 'Ba thí nghiệm kinh điển mở ra thế giới nguyên tử: **J.J. Thomson (1897)** phát hiện electron qua tia âm cực; **R.A. Millikan (1909)** đo điện tích electron ($-1{,}602 \\cdot 10^{-19}\\text{ C}$) bằng thí nghiệm giọt dầu; và **E. Rutherford (1911)** bắn hạt $\\alpha$ qua lá vàng chứng minh nguyên tử có cấu tạo rỗng với hạt nhân dương siêu nhỏ (đường kính nguyên tử lớn gấp $\\sim 10\\,000$ lần hạt nhân).\n\nCác nguyên tử có cùng số proton ($Z$) nhưng khác số neutron ($N$) là **đồng vị** của nhau (VD $^{35}\\text{Cl}$ chiếm $75{,}76\\%$ và $^{37}\\text{Cl}$ chiếm $24{,}24\\%$ cho nguyên tử khối trung bình $\\bar{A} = \\frac{35 \\cdot 75{,}76 + 37 \\cdot 24{,}24}{100} \\approx 35{,}48$). Electron chuyển động trong các **orbital nguyên tử (AO)**: phân lớp $s$ có $1$ AO (tối đa $2e$), $p$ có $3$ AO ($6e$), $d$ có $5$ AO ($10e$), $f$ có $7$ AO ($14e$) tuân theo **nguyên lí Pauli** (tối đa $2e$/AO quay ngược chiều), **nguyên lí vững bền** (Klechkowski: $1s \\to 2s \\to 2p \\to 3s \\to 3p \\to 4s \\to 3d \\to 4p\\dots$) và **quy tắc Hund** (số electron độc thân tối đa trong cùng phân lớp).',
         callouts: [
           {
             kind: 'formula',
@@ -353,12 +393,12 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
         id: 'cp-hh10-1',
         kind: 'single_choice',
         question: 'Cấu hình electron đúng của ion $\\text{Fe}^{3+}$ (biết sắt có $Z = 26$) là:',
-        options: ['$[\\text{Ar}]3d^5$', '$[\\text{Ar}]3d^3 4s^2$', '$[\\text{Ar}]3d^6$', '$[\\text{Ar}]3d^6 4s^2$'],
-        answerIndex: 0,
+        options: ['$[\\text{Ar}]3d^3 4s^2$', '$[\\text{Ar}]3d^6$', '$[\\text{Ar}]3d^5$', '$[\\text{Ar}]3d^6 4s^2$'],
+        answerIndex: 2,
         optionExplanations: [
-          'Chính xác! $\\text{Fe}$ ($[\\text{Ar}]3d^6 4s^2$) nhường $2e$ ở lớp ngoài $4s^2$ trước và $1e$ ở $3d^6$ để thành $[\\text{Ar}]3d^5$.',
           'Sai: đã nhầm lấy $3e$ từ phân lớp $3d$ thay vì tách lớp ngoài $4s^2$ trước.',
           'Sai: $[\\text{Ar}]3d^6$ là cấu hình của ion $\\text{Fe}^{2+}$ (mới mất $2e$).',
+          'Chính xác! $\\text{Fe}$ ($[\\text{Ar}]3d^6 4s^2$) nhường $2e$ ở lớp ngoài $4s^2$ trước và $1e$ ở $3d^6$ để thành $[\\text{Ar}]3d^5$.',
           'Sai: đây là cấu hình nguyên tử trung hòa $\\text{Fe}$, chưa nhường electron.',
         ],
       },
@@ -572,11 +612,11 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
         id: 'cp-hh11-cb-1',
         kind: 'single_choice',
         question: 'Đối với phản ứng thuận nghịch ở trạng thái cân bằng, yếu tố nào sau đây làm thay đổi giá trị của hằng số cân bằng $K_C$?',
-        options: ['Thay đổi nhiệt độ của hệ', 'Thêm chất xúc tác thích hợp', 'Tăng áp suất chung của hệ', 'Tăng nồng độ chất tham gia'],
-        answerIndex: 0,
+        options: ['Thêm chất xúc tác thích hợp', 'Thay đổi nhiệt độ của hệ', 'Tăng áp suất chung của hệ', 'Tăng nồng độ chất tham gia'],
+        answerIndex: 1,
         optionExplanations: [
-          'Chính xác! Hằng số cân bằng $K_C$ chỉ phụ thuộc vào bản chất phản ứng và **nhiệt độ**.',
           'Sai: chất xúc tác không làm chuyển dịch cân bằng và không đổi $K_C$.',
+          'Chính xác! Hằng số cân bằng $K_C$ chỉ phụ thuộc vào bản chất phản ứng và **nhiệt độ**.',
           'Sai: áp suất có thể làm chuyển dịch cân bằng nhưng tỉ số $K_C$ ở nhiệt độ không đổi vẫn giữ nguyên.',
           'Sai: thêm nồng độ chất tham gia làm hệ tự điều chỉnh sản phẩm tăng theo để giữ $K_C$ không đổi.',
         ],
@@ -796,13 +836,13 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
         id: 'cp-hh11-ph-1',
         kind: 'single_choice',
         question: 'Theo thuyết Brønsted–Lowry, dung dịch muối nào sau đây có môi trường base ($\\text{pH} > 7$ ở $25^\\circ\\text{C}$)?',
-        options: ['$\\text{Na}_2\\text{CO}_3$', '$\\text{NaCl}$', '$\\text{NH}_4\\text{Cl}$', '$\\text{K}_2\\text{SO}_4$'],
-        answerIndex: 0,
+        options: ['$\\text{NaCl}$', '$\\text{NH}_4\\text{Cl}$', '$\\text{K}_2\\text{SO}_4$', '$\\text{Na}_2\\text{CO}_3$'],
+        answerIndex: 3,
         optionExplanations: [
-          'Chính xác! Ion $\\text{CO}_3^{2-}$ (gốc acid yếu) nhận proton $\\text{H}^+$ từ nước: $\\text{CO}_3^{2-} + \\text{H}_2\\text{O} \\rightleftharpoons \\text{HCO}_3^- + \\text{OH}^-$, làm $\\text{pH} > 7$.',
           'Sai: $\\text{NaCl}$ tạo từ base mạnh và acid mạnh nên trung tính ($\\text{pH} = 7$).',
           'Sai: ion $\\text{NH}_4^+$ cho $\\text{H}^+$ vào nước nên tạo môi trường acid ($\\text{pH} < 7$).',
           'Sai: $\\text{K}_2\\text{SO}_4$ trung tính ($\\text{pH} = 7$).',
+          'Chính xác! Ion $\\text{CO}_3^{2-}$ (gốc acid yếu) nhận proton $\\text{H}^+$ từ nước: $\\text{CO}_3^{2-} + \\text{H}_2\\text{O} \\rightleftharpoons \\text{HCO}_3^- + \\text{OH}^-$, làm $\\text{pH} > 7$.',
         ],
       },
       {
@@ -1021,16 +1061,16 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
         kind: 'single_choice',
         question: 'Trong pin Galvani $\\text{Zn–Cu}$ (pin Daniell), quá trình nào xảy ra tại cực âm (anode)?',
         options: [
-          'Quá trình oxi hóa $\\text{Zn} \\rightarrow \\text{Zn}^{2+} + 2e$',
           'Quá trình khử $\\text{Cu}^{2+} + 2e \\rightarrow \\text{Cu}$',
           'Quá trình khử $\\text{Zn}^{2+} + 2e \\rightarrow \\text{Zn}$',
+          'Quá trình oxi hóa $\\text{Zn} \\rightarrow \\text{Zn}^{2+} + 2e$',
           'Quá trình oxi hóa $\\text{Cu} \\rightarrow \\text{Cu}^{2+} + 2e$',
         ],
-        answerIndex: 0,
+        answerIndex: 2,
         optionExplanations: [
-          'Chính xác! Anode luôn xảy ra sự oxi hóa; $\\text{Zn}$ có thế điện cực chuẩn nhỏ hơn nên bị oxi hóa tan ra.',
           'Sai: đây là quá trình khử xảy ra ở cực dương (cathode).',
           'Sai: tại anode xảy ra sự oxi hóa chứ không phải sự khử.',
+          'Chính xác! Anode luôn xảy ra sự oxi hóa; $\\text{Zn}$ có thế điện cực chuẩn nhỏ hơn nên bị oxi hóa tan ra.',
           'Sai: $\\text{Cu}$ có thế điện cực chuẩn lớn hơn ($+0{,}34\\text{ V} > -0{,}76\\text{ V}$) nên không bị oxi hóa trong pin này.',
         ],
       },
@@ -1129,8 +1169,8 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
     sections: [
       {
         id: 'sec-cau-tao-danh-phap-ester',
-        heading: '1. Cấu tạo, Danh pháp và Tính chất vật lí của Ester',
-        body: 'Khi thay nhóm $-\\text{OH}$ ở nhóm carboxyl của carboxylic acid $R\\text{COOH}$ bằng nhóm $-\\text{OR}\'$ của alcohol $R\'\\text{OH}$, ta thu được **ester** có công thức $R\\text{COOR}\'$. Tên ester gọi theo cấu trúc: **Tên gốc $R\'$ + tên gốc acid $R\\text{COO}$ (đổi đuôi -ic thành -ate)**. Ví dụ $\\text{CH}_3\\text{COOC}_2\\text{H}_5$ là **ethyl acetate**.\n\nDo không có nhóm $-\\text{OH}$ nên giữa các phân tử ester **không tạo được liên kết hydrogen**, dẫn đến nhiệt độ sôi thấp hơn hẳn alcohol và carboxylic acid cùng phân tử khối, đồng thời rất ít tan trong nước và nhẹ hơn nước.',
+        heading: '1. Cấu tạo, Danh pháp, Mùi hương đặc trưng và Tính chất vật lí của Ester',
+        body: 'Khi thay nhóm $-\\text{OH}$ ở nhóm carboxyl của carboxylic acid $R\\text{COOH}$ bằng nhóm $-\\text{OR}\'$ của alcohol $R\'\\text{OH}$, ta thu được **ester** có công thức $R\\text{COOR}\'$. Tên ester gọi theo cấu trúc: **Tên gốc $R\'$ + tên gốc acid $R\\text{COO}$ (đổi đuôi -ic thành -ate)**. Ví dụ $\\text{CH}_3\\text{COOC}_2\\text{H}_5$ là **ethyl acetate**. Nhiều ester là thành phần tạo mùi hương hoa quả quen thuộc: **isoamyl acetate** (mùi chuối chín), **ethyl butyrate** (mùi dứa), **geranyl acetate** (mùi hoa hồng), **benzyl acetate** (mùi hoa nhài).\n\nDo không có nhóm $-\\text{OH}$ nên giữa các phân tử ester **không tạo được liên kết hydrogen**, dẫn đến nhiệt độ sôi thấp hơn hẳn alcohol và carboxylic acid cùng phân tử khối, đồng thời rất ít tan trong nước và nhẹ hơn nước.',
         callouts: [
           {
             kind: 'formula',
@@ -1155,8 +1195,8 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
       },
       {
         id: 'sec-chat-beo-lipid',
-        heading: '2. Chất béo (Triglyceride), Phản ứng xà phòng hóa và Hydrogen hóa',
-        body: 'Chất béo là triester của glycerol $\\text{C}_3\\text{H}_5(\\text{OH})_3$ với các acid béo (carboxylic acid đơn chức mạch carbon dài không phân nhánh, số C chẵn từ $12$ đến $24$). Bốn gốc acid béo kinh điển cần thuộc: **palmitic** ($\\text{C}_{15}\\text{H}_{31}\\text{COOH}$, no), **stearic** ($\\text{C}_{17}\\text{H}_{35}\\text{COOH}$, no), **oleic** ($\\text{C}_{17}\\text{H}_{33}\\text{COOH}$, 1 nối đôi $\\text{C=C}$) và **linoleic** ($\\text{C}_{17}\\text{H}_{31}\\text{COOH}$, 2 nối đôi $\\text{C=C}$).\n\nChất béo chứa nhiều gốc no thường ở thể rắn (mỡ động vật); chứa nhiều gốc không no thường ở thể lỏng (dầu thực vật) và có thể cộng $\\text{H}_2$ (xúc tác $\\text{Ni}, t^\\circ$) chuyển thành chất béo rắn (bơ thực vật margarine).',
+        heading: '2. Chất béo (Triglyceride), Xà phòng hóa và Cơ chế giặt rửa Micelle',
+        body: 'Chất béo là triester của glycerol $\\text{C}_3\\text{H}_5(\\text{OH})_3$ với các acid béo (carboxylic acid đơn chức mạch carbon dài không phân nhánh, số C chẵn từ $12$ đến $24$). Bốn gốc acid béo kinh điển cần thuộc: **palmitic** ($\\text{C}_{15}\\text{H}_{31}\\text{COOH}$, no), **stearic** ($\\text{C}_{17}\\text{H}_{35}\\text{COOH}$, no), **oleic** ($\\text{C}_{17}\\text{H}_{33}\\text{COOH}$, 1 nối đôi $\\text{C=C}$) và **linoleic** ($\\text{C}_{17}\\text{H}_{31}\\text{COOH}$, 2 nối đôi $\\text{C=C}$).\n\nChất béo chứa nhiều gốc no thường ở thể rắn (mỡ động vật); chứa nhiều gốc không no thường ở thể lỏng (dầu thực vật, để lâu bị ôi mỡ do oxi hóa nối đôi $\\text{C=C}$) và có thể cộng $\\text{H}_2$ (xúc tác $\\text{Ni}, t^\\circ$) chuyển thành chất béo rắn (bơ thực vật margarine). Phân tử **xà phòng** ($R\\text{COONa}$) gồm **đuôi kị nước** (mạch hydrocarbon dài bám vào vết dầu mỡ) và **đầu ưa nước** ($-\\text{COO}^-\\text{Na}^+$ hướng ra nước) tạo các hạt **micelle** kéo vết bẩn trôi khỏi vải; khác với **chất giặt rửa tổng hợp** (gốc sulfonate $R\\text{–SO}_3\\text{Na}$ dùng được trong nước cứng), xà phòng bị kết tủa mất tác dụng trong nước cứng chứa $\\text{Ca}^{2+}, \\text{Mg}^{2+}$.',
         callouts: [
           {
             kind: 'formula',
@@ -1250,11 +1290,11 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
         id: 'cp-hh12-es-1',
         kind: 'single_choice',
         question: 'Công thức phân tử tổng quát của ester no, đơn chức, mạch hở là:',
-        options: ['$\\text{C}_n\\text{H}_{2n}\\text{O}_2$ ($n \\ge 2$)', '$\\text{C}_n\\text{H}_{2n+2}\\text{O}_2$ ($n \\ge 2$)', '$\\text{C}_n\\text{H}_{2n-2}\\text{O}_2$ ($n \\ge 3$)', '$\\text{C}_n\\text{H}_{2n}\\text{O}$ ($n \\ge 2$)'],
-        answerIndex: 0,
+        options: ['$\\text{C}_n\\text{H}_{2n+2}\\text{O}_2$ ($n \\ge 2$)', '$\\text{C}_n\\text{H}_{2n}\\text{O}_2$ ($n \\ge 2$)', '$\\text{C}_n\\text{H}_{2n-2}\\text{O}_2$ ($n \\ge 3$)', '$\\text{C}_n\\text{H}_{2n}\\text{O}$ ($n \\ge 2$)'],
+        answerIndex: 1,
         optionExplanations: [
-          'Chính xác! Ester no đơn chức mạch hở chứa $1$ liên kết đôi $\\text{C=O}$ và $2$ nguyên tử O nên có dạng $\\text{C}_n\\text{H}_{2n}\\text{O}_2$ với ít nhất $2$ carbon (nhỏ nhất là $\\text{HCOOCH}_3$).',
           'Sai: không tồn tại hợp chất hữu cơ bền mạch hở có công thức $\\text{C}_n\\text{H}_{2n+2}\\text{O}_2$ chứa nhóm ester (đây là công thức diol no).',
+          'Chính xác! Ester no đơn chức mạch hở chứa $1$ liên kết đôi $\\text{C=O}$ và $2$ nguyên tử O nên có dạng $\\text{C}_n\\text{H}_{2n}\\text{O}_2$ với ít nhất $2$ carbon (nhỏ nhất là $\\text{HCOOCH}_3$).',
           'Sai: $\\text{C}_n\\text{H}_{2n-2}\\text{O}_2$ là ester không no có thêm $1$ nối đôi $\\text{C=C}$.',
           'Sai: thiếu $1$ nguyên tử oxygen (đây là công thức aldehyde/ketone no đơn chức).',
         ],
@@ -1331,3 +1371,13 @@ export const HOA_HOC_LESSONS: CurriculumLesson[] = [
     ],
   },
 ];
+
+export const HOA_HOC_LESSONS: CurriculumLesson[] = [
+  ...HOA_HOC_THCS_LESSONS,
+  ...HOA_HOC_CORE_LESSONS,
+  ...HOA_HOC_THPT_IMPORT_LESSONS,
+].sort((a, b) => {
+  if (a.grade !== b.grade) return a.grade - b.grade;
+  if (a.chapterOrder !== b.chapterOrder) return a.chapterOrder - b.chapterOrder;
+  return a.lessonOrder - b.lessonOrder;
+});

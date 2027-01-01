@@ -1,0 +1,3080 @@
+import type { CurriculumLesson } from './types';
+
+/**
+ * MetaLearn AI — Môn Công nghệ THCS (GDPT 2018 · Lớp 6–9 · 15 chuyên đề hoàn chỉnh).
+ * Contract agreed with `learn-hub-ux`: `subject: 'cong_nghe'` and `export const CONG_NGHE_LESSONS`.
+ */
+export const CONG_NGHE_LESSONS: CurriculumLesson[] = [
+  // =========================================================================
+  // LỚP 6 (4 CHUYÊN ĐỀ)
+  // =========================================================================
+  {
+    id: 'cur-congnghe-06-nha-o-va-ngoi-nha-thong-minh',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 6,
+    educationLevel: 'THCS',
+    chapter: 'Nhà ở',
+    chapterOrder: 1,
+    lessonOrder: 1,
+    title: 'Nhà ở, Xây dựng nhà ở và Ngôi nhà thông minh',
+    subtitle: 'Tìm hiểu kiến trúc nhà ở Việt Nam, vật liệu vữa – bê tông, 3 bước xây dựng cơ bản và cơ chế 3 bước (Nhận lệnh – Xử lí – Chấp hành) của ngôi nhà thông minh',
+    level: 'co_ban',
+    estimatedMinutes: 19,
+    tags: ['nhà ở', 'kiến trúc Việt Nam', 'bê tông', 'xây dựng nhà', 'ngôi nhà thông minh', 'lớp 6'],
+    warmup: {
+      hookQuestion: 'Vì sao đồng bào vùng núi xây nhà sàn dựng trên cột cao, miền sông nước có nhà nổi trên phao, còn các đô thị hiện đại lại phát triển mạnh chung cư và ngôi nhà thông minh?',
+      realWorldContext: 'Kiến trúc nhà ở luôn thích ứng chặt chẽ với **địa lí, khí hậu và kinh tế – xã hội**. Từ những vật liệu tự nhiên đến bê tông chịu lực và hệ thống cảm biến tự động hóa, hiểu rõ kỹ thuật nhà ở giúp bạn kiến tạo không gian sống an toàn, tiện nghi và tiết kiệm năng lượng.',
+      quickTakeaway: 'Xây dựng nhà trải qua 3 bước (**Thiết kế $\\to$ Thi công thô $\\to$ Hoàn thiện**); bê tông gồm xi măng + cát + đá/sỏi + nước (khác vữa ở đá dăm/sỏi); ngôi nhà thông minh vận hành theo chu trình **Nhận lệnh $\\to$ Xử lí $\\to$ Chấp hành**.',
+    },
+    sections: [
+      {
+        id: 'sec-cn6-nha-o-kien-truc',
+        heading: '1. Vai trò, Cấu tạo chung và Kiến trúc nhà ở đặc trưng Việt Nam',
+        body: 'Nhà ở giúp **bảo vệ** con người trước thiên nhiên (nắng, mưa, bão), **phục vụ sinh hoạt** thiết yếu và gắn kết **tình cảm gia đình**. Cấu tạo cơ bản gồm: móng nhà, sàn, khung, tường, mái, cửa ra vào và cửa sổ.\n\nBa nhóm kiến trúc đặc trưng Việt Nam:\n- **Nông thôn**: thường có nhà chính $3$ hoặc $5$ gian với khu bếp, kho tách biệt, sân vườn rộng.\n- **Thành thị**: **nhà mặt phố** nhiều tầng tận dụng chiều cao (kết hợp ở và kinh doanh) và **nhà chung cư** có căn hộ riêng cùng không gian cộng đồng chung.\n- **Khu vực đặc thù**: **nhà sàn** vùng núi (tránh ẩm thấp, thú dữ, ngập lũ; sàn trên ở, gầm dưới để nông cụ) và **nhà nổi** vùng sông nước (gắn phao dưới sàn giúp nổi theo mực nước).',
+      },
+      {
+        id: 'sec-cn6-nha-o-vat-lieu-xay-dung',
+        heading: '2. Vật liệu xây dựng (Tự nhiên, Nhân tạo, Vữa – Bê tông) và 3 Bước xây dựng',
+        body: 'Vật liệu xây dựng gồm: **tự nhiên** (đất, đá, cát, gỗ, tre), **nhân tạo** (gạch nung, thép, kính, thạch cao) và **hỗn hợp**:\n- **Vữa xây**: Xi măng $+$ Cát $+$ Nước (dùng xây, trát tường).\n- **Bê tông**: Xi măng $+$ Cát $+$ **Đá dăm (hoặc sỏi)** $+$ Nước (chịu lực nén rất lớn; tỉ lệ phối trộn mẫu phổ biến $1$ xi măng : $2$ cát : $4$ đá : $0{,}5$ nước; kết hợp cốt thép tạo **bê tông cốt thép** làm móng, cột, dầm, sàn).',
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Điểm khác biệt cốt lõi giữa Vữa và Bê tông',
+            content: 'Cả hai đều có xi măng, cát và nước, nhưng **Bê tông có thêm đá dăm hoặc sỏi** làm cốt liệu lớn giúp tăng vượt trội khả năng chịu lực nén cho khung cột, dầm và sàn nhà!',
+          },
+        ],
+        embeddedWidget: {
+          kind: 'sequence_order',
+          title: 'Sắp xếp 3 giai đoạn chính của quy trình xây dựng nhà ở',
+          prompt: 'Đặt đúng thứ tự logic kĩ thuật từ lúc lên ý tưởng đến khi đưa ngôi nhà vào sử dụng:',
+          correctOrder: [
+            '1. Thiết kế — Lập bản vẽ kiến trúc – kết cấu, bảo đảm kĩ thuật, thẩm mĩ và dự trù kinh phí',
+            '2. Thi công thô — Làm móng, dựng khung cột, xây tường, đổ sàn, lợp mái, đi ống điện nước âm',
+            '3. Hoàn thiện — Trát và sơn tường, lát nền, lắp thiết bị điện – nước và bố trí nội thất',
+          ],
+        },
+      },
+      {
+        id: 'sec-cn6-nha-o-thong-minh',
+        heading: '3. Ngôi nhà thông minh (Smart Home) và Tiết kiệm năng lượng',
+        body: '**Ngôi nhà thông minh** trang bị hệ thống điều khiển **tự động hoặc bán tự động** cho các thiết bị gia dụng, vận hành theo **chu trình $3$ bước**: (1) **Nhận lệnh** (từ cảm biến khói/ánh sáng/chuyển động, giọng nói hoặc ứng dụng điện thoại) $\\to$ (2) **Xử lí** (bộ điều khiển trung tâm phân tích tín hiệu) $\\to$ (3) **Chấp hành** (bật đèn, hú còi báo cháy, đóng mở rèm, tắt điều hòa).',
+        comparisonTable: {
+          headers: ['Tiêu chí', 'Nhà ở thông thường', 'Ngôi nhà thông minh (Smart Home)'],
+          rows: [
+            ['Cách điều khiển thiết bị', 'Thủ công (bật/tắt công tắc trực tiếp)', 'Tự động, bán tự động hoặc điều khiển từ xa qua ứng dụng'],
+            ['An ninh – An toàn', 'Khóa cơ bản, tự kiểm tra bằng mắt', 'Camera AI, khóa thông minh, cảm biến báo cháy/rò gas cảnh báo về điện thoại'],
+            ['Quản lí năng lượng', 'Phụ thuộc hoàn toàn ý thức người dùng', 'Tự tắt thiết bị khi vắng người, tối ưu ánh sáng tự nhiên và điện Mặt Trời'],
+          ],
+        },
+        callouts: [
+          {
+            kind: 'tip',
+            title: '3 giải pháp sử dụng năng lượng tiết kiệm trong nhà ở',
+            content: '1) Thiết kế nhà thông thoáng đón gió và ánh sáng tự nhiên; 2) Dùng vật liệu cách nhiệt và thiết bị tiết kiệm điện; 3) Tận dụng nguồn năng lượng tái tạo (pin Mặt Trời áp mái, máy nước nóng năng lượng Mặt Trời).',
+          },
+        ],
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn6-nha-1',
+        level: 'co_ban',
+        title: 'Phân tích chu trình 3 bước của hệ thống báo cháy thông minh',
+        problem: 'Trong ngôi nhà thông minh, khi nhà bếp bất ngờ xuất hiện khói dày do quên tắt bếp, chuông lập tức hú còi, vòi phun nước kích hoạt và điện thoại chủ nhà nhận tin nhắn cảnh báo. Hãy gán từng hoạt động vào $3$ bước: Nhận lệnh – Xử lí – Chấp hành.',
+        steps: [
+          {
+            title: 'Bước 1: Xác định khâu Nhận lệnh',
+            hint: 'Bộ phận nào phát hiện khói và nhiệt độ tăng bất thường?',
+            detail: '**Nhận lệnh**: Cảm biến khói và cảm biến nhiệt gắn trần bếp ghi nhận nồng độ khói vượt ngưỡng an toàn và gửi tín hiệu điện.',
+          },
+          {
+            title: 'Bước 2: Xác định khâu Xử lí',
+            hint: 'Bộ phận nào phân tích tín hiệu để ra quyết định?',
+            detail: '**Xử lí**: Bộ điều khiển trung tâm so sánh dữ liệu cảm biến với ngưỡng báo cháy và lập tức phát lệnh kích hoạt khẩn cấp.',
+          },
+          {
+            title: 'Bước 3: Xác định khâu Chấp hành',
+            hint: 'Thiết bị nào trực tiếp thực thi hành động bảo vệ ngôi nhà?',
+            detail: '**Chấp hành**: Còi hú báo động, van điện từ mở vòi phun nước và mô-đun truyền thông gửi cảnh báo đến điện thoại chủ nhà.',
+          },
+        ],
+        finalAnswer: 'Nhận lệnh (cảm biến khói/nhiệt) $\\to$ Xử lí (bộ điều khiển trung tâm) $\\to$ Chấp hành (còi hú, phun nước, báo điện thoại).',
+      },
+      {
+        id: 'ex-cn6-nha-2',
+        level: 'van_dung',
+        title: 'Tính toán công suất cân bằng năng lượng cho ngôi nhà lắp điện Mặt Trời',
+        problem: 'Vào buổi trưa nắng, một ngôi nhà thông minh đang bật điều hòa ($1000\\text{ W}$), tivi LED ($150\\text{ W}$) và hệ thống đèn ($50\\text{ W}$). Hệ thống pin Mặt Trời áp mái lúc này phát ra $450\\text{ W}$. Tính công suất điện nhà phải lấy thêm từ lưới điện quốc gia; nếu mở cửa sổ đón gió tự nhiên và tự động tắt điều hòa thì lưới điện sẽ nhận dư hay phải cấp thêm bao nhiêu W?',
+        steps: [
+          {
+            title: 'Bước 1: Tính tổng công suất tiêu thụ ban đầu',
+            hint: 'Cộng công suất của cả 3 nhóm thiết bị đang chạy.',
+            detail: '$P_{\\text{tiêu thụ}} = 1000 + 150 + 50 = 1200\\text{ W}$.',
+          },
+          {
+            title: 'Bước 2: Tính công suất lấy thêm từ lưới điện ban đầu',
+            hint: 'Lấy hiệu $P_{\\text{tiêu thụ}} - P_{\\text{Mặt Trời}}$.',
+            detail: '$P_{\\text{lưới}} = 1200 - 450 = 750\\text{ W}$ (phải mua thêm $750\\text{ W}$).',
+          },
+          {
+            title: 'Bước 3: Tính lại khi tắt điều hòa ($1000\\text{ W}$)',
+            hint: 'Công suất tiêu thụ còn lại là $150 + 50 = 200\\text{ W}$.',
+            detail: 'Pin Mặt Trời phát $450\\text{ W} > 200\\text{ W}$ $\\implies$ dư thừa $450 - 200 = 250\\text{ W}$ (có thể nạp vào pin lưu trữ hoặc phát lên lưới)!',
+          },
+        ],
+        finalAnswer: 'Ban đầu lấy thêm $750\\text{ W}$ từ lưới; sau khi tắt điều hòa thì dư $250\\text{ W}$ năng lượng sạch.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn6-nha-1',
+        kind: 'single_choice',
+        question: 'Điểm khác biệt cơ bản nhất về thành phần vật liệu giữa **bê tông** và **vữa xây** là gì?',
+        options: [
+          'Vữa không dùng nước còn bê tông có dùng nước',
+          'Bê tông có thêm đá dăm hoặc sỏi lớn giúp chịu lực nén cao',
+          'Bê tông không dùng xi măng mà chỉ dùng cát và đá',
+          'Vữa dùng thép thanh còn bê tông dùng tre nứa',
+        ],
+        answerIndex: 1,
+        optionExplanations: [
+          'Sai: Cả vữa và bê tông đều cần nước để thủy hóa xi măng.',
+          'Chính xác! Vữa = xi măng + cát + nước; Bê tông = xi măng + cát + đá/sỏi + nước.',
+          'Sai: Xi măng là chất kết dính bắt buộc trong bê tông.',
+          'Sai: Thép thanh dùng cho bê tông cốt thép, không phải thành phần của vữa thường.',
+        ],
+      },
+      {
+        id: 'cp-cn6-nha-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Nhà ở và Ngôi nhà thông minh:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Nhà sàn ở vùng núi có sàn dựng trên cột cao giúp tránh ẩm thấp, thú dữ và nước lũ.',
+            isTrue: true,
+            explanation: 'Đúng: Kiến trúc nhà sàn thích nghi rất tốt với địa hình dốc và khí hậu mưa ẩm vùng núi.',
+          },
+          {
+            label: 'b',
+            text: 'Công đoạn sơn tường, lát gạch nền và lắp đặt nội thất thuộc bước Thi công thô.',
+            isTrue: false,
+            explanation: 'Sai: Sơn tường, lát nền, lắp nội thất thuộc bước **Hoàn thiện**; Thi công thô gồm làm móng, khung, tường, mái.',
+          },
+          {
+            label: 'c',
+            text: 'Cơ chế hoạt động của ngôi nhà thông minh gồm $3$ bước theo thứ tự: Nhận lệnh $\\to$ Xử lí $\\to$ Chấp hành.',
+            isTrue: true,
+            explanation: 'Đúng: Đây là vòng điều khiển tự động tiêu chuẩn của mọi hệ thống nhà thông minh.',
+          },
+          {
+            label: 'd',
+            text: 'Ngôi nhà thông minh nổi bật với $3$ đặc điểm: Tiện ích, An ninh – an toàn và Tiết kiệm năng lượng.',
+            isTrue: true,
+            explanation: 'Đúng: Cả 3 đặc điểm đều nhằm nâng cao chất lượng sống bền vững.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn6-nha-3',
+        kind: 'short_answer',
+        question: 'Quy trình xây dựng một ngôi nhà gồm 3 bước chính: Thiết kế $\\to$ Thi công thô $\\to$ bước thứ ba gọi là gì (2 từ tiếng Việt)?',
+        acceptedAnswers: ['Hoàn thiện', 'hoàn thiện', 'HOÀN THIỆN'],
+        explanation: 'Bước thứ ba là **Hoàn thiện** (trát, sơn tường, lát nền, lắp thiết bị điện nước và nội thất).',
+      },
+      {
+        id: 'cp-cn6-nha-4',
+        kind: 'matching',
+        question: 'Ghép mỗi loại kiến trúc / bước vận hành với mô tả chuẩn xác:',
+        pairs: [
+          { left: 'Nhà nổi vùng sông nước', right: 'Dùng hệ thống phao đỡ sàn để nổi lên xuống theo mực nước' },
+          { left: 'Nhà chung cư đô thị', right: 'Gồm nhiều căn hộ riêng kết hợp không gian sinh hoạt chung' },
+          { left: 'Bước Nhận lệnh (Smart Home)', right: 'Cảm biến phát hiện chuyển động, ánh sáng hoặc nhận giọng nói' },
+          { left: 'Bước Chấp hành (Smart Home)', right: 'Thiết bị bật đèn, kéo rèm, hú còi hoặc ngắt điện tự động' },
+        ],
+        explanation: 'Nắm vững kiến trúc đặc trưng, quy trình xây dựng và cơ chế Smart Home là trọn bộ trọng tâm Chương 1 Công nghệ 6.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn6-nha-1', front: 'Thành phần của Vữa và Bê tông khác nhau ở điểm nào?', back: 'Vữa = xi măng + cát + nước; **Bê tông** có thêm **đá dăm (hoặc sỏi)** giúp chịu lực nén rất lớn.', tag: 'Vật liệu' },
+      { id: 'fc-cn6-nha-2', front: 'Kể tên 3 bước chính trong quy trình xây dựng nhà ở?', back: '1) Thiết kế $\\to$ 2) Thi công thô (móng, khung, tường, mái) $\\to$ 3) Hoàn thiện (trát, sơn, lát nền, nội thất).', tag: 'Xây dựng' },
+      { id: 'fc-cn6-nha-3', front: '3 bước cơ chế hoạt động của Ngôi nhà thông minh?', back: '**Nhận lệnh** (cảm biến/app/giọng nói) $\\to$ **Xử lí** (bộ điều khiển) $\\to$ **Chấp hành** (thiết bị thực thi).', tag: 'Smart Home' },
+      { id: 'fc-cn6-nha-4', front: '3 đặc điểm ưu việt của Ngôi nhà thông minh?', back: '1) Tiện ích, 2) An ninh – an toàn, 3) Tiết kiệm năng lượng.', tag: 'Đặc điểm' },
+    ],
+    keyTakeaways: [
+      'Nhà ở Việt Nam đa dạng theo địa lí – khí hậu: nhà nông thôn 3–5 gian, nhà mặt phố, chung cư, nhà sàn, nhà nổi.',
+      'Vật liệu xây dựng gồm tự nhiên, nhân tạo và hỗn hợp (vữa và bê tông có thêm đá/sỏi chịu lực cao).',
+      'Xây dựng nhà ở theo trình tự: Thiết kế $\\to$ Thi công thô $\\to$ Hoàn thiện.',
+      'Ngôi nhà thông minh vận hành theo chu trình Nhận lệnh $\\to$ Xử lí $\\to$ Chấp hành, tối ưu tiện nghi, an toàn và năng lượng xanh.',
+    ],
+    practiceExamTopic: 'Nhà ở, Vật liệu xây dựng và Ngôi nhà thông minh',
+    relatedLabIds: ['vat-li-9-cong-suat-dien-joule-lenz'],
+  },
+  {
+    id: 'cur-congnghe-06-trang-phuc-va-thoi-trang',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 6,
+    educationLevel: 'THCS',
+    chapter: 'Trang phục và Thời trang',
+    chapterOrder: 2,
+    lessonOrder: 1,
+    title: 'Trang phục, Vật liệu dệt may, Bảo quản và Phong cách Thời trang',
+    subtitle: 'Phân biệt vải sợi thiên nhiên – nhân tạo – tổng hợp – sợi pha, chọn trang phục hợp vóc dáng, bảo quản giặt – phơi – là đúng nhiệt độ và nhận diện 4 phong cách thời trang',
+    level: 'co_ban',
+    estimatedMinutes: 18,
+    tags: ['trang phục', 'vải sợi thiên nhiên', 'vải tổng hợp', 'bảo quản quần áo', 'thời trang', 'lớp 6'],
+    warmup: {
+      hookQuestion: 'Tại sao cùng mặc chạy thể dục dưới trời nắng nóng, chiếc áo cotton lại thấm mồ hôi thoáng mát dù dễ nhăn, còn chiếc áo nylon dù rất bền phẳng lại gây bí nóng?',
+      realWorldContext: 'Bí mật nằm ở nguồn gốc và cấu trúc của **sợi dệt**: sợi thiên nhiên từ bông/tơ tằm hút ẩm rất tốt, còn sợi tổng hợp từ dầu mỏ tuy cực bền và không nhàu nhưng thấm hút kém! Biết chọn đúng loại vải, phối màu hợp vóc dáng và chỉnh đúng nhiệt độ bàn là giúp bạn vừa tự tin vừa giữ quần áo bền đẹp nhiều năm.',
+      quickTakeaway: 'Phân biệt $4$ loại vải (**thiên nhiên, nhân tạo, tổng hợp, sợi pha**); chọn sọc dọc – màu tối cho dáng đậm, sọc ngang – màu sáng cho dáng gầy; bảo quản đúng quy trình **giặt – phơi – là (chỉnh nhiệt thấp cho lụa/nylon, cao cho cotton/lanh)**.',
+    },
+    sections: [
+      {
+        id: 'sec-cn6-tp-vai-tro-vat-lieu',
+        heading: '1. Vai trò của Trang phục và Phân loại các Loại vải thông dụng',
+        body: 'Trang phục có $3$ vai trò chính: **bảo vệ cơ thể** khỏi thời tiết và môi trường, **làm đẹp** tôn vóc dáng và **cung cấp thông tin** về nghề nghiệp, sở thích, hoàn cảnh (đồng phục học sinh, đồ bảo hộ, lễ hội, thể thao).',
+        comparisonTable: {
+          headers: ['Loại vải', 'Nguồn gốc sợi', 'Ưu điểm nổi bật', 'Nhược điểm cần lưu ý'],
+          rows: [
+            ['**Vải sợi thiên nhiên** (Bông/Cotton, Tơ tằm, Len)', 'Thực vật (cây bông, lanh) & động vật (kén tằm, lông cừu)', 'Hút ẩm rất tốt, mặc thoáng mát, mềm mại', 'Dễ bị nhàu (nhăn), lâu khô, giá thành cao hơn'],
+            ['**Vải sợi nhân tạo** (Viscose, Acetate)', 'Chế biến hóa học từ xenlulozơ gỗ, tre', 'Hút ẩm tốt, mặc mát, ít nhàu hơn cotton', 'Độ bền khi ướt giảm, cần giặt nhẹ nhàng'],
+            ['**Vải sợi tổng hợp** (Nylon, Polyester)', 'Tổng hợp hóa học từ dầu mỏ, than đá', 'Rất bền, đẹp, không nhàu, giặt mau khô', 'Hút ẩm rất kém, mặc bí nóng, chịu nhiệt bàn là kém'],
+            ['**Vải sợi pha** (CVC, TC...)', 'Pha trộn từ $2$ loại sợi trở lên (vd: Cotton + Polyester)', 'Kết hợp ưu điểm: vừa thoáng mát vừa bền, ít nhăn', 'Cần chú ý nhãn hướng dẫn giặt là của hỗn hợp sợi'],
+          ],
+        },
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Bẫy nhầm Vải sợi nhân tạo (Viscose) với Vải sợi tổng hợp (Polyester/Nylon)!',
+            content: 'Cả hai đều thuộc nhóm **vải sợi hóa học**, nhưng **sợi nhân tạo** làm từ xenlulozơ gỗ tự nhiên nên **hút ẩm tốt và thoáng mát**, còn **sợi tổng hợp** làm từ dầu mỏ/than đá nên **rất ít thấm nước và bí nóng**!',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn6-tp-lua-chon-bao-quan',
+        heading: '2. Lựa chọn trang phục theo Vóc dáng và Quy trình Bảo quản',
+        body: 'Hiệu ứng thị giác của màu sắc, đường nét và chất liệu giúp cân đối vóc dáng hiệu quả:\n- **Người vóc dáng đậm, thấp**: ưu tiên vải mềm mỏng, màu tối/sẫm, kiểu dáng vừa vặn và họa tiết **kẻ sọc dọc**, hoa văn nhỏ giúp tạo cảm giác thon gọn, cao hơn.\n- **Người vóc dáng gầy, cao**: ưu tiên vải có độ phồng/thô nhẹ, màu tươi sáng, họa tiết **kẻ sọc ngang** hoặc hoa văn to tạo cảm giác đầy đặn hơn.\n\n**Ba khâu bảo quản trang phục**: (1) **Làm sạch** (giặt ướt thông dụng hoặc giặt khô bằng dung môi riêng cho len, tơ tằm quý; phân loại đồ trắng/màu); (2) **Làm khô** (phơi nơi thoáng gió, tránh nắng gắt trực tiếp với đồ màu kẻo bạc màu); (3) **Làm phẳng (Là/Ủi)** đúng thang nhiệt: **nhiệt độ thấp ($100\\text{–}120^\\circ\\text{C}$)** cho tơ tằm, nylon, len; **nhiệt độ cao ($180\\text{–}200^\\circ\\text{C}$)** cho cotton, vải lanh.',
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép loại vải / vóc dáng với cách chọn và bảo quản chuẩn kĩ thuật',
+          pairs: [
+            { left: 'Áo lụa tơ tằm và vải nylon', right: 'Chỉnh bàn là ở mức nhiệt độ thấp ($100\\text{–}120^\\circ\\text{C}$), tránh cháy chảy' },
+            { left: 'Vải sợi bông (Cotton) và vải lanh', right: 'Hút ẩm rất tốt, chịu được nhiệt bàn là cao ($180\\text{–}200^\\circ\\text{C}$)' },
+            { left: 'Người có vóc dáng mập, thấp', right: 'Chọn màu tối, dáng vừa vặn, họa tiết kẻ sọc dọc nhỏ' },
+            { left: 'Người có vóc dáng gầy, cao', right: 'Chọn màu sáng, vải có độ phồng, kẻ sọc ngang hoa văn lớn' },
+          ],
+        },
+      },
+      {
+        id: 'sec-cn6-tp-thoi-trang',
+        heading: '3. Thời trang và 4 Phong cách thời trang cơ bản',
+        body: '**Thời trang** là những kiểu trang phục thịnh hành được ưa chuộng trong một giai đoạn nhất định. Bốn phong cách kinh điển:\n1. **Cổ điển**: kiểu dáng đơn giản, thanh lịch, màu trung tính, trang trọng (phù hợp giảng đường, công sở).\n2. **Thể thao**: thiết kế khỏe khoắn, co giãn đàn hồi tốt, thấm hút mồ hôi nhanh, thuận tiện vận động.\n3. **Lãng mạn**: mềm mại, điệu đà, nhiều chi tiết bèo nhún, xếp li, tông màu dịu nhẹ.\n4. **Dân gian**: mang đậm bản sắc văn hóa dân tộc qua kiểu dáng truyền thống và hoa văn thổ cẩm tinh tế.',
+        callouts: [
+          {
+            kind: 'tip',
+            title: 'Mẹo đọc nhãn mác quần áo trước khi giặt là',
+            content: 'Luôn kiểm tra kí hiệu trên tem vải: biểu tượng chậu nước kèm số là nhiệt độ giặt tối đa, biểu tượng bàn là $1$ chấm là nhiệt thấp (lụa/nylon), $3$ chấm là nhiệt cao (cotton/lanh), vòng tròn gạch chéo là không giặt khô.',
+          },
+        ],
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn6-tp-1',
+        level: 'co_ban',
+        title: 'Nhận biết và tư vấn chọn vải cho đồng phục thể dục mùa hè',
+        problem: 'Nhà trường đặt may đồng phục thể dục cho học sinh vận động nhiều ngoài trời nắng. Có $3$ mẫu vải: (A) $100\\%$ Nylon tổng hợp, (B) $100\\%$ Tơ tằm thiên nhiên, (C) Vải sợi pha Cotton – Polyester (tỉ lệ $65\\%$ Cotton / $35\\%$ Polyester). Hãy chọn mẫu tối ưu nhất và giải thích.',
+        steps: [
+          {
+            title: 'Bước 1: Đánh giá mẫu (A) $100\\%$ Nylon và mẫu (B) $100\\%$ Tơ tằm',
+            hint: 'Xét độ thấm hút mồ hôi, độ bền khi vận động mạnh và giá thành.',
+            detail: '- Mẫu (A) Nylon bền nhưng **thấm hút mồ hôi rất kém**, gây nóng bí khi chạy nhảy.\n- Mẫu (B) Tơ tằm rất đắt, dễ rách xước khi vận động mạnh và khó bảo quản giặt máy.',
+          },
+          {
+            title: 'Bước 2: Đánh giá mẫu (C) Vải sợi pha Cotton – Polyester',
+            hint: 'Vải sợi pha kết hợp ưu điểm của hai loại sợi thành phần.',
+            detail: '$65\\%$ Cotton giúp thấm hút mồ hôi thoáng mát, còn $35\\%$ Polyester giúp áo bền chắc, ít nhàu, giữ phom và mau khô sau khi giặt.',
+          },
+          {
+            title: 'Bước 3: Kết luận lựa chọn',
+            hint: 'Chọn phương án cân bằng tốt nhất giữa thoải mái, độ bền và chi phí.',
+            detail: 'Mẫu **(C) Vải sợi pha Cotton – Polyester** là lựa chọn tối ưu nhất cho đồng phục thể dục.',
+          },
+        ],
+        finalAnswer: 'Chọn mẫu (C) Vải sợi pha Cotton – Polyester vì vừa thấm hút tốt, thoáng mát vừa bền và ít nhăn.',
+      },
+      {
+        id: 'ex-cn6-tp-2',
+        level: 'van_dung',
+        title: 'Xử lí tình huống là (ủi) nhiều loại quần áo hỗn hợp an toàn và tiết kiệm điện',
+        problem: 'Bạn cần là phẳng $4$ món đồ: $1$ áo lụa tơ tằm, $1$ áo khoác gió vải nylon, $1$ áo sơ mi cotton và $1$ quần vải lanh dày. Nên sắp xếp thứ tự là như thế nào để vừa không làm cháy vải vừa tiết kiệm điện?',
+        steps: [
+          {
+            title: 'Bước 1: Phân loại theo ngưỡng chịu nhiệt của từng loại sợi',
+            hint: 'Tơ tằm và nylon chịu nhiệt thấp; cotton và lanh cần nhiệt cao.',
+            detail: 'Nhóm nhiệt thấp ($100\\text{–}120^\\circ\\text{C}$): áo lụa tơ tằm, áo nylon. Nhóm nhiệt cao ($180\\text{–}200^\\circ\\text{C}$): sơ mi cotton, quần lanh.',
+          },
+          {
+            title: 'Bước 2: Sắp xếp thứ tự là từ thấp lên cao',
+            hint: 'Bàn là tăng nhiệt nhanh nhưng nguội chậm.',
+            detail: 'Bắt đầu vặn nhiệt thấp để là **áo nylon và áo lụa tơ tằm trước**, sau đó mới tăng nhiệt lên cao để là **áo cotton và quần lanh**.',
+          },
+          {
+            title: 'Bước 3: Tận dụng nhiệt dư để tiết kiệm điện',
+            hint: 'Rút phích cắm sớm ở món cuối cùng.',
+            detail: 'Có thể rút phích điện trước khi hoàn tất món cuối để tận dụng nhiệt lượng còn tích trong đế bàn là!',
+          },
+        ],
+        finalAnswer: 'Là nhóm nhiệt thấp trước (nylon, tơ tằm) rồi mới tăng nhiệt là nhóm nhiệt cao (cotton, lanh).',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn6-tp-1',
+        kind: 'single_choice',
+        question: 'Nguồn nguyên liệu chính để sản xuất **vải sợi tổng hợp** (như Polyester, Nylon) là từ đâu?',
+        options: [
+          'Kén con tằm và lông cừu tự nhiên',
+          'Quả bông và thân cây lanh',
+          'Dầu mỏ và than đá qua tổng hợp hóa học',
+          'Xenlulozơ lấy trực tiếp từ thân gỗ tre',
+        ],
+        answerIndex: 2,
+        optionExplanations: [
+          'Sai: Kén tằm và lông cừu là nguồn của vải sợi thiên nhiên động vật.',
+          'Sai: Bông và lanh là vải sợi thiên nhiên thực vật.',
+          'Chính xác! Sợi tổng hợp được hóa tổng hợp từ sản phẩm của dầu mỏ và than đá.',
+          'Sai: Xenlulozơ từ gỗ tre dùng sản xuất sợi **nhân tạo** (Viscose), không phải sợi tổng hợp.',
+        ],
+      },
+      {
+        id: 'cp-cn6-tp-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Trang phục và Thời trang:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Vải sợi thiên nhiên (như cotton, tơ tằm) có ưu điểm hút ẩm rất tốt, mặc thoáng mát nhưng dễ bị nhàu.',
+            isTrue: true,
+            explanation: 'Đúng: Đây là đặc tính điển hình của vải sợi thiên nhiên.',
+          },
+          {
+            label: 'b',
+            text: 'Trang phục có thiết kế co giãn tốt, thấm hút mồ hôi và đường nét khỏe khoắn thuộc phong cách Thể thao.',
+            isTrue: true,
+            explanation: 'Đúng: Phù hợp vận động mạnh và sinh hoạt năng động.',
+          },
+          {
+            label: 'c',
+            text: 'Để giữ quần áo lụa tơ tằm thật phẳng, ta nên chỉnh bàn là ở mức nhiệt độ cao nhất ($> 200^\\circ\\text{C}$).',
+            isTrue: false,
+            explanation: 'Sai: Tơ tằm rất nhạy nhiệt, chỉ là ở mức nhiệt thấp ($100\\text{–}120^\\circ\\text{C}$), nhiệt quá cao sẽ làm cháy vàng và hỏng sợi tơ!',
+          },
+          {
+            label: 'd',
+            text: 'Phơi quần áo có màu sắc đậm ở nơi thoáng gió, tránh nắng quá gay gắt giúp hạn chế phai bạc màu vải.',
+            isTrue: true,
+            explanation: 'Đúng: Tia tử ngoại mạnh trong nắng gắt làm phân hủy thuốc nhuộm vải.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn6-tp-3',
+        kind: 'short_answer',
+        question: 'Loại vải được dệt bằng cách phối trộn từ hai loại sợi khác nhau trở lên (ví dụ sợi bông và sợi polyester) để tận dụng ưu điểm của cả hai gọi là vải sợi gì (3 từ: vải sợi ...)?',
+        acceptedAnswers: ['vải sợi pha', 'sợi pha', 'pha'],
+        explanation: '**Vải sợi pha** kết hợp độ thoáng mát của sợi thiên nhiên với độ bền, ít nhăn của sợi hóa học.',
+      },
+      {
+        id: 'cp-cn6-tp-4',
+        kind: 'matching',
+        question: 'Ghép 4 phong cách thời trang với đặc trưng thiết kế tương ứng:',
+        pairs: [
+          { left: 'Phong cách Cổ điển', right: 'Đơn giản, thanh lịch, màu trung tính, trang trọng' },
+          { left: 'Phong cách Thể thao', right: 'Năng động, co giãn đàn hồi tốt, khỏe khoắn' },
+          { left: 'Phong cách Lãng mạn', right: 'Mềm mại, bèo nhún, xếp li điệu đà, màu dịu nhẹ' },
+          { left: 'Phong cách Dân gian', right: 'Hoa văn thổ cẩm và đường nét bản sắc văn hóa dân tộc' },
+        ],
+        explanation: 'Nhận diện rõ 4 phong cách giúp lựa chọn trang phục phù hợp hoàn cảnh giao tiếp và thẩm mĩ cá nhân.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn6-tp-1', front: 'So sánh độ hút ẩm và độ nhàu của Vải sợi thiên nhiên vs Vải sợi tổng hợp?', back: 'Thiên nhiên: **hút ẩm rất tốt, thoáng mát nhưng dễ nhàu**; Tổng hợp: **không nhàu, bền, mau khô nhưng hút ẩm rất kém**.', tag: 'Vật liệu dệt' },
+      { id: 'fc-cn6-tp-2', front: 'Cách chọn sọc và màu sắc cho người đậm thấp vs người gầy cao?', back: 'Đậm thấp: màu tối, **sọc dọc**, dáng vừa; Gầy cao: màu sáng, **sọc ngang**, vải có độ phồng.', tag: 'Phối đồ' },
+      { id: 'fc-cn6-tp-3', front: 'Nhiệt độ bàn là phù hợp cho lụa tơ tằm/nylon so với cotton/lanh?', back: 'Tơ tằm/nylon: **nhiệt thấp ($100\\text{–}120^\\circ\\text{C}$)**; Cotton/lanh: **nhiệt cao ($180\\text{–}200^\\circ\\text{C}$)**.', tag: 'Bảo quản' },
+      { id: 'fc-cn6-tp-4', front: '3 vai trò chính của trang phục trong đời sống?', back: '1) Bảo vệ cơ thể, 2) Làm đẹp cho con người, 3) Cung cấp thông tin về nghề nghiệp, sở thích, hoàn cảnh.', tag: 'Khái niệm' },
+    ],
+    keyTakeaways: [
+      'Phân biệt rõ 4 loại vải: sợi thiên nhiên, sợi nhân tạo, sợi tổng hợp và vải sợi pha.',
+      'Lựa chọn trang phục hài hòa về màu sắc, họa tiết kẻ sọc và chất liệu giúp tôn vóc dáng và phù hợp hoàn cảnh.',
+      'Bảo quản quần áo bền đẹp qua 3 khâu: giặt đúng cách, phơi nơi thoáng gió và là đúng nhiệt độ từng loại vải.',
+      '4 phong cách thời trang cơ bản gồm: Cổ điển, Thể thao, Lãng mạn và Dân gian.',
+    ],
+    practiceExamTopic: 'Trang phục, Vật liệu dệt và Bảo quản quần áo',
+    relatedLabIds: ['vat-li-6-nhiet-luong-can-bang-nhiet'],
+  },
+  {
+    id: 'cur-congnghe-06-bao-quan-va-che-bien-thuc-pham',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 6,
+    educationLevel: 'THCS',
+    chapter: 'Bảo quản và Chế biến thực phẩm',
+    chapterOrder: 3,
+    lessonOrder: 1,
+    title: 'Thực phẩm, Dinh dưỡng khoa học, Bảo quản và Chế biến thực phẩm',
+    subtitle: 'Phân loại 4 nhóm chất dinh dưỡng, nguyên tắc ăn uống khoa học, các phương pháp bảo quản ức chế vi khuẩn và chế biến có nhiệt – không nhiệt',
+    level: 'co_ban',
+    estimatedMinutes: 19,
+    tags: ['dinh dưỡng', 'thực phẩm', 'bảo quản thực phẩm', 'chế biến món ăn', 'thực đơn', 'lớp 6'],
+    warmup: {
+      hookQuestion: 'Cùng một miếng thịt tươi, để ngoài nhiệt độ phòng $30^\\circ\\text{C}$ chỉ nửa ngày đã ôi thiu, nhưng cất ngăn mát tủ lạnh $4^\\circ\\text{C}$ giữ được vài ngày, còn cấp đông dưới $0^\\circ\\text{C}$ giữ được cả tháng — yếu tố sinh học nào bị kiểm soát ở đây?',
+      realWorldContext: 'Mọi phương pháp bảo quản thực phẩm (làm lạnh, phơi khô, ướp muối) đều có chung một bản chất khoa học: tạo môi trường bất lợi để **ức chế hoặc tiêu diệt vi sinh vật** làm hỏng thức ăn! Nắm vững dinh dưỡng và chế biến an toàn giúp bạn tự xây dựng bữa ăn gia đình ngon, khỏe và tiết kiệm.',
+      quickTakeaway: 'Bữa ăn hợp lí phối hợp đủ $4$ nhóm thực phẩm, ăn $3$ bữa chính cách nhau **$4\\text{–}5\\text{ giờ}$**, uống **$1{,}5\\text{–}2\\text{ L}$ nước/ngày**; bảo quản thực phẩm bằng **làm lạnh ($1\\text{–}7^\\circ\\text{C}$)/đông lạnh ($<0^\\circ\\text{C}$), làm khô, ướp**; chế biến gồm **có nhiệt** (luộc, kho, nướng, rán) và **không nhiệt** (trộn salad, muối chua).',
+    },
+    sections: [
+      {
+        id: 'sec-cn6-tp-dinh-duong',
+        heading: '1. Các nhóm thực phẩm chính và Thói quen ăn uống khoa học',
+        body: 'Thực phẩm cung cấp năng lượng và vật liệu xây dựng cơ thể qua các nhóm dưỡng chất cốt lõi:\n- **Carbohydrate (Tinh bột, đường, chất xơ)**: nguồn năng lượng chủ yếu cho mọi hoạt động; chất xơ hỗ trợ tiêu hóa (gạo, ngô, khoai, bánh mì, rau xanh).\n- **Protein (Chất đạm)**: xây dựng, cấu trúc tế bào và giúp cơ thể phát triển (thịt, cá, trứng, sữa, các loại đậu).\n- **Lipid (Chất béo)**: cung cấp năng lượng cao, dự trữ dưới da và giúp hấp thu vitamin tan trong dầu (A, D, E, K).\n- **Vitamin & Chất khoáng**: tăng sức đề kháng, cấu tạo xương răng (Calcium) và tạo hồng cầu (Sắt), chuyển hóa năng lượng (rau củ quả tươi, hải sản).\n\n**Thói quen ăn uống khoa học**: ăn đủ $3$ bữa chính **cách nhau $4\\text{–}5\\text{ giờ}$**, nhai kĩ (enzyme Amylase trong nước bọt phân giải tinh bột ngay từ khoang miệng), uống **$1{,}5\\text{–}2\\text{ lít nước/ngày}$** và giữ vệ sinh (dùng riêng dao thớt đồ sống – chín).',
+      },
+      {
+        id: 'sec-cn6-tp-bao-quan-che-bien',
+        heading: '2. Phương pháp Bảo quản và Chế biến thực phẩm an toàn',
+        body: 'Bảo quản giúp kéo dài thời gian sử dụng và giữ dưỡng chất; chế biến giúp món ăn chín mềm, ngon miệng, diệt mầm bệnh và dễ tiêu hóa.',
+        comparisonTable: {
+          headers: ['Nhóm phương pháp', 'Kĩ thuật cụ thể', 'Nguyên lí / Đặc điểm nổi bật'],
+          rows: [
+            ['**Bảo quản nhiệt độ thấp**', 'Làm lạnh ($1^\\circ\\text{C}\\text{–}7^\\circ\\text{C}$, $3\\text{–}7\\text{ ngày}$) & Đông lạnh ($< 0^\\circ\\text{C}$)', 'Nhiệt độ thấp làm chậm hoặc ngừng sự sinh sôi của vi khuẩn'],
+            ['**Bảo quản giảm ẩm / thẩm thấu**', 'Làm khô (phơi, sấy) & Ướp (muối, đường)', 'Hút cạn nước hoặc tạo môi trường mặn/ngọt đặc ngăn vi khuẩn phát triển'],
+            ['**Chế biến có sử dụng nhiệt**', 'Luộc, Kho, Nướng, Rán (Chiên)', 'Truyền nhiệt qua nước, hơi, không khí nóng hoặc dầu mỡ; chú ý tránh đun quá lâu mất vitamin'],
+            ['**Chế biến không dùng nhiệt**', 'Trộn hỗn hợp (Salad, nộm) & Muối chua', 'Giữ nguyên màu sắc, độ giòn và bảo toàn tối đa vitamin tan trong nước ($\\text{C}, \\text{B}_1$)'],
+          ],
+        },
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Bẫy dùng chung thớt cắt thịt sống và thái rau/thịt chín!',
+            content: 'Vi khuẩn từ thực phẩm sống sẽ nhiễm chéo ngay sang món đã nấu chín gây ngộ độc thực phẩm! Luôn rửa tay sạch trước khi nấu, tách riêng dụng cụ đồ sống – chín và bảo quản thực phẩm có nắp đậy kín.',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn6-tp-du-an-thuc-don',
+        heading: '3. Xây dựng Thực đơn bữa ăn hợp lí và Dự trù chi phí gia đình',
+        body: 'Để thiết kế một bữa ăn gia đình ngon, đủ dinh dưỡng (một học sinh THCS $13\\text{–}15$ tuổi cần trung bình $\\approx 2300\\text{–}2650\\text{ kcal/ngày}$, khoảng $700\\text{–}800\\text{ kcal/bữa chính}$) và tiết kiệm tài chính, cần phối hợp đủ món (**cơm/tinh bột + món mặn giàu đạm + món xào/luộc + món canh + tráng miệng**) theo quy trình $6$ bước chuẩn.',
+        embeddedWidget: {
+          kind: 'sequence_order',
+          title: 'Sắp xếp 6 bước thực hiện Dự án xây dựng thực đơn bữa ăn gia đình',
+          prompt: 'Đặt đúng trình tự thiết kế bữa ăn hợp lí và tính toán chi phí:',
+          correctOrder: [
+            '1. Tìm hiểu số lượng thành viên, độ tuổi và nhu cầu năng lượng gia đình',
+            '2. Tính tổng nhu cầu dinh dưỡng cần cung cấp cho bữa ăn',
+            '3. Xây dựng thực đơn cân đối đủ 4 nhóm chất (cơm, mặn, canh, rau, tráng miệng)',
+            '4. Lập danh sách tên và khối lượng từng loại thực phẩm cần mua',
+            '5. Tính toán dự trù chi phí mua nguyên liệu theo giá thị trường',
+            '6. Trình bày báo cáo thực đơn và đánh giá tính hợp lí, tiết kiệm',
+          ],
+        },
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn6-tp-1',
+        level: 'co_ban',
+        title: 'Tính tổng năng lượng và kiểm tra cân đối nhóm chất cho một bữa trưa',
+        problem: 'Bữa trưa của một bạn học sinh lớp 6 gồm: $2$ bát cơm tẻ ($260\\text{ kcal}$), thịt lợn kho trứng ($350\\text{ kcal}$), canh rau ngót nấu thịt ($50\\text{ kcal}$) và rau muống xào tỏi ($80\\text{ kcal}$). Tính tổng năng lượng bữa ăn và đánh giá xem đã đủ $4$ nhóm dưỡng chất chưa.',
+        steps: [
+          {
+            title: 'Bước 1: Cộng tổng năng lượng các món ăn',
+            hint: 'Cộng trực tiếp từng thành phần.',
+            detail: '$E_{\\text{bữa trưa}} = 260 + 350 + 50 + 80 = 740\\text{ kcal}$.',
+          },
+          {
+            title: 'Bước 2: So sánh với nhu cầu khuyến nghị $1$ bữa chính ($700\\text{–}800\\text{ kcal}$)',
+            hint: 'Kiểm tra $740\\text{ kcal}$ có nằm trong khoảng khuyến nghị không.',
+            detail: '$740\\text{ kcal}$ nằm gọn trong khoảng $700\\text{–}800\\text{ kcal}$ rất hợp lí cho học sinh THCS.',
+          },
+          {
+            title: 'Bước 3: Kiểm tra sự có mặt của 4 nhóm chất',
+            hint: 'Đối chiếu Carbohydrate, Protein, Lipid và Vitamin/Khoáng.',
+            detail: 'Cơm (Carbohydrate), thịt kho trứng (Protein + Lipid), rau ngót và rau muống xào dầu (Vitamin, Khoáng, Chất xơ + Lipid thực vật) $\\implies$ đủ cả $4$ nhóm chất!',
+          },
+        ],
+        finalAnswer: 'Tổng năng lượng $740\\text{ kcal}$, cân đối và đủ cả $4$ nhóm chất dinh dưỡng.',
+      },
+      {
+        id: 'ex-cn6-tp-2',
+        level: 'van_dung',
+        title: 'Lập bảng dự trù chi phí đi chợ cho bữa ăn gia đình $4$ người',
+        problem: 'Thực đơn bữa tối $4$ người gồm: $0{,}5\\text{ kg}$ gạo ($20\\,000\\text{ đ/kg}$), $0{,}4\\text{ kg}$ cá rô phi ($75\\,000\\text{ đ/kg}$), $0{,}5\\text{ kg}$ rau cải ($24\\,000\\text{ đ/kg}$), $2$ bìa đậu phụ ($5\\,000\\text{ đ/bìa}$) và gia vị dầu ăn ($10\\,000\\text{ đ}$). Tính tổng chi phí bữa ăn và chi phí trung bình mỗi người.',
+        steps: [
+          {
+            title: 'Bước 1: Tính tiền từng hạng mục nguyên liệu',
+            hint: 'Nhân khối lượng (hoặc số lượng) với đơn giá.',
+            detail: '- Gạo: $0{,}5 \\cdot 20\\,000 = 10\\,000\\text{ đ}$.\n- Cá: $0{,}4 \\cdot 75\\,000 = 30\\,000\\text{ đ}$.\n- Rau cải: $0{,}5 \\cdot 24\\,000 = 12\\,000\\text{ đ}$.\n- Đậu phụ: $2 \\cdot 5\\,000 = 10\\,000\\text{ đ}$.\n- Gia vị: $10\\,000\\text{ đ}$.',
+          },
+          {
+            title: 'Bước 2: Cộng tổng chi phí bữa ăn',
+            hint: 'Cộng cả $5$ khoản.',
+            detail: 'Tổng $= 10\\,000 + 30\\,000 + 12\\,000 + 10\\,000 + 10\\,000 = 72\\,000\\text{ đ}$.',
+          },
+          {
+            title: 'Bước 3: Tính chi phí bình quân mỗi người',
+            hint: 'Chia cho $4$ thành viên.',
+            detail: 'Bình quân $= \\frac{72\\,000}{4} = 18\\,000\\text{ đ/người}$.',
+          },
+        ],
+        finalAnswer: 'Tổng chi phí bữa ăn $72\\,000\\text{ VNĐ}$ ($18\\,000\\text{ VNĐ/người}$).',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn6-tp-1',
+        kind: 'single_choice',
+        question: 'Theo thói quen ăn uống khoa học, $3$ bữa ăn chính trong ngày (sáng, trưa, tối) nên cách nhau khoảng bao lâu?',
+        options: ['$1\\text{–}2\\text{ giờ}$', '$4\\text{–}5\\text{ giờ}$', '$8\\text{–}9\\text{ giờ}$', 'Ăn bất cứ lúc nào không cần giờ cố định'],
+        answerIndex: 1,
+        optionExplanations: [
+          'Sai: Cách $1\\text{–}2$ giờ quá gần, dạ dày chưa kịp tiêu hóa bữa trước.',
+          'Chính xác! Cách nhau $4\\text{–}5\\text{ giờ}$ giúp hệ tiêu hóa làm việc nhịp nhàng và cung cấp năng lượng đều suốt ngày.',
+          'Sai: Để quá đói $8\\text{–}9$ giờ dễ gây đau dạ dày và hạ đường huyết.',
+          'Sai: Ăn uống thất thường gây rối loạn tiêu hóa.',
+        ],
+      },
+      {
+        id: 'cp-cn6-tp-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 nhận định về Bảo quản và Chế biến thực phẩm:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Nhiệt độ ngăn mát làm lạnh để bảo quản thực phẩm ngắn ngày ($3\\text{–}7\\text{ ngày}$) thường duy trì từ $1^\\circ\\text{C}$ đến $7^\\circ\\text{C}$.',
+            isTrue: true,
+            explanation: 'Đúng: Dải $1^\\circ\\text{C}\\text{–}7^\\circ\\text{C}$ làm chậm rõ rệt sự phát triển của vi khuẩn mà không làm đông đá thực phẩm.',
+          },
+          {
+            label: 'b',
+            text: 'Trộn hỗn hợp (Salad, nộm) là phương pháp chế biến không dùng nhiệt giúp bảo toàn tốt lượng vitamin trong rau củ.',
+            isTrue: true,
+            explanation: 'Đúng: Không qua đun nấu nhiệt cao nên vitamin C, nhóm B không bị phân hủy.',
+          },
+          {
+            label: 'c',
+            text: 'Nhóm thực phẩm giàu chất béo (Lipid) không có vai trò gì đối với việc hấp thu vitamin.',
+            isTrue: false,
+            explanation: 'Sai: Chất béo là dung môi hòa tan bắt buộc giúp cơ thể hấp thu các vitamin tan trong dầu (A, D, E, K).',
+          },
+          {
+            label: 'd',
+            text: 'Nên uống đủ từ $1{,}5$ đến $2\\text{ lít}$ nước mỗi ngày để hỗ trợ trao đổi chất và điều hòa thân nhiệt.',
+            isTrue: true,
+            explanation: 'Đúng: Đủ nước rất quan trọng cho mọi phản ứng sinh hóa trong cơ thể.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn6-tp-3',
+        kind: 'short_answer',
+        question: 'Phương pháp chế biến không dùng nhiệt tận dụng quá trình lên men vi sinh tạo vị chua dịu kích thích tiêu hóa (như dưa cải, cà pháo) gọi là gì (2 từ tiếng Việt)?',
+        acceptedAnswers: ['muối chua', 'Muối chua', 'MUỐI CHUA'],
+        explanation: '**Muối chua** là phương pháp chế biến không sử dụng nhiệt nhờ quá trình lên men lactic.',
+      },
+      {
+        id: 'cp-cn6-tp-4',
+        kind: 'matching',
+        question: 'Ghép mỗi thực phẩm vào đúng nhóm chất dinh dưỡng chủ đạo của nó:',
+        pairs: [
+          { left: 'Gạo tẻ, khoai lang, bánh mì', right: 'Nhóm giàu Carbohydrate (tinh bột, đường, chất xơ)' },
+          { left: 'Thịt nạc, cá, trứng, đậu phụ', right: 'Nhóm giàu Protein (chất đạm cấu trúc cơ thể)' },
+          { left: 'Dầu đậu nành, bơ, hạt điều', right: 'Nhóm giàu Lipid (chất béo)' },
+          { left: 'Quả cam, rau xanh, cua biển', right: 'Nhóm giàu Vitamin và Chất khoáng' },
+        ],
+        explanation: 'Phân loại chuẩn 4 nhóm thực phẩm giúp lên thực đơn gia đình đầy đủ dinh dưỡng và không bị lệch chất.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn6-tp-1', front: 'Dải nhiệt độ của phương pháp Làm lạnh và Đông lạnh thực phẩm?', back: 'Làm lạnh: **$1^\\circ\\text{C}\\text{–}7^\\circ\\text{C}$** ($3\\text{–}7\\text{ ngày}$); Đông lạnh: **dưới $0^\\circ\\text{C}$** (bảo quản dài ngày hơn).', tag: 'Bảo quản' },
+      { id: 'fc-cn6-tp-2', front: 'Bốn nhóm thực phẩm chính cần có trong bữa ăn hợp lí?', back: '1) Carbohydrate (tinh bột/xơ), 2) Protein (đạm), 3) Lipid (chất béo), 4) Vitamin & Chất khoáng.', tag: 'Dinh dưỡng' },
+      { id: 'fc-cn6-tp-3', front: 'Phân biệt chế biến có sử dụng nhiệt và không sử dụng nhiệt?', back: 'Có nhiệt: luộc, kho, nướng, rán; Không nhiệt: trộn hỗn hợp (salad), muối chua (giữ tối đa vitamin).', tag: 'Chế biến' },
+      { id: 'fc-cn6-tp-4', front: 'Quy tắc an toàn vệ sinh thực phẩm quan trọng nhất khi sơ chế?', back: 'Rửa tay sạch, rửa nguyên liệu dưới vòi nước sạch và **dùng riêng dao, thớt cho thực phẩm sống và chín**.', tag: 'An toàn' },
+    ],
+    keyTakeaways: [
+      'Bữa ăn hợp lí phối hợp đa dạng đủ $4$ nhóm dưỡng chất, ăn $3$ bữa chính cách nhau $4\\text{–}5\\text{ giờ}$ và uống $1{,}5\\text{–}2\\text{ L}$ nước/ngày.',
+      'Bảo quản thực phẩm (làm lạnh $1\\text{–}7^\\circ\\text{C}$, đông lạnh $<0^\\circ\\text{C}$, làm khô, ướp) nhằm ức chế vi sinh vật gây hỏng.',
+      'Phân biệt phương pháp chế biến có nhiệt (luộc, kho, nướng, rán) và không nhiệt (trộn salad, muối chua).',
+      'Luôn giữ riêng dụng cụ thực phẩm sống – chín và lập thực đơn gắn với dự trù chi phí hợp lí cho gia đình.',
+    ],
+    practiceExamTopic: 'Dinh dưỡng, Bảo quản và Chế biến thực phẩm an toàn',
+    relatedLabIds: ['vat-li-6-nhiet-luong-can-bang-nhiet'],
+  },
+  {
+    id: 'cur-congnghe-06-do-dung-dien-trong-gia-dinh',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 6,
+    educationLevel: 'THCS',
+    chapter: 'Đồ dùng điện trong gia đình',
+    chapterOrder: 4,
+    lessonOrder: 1,
+    title: 'Đồ dùng điện gia đình: Thông số định mức, Đèn điện, Nồi cơm điện và Bếp hồng ngoại',
+    subtitle: 'Đọc hiểu thông số U_đm (220 V), P_đm (W), dung tích (L), so sánh 4 loại bóng đèn, nguyên lí tự chuyển Cook → Warm của nồi cơm điện và an toàn dùng bếp hồng ngoại',
+    level: 'co_ban',
+    estimatedMinutes: 20,
+    tags: ['đồ dùng điện', 'thông số định mức', 'đèn LED', 'nồi cơm điện', 'bếp hồng ngoại', 'tiết kiệm điện', 'lớp 6'],
+    warmup: {
+      hookQuestion: 'Làm thế nào chiếc nồi cơm điện biết chính xác đúng khoảnh khắc cơm vừa cạn nước để tự bật nút chuyển sang chế độ giữ ấm (Warm) mà không làm cơm bị cháy khét?',
+      realWorldContext: 'Khi còn nước, nhiệt độ lòng nồi luôn bị giữ ở mức sôi **$100^\\circ\\text{C}$**; ngay khi cơm hút cạn nước, đáy nồi vọt lên **$102\\text{–}105^\\circ\\text{C}$** khiến rơ le nhiệt từ ở giữa mâm nhiệt tự nảy ngắt chuyển sang chế độ ủ ấm! Hiểu rõ cấu tạo, thông số định mức và an toàn điện giúp bạn sử dụng mọi thiết bị gia đình bền bỉ và tiết kiệm.',
+      quickTakeaway: 'Lưới điện gia đình Việt Nam có điện áp định mức **$220\\text{ V}$**, công suất định mức đo bằng **Oát ($\\text{W}$)**; **đèn LED** tiết kiệm điện và bền nhất; **nồi cơm điện** cần lau khô mặt ngoài lòng nồi trước khi nấu; **bếp hồng ngoại** không kén nồi nhưng mặt kính còn rất nóng sau khi tắt.',
+    },
+    sections: [
+      {
+        id: 'sec-cn6-dd-thong-so-an-toan',
+        heading: '1. Thông số kĩ thuật định mức và Quy tắc lựa chọn – sử dụng an toàn',
+        body: 'Trên mỗi đồ dùng điện đều ghi rõ **thông số kĩ thuật định mức** giúp sử dụng đúng chuẩn và bền lâu:\n- **Điện áp định mức ($U_{\\text{đm}}$, đơn vị $\\text{V}$)**: mức điện áp để thiết bị hoạt động bình thường, an toàn (tại Việt Nam là **$220\\text{ V}$**).\n- **Công suất định mức ($P_{\\text{đm}}$, đơn vị $\\text{W}$)**: mức tiêu thụ điện năng trong một đơn vị thời gian (liên hệ $P = U \\cdot I$).\n- **Dung tích ($\\text{L}$)**: sức chứa tối đa của nồi cơm điện, ấm siêu tốc, tủ lạnh.\n\n**Nguyên tắc chọn và dùng an toàn**: ưu tiên thiết bị có **Nhãn năng lượng nhiều sao** (tiết kiệm điện); tuyệt đối **không chạm ổ điện khi tay ướt**, không cắm nhiều thiết bị công suất lớn chung $1$ ổ cắm gây quá tải cháy nổ, và luôn **ngắt cầu dao/rút phích cắm** trước khi vệ sinh hay sửa chữa.',
+        callouts: [
+          {
+            kind: 'formula',
+            title: 'Liên hệ Công suất định mức, Dòng điện và Điện năng tiêu thụ',
+            content: '$$P = U \\cdot I \\; (\\text{W}), \\qquad A = P \\cdot t \\quad (1\\text{ kWh} = 1000\\text{ W} \\cdot 1\\text{ h})$$',
+            copyableFormula: 'P = U \\cdot I, \\quad A = P \\cdot t',
+          },
+        ],
+        embeddedLabId: 'vat-li-9-cong-suat-dien-joule-lenz',
+      },
+      {
+        id: 'sec-cn6-dd-den-dien',
+        heading: '2. So sánh 4 loại Đèn điện chiếu sáng phổ biến',
+        body: 'Đèn điện chuyển hóa điện năng thành quang năng chiếu sáng. Sự phát triển từ đèn sợi đốt lên đèn LED là bước nhảy vọt khổng lồ về hiệu suất tiết kiệm năng lượng:',
+        comparisonTable: {
+          headers: ['Loại đèn điện', 'Cấu tạo & Nguyên lí phát sáng', 'Ưu điểm', 'Nhược điểm'],
+          rows: [
+            ['**Đèn sợi đốt**', 'Vỏ thủy tinh + sợi đốt Vonfram nóng đỏ phát sáng', 'Ánh sáng liên tục, giá mua rẻ', 'Tỏa nhiệt tới $95\\%$ (hao điện), tuổi thọ rất thấp'],
+            ['**Đèn huỳnh quang**', 'Ống thủy tinh tráng bột huỳnh quang + $2$ điện cực phóng điện', 'Tiết kiệm điện và bền hơn sợi đốt', 'Cồng kềnh, ánh sáng nhấp nháy nhẹ, chứa hơi thủy ngân'],
+            ['**Đèn Compact**', 'Ống huỳnh quang uốn gọn (chữ U/xoắn) + mạch điện tử', 'Nhỏ gọn, hiệu suất chiếu sáng khá cao', 'Vẫn chứa lượng nhỏ bột huỳnh quang/thủy ngân'],
+            ['**Đèn LED**', 'Vỏ bóng + bảng mạch điốt phát quang bán dẫn', '**Tiết kiệm điện nhất**, tuổi thọ cực cao, an toàn bền bỉ', 'Giá mua ban đầu cao hơn đèn sợi đốt'],
+          ],
+        },
+      },
+      {
+        id: 'sec-cn6-dd-noi-com-bep-hong-ngoai',
+        heading: '3. Nồi cơm điện và Bếp hồng ngoại: Cấu tạo, Nguyên lí và Lưu ý an toàn',
+        body: '- **Nồi cơm điện**: gồm nắp nồi (có van thoát hơi), thân nồi cách nhiệt, lòng nồi hợp kim nhôm tráng chống dính, **mâm nhiệt** đốt nóng và **bộ phận điều khiển** (rơ le nhiệt từ tự chuyển **Cook $\\to$ Warm** khi cơm cạn nước vượt $100^\\circ\\text{C}$). **Bắt buộc lau thật khô mặt ngoài lòng nồi** trước khi đặt vào thân nồi để tránh chập cháy mâm nhiệt và hỏng cảm biến!\n- **Bếp hồng ngoại**: gồm mặt kính chịu nhiệt cách điện, bảng điều khiển, thân bếp và **mâm nhiệt sợi đốt điện trở** phát bức xạ tia hồng ngoại làm nóng mặt kính và truyền lên đáy nồi. **Ưu điểm lớn**: **không kén nồi** (dùng được nồi inox, nhôm, đất, thủy tinh). **Cảnh báo an toàn**: sau khi tắt bếp, mặt kính vẫn còn giữ nhiệt rất cao nên **tuyệt đối không chạm tay trần lau chùi ngay** kẻo bỏng nặng!',
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Hai thói quen sai làm hỏng nhanh nồi cơm điện và gây bỏng ở bếp hồng ngoại',
+            content: '1) Dùng búi sắt cọ mạnh lòng nồi cơm điện sẽ làm bong lớp chống dính; đặt lòng nồi còn ướt nước lên mâm nhiệt dễ chập điện.\n2) Vừa tắt bếp hồng ngoại đã đưa tay lau mặt kính sẽ bị bỏng nặng (phải chờ đèn cảnh báo nhiệt dư tắt và mặt kính nguội hẳn)!',
+          },
+        ],
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép mỗi thiết bị / thông số với đặc điểm kĩ thuật đúng',
+          pairs: [
+            { left: 'Thông số $220\\text{ V}$ trên thiết bị', right: 'Điện áp định mức chuẩn của mạng điện gia đình Việt Nam' },
+            { left: 'Thông số $1500\\text{ W}$ trên bếp hồng ngoại', right: 'Công suất định mức đo bằng Oát ($\\text{W}$)' },
+            { left: 'Mâm nhiệt + Rơ le nhiệt từ trong nồi cơm điện', right: 'Đốt nóng nấu cơm và tự chuyển sang ủ ấm (Warm) khi cạn nước' },
+            { left: 'Mâm nhiệt sợi đốt hồng ngoại', right: 'Phát bức xạ nhiệt, ưu điểm không kén chất liệu đáy nồi' },
+          ],
+        },
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn6-dd-1',
+        level: 'co_ban',
+        title: 'So sánh điện năng tiêu thụ và tiền điện giữa đèn sợi đốt và đèn LED',
+        problem: 'Một phòng học cần độ sáng tương đương $1$ bóng đèn sợi đốt $100\\text{ W}$ hoặc $1$ bóng đèn LED $12\\text{ W}$. Nếu thắp sáng $5\\text{ giờ/ngày}$ trong $30\\text{ ngày}$ (đơn giá $2500\\text{ đ/kWh}$), thay đèn sợi đốt bằng đèn LED tiết kiệm được bao nhiêu $\\text{kWh}$ và bao nhiêu tiền mỗi tháng?',
+        steps: [
+          {
+            title: 'Bước 1: Tính tổng số giờ chiếu sáng trong 1 tháng',
+            hint: '$t = 5 \\cdot 30$.',
+            detail: '$t = 150\\text{ giờ}$.',
+          },
+          {
+            title: 'Bước 2: Tính điện năng tiêu thụ của mỗi loại đèn ($A = P_{\\text{kW}} \\cdot t$)',
+            hint: '$100\\text{ W} = 0{,}1\\text{ kW}$; $12\\text{ W} = 0{,}012\\text{ kW}$.',
+            detail: '- Đèn sợi đốt: $A_1 = 0{,}1 \\cdot 150 = 15\\text{ kWh}$.\n- Đèn LED: $A_2 = 0{,}012 \\cdot 150 = 1{,}8\\text{ kWh}$.',
+          },
+          {
+            title: 'Bước 3: Tính phần điện năng và tiền điện tiết kiệm được',
+            hint: 'Lấy hiệu $A_1 - A_2$ rồi nhân đơn giá $2500\\text{ đ/kWh}$.',
+            detail: 'Tiết kiệm $\\Delta A = 15 - 1{,}8 = 13{,}2\\text{ kWh}$ (giảm **$88\\%$** điện năng!), tiết kiệm $13{,}2 \\cdot 2500 = 33\\,000\\text{ đ/tháng}$ cho riêng $1$ bóng đèn!',
+          },
+        ],
+        finalAnswer: 'Tiết kiệm $13{,}2\\text{ kWh}$ và $33\\,000\\text{ VNĐ/tháng}$ cho mỗi bóng đèn.',
+      },
+      {
+        id: 'ex-cn6-dd-2',
+        level: 'van_dung',
+        title: 'Kiểm tra an toàn tải ổ cắm khi cắm đồng thời nhiều đồ dùng điện',
+        problem: 'Một ổ cắm kéo dài ghi dòng điện tối đa chịu tải $I_{\\max} = 10\\text{ A}$ ở điện áp $U = 220\\text{ V}$. Hỏi có an toàn không nếu cắm **cùng lúc** $1$ bếp hồng ngoại $1800\\text{ W}$ và $1$ nồi cơm điện $800\\text{ W}$ vào chung ổ cắm đó?',
+        steps: [
+          {
+            title: 'Bước 1: Tính công suất chịu tải tối đa của ổ cắm',
+            hint: 'Dùng $P_{\\max} = U \\cdot I_{\\max}$.',
+            detail: '$P_{\\max} = 220 \\cdot 10 = 2200\\text{ W}$.',
+          },
+          {
+            title: 'Bước 2: Tính tổng công suất của hai thiết bị khi chạy đồng thời',
+            hint: 'Cộng công suất định mức hai thiết bị.',
+            detail: '$P_{\\text{tổng}} = 1800 + 800 = 2600\\text{ W}$ (tương ứng dòng $I = 2600/220 \\approx 11{,}8\\text{ A} > 10\\text{ A}$).',
+          },
+          {
+            title: 'Bước 3: Kết luận an toàn điện',
+            hint: 'So sánh $P_{\\text{tổng}}$ với $P_{\\max}$.',
+            detail: 'Vì $2600\\text{ W} > 2200\\text{ W}$ nên ổ cắm bị **quá tải nguy hiểm**, dễ chảy nhựa và chập cháy! Phải cắm hai thiết bị ở hai ổ cắm nhánh riêng biệt.',
+          },
+        ],
+        finalAnswer: 'KHÔNG an toàn ($2600\\text{ W} > 2200\\text{ W}$ gây quá tải); cần tách ra hai ổ cắm riêng.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn6-dd-1',
+        kind: 'single_choice',
+        question: 'Trước khi đặt lòng nồi nấu vào thân nồi cơm điện để cắm điện, thao tác an toàn bắt buộc phải làm là gì?',
+        options: [
+          'Đổ thêm nước vào trực tiếp mâm nhiệt trong thân nồi',
+          'Dùng búi sắt cọ thật mạnh mặt trong chống dính của lòng nồi',
+          'Lau thật khô ráo toàn bộ mặt ngoài và đáy của lòng nồi nấu',
+          'Cắm điện bật chế độ Cook trước rồi mới đặt lòng nồi vào sau',
+        ],
+        answerIndex: 2,
+        optionExplanations: [
+          'Sai nghiêm trọng: Đổ nước vào mâm nhiệt gây chập điện và điện giật cực kỳ nguy hiểm!',
+          'Sai: Búi sắt làm trầy hỏng lớp chống dính.',
+          'Chính xác! Lau khô đáy và vỏ ngoài lòng nồi bảo vệ mâm nhiệt, tránh chập cháy và giúp cảm biến nhiệt hoạt động chuẩn.',
+          'Sai: Luôn đặt nồi ngay ngắn trước khi cấp điện.',
+        ],
+      },
+      {
+        id: 'cp-cn6-dd-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Đồ dùng điện trong gia đình:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Đèn LED có hiệu suất phát sáng cao nhất, tiết kiệm điện nhất và tuổi thọ dài nhất trong 4 loại đèn thông dụng.',
+            isTrue: true,
+            explanation: 'Đúng: Đèn LED tiết kiệm tới $85\\%$ điện năng so với đèn sợi đốt.',
+          },
+          {
+            label: 'b',
+            text: 'Bếp hồng ngoại chỉ nấu được với nồi có đáy nhiễm từ (sắt/inox từ), không nấu được nồi thủy tinh hay nồi đất.',
+            isTrue: false,
+            explanation: 'Sai: Đó là đặc điểm của **bếp từ**; **bếp hồng ngoại** dùng bức xạ nhiệt nên **không kén nồi**, nấu được mọi chất liệu!',
+          },
+          {
+            label: 'c',
+            text: 'Đơn vị đo công suất định mức là Oát ($\\text{W}$), còn đơn vị đo điện áp định mức là Vôn ($\\text{V}$).',
+            isTrue: true,
+            explanation: 'Đúng: Ví dụ ấm siêu tốc ghi $220\\text{ V} - 1500\\text{ W}$.',
+          },
+          {
+            label: 'd',
+            text: 'Sau khi vừa tắt bếp hồng ngoại, mặt kính bếp vẫn còn rất nóng nên không được chạm tay lau chùi ngay lập tức.',
+            isTrue: true,
+            explanation: 'Đúng: Cần chờ mặt kính nguội hẳn mới vệ sinh để tránh bị bỏng.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn6-dd-3',
+        kind: 'short_answer',
+        question: 'Điện áp định mức tiêu chuẩn của mạng điện sinh hoạt gia đình tại Việt Nam bằng bao nhiêu Vôn ($\\text{V}$)?',
+        acceptedAnswers: ['220', '220 V', '220V'],
+        unit: 'V',
+        explanation: 'Mạng điện dân dụng tại Việt Nam có điện áp định mức chuẩn là **$220\\text{ V}$**.',
+      },
+      {
+        id: 'cp-cn6-dd-4',
+        kind: 'matching',
+        question: 'Ghép mỗi thiết bị gia dụng với bộ phận sinh quang / sinh nhiệt cốt lõi của nó:',
+        pairs: [
+          { left: 'Đèn sợi đốt', right: 'Sợi đốt hợp kim Vonfram nóng đỏ phát sáng' },
+          { left: 'Đèn LED hiện đại', right: 'Bảng mạch điốt phát quang bán dẫn tiết kiệm điện' },
+          { left: 'Nồi cơm điện', right: 'Mâm nhiệt đáy nồi và rơ le tự chuyển Cook $\\to$ Warm' },
+          { left: 'Bếp hồng ngoại', right: 'Mâm nhiệt điện trở phát bức xạ hồng ngoại qua mặt kính chịu nhiệt' },
+        ],
+        explanation: 'Hiểu đúng nguyên lí từng bộ phận cốt lõi giúp chọn mua, vận hành và bảo quản đồ dùng điện an toàn.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn6-dd-1', front: 'Ba thông số kĩ thuật định mức phổ biến trên đồ dùng điện?', back: 'Điện áp định mức $U_{\\text{đm}}$ ($\\text{V}$, chuẩn VN $220\\text{ V}$), Công suất định mức $P_{\\text{đm}}$ ($\\text{W}$) và Dung tích ($\\text{L}$).', tag: 'Thông số' },
+      { id: 'fc-cn6-dd-2', front: 'Tại sao đèn sợi đốt tiêu tốn điện năng nhất trong 4 loại bóng đèn?', back: 'Vì tới khoảng $90\\%\\text{–}95\\%$ điện năng bị chuyển thành nhiệt năng hao phí, chỉ $5\\%\\text{–}10\\%$ thành ánh sáng.', tag: 'Đèn điện' },
+      { id: 'fc-cn6-dd-3', front: 'Khi cơm cạn nước, nồi cơm điện tự động chuyển sang chế độ nào?', back: 'Chế độ **ủ ấm / giữ ấm (Warm)** nhờ cảm biến nhiệt tự ngắt khi đáy nồi vượt quá $100^\\circ\\text{C}$.', tag: 'Nồi cơm điện' },
+      { id: 'fc-cn6-dd-4', front: 'Ưu điểm lớn nhất và lưu ý an toàn quan trọng nhất của bếp hồng ngoại?', back: 'Ưu điểm: **không kén nồi** (dùng được thủy tinh, gốm, nhôm, inox). An toàn: **không chạm tay vào mặt kính** ngay sau khi tắt vì rất nóng.', tag: 'Bếp hồng ngoại' },
+    ],
+    keyTakeaways: [
+      'Đọc chuẩn thông số định mức ($220\\text{ V}$, công suất $\\text{W}$, dung tích $\\text{L}$) và ưu tiên nhãn năng lượng nhiều sao.',
+      'Đèn LED là giải pháp chiếu sáng tiết kiệm điện, bền bỉ và thân thiện môi trường nhất hiện nay.',
+      'Luôn lau khô đáy ngoài lòng nồi cơm điện trước khi nấu; không chạm mặt kính bếp hồng ngoại ngay sau khi tắt.',
+      'Tuân thủ an toàn điện: không chạm tay ướt, không cắm quá tải một ổ cắm và ngắt nguồn trước khi sửa chữa.',
+    ],
+    practiceExamTopic: 'Đồ dùng điện trong gia đình và Sử dụng điện an toàn, tiết kiệm',
+    relatedLabIds: [
+      'vat-li-9-cong-suat-dien-joule-lenz',
+      'vat-li-9-dinh-luat-ohm-dien-tro-day',
+    ],
+  },
+
+  // =========================================================================
+  // LỚP 7 (4 CHUYÊN ĐỀ)
+  // =========================================================================
+  {
+    id: 'cur-congnghe-07-cong-nghe-trong-trot',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 7,
+    educationLevel: 'THCS',
+    chapter: 'Trồng trọt',
+    chapterOrder: 1,
+    lessonOrder: 1,
+    title: 'Công nghệ Trồng trọt: Đất trồng, Chăm sóc IPM, Thu hoạch và Nhân giống vô tính',
+    subtitle: 'Hiểu phương thức trồng trọt công nghệ cao, cân bằng 3 phần đất trồng, phòng trừ sâu bệnh "Phòng là chính", 4 cách thu hoạch và kĩ thuật giâm cành',
+    level: 'co_ban',
+    estimatedMinutes: 20,
+    tags: ['trồng trọt', 'đất trồng', 'sâu bệnh IPM', 'thu hoạch', 'giâm cành', 'nhân giống vô tính', 'lớp 7'],
+    warmup: {
+      hookQuestion: 'Vì sao khi ruộng rau bị ngập úng kéo dài vài ngày, dù rễ cây ngập trong rất nhiều nước nhưng lá cây lại héo rũ rồi chết thối rễ?',
+      realWorldContext: 'Đất trồng là hệ cân bằng $3$ pha **Rắn – Lỏng – Khí**! Khi đất ngập nước hoàn toàn, toàn bộ **phần khí chứa $\\text{O}_2$** bị đẩy hết ra ngoài khiến tế bào rễ bị ngạt không hô hấp được. Hiểu rõ khoa học đất trồng, phòng trừ sâu bệnh sinh học IPM và nhân giống vô tính là nền tảng của nông nghiệp hiện đại bền vững.',
+      quickTakeaway: 'Đất gồm $3$ phần (**Rắn – Lỏng – Khí**); phòng trừ sâu bệnh theo phương châm **"Phòng là chính"** và ưu tiên sinh học; thu hoạch đúng lúc theo $4$ cách (**Hái, Nhổ, Đào, Cắt**); **giâm cành bánh tẻ** tạo rễ mới từ mô sẹo giữ trọn đặc tính cây mẹ.',
+    },
+    sections: [
+      {
+        id: 'sec-cn7-tt-phuong-thuc-dat',
+        heading: '1. Phương thức Trồng trọt công nghệ cao và Cấu tạo 3 phần của Đất trồng',
+        body: 'Trồng trọt cung cấp lương thực, thực phẩm, thức ăn chăn nuôi, nguyên liệu công nghiệp và nông sản xuất khẩu chủ lực. Có $3$ phương thức chính: **trồng ngoài tự nhiên** (diện tích lớn nhưng chịu rủi ro thời tiết, sâu bệnh), **trồng trong nhà có mái che** (nhà kính/nhà lưới kiểm soát nhiệt độ – ẩm – sâu bệnh, trồng được rau trái vụ nhưng vốn đầu tư lớn), và **trồng kết hợp** (ươm giống trong nhà lưới rồi đưa ra tự nhiên).\n\nĐất trồng gồm **$3$ phần**: (1) **Phần rắn** (chất vô cơ và mùn hữu cơ cấp dinh dưỡng, nâng đỡ cây), (2) **Phần lỏng** (nước hòa tan muối khoáng giúp rễ hấp thụ), (3) **Phần khí** (cung cấp $\\text{O}_2$ cho rễ hô hấp). Làm đất cơ bản gồm **cày đất $\\to$ bừa/đập nhỏ $\\to$ lên luống** (chống úng) kết hợp **bón phân lót**.',
+        callouts: [
+          {
+            kind: 'intuition',
+            title: 'Trồng trọt công nghệ cao có gì khác biệt?',
+            content: 'Ứng dụng giống lai kháng bệnh năng suất cao, thay đất bùn bằng giá thể sạch (xơ dừa, trấu hun) hoặc **thủy canh tuần hoàn**, cùng hệ thống **cảm biến vi khí hậu** tự động tưới nhỏ giọt và bón phân chính xác.',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn7-tt-cham-soc-ipm-thu-hoach',
+        heading: '2. Chăm sóc, Phòng trừ sâu bệnh (IPM) và Kĩ thuật Thu hoạch',
+        body: 'Chăm sóc gồm tỉa – dặm đảm bảo mật độ, làm cỏ vun xới, tưới tiêu nước và bón phân thúc. Trong bảo vệ thực vật luôn giữ nguyên tắc vàng **"Phòng là chính"** và phối hợp các biện pháp IPM (Quản lí dịch hại tổng hợp):\n- **Canh tác & Thủ công**: vệ sinh đồng ruộng, luân canh, bắt sâu, bẫy đèn.\n- **Sinh học (Ưu tiên bền vững)**: dùng thiên địch (bọ rùa ăn rệp, ong mắt đỏ) và chế phẩm nấm/vi sinh an toàn.\n- **Hóa học (Chỉ dùng cuối cùng khi thật cần)**: diệt nhanh nhưng dễ gây ô nhiễm đất, nước và tồn dư độc tố nếu lạm dụng.',
+        comparisonTable: {
+          headers: ['Phương pháp thu hoạch', 'Đặc điểm cây trồng áp dụng', 'Ví dụ nông sản tiêu biểu'],
+          rows: [
+            ['**Hái**', 'Quả, hạt, ngọn mọc nổi trên thân cành', 'Quả nhãn, vải, cà chua, đậu đỗ, rau muống'],
+            ['**Nhổ**', 'Củ phát triển nông trong đất mềm hoặc rau búp', 'Su hào, củ cải, củ đậu, cà rốt đất cát'],
+            ['**Đào**', 'Củ nằm sâu trong tầng đất chắc cứng', 'Khoai lang, khoai tây, gừng, nghệ'],
+            ['**Cắt**', 'Cây thân thảo, bông hạt hoặc rau ăn bắp', 'Lúa nước, bắp cải, súp lơ, hoa cắt cành'],
+          ],
+        },
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép mỗi loại nông sản với đúng phương pháp thu hoạch kĩ thuật',
+          pairs: [
+            { left: 'Lúa nước, bắp cải, hoa hồng', right: 'Phương pháp Cắt' },
+            { left: 'Su hào, củ cải trắng trên đất tơi', right: 'Phương pháp Nhổ' },
+            { left: 'Khoai lang, khoai tây nằm sâu dưới đất', right: 'Phương pháp Đào' },
+            { left: 'Quả nhãn, cà chua, đậu đũa', right: 'Phương pháp Hái' },
+          ],
+        },
+      },
+      {
+        id: 'sec-cn7-tt-nhan-giong',
+        heading: '3. Nhân giống vô tính và Kĩ thuật Giâm cành bánh tẻ',
+        body: '**Nhân giống vô tính** tạo cây con giữ trọn đặc tính di truyền tốt của cây mẹ (nhanh ra hoa kết quả hơn gieo hạt), gồm $3$ cách: **Giâm cành** (cắt đoạn cành cắm vào giá thể ẩm ra rễ mới), **Chiết cành** (khoanh vỏ bó bầu ẩm ngay trên cây mẹ cho ra rễ rồi mới cắt) và **Ghép mắt/cành** (gắn chồi tốt vào gốc ghép khỏe).\n\nKhi giâm cành, bắt buộc chọn **cành bánh tẻ** (không quá non dễ héo úng, không quá già hóa gỗ khó ra rễ) vì tích trữ dồi dào dinh dưỡng, xử lí nồng độ hormone kích rễ **Auxin** thích hợp để lớp tế bào **mô sẹo** tại vết cắt nhanh chóng bật rễ mới!',
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Bẫy dùng nồng độ thuốc kích rễ Auxin càng đặc càng tốt!',
+            content: 'Hormone sinh trưởng Auxin chỉ kích thích ra rễ ở **nồng độ tối ưu vừa đủ**; nếu pha quá liều (quá đậm đặc) sẽ gây ngộ độc, làm cháy vết cắt và ức chế hoàn toàn sự ra rễ của cành giâm!',
+          },
+        ],
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn7-tt-1',
+        level: 'co_ban',
+        title: 'Xử lí tình huống sâu rệp bùng phát trên vườn rau an toàn theo nguyên tắc IPM',
+        problem: 'Vườn rau cải hữu cơ trồng trong nhà lưới xuất hiện rệp mềm ở mật độ còn thấp trên $5$ luống rau. Học sinh đề xuất $2$ cách: (1) Phun ngay thuốc trừ sâu hóa học nồng độ mạnh; (2) Vệ sinh lá hư, bắt thủ công kết hợp thả bọ rùa thiên địch và phun chế phẩm sinh học. Hãy chọn và giải thích.',
+        steps: [
+          {
+            title: 'Bước 1: Đối chiếu nguyên tắc bảo vệ thực vật chuẩn',
+            hint: 'Phương châm là "Phòng là chính", ưu tiên an toàn môi trường và sức khỏe người ăn.',
+            detail: 'Mật độ rệp còn thấp nên hoàn toàn chưa cần dùng tới thuốc hóa học độc hại.',
+          },
+          {
+            title: 'Bước 2: Phân tích ưu thế của phương án (2)',
+            hint: 'Bọ rùa là thiên địch tự nhiên của rệp mềm.',
+            detail: 'Tỉa lá nhiễm nặng kết hợp thả **bọ rùa thiên địch** và chế phẩm sinh học vừa kiểm soát rệp bền vững, không gây ô nhiễm đất nước vừa giữ rau đạt chuẩn sạch ăn an toàn.',
+          },
+          {
+            title: 'Bước 3: Kết luận',
+            hint: 'Chỉ dùng thuốc hóa học khi dịch bùng phát vượt ngưỡng kinh tế và phải tuân thủ thời gian cách li.',
+            detail: 'Chọn **phương án (2)** chuẩn Quản lí dịch hại tổng hợp IPM.',
+          },
+        ],
+        finalAnswer: 'Chọn phương án (2) (thủ công + sinh học thả bọ rùa) bảo đảm an toàn thực phẩm và môi trường.',
+      },
+      {
+        id: 'ex-cn7-tt-2',
+        level: 'van_dung',
+        title: 'Lập bảng dự toán kinh phí cho dự án trồng rau sạch trong khay tại nhà',
+        problem: 'Một nhóm học sinh lập dự án trồng rau mầm và rau cải trong $6$ khay nhựa ($35\\,000\\text{ đ/khay}$), mua $4$ gói hạt giống ($15\\,000\\text{ đ/gói}$) và $3$ bao đất sạch giá thể xơ dừa ($30\\,000\\text{ đ/bao}$). Tính tổng kinh phí đầu tư ban đầu và đề xuất $1$ cách giảm chi phí phân bón cho các vụ tiếp theo.',
+        steps: [
+          {
+            title: 'Bước 1: Tính chi phí từng khoản vật tư',
+            hint: 'Nhân số lượng với đơn giá từng mục.',
+            detail: '- Khay nhựa: $6 \\cdot 35\\,000 = 210\\,000\\text{ đ}$.\n- Hạt giống: $4 \\cdot 15\\,000 = 60\\,000\\text{ đ}$.\n- Đất sạch giá thể: $3 \\cdot 30\\,000 = 90\\,000\\text{ đ}$.',
+          },
+          {
+            title: 'Bước 2: Cộng tổng dự toán ban đầu',
+            hint: 'Cộng 3 khoản trên.',
+            detail: 'Tổng $= 210\\,000 + 60\\,000 + 90\\,000 = 360\\,000\\text{ đ}$.',
+          },
+          {
+            title: 'Bước 3: Đề xuất giải pháp tuần hoàn giảm chi phí phân bón',
+            hint: 'Tận dụng rác hữu cơ nhà bếp.',
+            detail: 'Ủ vỏ rau củ quả thừa bằng men vi sinh thành **phân hữu cơ (compost)** bón bổ sung cho các vụ sau, vừa tái chế rác vừa tiết kiệm tiền mua phân.',
+          },
+        ],
+        finalAnswer: 'Tổng kinh phí ban đầu $360\\,000\\text{ VNĐ}$; tự ủ phân hữu cơ từ vỏ rau củ giúp tiết kiệm chi phí vụ sau.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn7-tt-1',
+        kind: 'single_choice',
+        question: 'Khi đất trồng bị ngập úng nước lâu ngày, thành phần nào của đất bị suy giảm nghiêm trọng khiến rễ cây bị ngạt và thối đen?',
+        options: [
+          'Phần rắn (mùn hữu cơ và khoáng)',
+          'Phần lỏng (nước hòa tan muối khoáng)',
+          'Phần khí (cung cấp $\\text{O}_2$ cho tế bào rễ hô hấp)',
+          'Tầng đá gốc nằm sâu dưới lòng đất',
+        ],
+        answerIndex: 2,
+        optionExplanations: [
+          'Sai: Phần rắn vẫn giữ nguyên trong đất.',
+          'Sai: Khi ngập úng phần lỏng chiếm dư thừa chứ không bị suy giảm.',
+          'Chính xác! Nước ngập lấp đầy các khe hở đẩy hết không khí ra ngoài làm rễ thiếu $\\text{O}_2$ hô hấp.',
+          'Sai: Tầng đá gốc không phải nguyên nhân rễ bị ngạt.',
+        ],
+      },
+      {
+        id: 'cp-cn7-tt-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Công nghệ Trồng trọt:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Trồng trọt trong nhà kính/nhà lưới giúp kiểm soát tiểu khí hậu, hạn chế sâu bệnh và trồng được rau trái vụ nhưng đòi hỏi vốn đầu tư ban đầu lớn.',
+            isTrue: true,
+            explanation: 'Đúng: Đây là ưu – nhược điểm đặc trưng của canh tác có mái che.',
+          },
+          {
+            label: 'b',
+            text: 'Khi nhân giống bằng giâm cành, nên chọn cành thật già hóa gỗ cứng hoàn toàn để cây ra rễ nhanh nhất.',
+            isTrue: false,
+            explanation: 'Sai: Phải chọn **cành bánh tẻ** giàu chất dự trữ và tế bào phân sinh khỏe; cành quá già hóa gỗ rất khó bật rễ!',
+          },
+          {
+            label: 'c',
+            text: 'Trong giâm cành vô tính, rễ mới hình thành trực tiếp từ lớp tế bào mô sẹo tại vết cắt cành giâm.',
+            isTrue: true,
+            explanation: 'Đúng: Không phải từ phôi hạt mà từ mô phân sinh/mô sẹo ở vết cắt sinh dưỡng.',
+          },
+          {
+            label: 'd',
+            text: 'Thả thiên địch như bọ rùa tiêu diệt rệp thuộc nhóm biện pháp phòng trừ sâu bệnh sinh học thân thiện môi trường.',
+            isTrue: true,
+            explanation: 'Đúng: Biện pháp sinh học không gây tồn dư hóa chất độc hại trong nông sản.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn7-tt-3',
+        kind: 'short_answer',
+        question: 'Đất trồng gồm 3 phần cấu thành: Phần rắn, Phần lỏng và phần thứ ba cung cấp $\\text{O}_2$ cho rễ hô hấp gọi là gì (2 từ tiếng Việt)?',
+        acceptedAnswers: ['Phần khí', 'phần khí', 'PHẦN KHÍ'],
+        explanation: '**Phần khí** nằm trong các khe hở đất tơi xốp cung cấp $\\text{O}_2$ cho rễ cây hô hấp.',
+      },
+      {
+        id: 'cp-cn7-tt-4',
+        kind: 'matching',
+        question: 'Ghép mỗi công đoạn canh tác / nhân giống với mục đích kĩ thuật đúng:',
+        pairs: [
+          { left: 'Lên luống trước khi trồng rau màu', right: 'Chống ngập úng, tạo tầng đất mặt tơi xốp dày cho rễ' },
+          { left: 'Chiết cành trên cây ăn quả', right: 'Bóc khoanh vỏ bó bầu ẩm ngay trên cây mẹ để kích ra rễ trước khi cắt' },
+          { left: 'Thủy canh công nghệ cao', right: 'Trồng cây trong dung dịch dinh dưỡng khép kín không cần đất bùn' },
+          { left: 'Nguyên tắc thu hoạch 3 chuẩn', right: 'Đúng lúc chín sinh học, nhanh gọn và cẩn thận giảm hao hụt' },
+        ],
+        explanation: 'Nắm vững toàn bộ chu trình Làm đất – Chăm sóc – Thu hoạch – Nhân giống giúp vận dụng tốt vào thực tiễn trồng rau sạch.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn7-tt-1', front: 'Vai trò của 3 phần cấu tạo nên đất trồng?', back: 'Phần rắn (dinh dưỡng, giữ rễ); Phần lỏng (nước hòa tan ion khoáng); Phần khí (cung cấp $\\text{O}_2$ cho rễ hô hấp).', tag: 'Đất trồng' },
+      { id: 'fc-cn7-tt-2', front: 'Phương châm vàng trong phòng trừ sâu bệnh hại cây trồng?', back: '**"Phòng là chính"**, phát hiện sớm và ưu tiên biện pháp canh tác, thủ công, sinh học (thiên địch).', tag: 'Bảo vệ TV' },
+      { id: 'fc-cn7-tt-3', front: 'Ba phương pháp nhân giống vô tính phổ biến nhất?', back: '**Giâm cành** (chọn cành bánh tẻ), **Chiết cành** và **Ghép mắt/cành**.', tag: 'Nhân giống' },
+      { id: 'fc-cn7-tt-4', front: '4 phương pháp thu hoạch nông sản thông dụng?', back: 'Hái (quả, đậu), Nhổ (su hào, củ nông), Đào (khoai lang, khoai tây), Cắt (lúa, bắp cải, hoa).', tag: 'Thu hoạch' },
+    ],
+    keyTakeaways: [
+      'Đất trồng gồm $3$ phần Rắn – Lỏng – Khí; làm đất (cày, bừa, lên luống) giúp đất tơi xốp, thoáng khí và thoát úng.',
+      'Canh tác hiện đại kết hợp nhà lưới, giá thể sạch/thủy canh và tưới tiêu tự động theo cảm biến.',
+      'Phòng trừ sâu bệnh theo nguyên tắc "Phòng là chính", ưu tiên thiên địch sinh học thay vì lạm dụng thuốc hóa học.',
+      'Nhân giống vô tính (giâm cành bánh tẻ, chiết, ghép) giữ nguyên đặc tính quý của cây mẹ.',
+    ],
+    practiceExamTopic: 'Công nghệ Trồng trọt, Đất trồng và Nhân giống vô tính',
+    relatedLabIds: ['vat-li-6-nhiet-luong-can-bang-nhiet'],
+  },
+  {
+    id: 'cur-congnghe-07-cong-nghe-lam-nghiep',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 7,
+    educationLevel: 'THCS',
+    chapter: 'Lâm nghiệp',
+    chapterOrder: 2,
+    lessonOrder: 1,
+    title: 'Công nghệ Lâm nghiệp: Phân loại rừng, Trồng rừng có bầu, Chăm sóc và Bảo vệ rừng',
+    subtitle: 'Phân biệt 3 loại rừng Việt Nam (Phòng hộ – Sản xuất – Đặc dụng), quy trình 6 bước trồng cây con có bầu, chăm sóc rừng non 1–3 năm đầu và phòng chống cháy rừng',
+    level: 'co_ban',
+    estimatedMinutes: 19,
+    tags: ['lâm nghiệp', 'rừng phòng hộ', 'rừng đặc dụng', 'trồng rừng có bầu', 'bảo vệ rừng', 'lớp 7'],
+    warmup: {
+      hookQuestion: 'Vì sao cùng một cơn mưa bão lớn đổ xuống hai sườn đồi có độ dốc như nhau, sườn đồi trọc bị sạt lở lũ bùn kinh hoàng còn sườn đồi phủ rừng rậm lại giữ đất rất vững?',
+      realWorldContext: 'Tán cây rừng nhiều tầng làm giảm mạnh lực đập của hạt mưa, còn **hệ rễ cây đan xen dày đặc** như mạng lưới thép tự nhiên ôm giữ tầng đất mặt và thấm giữ nước ngầm! Rừng vừa là "lá phổi xanh" hấp thụ $\\text{CO}_2$, vừa là lá chắn sinh thái sống còn của quốc gia.',
+      quickTakeaway: 'Rừng Việt Nam chia $3$ loại theo mục đích (**Phòng hộ, Sản xuất, Đặc dụng**); trồng rừng bằng **cây con có bầu đất** có tỉ lệ sống cao nhất (nhớ **rạch bỏ vỏ bầu nilon** trước khi lấp đất); chăm sóc rừng non trong $1\\text{–}3$ năm đầu và tuyệt đối phòng chống cháy rừng.',
+    },
+    sections: [
+      {
+        id: 'sec-cn7-ln-vai-tro-phan-loai',
+        heading: '1. Vai trò của Rừng và Phân loại 3 loại rừng tại Việt Nam',
+        body: 'Rừng là hệ sinh thái gồm quần xã sinh vật (thực vật là thành phần trụ cột) và môi trường đất – khí hậu – nước. Rừng cung cấp gỗ và lâm sản, hấp thụ khí nhà kính $\\text{CO}_2$ nhả $\\text{O}_2$, giữ nước ngầm, chống xói mòn sạt lở, chắn gió cát ven biển và bảo tồn đa dạng sinh học.',
+        comparisonTable: {
+          headers: ['Loại rừng', 'Mục đích quy hoạch chủ yếu', 'Ví dụ điển hình ở Việt Nam'],
+          rows: [
+            ['**Rừng phòng hộ**', 'Bảo vệ nguồn nước đầu nguồn, chống lũ quét, chống sạt lở đồi dốc, chắn gió và cát bay ven biển', 'Rừng phòng hộ đầu nguồn sông Đà, rừng ngập mặn ven biển Cần Giờ'],
+            ['**Rừng sản xuất**', 'Khai thác gỗ nguyên liệu (giấy, xây dựng, nội thất) và lâm sản phục vụ kinh tế', 'Rừng trồng keo tai tượng, bạch đàn, thông nguyên liệu'],
+            ['**Rừng đặc dụng**', 'Bảo tồn hệ sinh thái tự nhiên, lưu giữ nguồn gene động thực vật quý hiếm, nghiên cứu và du lịch sinh thái', 'Vườn quốc gia Cúc Phương, Cát Tiên, Ba Vì, Phong Nha – Kẻ Bàng'],
+          ],
+        },
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép từng khu rừng tiêu biểu vào đúng phân loại rừng Việt Nam',
+          pairs: [
+            { left: 'Vườn quốc gia Cúc Phương, Cát Tiên', right: 'Rừng đặc dụng (bảo tồn sinh thái & nguồn gene quý)' },
+            { left: 'Rừng đầu nguồn sông, rừng phi lao chắn cát biển', right: 'Rừng phòng hộ (giữ nước, chắn gió cát, chống lũ)' },
+            { left: 'Đồi trồng cây keo, bạch đàn lấy gỗ giấy', right: 'Rừng sản xuất (khai thác gỗ và lâm sản kinh tế)' },
+            { left: 'Hệ rễ cây rừng trên sườn núi dốc', right: 'Giữ chặt cấu trúc đất, giảm tốc độ dòng chảy chống sạt lở' },
+          ],
+        },
+      },
+      {
+        id: 'sec-cn7-ln-trong-rung',
+        heading: '2. Thời vụ và Quy trình 6 bước Trồng rừng bằng cây con có bầu đất',
+        body: '**Thời vụ trồng rừng** phải chọn lúc đất đủ ẩm và thời tiết ôn hòa: miền Bắc trồng vào **mùa Xuân và mùa Thu**; miền Trung và miền Nam trồng vào **mùa Mưa**.\n\nSo với **cây con rễ trần** (chỉ dùng cho cây rễ khỏe phục hồi nhanh như tràm, đước), **cây con có bầu đất** bảo vệ nguyên vẹn bộ rễ trong bầu mùn hữu cơ nên có **tỉ lệ sống sót cao nhất**.',
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Lỗi nghiêm trọng: Quên rạch xé vỏ bầu nilon khi đặt cây xuống hố!',
+            content: 'Vỏ bầu nilon rất khó phân hủy trong đất; nếu quên rạch bỏ trước khi trồng, bộ rễ con sẽ bị bóp nghẹt không thể đâm xuyên ra đất xung quanh để hút nước và khoáng khiến cây còi cọc rồi chết!',
+          },
+        ],
+        embeddedWidget: {
+          kind: 'sequence_order',
+          title: 'Sắp xếp 6 bước chuẩn kĩ thuật Trồng rừng bằng cây con có bầu đất',
+          prompt: 'Đặt đúng thứ tự $6$ thao tác trồng cây con có bầu từ đầu đến khi hoàn tất:',
+          correctOrder: [
+            '1. Rạch và tháo bỏ hoàn toàn vỏ bầu nilon (giữ bầu đất không bị vỡ)',
+            '2. Tạo lỗ đặt bầu ở chính giữa lòng hố đất đã đào sẵn',
+            '3. Đặt nhẹ nhàng bầu cây thẳng đứng vào lòng lỗ',
+            '4. Lấp đất tơi mịn và nén nhẹ cố định lần 1 quanh bầu',
+            '5. Lấp đất đầy miệng hố và tiến hành nén đất lần 2',
+            '6. Vun đất quanh gốc cao hơn mặt đất (hình mâm xôi) để chống đọng nước gây úng',
+          ],
+        },
+      },
+      {
+        id: 'sec-cn7-ln-cham-soc-bao-ve',
+        heading: '3. Chăm sóc rừng non (1–3 năm đầu) và Bảo vệ – Phòng cháy rừng',
+        body: 'Trong **$1\\text{–}3\\text{ năm đầu}$** sau trồng, cây rừng còn non yếu nên cần chăm sóc định kì $1\\text{–}2\\text{ lần/năm}$ gồm: làm hàng rào ngăn trâu bò phá hại, **phát quang cỏ bụi dại** (loại bỏ cạnh tranh ánh sáng, nước và muối khoáng), tỉa cành và trồng dặm chỗ cây chết, xới đất vun gốc và bón phân thúc.\n\n**Bảo vệ và phòng cháy rừng**: Tuần tra lâm nghiệp, làm **đường băng cản lửa** cắt đứt đường cháy lan trong mùa khô gió lớn, nghiêm cấm đốt rừng làm nương rẫy bừa bãi, không khai thác gỗ lậu và không thả rông gia súc trong khu rừng non.',
+        callouts: [
+          {
+            kind: 'tip',
+            title: 'Vì sao tốc độ gió và độ ẩm thảm thực vật quyết định mức độ cháy rừng?',
+            content: 'Mùa khô lá rụng độ ẩm thấp dễ bén lửa; gió mạnh vừa cung cấp thêm lượng lớn khí $\\text{O}_2$ cho sự cháy vừa thổi tàn lửa bay xa làm đám cháy lan cực nhanh. Vì vậy đường băng cản lửa sạch thảm thực bì khô là tuyến phòng thủ bắt buộc!',
+          },
+        ],
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn7-ln-1',
+        level: 'co_ban',
+        title: 'Ước tính lượng khí $\\text{CO}_2$ hấp thụ của một khu rừng trồng phòng hộ',
+        problem: 'Một khu rừng phòng hộ rộng $25\\text{ ha}$ được trồng với mật độ $800\\text{ cây/ha}$. Giả sử trung bình mỗi cây trưởng thành hấp thụ khoảng $22\\text{ kg CO}_2/\\text{năm}$. Tính tổng số cây và lượng $\\text{CO}_2$ (theo tấn) khu rừng hấp thụ mỗi năm.',
+        steps: [
+          {
+            title: 'Bước 1: Tính tổng số cây trồng trên diện tích $25\\text{ ha}$',
+            hint: 'Nhân diện tích với mật độ cây.',
+            detail: 'Tổng số cây $= 25 \\cdot 800 = 20\\,000\\text{ cây}$.',
+          },
+          {
+            title: 'Bước 2: Tính tổng khối lượng $\\text{CO}_2$ hấp thụ mỗi năm theo $\\text{kg}$',
+            hint: 'Nhân $20\\,000$ với $22\\text{ kg}$.',
+            detail: '$m_{\\text{CO}_2} = 20\\,000 \\cdot 22 = 440\\,000\\text{ kg/năm}$.',
+          },
+          {
+            title: 'Bước 3: Đổi sang đơn vị tấn ($1\\text{ tấn} = 1000\\text{ kg}$)',
+            hint: 'Chia cho $1000$.',
+            detail: '$m_{\\text{CO}_2} = 440\\text{ tấn CO}_2/\\text{năm}$ — một bể hấp thụ carbon tự nhiên khổng lồ!',
+          },
+        ],
+        finalAnswer: '$20\\,000\\text{ cây}$, hấp thụ khoảng $440\\text{ tấn CO}_2$ mỗi năm.',
+      },
+      {
+        id: 'ex-cn7-ln-2',
+        level: 'van_dung',
+        title: 'Chọn thời vụ và phương pháp trồng rừng thích hợp cho hai vùng sinh thái',
+        problem: 'Đề xuất thời vụ và loại cây con (có bầu hay rễ trần) cho $2$ dự án: (a) Trồng rừng keo sản xuất trên đồi dốc khô ở miền Bắc; (b) Trồng rừng đước ngập mặn ven cửa biển Nam Bộ.',
+        steps: [
+          {
+            title: 'Bước 1: Phân tích dự án (a) vùng đồi miền Bắc',
+            hint: 'Miền Bắc trồng vào mùa Xuân/Thu; đất đồi khô cần bảo vệ bộ rễ tốt.',
+            detail: 'Trồng vào **mùa Xuân** (có mưa phùn ẩm) hoặc **mùa Thu**, dùng **cây con có bầu đất** (rạch vỏ bầu cẩn thận) để tối đa tỉ lệ sống trên đất đồi.',
+          },
+          {
+            title: 'Bước 2: Phân tích dự án (b) vùng ngập mặn Nam Bộ',
+            hint: 'Miền Nam trồng vào mùa Mưa; cây đước/tràm có bộ rễ khỏe thích nghi bùn ngập.',
+            detail: 'Trồng vào **mùa Mưa**, có thể dùng cây con hoặc hom/trái đước rễ trần khỏe phục hồi nhanh, tiết kiệm chi phí vận chuyển trên vùng bùn nước.',
+          },
+          {
+            title: 'Bước 3: Lưu ý khâu chăm sóc năm đầu',
+            hint: 'Cả hai khu vực đều cần bảo vệ và trồng dặm.',
+            detail: 'Phát quang cỏ dại, cắm cọc chống đổ sóng/gió và trồng dặm kịp thời ở các vị trí cây chết.',
+          },
+        ],
+        finalAnswer: '(a) Mùa Xuân/Thu, cây con có bầu đất; (b) Mùa Mưa, giống đước rễ khỏe thích nghi ngập mặn.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn7-ln-1',
+        kind: 'single_choice',
+        question: 'Vườn quốc gia Cát Tiên và Cúc Phương được quy hoạch nhằm bảo tồn đa dạng sinh học và nguồn gene quý hiếm thuộc loại rừng nào ở Việt Nam?',
+        options: ['Rừng sản xuất', 'Rừng phòng hộ ven biển', 'Rừng đặc dụng', 'Rừng cây công nghiệp'],
+        answerIndex: 2,
+        optionExplanations: [
+          'Sai: Rừng sản xuất chủ yếu để khai thác gỗ và lâm sản.',
+          'Sai: Rừng phòng hộ ven biển dùng chắn gió cát và sóng biển.',
+          'Chính xác! Các vườn quốc gia, khu bảo tồn thiên nhiên là đại diện tiêu biểu của **Rừng đặc dụng**.',
+          'Sai: Không phải một trong $3$ loại rừng chuẩn của Lâm nghiệp Việt Nam.',
+        ],
+      },
+      {
+        id: 'cp-cn7-ln-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Kĩ thuật trồng, chăm sóc và bảo vệ rừng:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Trước khi đặt cây con có bầu xuống hố trồng rừng, bắt buộc phải rạch bỏ vỏ bầu nilon để rễ non đâm xuyên ra đất xung quanh.',
+            isTrue: true,
+            explanation: 'Đúng: Giữ nguyên vỏ nilon sẽ bóp nghẹt sự phát triển của bộ rễ.',
+          },
+          {
+            label: 'b',
+            text: 'Công việc phát quang cỏ dại quanh gốc cây rừng non giúp loại bỏ sự tranh chấp ánh sáng, không gian và chất dinh dưỡng.',
+            isTrue: true,
+            explanation: 'Đúng: Rất quan trọng trong $1\\text{–}3$ năm đầu khi cây non còn thấp bé.',
+          },
+          {
+            label: 'c',
+            text: 'Rừng phòng hộ ven biển có tác dụng chính là khai thác gỗ xuất khẩu hàng năm.',
+            isTrue: false,
+            explanation: 'Sai: Rừng phòng hộ ven biển có mục đích chính là chắn gió bão, giữ cát, chống sạt lở bờ biển và bảo vệ đồng ruộng bên trong.',
+          },
+          {
+            label: 'd',
+            text: 'Bước cuối cùng khi trồng cây có bầu là vun đất quanh gốc hơi cao hơn mặt đất để tránh đọng nước gây úng thối rễ.',
+            isTrue: true,
+            explanation: 'Đúng: Vun gốc hình mâm xôi giúp thoát nước mưa dư thừa.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn7-ln-3',
+        kind: 'short_answer',
+        question: 'Rừng Việt Nam được phân loại theo mục đích sử dụng thành mấy loại chính (Rừng phòng hộ, Rừng sản xuất và Rừng đặc dụng)?',
+        acceptedAnswers: ['3', '3 loại'],
+        explanation: 'Có đúng **$3$ loại rừng** chính theo mục đích sử dụng: Phòng hộ, Sản xuất và Đặc dụng.',
+      },
+      {
+        id: 'cp-cn7-ln-4',
+        kind: 'matching',
+        question: 'Ghép mỗi khâu kĩ thuật lâm nghiệp với lí do khoa học tương ứng:',
+        pairs: [
+          { left: 'Trồng rừng miền Bắc vào mùa Xuân/Thu', right: 'Độ ẩm đất và nhiệt độ ôn hòa giúp cây bén rễ cao nhất' },
+          { left: 'Làm đường băng cản lửa trong rừng', right: 'Ngắt lớp thảm thực bì khô ngăn đám cháy lan rộng' },
+          { left: 'Cây con có bầu đất hữu cơ', right: 'Bộ rễ được bảo vệ ít tổn thương nên tỉ lệ sống rất cao' },
+          { left: 'Tỉa cành và trồng dặm rừng non', right: 'Giữ mật độ phủ xanh đều và cây vươn thân thẳng khỏe' },
+        ],
+        explanation: 'Kết hợp chọn đúng thời vụ, đúng kĩ thuật trồng 6 bước và chăm sóc bảo vệ giúp phục hồi rừng xanh bền vững.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn7-ln-1', front: 'Kể tên 3 loại rừng chính của Việt Nam và mục đích mỗi loại?', back: '**Phòng hộ** (giữ nước, chống lũ/cát), **Sản xuất** (lấy gỗ, lâm sản), **Đặc dụng** (bảo tồn sinh thái, nguồn gene, VQG).', tag: 'Phân loại' },
+      { id: 'fc-cn7-ln-2', front: 'Thời vụ trồng rừng chính ở miền Bắc so với miền Trung – Nam?', back: 'Miền Bắc: **mùa Xuân và mùa Thu**; miền Trung & miền Nam: **mùa Mưa**.', tag: 'Thời vụ' },
+      { id: 'fc-cn7-ln-3', front: 'Vì sao phải rạch bỏ vỏ bầu nilon trước khi đặt bầu cây xuống hố?', back: 'Để rễ non phát triển tự do đâm xuyên ra đất xung quanh hút nước và muối khoáng.', tag: 'Kĩ thuật' },
+      { id: 'fc-cn7-ln-4', front: 'Các công việc chăm sóc rừng non trong 1–3 năm đầu?', back: 'Làm rào bảo vệ, phát quang cỏ dại, tỉa dặm cây chết, xới đất vun gốc và bón phân thúc.', tag: 'Chăm sóc' },
+    ],
+    keyTakeaways: [
+      'Rừng giữ vai trò lá phổi xanh hấp thụ $\\text{CO}_2$, chống xói mòn sạt lở, điều hòa nước và bảo tồn đa dạng sinh học.',
+      'Phân biệt $3$ loại rừng: Phòng hộ, Sản xuất và Đặc dụng.',
+      'Trồng rừng bằng cây con có bầu đất theo đúng $6$ bước (nhớ rạch bỏ vỏ nilon và vun gốc chống úng) vào đúng thời vụ.',
+      'Chăm sóc rừng non $1\\text{–}3$ năm đầu và chủ động làm đường băng cản lửa, nghiêm cấm phá rừng, đốt nương bừa bãi.',
+    ],
+    practiceExamTopic: 'Công nghệ Lâm nghiệp: Phân loại, Trồng, Chăm sóc và Bảo vệ rừng',
+    relatedLabIds: ['vat-li-6-nhiet-luong-can-bang-nhiet'],
+  },
+  {
+    id: 'cur-congnghe-07-cong-nghe-chan-nuoi',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 7,
+    educationLevel: 'THCS',
+    chapter: 'Chăn nuôi',
+    chapterOrder: 3,
+    lessonOrder: 1,
+    title: 'Công nghệ Chăn nuôi: Giống vật nuôi, Chăm sóc, Biogas và Phòng dịch Vaccine',
+    subtitle: 'Phân biệt phương thức nông hộ vs trang trại, vật nuôi đặc hữu Việt Nam, chăm sóc con non (sữa đầu – úm nhiệt 31–33°C), cơ chế Vaccine và hầm Biogas',
+    level: 'co_ban',
+    estimatedMinutes: 19,
+    tags: ['chăn nuôi', 'vật nuôi bản địa', 'biogas', 'vaccine', 'úm gà con', 'lớp 7'],
+    warmup: {
+      hookQuestion: 'Trong lồng úm gà con mới nở, chỉ cần quan sát đàn gà túm tụm sát chân bóng đèn sưởi hay tản ra sát thành lồng, người chăn nuôi đã biết ngay nhiệt độ đang bị thiếu hay thừa — vì sao?',
+      realWorldContext: 'Vật nuôi non chưa hoàn thiện cơ chế điều hòa thân nhiệt nên hành vi của chúng phản ánh trực tiếp tiểu khí hậu chuồng úm! Khi nhiệt độ lí tưởng ($31\\text{–}33^\\circ\\text{C}$), gà con tản đều ăn khỏe; lạnh quá chúng tụm vào bóng đèn; nóng quá chúng dạt xa há mỏ thở. Làm chủ kĩ thuật chăn nuôi sinh học giúp đàn khỏe, năng suất cao và bảo vệ môi trường.',
+      quickTakeaway: 'Chăn nuôi trang trại khép kín kiểm soát dịch tốt hơn nông hộ; xử lí chất thải bằng **hầm Biogas (phân hủy kị khí sinh khí $\\text{CH}_4$)**; con non cần **sưởi ấm & bú sữa đầu giàu kháng thể**; phòng dịch chủ động bằng **tiêm Vaccine kích thích tự tạo kháng thể**.',
+    },
+    sections: [
+      {
+        id: 'sec-cn7-cn-vai-tro-phuong-thuc',
+        heading: '1. Vai trò, Giống bản địa Việt Nam, Phương thức chăn nuôi và Hầm Biogas',
+        body: 'Chăn nuôi cung cấp thực phẩm giàu đạm (thịt, trứng, sữa), sức kéo, nguyên liệu công nghiệp – xuất khẩu và phân hữu cơ cho trồng trọt. Việt Nam có nhiều giống đặc sản mang gene quý kháng bệnh địa phương tốt như **Gà Đông Tảo** (Hưng Yên), **Lợn cỏ** (miền Trung chịu kham khổ tốt), **Lợn Ỉ**, **Bò vàng**, **Chó xoáy lưng Phú Quốc** (Kiên Giang).\n\n- **Chăn nuôi nông hộ**: quy mô nhỏ tại nhà, vốn ít nhưng năng suất hạn chế và khó kiểm soát dịch bệnh.\n- **Chăn nuôi trang trại công nghệ cao**: quy mô tập trung xa khu dân cư, tự động hóa tiểu khí hậu, an toàn sinh học và năng suất cao.\n- **Bảo vệ môi trường bằng Hầm Biogas**: phân hủy chất thải chăn nuôi trong điều kiện **kị khí (không có $\\text{O}_2$)** nhờ vi sinh vật để tạo **khí đốt methane ($\\text{CH}_4$)** làm nhiên liệu sạch và bã thải làm phân bón hữu cơ.',
+      },
+      {
+        id: 'sec-cn7-cn-cham-soc',
+        heading: '2. Kĩ thuật Nuôi dưỡng – Chăm sóc theo từng nhóm vật nuôi',
+        body: 'Mỗi lứa tuổi và mục đích nuôi đòi hỏi chế độ dinh dưỡng và tiểu khí hậu riêng biệt:',
+        comparisonTable: {
+          headers: ['Nhóm vật nuôi', 'Đặc điểm sinh lí', 'Yêu cầu nuôi dưỡng & chăm sóc trọng tâm'],
+          rows: [
+            ['**Vật nuôi non** (gà con, lợn con, bê con)', 'Cơ quan chưa hoàn thiện, điều tiết thân nhiệt kém, sức đề kháng yếu', 'Sưởi ấm (úm gà con **$31\\text{–}33^\\circ\\text{C}$**), cho **bú sữa đầu sớm** (giàu kháng thể miễn dịch), tập ăn và vận động sớm'],
+            ['**Vật nuôi đực giống**', 'Cần duy trì thể lực sung mãn và chất lượng tinh dịch', 'Thức ăn giàu protein thô, khoáng – vitamin; chuồng rộng thoáng; tắm chải, vận động thường xuyên'],
+            ['**Vật nuôi cái sinh sản**', 'Tiêu hao dinh dưỡng lớn khi mang thai và nuôi con tiết sữa', 'Chế độ ăn cân đối, bón thúc tăng khẩu phần giai đoạn nuôi con để kích thích tiết sữa dồi dào'],
+          ],
+        },
+        callouts: [
+          {
+            kind: 'intuition',
+            title: 'Vì sao chuồng gà nông hộ nên quay hướng Đông Nam hoặc Nam?',
+            content: 'Hướng **Đông Nam hoặc Nam** giúp đón nắng ấm mùa đông, mát mẻ mùa hè và tránh được gió mùa Đông Bắc lạnh lùa trực tiếp gây bệnh hô hấp cho đàn vật nuôi non!',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn7-cn-phong-benh-vaccine',
+        heading: '3. Phòng – Trị bệnh dịch tễ học và Cơ chế bảo vệ của Vaccine',
+        body: 'Nguyên tắc số $1$ là **"Phòng bệnh hơn chữa bệnh"**. Bệnh nguy hiểm lây lan nhanh trên đàn vật nuôi (như Dịch tả lợn châu Phi, Cúm gia cầm H5N1, Dịch tả gà Newcastle) chủ yếu do **vi sinh vật truyền nhiễm (virus, vi khuẩn)** gây ra; ngoài ra còn do kí sinh trùng (ve, giun sán) hoặc thiếu dưỡng chất, lạnh gió lùa.\n\n**Cơ chế của Vaccine**: Đưa kháng nguyên đã làm yếu/bất hoạt vào cơ thể khỏe mạnh để **kích thích hệ miễn dịch tự sản sinh kháng thể đặc hiệu chủ động**, sẵn sàng khóa diệt mầm bệnh thật khi bị xâm nhập.',
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Bẫy nhầm lẫn Vaccine với Thuốc kháng sinh!',
+            content: '**Vaccine dùng để PHÒNG bệnh chủ động** cho vật nuôi đang khỏe mạnh (kích thích tự tạo kháng thể, hiệu quả với cả virus); còn **thuốc kháng sinh** chỉ dùng **điều trị** khi đã nhiễm **vi khuẩn** (không diệt được virus và không được lạm dụng!).',
+          },
+        ],
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép mỗi khái niệm chăn nuôi với cơ chế hoặc địa danh đặc trưng đúng',
+          pairs: [
+            { left: 'Hầm Biogas xử lí phân gia súc', right: 'Vi sinh vật phân hủy kị khí (không có $\\text{O}_2$) sinh khí $\\text{CH}_4$' },
+            { left: 'Tiêm Vaccine phòng Newcastle cho gà', right: 'Kích thích cơ thể tự sản sinh kháng thể chủ động phòng virus' },
+            { left: 'Sữa đầu cho lợn con, bê con mới sinh', right: 'Giàu kháng thể miễn dịch tự nhiên và dinh dưỡng bảo vệ con non' },
+            { left: 'Gà Đông Tảo — Chó Phú Quốc', right: 'Giống đặc sản bản địa của Hưng Yên — Kiên Giang' },
+          ],
+        },
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn7-cn-1',
+        level: 'co_ban',
+        title: 'Chẩn đoán trạng thái nhiệt độ lồng úm gà con qua hành vi đàn gà',
+        problem: 'Kiểm tra lồng úm gà con $5$ ngày tuổi, học sinh quan sát thấy hai tình huống: (a) Toàn bộ đàn gà con chen chúc tụm kín sát ngay dưới bóng đèn sưởi và kêu chiếp chiếp liên tục; (b) Đàn gà chạy dạt sát ra mép thành lồng, há mỏ thở và xòe cánh. Chẩn đoán nguyên nhân và cách điều chỉnh cho từng tình huống.',
+        steps: [
+          {
+            title: 'Bước 1: Phân tích tình huống (a) — Gà tụm sát bóng đèn',
+            hint: 'Vì sao gà phải chen sát vào nguồn nhiệt?',
+            detail: 'Nhiệt độ lồng úm **quá lạnh** (thấp hơn dải chuẩn $31\\text{–}33^\\circ\\text{C}$) hoặc bị gió lùa. Cần hạ thấp bóng sưởi/tăng công suất sưởi và che chắn gió lùa.',
+          },
+          {
+            title: 'Bước 2: Phân tích tình huống (b) — Gà dạt ra mép, há mỏ',
+            hint: 'Gà đang cố tránh xa nguồn nhiệt.',
+            detail: 'Nhiệt độ lồng úm **quá nóng**. Cần nâng cao bóng đèn hoặc giảm công suất sưởi và mở thoáng nhẹ phía trên.',
+          },
+          {
+            title: 'Bước 3: Dấu hiệu nhận biết nhiệt độ đã đạt chuẩn',
+            hint: 'Quan sát sự phân bố của đàn gà.',
+            detail: 'Khi đạt $31\\text{–}33^\\circ\\text{C}$, đàn gà tản đều khắp sàn úm, ăn uống và chạy nhảy linh hoạt.',
+          },
+        ],
+        finalAnswer: '(a) Quá lạnh $\\to$ tăng sưởi, chắn gió; (b) Quá nóng $\\to$ giảm sưởi, nâng cao đèn.',
+      },
+      {
+        id: 'ex-cn7-cn-2',
+        level: 'van_dung',
+        title: 'Tính dự toán chi phí nuôi đàn gà thịt nông hộ và giải pháp tối ưu thức ăn',
+        problem: 'Một hộ gia đình nuôi $50$ con gà thịt trong $4\\text{ tháng}$. Biết giá gà giống $20\\,000\\text{ đ/con}$, chi phí cám công nghiệp $100\\,000\\text{ đ/con}$ cho cả lứa, chi phí vaccine – thú y và đệm lót trấu là $500\\,000\\text{ đ}$ cho cả đàn. Tính tổng chi phí ban đầu; nếu tận dụng cám gạo và rau xanh gia đình giúp giảm $30\\%$ tiền cám công nghiệp thì tiết kiệm được bao nhiêu?',
+        steps: [
+          {
+            title: 'Bước 1: Tính chi phí từng hạng mục ban đầu',
+            hint: 'Tính tiền giống, tiền cám và tiền thú y/đệm lót.',
+            detail: '- Gà giống: $50 \\cdot 20\\,000 = 1\\,000\\,000\\text{ đ}$.\n- Cám công nghiệp: $50 \\cdot 100\\,000 = 5\\,000\\,000\\text{ đ}$.\n- Vaccine & đệm lót: $500\\,000\\text{ đ}$.',
+          },
+          {
+            title: 'Bước 2: Cộng tổng dự toán',
+            hint: 'Cộng 3 khoản trên.',
+            detail: 'Tổng chi phí $= 1\\,000\\,000 + 5\\,000\\,000 + 500\\,000 = 6\\,500\\,000\\text{ đ}$.',
+          },
+          {
+            title: 'Bước 3: Tính số tiền tiết kiệm khi giảm $30\\%$ chi phí cám',
+            hint: 'Lấy $30\\%$ của $5\\,000\\,000\\text{ đ}$.',
+            detail: 'Tiết kiệm $= 5\\,000\\,000 \\cdot 0{,}3 = 1\\,500\\,000\\text{ đ}$ (tổng chi phí giảm xuống còn $5\\,000\\,000\\text{ đ}$).',
+          },
+        ],
+        finalAnswer: 'Tổng chi phí ban đầu $6{,}5\\text{ triệu VNĐ}$; phối trộn phụ phẩm giúp tiết kiệm $1{,}5\\text{ triệu VNĐ}$.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn7-cn-1',
+        kind: 'single_choice',
+        question: 'Hầm Biogas xử lí phân gia súc để tạo khí đốt sạch hoạt động theo nguyên lí sinh học nào?',
+        options: [
+          'Đốt cháy trực tiếp chất thải ở $500^\\circ\\text{C}$ trong không khí',
+          'Hòa tan phân bằng hóa chất tẩy rửa công nghiệp',
+          'Phơi nắng ngoài trời để chất thải tự bốc hơi',
+          'Phân hủy kị khí (không có $\\text{O}_2$) nhờ vi sinh vật sinh khí methane ($\\text{CH}_4$)',
+        ],
+        answerIndex: 3,
+        optionExplanations: [
+          'Sai: Không đốt trực tiếp phân thải trong hầm Biogas.',
+          'Sai: Hóa chất tẩy rửa còn giết chết hệ vi sinh vật có ích.',
+          'Sai: Phơi hở gây ô nhiễm mùi và không thu được khí gas.',
+          'Chính xác! Vi sinh vật kị khí trong hầm kín phân giải chất hữu cơ tạo khí $\\text{CH}_4$ vừa làm sạch môi trường vừa có nhiên liệu sạch.',
+        ],
+      },
+      {
+        id: 'cp-cn7-cn-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Công nghệ Chăn nuôi:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Cho vật nuôi non mới sinh bú sữa đầu càng sớm càng tốt giúp bổ sung dồi dào kháng thể miễn dịch tự nhiên bảo vệ cơ thể.',
+            isTrue: true,
+            explanation: 'Đúng: Kháng thể trong sữa đầu là lá chắn miễn dịch đầu đời cực kỳ quý giá.',
+          },
+          {
+            label: 'b',
+            text: 'Tiêm vaccine phòng bệnh thực chất là đưa thuốc kháng sinh liều mạnh vào tiêu diệt vi khuẩn đang gây bệnh.',
+            isTrue: false,
+            explanation: 'Sai: Vaccine đưa kháng nguyên giảm độc lực/bất hoạt giúp cơ thể **tự tạo kháng thể phòng bệnh chủ động**.',
+          },
+          {
+            label: 'c',
+            text: 'Hướng chuồng gà thịt lí tưởng ở Việt Nam là hướng Đông Nam hoặc Nam để đón nắng ấm và tránh gió lạnh mùa đông.',
+            isTrue: true,
+            explanation: 'Đúng: Giúp ổn định tiểu khí hậu chuồng nuôi quanh năm.',
+          },
+          {
+            label: 'd',
+            text: 'Các bệnh truyền nhiễm nguy hiểm như cúm gia cầm hay dịch tả gà (Newcastle) có tác nhân gây bệnh chính là virus.',
+            isTrue: true,
+            explanation: 'Đúng: Virus lây lan cực nhanh trong đàn nên bắt buộc phải tiêm phòng vaccine đầy đủ và cách li an toàn sinh học.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn7-cn-3',
+        kind: 'short_answer',
+        question: 'Khí cháy chính được tạo ra từ quá trình phân hủy kị khí chất thải chăn nuôi trong hầm Biogas có công thức hóa học là gì?',
+        acceptedAnswers: ['CH4', 'ch4', 'methane', 'Methane'],
+        explanation: 'Vi sinh vật kị khí tạo ra khí **Methane ($\\text{CH}_4$)** dùng đun nấu hoặc chạy máy phát điện trang trại.',
+      },
+      {
+        id: 'cp-cn7-cn-4',
+        kind: 'matching',
+        question: 'Ghép mỗi đối tượng / tình huống chăn nuôi với biện pháp kĩ thuật phù hợp nhất:',
+        pairs: [
+          { left: 'Gà con mới nở tụm chặt dưới bóng sưởi', right: 'Lồng úm bị lạnh — cần tăng nhiệt sưởi lên $31\\text{–}33^\\circ\\text{C}$' },
+          { left: 'Lợn cỏ vùng đồi núi miền Trung', right: 'Giống bản địa kháng bệnh tốt, chịu kham khổ, tận dụng thức ăn thô' },
+          { left: 'Phát hiện con vật ốm có dấu hiệu dịch tả', right: 'Cách li sớm, khử trùng chuồng trại và báo cán bộ thú y' },
+          { left: 'Chăn nuôi trang trại quy mô lớn', right: 'Xây xa khu dân cư, tự động hóa tiểu khí hậu và có hệ thống Biogas' },
+        ],
+        explanation: 'Phối hợp giống tốt – dinh dưỡng – tiểu khí hậu – vaccine – Biogas tạo nên mô hình chăn nuôi an toàn bền vững.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn7-cn-1', front: 'Cơ chế bảo vệ của Vaccine trong phòng bệnh vật nuôi?', back: 'Đưa kháng nguyên yếu/bất hoạt vào cơ thể để kích thích tế bào miễn dịch **tự sản sinh kháng thể chủ động** chống mầm bệnh.', tag: 'Thú y' },
+      { id: 'fc-cn7-cn-2', front: 'Vì sao phải cho vật nuôi non bú sữa đầu ngay những giờ đầu sau sinh?', back: 'Sữa đầu giàu dinh dưỡng và đặc biệt chứa hàm lượng rất cao **kháng thể tự nhiên** bảo vệ con non khỏi mầm bệnh.', tag: 'Chăm sóc' },
+      { id: 'fc-cn7-cn-3', front: 'Nguyên lí hoạt động của hầm Biogas trong trang trại?', back: 'Vi sinh vật **phân hủy kị khí** (không có $\\text{O}_2$) chất thải hữu cơ sinh khí đốt $\\text{CH}_4$ và phân hữu cơ sạch.', tag: 'Môi trường' },
+      { id: 'fc-cn7-cn-4', front: 'Nhiệt độ úm gà con lí tưởng và hướng chuồng khuyến nghị?', back: 'Úm gà con: **$31\\text{–}33^\\circ\\text{C}$** (gà tản đều ăn khỏe); hướng chuồng tối ưu: **Đông Nam hoặc Nam** tránh gió lùa Bắc.', tag: 'Kĩ thuật' },
+    ],
+    keyTakeaways: [
+      'Chăn nuôi hiện đại hướng tới trang trại khép kín, an toàn sinh học và bảo tồn nguồn gene vật nuôi bản địa quý.',
+      'Chăm sóc đúng đặc điểm từng nhóm (con non cần sưởi ấm $31\\text{–}33^\\circ\\text{C}$ và bú sữa đầu sớm; đực giống giàu đạm; cái sinh sản thúc sữa).',
+      'Phòng bệnh hơn chữa bệnh: giữ chuồng khô thoáng hướng Đông Nam/Nam và tiêm phòng đầy đủ vaccine theo lịch.',
+      'Xử lí chất thải chăn nuôi bằng hầm Biogas phân hủy kị khí tạo khí $\\text{CH}_4$ bảo vệ môi trường.',
+    ],
+    practiceExamTopic: 'Công nghệ Chăn nuôi, Phòng dịch Vaccine và Hầm Biogas',
+    relatedLabIds: ['vat-li-6-nhiet-luong-can-bang-nhiet'],
+  },
+  {
+    id: 'cur-congnghe-07-cong-nghe-thuy-san',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 7,
+    educationLevel: 'THCS',
+    chapter: 'Thủy sản',
+    chapterOrder: 4,
+    lessonOrder: 1,
+    title: 'Công nghệ Thủy sản: Bảo vệ nguồn lợi, Chuẩn bị ao nuôi và Đo đĩa Secchi',
+    subtitle: 'Hiểu quy trình 6 bước chuẩn bị ao nuôi cá, kĩ thuật cho ăn – quạt nước sục Oxy, đo độ trong bằng đĩa Secchi (20–30 cm) và bảo vệ hệ sinh thái thủy sản',
+    level: 'co_ban',
+    estimatedMinutes: 19,
+    tags: ['thủy sản', 'chuẩn bị ao nuôi', 'đĩa Secchi', 'nuôi cá ao', 'bảo vệ nguồn lợi', 'lớp 7'],
+    warmup: {
+      hookQuestion: 'Vào lúc rạng sáng gần trời sáng, vì sao người nuôi cá thâm canh thường bật hết giàn máy quạt nước tung bọt trắng xóa khắp mặt ao?',
+      realWorldContext: 'Ban đêm thực vật và tảo trong ao **ngừng quang hợp mà chỉ hô hấp tiêu thụ $\\text{O}_2$**, khiến nồng độ Oxygen hòa tan chạm đáy vào rạng sáng — dễ làm cá nổi đầu chết hàng loạt! Quạt nước khuấy đảo bề mặt giúp hòa tan nhanh $\\text{O}_2$ vào nước cứu đàn cá. Làm chủ kĩ thuật ao nuôi và đo thủy chất giúp nuôi thủy sản năng suất cao, bền vững.',
+      quickTakeaway: 'Nghiêm cấm đánh bắt hủy diệt (xung điện, thuốc nổ, lưới mắt quá nhỏ); chuẩn bị ao theo **$6$ bước** (rắc vôi bột $7\\text{–}10\\text{ kg}/100\\text{ m}^2$ và phơi đáy $3\\text{–}5\\text{ ngày}$); nước ao nuôi cá ngọt lí tưởng ở **$25\\text{–}28^\\circ\\text{C}$**, độ trong đĩa Secchi **$20\\text{–}30\\text{ cm}$**.',
+    },
+    sections: [
+      {
+        id: 'sec-cn7-ts-vai-tro-bao-ve',
+        heading: '1. Vai trò của Thủy sản và Bảo vệ nguồn lợi – môi trường nước',
+        body: 'Thủy sản (cá tra, cá basa, tôm thẻ chân trắng, tôm hùm, cua biển, cá song...) cung cấp thực phẩm giàu đạm dễ tiêu hóa, tạo kim ngạch xuất khẩu lớn và nguyên liệu bột cá cho chăn nuôi.\n\n**Biện pháp bảo vệ nguồn lợi và môi trường thủy sản**:\n- Nghiêm cấm tuyệt đối các hình thức **khai thác hủy diệt** (thuốc nổ, xung điện, thuốc độc, lưới mắt siêu nhỏ) vì tàn sát trứng cá, cá con và phá hủy rạn san hô.\n- Hạn chế đánh bắt ven bờ mùa sinh sản, đẩy mạnh vươn khơi và thả giống tái tạo nguồn lợi.\n- Xử lí bùn đáy và nước thải ao bằng **chế phẩm sinh học vi sinh** thay thế kháng sinh hóa chất gây ô nhiễm.',
+      },
+      {
+        id: 'sec-cn7-ts-chuan-bi-ao',
+        heading: '2. Quy trình 6 bước Chuẩn bị ao nuôi cá và Kĩ thuật Chăm sóc',
+        body: 'Chuẩn bị ao kĩ lưỡng loại sạch mầm bệnh, ký sinh trùng và khí độc $\\text{H}_2\\text{S}$ tích tụ dưới bùn đáy trước khi thả cá giống. Sau khi thả giống khỏe đồng đều lúc trời mát (sáng sớm hoặc chiều mát), cho cá ăn $2\\text{ lần/ngày}$ (sáng $8\\text{–}9\\text{h}$, chiều $15\\text{–}16\\text{h}$) với lượng $3\\%\\text{–}5\\%$ khối lượng đàn (cá nhỏ cần đạm cao **$30\\%\\text{–}35\\%$**, cá lớn **$28\\%\\text{–}30\\%$**). Khi trời mưa bão âm u, phải **giảm bớt lượng thức ăn** để tránh thức ăn thừa thối đáy làm ô nhiễm ao!',
+        embeddedWidget: {
+          kind: 'sequence_order',
+          title: 'Sắp xếp 6 bước chuẩn kĩ thuật Chuẩn bị ao nuôi cá sạch mầm bệnh',
+          prompt: 'Đặt đúng thứ tự $6$ công đoạn cải tạo ao trước khi thả cá giống mới:',
+          correctOrder: [
+            '1. Tháo cạn toàn bộ nước cũ trong ao',
+            '2. Dọn rác và phát quang bụi rậm quanh bờ ao để đón ánh nắng',
+            '3. Nạo hút bớt lớp bùn hữu cơ quá dày ở đáy ao (tránh sinh khí độc H₂S)',
+            '4. Rắc đều vôi bột (7–10 kg / 100 m²) khử trùng diệt khuẩn và cân bằng pH đáy',
+            '5. Phơi nắng đáy ao 3–5 ngày để tia cực tím tiêu diệt mầm nấm bệnh',
+            '6. Lấy nguồn nước sạch mới vào ao qua lưới lọc kĩ để chặn cá tạp',
+          ],
+        },
+      },
+      {
+        id: 'sec-cn7-ts-secchi-chi-so',
+        heading: '3. Quản lí chất lượng nước ao và Thực hành đo độ trong bằng Đĩa Secchi',
+        body: 'Theo dõi thường xuyên nhiệt độ nước và độ trong bằng **đĩa Secchi** (đĩa tròn sơn hai màu đen – trắng xen kẽ nối dây có vạch đo độ sâu) giúp phát hiện sớm nguy cơ ô nhiễm tảo hoặc thiếu thức ăn tự nhiên:',
+        comparisonTable: {
+          headers: ['Chỉ số thủy chất ao cá nước ngọt', 'Khoảng lí tưởng', 'Dấu hiệu bất thường & Cách xử lí'],
+          rows: [
+            ['**Nhiệt độ nước ao**', '**$25^\\circ\\text{C} \\to 28^\\circ\\text{C}$**', 'Quá nóng hoặc quá lạnh làm cá kém ăn, suy giảm miễn dịch'],
+            ['**Độ trong đĩa Secchi**', '**$20\\text{ cm} \\to 30\\text{ cm}$** (màu xanh lá chuối non)', '$< 15\\text{ cm}$: nước quá đục, tảo dày dễ thiếu $\\text{O}_2$ ban đêm $\\to$ thay bớt nước, giảm cám; $> 40\\text{ cm}$: nước nghèo tảo tự nhiên $\\to$ gây màu nước'],
+            ['**Oxygen hòa tan ($\\text{O}_2$)**', 'Đủ cao, đặc biệt về đêm và rạng sáng', 'Cá nổi đầu đớp khí $\\to$ bật ngay máy quạt nước/sục khí, tạm ngừng cho ăn'],
+          ],
+        },
+        callouts: [
+          {
+            kind: 'tip',
+            title: 'Mẹo nuôi cá cảnh tại nhà không làm cá bị "sốc nước"',
+            content: 'Mỗi lần vệ sinh bể chỉ nên **thay khoảng $\\frac{1}{3}$ lượng nước** bằng nước sạch đã khử Clo (phơi nắng hoặc sục khí qua đêm), tuyệt đối không thay cạn $100\\%$ nước đột ngột kẻo cá bị sốc nhiệt và sốc vi sinh!',
+          },
+        ],
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn7-ts-1',
+        level: 'co_ban',
+        title: 'Tính lượng vôi bột khử trùng ao và khẩu phần thức ăn hàng ngày cho đàn cá',
+        problem: 'Một ao nuôi cá hình chữ nhật dài $25\\text{ m}$, rộng $20\\text{ m}$.\n(a) Với định mức trung bình $8\\text{ kg vôi bột} / 100\\text{ m}^2$, cần bao nhiêu $\\text{kg}$ vôi để cải tạo đáy ao?\n(b) Trong ao đang nuôi tổng khối lượng cá là $400\\text{ kg}$. Với mức cho ăn $4\\%$ trọng lượng đàn mỗi ngày (chia đều $2$ bữa sáng – chiều), mỗi bữa cần cho ăn bao nhiêu $\\text{kg}$ thức ăn viên?',
+        steps: [
+          {
+            title: 'Bước 1: Tính diện tích ao và khối lượng vôi bột ở câu (a)',
+            hint: '$S = 25 \\cdot 20$ ($\\text{m}^2$), rồi nhân với $\\frac{8}{100}$.',
+            detail: '$S = 500\\text{ m}^2 \\implies m_{\\text{vôi}} = \\frac{500}{100} \\cdot 8 = 40\\text{ kg}$ vôi bột.',
+          },
+          {
+            title: 'Bước 2: Tính tổng lượng thức ăn trong $1$ ngày ở câu (b)',
+            hint: 'Lấy $4\\%$ của $400\\text{ kg}$.',
+            detail: '$m_{\\text{ngày}} = 400 \\cdot 4\\% = 16\\text{ kg/ngày}$.',
+          },
+          {
+            title: 'Bước 3: Chia đều cho $2$ bữa sáng và chiều',
+            hint: 'Chia $16\\text{ kg}$ cho $2$.',
+            detail: 'Mỗi bữa cho ăn $8\\text{ kg}$ thức ăn viên nổi.',
+          },
+        ],
+        finalAnswer: '(a) Cần $40\\text{ kg}$ vôi bột; (b) Tổng $16\\text{ kg/ngày}$ ($8\\text{ kg/bữa}$).',
+      },
+      {
+        id: 'ex-cn7-ts-2',
+        level: 'van_dung',
+        title: 'Đọc kết quả đo Đĩa Secchi và xử lí sự cố nước ao quá đục',
+        problem: 'Khi hạ đĩa Secchi xuống ao cá diêu hồng, mới ở độ sâu $12\\text{ cm}$ đã hoàn toàn không nhìn thấy hai mảng đen – trắng của đĩa, mặt nước có màu xanh sẫm đậm đặc. Hãy chẩn đoán tình trạng ao và nêu $3$ biện pháp xử lí kịp thời.',
+        steps: [
+          {
+            title: 'Bước 1: So sánh độ trong đo được ($12\\text{ cm}$) với dải chuẩn ($20\\text{–}30\\text{ cm}$)',
+            hint: '$12\\text{ cm} < 15\\text{ cm}$ là quá thấp.',
+            detail: 'Ao đang bị **quá đục, tảo bùng phát dày đặc** do dư thừa thức ăn và chất thải hữu cơ.',
+          },
+          {
+            title: 'Bước 2: Nhận diện rủi ro sinh học kèm theo',
+            hint: 'Tảo quá dày tiêu thụ mạnh khí gì vào ban đêm?',
+            detail: 'Ban đêm tảo hô hấp mạnh làm cạn kiệt $\\text{O}_2$ hòa tan, gây nguy cơ cá nổi đầu ngạt khí hàng loạt lúc rạng sáng.',
+          },
+          {
+            title: 'Bước 3: Đề xuất 3 biện pháp khắc phục ngay',
+            hint: 'Can thiệp vào thức ăn, trao đổi nước và sục khí.',
+            detail: '1) Giảm ngay lượng thức ăn hằng ngày; 2) Bật tăng cường máy quạt nước sục $\\text{O}_2$ vào ban đêm; 3) Thay bớt $20\\%\\text{–}30\\%$ nước sạch đã lọc và bổ sung chế phẩm vi sinh phân hủy bùn đáy.',
+          },
+        ],
+        finalAnswer: 'Ao quá đục do mật độ tảo quá dày dễ thiếu $\\text{O}_2$; cần giảm cám, tăng quạt sục khí đêm và thay bớt nước kết hợp vi sinh.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn7-ts-1',
+        kind: 'single_choice',
+        question: 'Trong ao nuôi cá nước ngọt, dải độ trong lí tưởng của nước khi đo bằng đĩa Secchi là bao nhiêu?',
+        options: ['$5\\text{ cm}$ đến $10\\text{ cm}$', '$20\\text{ cm}$ đến $30\\text{ cm}$', '$60\\text{ cm}$ đến $80\\text{ cm}$', 'Trên $100\\text{ cm}$'],
+        answerIndex: 1,
+        optionExplanations: [
+          'Sai: Dưới $15\\text{ cm}$ là nước quá đục, tảo quá dày gây thiếu $\\text{O}_2$ ban đêm.',
+          'Chính xác! Độ trong $20\\text{–}30\\text{ cm}$ ứng với nước màu xanh lá chuối non, vừa giàu tảo có ích vừa đủ ánh sáng và $\\text{O}_2$.',
+          'Sai: Nước quá trong chứng tỏ ao nghèo sinh vật phù du (thiếu thức ăn tự nhiên).',
+          'Sai: Quá nghèo dinh dưỡng sinh học cho ao nuôi cá.',
+        ],
+      },
+      {
+        id: 'cp-cn7-ts-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 nhận định về Công nghệ Thủy sản:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Rắc vôi bột đáy ao ($7\\text{–}10\\text{ kg}/100\\text{ m}^2$) giúp khử trùng diệt khuẩn nấm hại và cân bằng độ pH bùn đáy.',
+            isTrue: true,
+            explanation: 'Đúng: Vôi bột ($\\text{CaO}/\\text{Ca(OH)}_2$) sát khuẩn và khử chua đáy ao rất hiệu quả.',
+          },
+          {
+            label: 'b',
+            text: 'Khi trời mưa bão mây mù kéo dài làm ao đục, cần tăng mạnh lượng thức ăn giàu đạm để cá bơi khỏe hơn.',
+            isTrue: false,
+            explanation: 'Sai: Trời âm u cá ăn yếu và ao dễ thiếu $\\text{O}_2$, phải **giảm bớt lượng thức ăn** tránh thối đáy ao!',
+          },
+          {
+            label: 'c',
+            text: 'Bật máy quạt nước sục khí vào ban đêm và rạng sáng giúp tăng lượng Oxygen hòa tan, phòng cá nổi đầu ngạt khí.',
+            isTrue: true,
+            explanation: 'Đúng: Quạt nước xáo trộn mặt thoáng đưa nhanh $\\text{O}_2$ từ khí quyển hòa tan vào nước.',
+          },
+          {
+            label: 'd',
+            text: 'Đánh cá bằng xung điện hoặc thuốc nổ bị nghiêm cấm vì hủy diệt trứng cá, cá non và phá nát hệ sinh thái đáy biển.',
+            isTrue: true,
+            explanation: 'Đúng: Đây là hình thức khai thác tận diệt gây suy kiệt nguồn lợi thủy sản.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn7-ts-3',
+        kind: 'short_answer',
+        question: 'Dụng cụ hình tròn sơn hai màu đen – trắng dùng thả xuống ao để đo độ trong của nước gọi là đĩa gì (1 từ)?',
+        acceptedAnswers: ['Secchi', 'secchi', 'đĩa Secchi', 'Đĩa Secchi'],
+        explanation: '**Đĩa Secchi** đo độ sâu bắt đầu không nhìn thấy bề mặt đĩa để đánh giá độ trong của nước ao.',
+      },
+      {
+        id: 'cp-cn7-ts-4',
+        kind: 'matching',
+        question: 'Ghép mỗi thao tác trong nuôi trồng thủy sản với mục đích khoa học tương ứng:',
+        pairs: [
+          { left: 'Phơi nắng đáy ao $3\\text{–}5\\text{ ngày}$', right: 'Dùng tia cực tím Mặt Trời diệt mầm nấm khuẩn đáy ao' },
+          { left: 'Lấy nước mới qua lưới lọc dày', right: 'Ngăn cá tạp, trứng địch hại và rác xâm nhập vào ao' },
+          { left: 'Nhiệt độ ao $25^\\circ\\text{C}\\text{–}28^\\circ\\text{C}$', right: 'Khoảng nhiệt tối ưu cho cá nước ngọt ăn khỏe, lớn nhanh' },
+          { left: 'Thay định kì $\\frac{1}{3}$ nước bể cá cảnh', right: 'Giữ nước sạch mà không làm cá bị sốc nhiệt và sốc Clo' },
+        ],
+        explanation: 'Kiểm soát đồng bộ môi trường ao nuôi là chìa khóa thành công của nghề nuôi trồng thủy sản.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn7-ts-1', front: 'Dải nhiệt độ và độ trong đĩa Secchi lí tưởng của ao nuôi cá nước ngọt?', back: 'Nhiệt độ: **$25^\\circ\\text{C}\\text{–}28^\\circ\\text{C}$**; Độ trong đĩa Secchi: **$20\\text{–}30\\text{ cm}$**.', tag: 'Thủy chất' },
+      { id: 'fc-cn7-ts-2', front: 'Tác dụng của bước rắc vôi bột ($7\\text{–}10\\text{ kg}/100\\text{ m}^2$) và phơi đáy $3\\text{–}5\\text{ ngày}$?', back: 'Khử trùng diệt nấm khuẩn, cân bằng độ pH đáy ao và diệt mầm bệnh bằng bức xạ Mặt Trời.', tag: 'Cải tạo ao' },
+      { id: 'fc-cn7-ts-3', front: 'Vì sao phải bật máy quạt nước sục khí vào ban đêm và rạng sáng?', back: 'Vì ban đêm tảo ngừng quang hợp và hô hấp tiêu thụ mạnh $\\text{O}_2$, quạt nước tăng $\\text{O}_2$ hòa tan chống cá nổi đầu.', tag: 'Quản lí ao' },
+      { id: 'fc-cn7-ts-4', front: 'Hàm lượng đạm thức ăn phù hợp cho cá giống nhỏ và cá lớn?', back: 'Cá nhỏ mới thả cần **$30\\%\\text{–}35\\%$** đạm; cá lớn cần **$28\\%\\text{–}30\\%$** đạm (cho ăn $3\\%\\text{–}5\\%$ trọng lượng đàn/ngày).', tag: 'Dinh dưỡng' },
+    ],
+    keyTakeaways: [
+      'Nghiêm cấm đánh bắt hủy diệt (xung điện, thuốc nổ, lưới mắt quá nhỏ) và dùng vi sinh xử lí môi trường ao bền vững.',
+      'Chuẩn bị ao nuôi sạch theo $6$ bước: tháo cạn $\\to$ phát quang $\\to$ nạo bùn $\\to$ rắc vôi bột $\\to$ phơi đáy $3\\text{–}5$ ngày $\\to$ cấp nước qua lọc.',
+      'Duy trì nhiệt độ nước $25\\text{–}28^\\circ\\text{C}$, độ trong đĩa Secchi $20\\text{–}30\\text{ cm}$ và bật quạt sục khí tăng $\\text{O}_2$ hòa tan.',
+      'Cho cá ăn đúng liều lượng và giảm thức ăn ngay khi thời tiết mưa bão âm u tránh ô nhiễm đáy ao.',
+    ],
+    practiceExamTopic: 'Công nghệ Thủy sản: Chuẩn bị ao nuôi và Quản lí chất lượng nước',
+    relatedLabIds: ['vat-li-6-nhiet-luong-can-bang-nhiet'],
+  },
+
+  // =========================================================================
+  // LỚP 8 (5 CHUYÊN ĐỀ)
+  // =========================================================================
+  {
+    id: 'cur-congnghe-08-ve-ki-thuat-tcvn-hinh-chieu',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 8,
+    educationLevel: 'THCS',
+    chapter: 'Vẽ kĩ thuật',
+    chapterOrder: 1,
+    lessonOrder: 1,
+    title: 'Vẽ kĩ thuật: Tiêu chuẩn TCVN, Hình chiếu vuông góc, Bản vẽ chi tiết – lắp và Bản vẽ nhà',
+    subtitle: 'Nắm vững khổ giấy A0–A4, tỉ lệ, 4 loại nét vẽ chuẩn TCVN, vị trí 3 hình chiếu vuông góc, trình tự đọc bản vẽ chi tiết – lắp và kí hiệu mặt bằng nhà',
+    level: 'co_ban',
+    estimatedMinutes: 21,
+    tags: ['vẽ kĩ thuật', 'TCVN', 'hình chiếu vuông góc', 'bản vẽ chi tiết', 'bản vẽ lắp', 'bản vẽ nhà', 'lớp 8'],
+    warmup: {
+      hookQuestion: 'Một kĩ sư ở Hà Nội thiết kế chi tiết máy và gửi hồ sơ sang nhà máy gia công ở Nhật Bản mà hai bên không cần phiên dịch lời nói — "ngôn ngữ chung" vạn năng đó là gì?',
+      realWorldContext: 'Đó chính là **Bản vẽ kĩ thuật** tuân thủ tiêu chuẩn TCVN và ISO! Nhờ quy ước chặt chẽ về khổ giấy, tỉ lệ, nét vẽ và phép chiếu vuông góc, mọi hình khối không gian 3D đều được truyền đạt chính xác tới từng milimét trên mặt phẳng giấy 2D.',
+      quickTakeaway: 'Đơn vị kích thước mặc định trên bản vẽ là **milimét ($\\text{mm}$)**; tỉ lệ là $\\frac{\\text{kích thước hình vẽ}}{\\text{kích thước thực}}$; **Hình chiếu bằng** đặt **dưới** Hình chiếu đứng, **Hình chiếu cạnh** đặt **bên phải** Hình chiếu đứng; **Bản vẽ lắp** khác Bản vẽ chi tiết ở **Bảng kê**; **Mặt bằng** là hình biểu diễn quan trọng nhất của Bản vẽ nhà.',
+    },
+    sections: [
+      {
+        id: 'sec-cn8-vkt-tieu-chuan',
+        heading: '1. Tiêu chuẩn trình bày Bản vẽ kĩ thuật (TCVN): Khổ giấy, Tỉ lệ, Nét vẽ và Kích thước',
+        body: 'Mọi bản vẽ kĩ thuật phải tuân thủ nghiêm ngặt $4$ quy chuẩn:\n- **Khổ giấy (TCVN 7285:2003)**: Gồm $A0$ ($1189 \\times 841\\text{ mm}$), $A1$ ($594 \\times 841\\text{ mm}$), $A2$ ($594 \\times 420\\text{ mm}$), $A3$ ($297 \\times 420\\text{ mm}$) và $A4$ ($297 \\times 210\\text{ mm}$) — mỗi khổ sau bằng đúng **một nửa** khổ trước. Kẻ khung bản vẽ cách mép trái $20\\text{ mm}$ (để đóng tập), $3$ mép còn lại $10\\text{ mm}$, khung tên ở góc dưới bên phải.\n- **Tỉ lệ (TCVN 7286:2003)**: Tỉ số kích thước hình vẽ trên kích thước thật: **Thu nhỏ** ($1:2, 1:5, 1:10$), **Nguyên hình** ($1:1$), **Phóng to** ($2:1, 5:1$).\n- **Ghi kích thước (TCVN 7583-1:2006)**: Gồm đường gióng, đường kích thước và con số kích thước; đơn vị độ dài mặc định là **$\\text{mm}$** (không cần ghi chữ $\\text{mm}$); con số ghi trên bản vẽ **luôn là kích thước THẬT** của vật thể bất kể vẽ theo tỉ lệ nào!',
+        comparisonTable: {
+          headers: ['Loại nét vẽ (TCVN 8-24:2002)', 'Hình dạng đặc trưng', 'Ứng dụng quy ước trên bản vẽ'],
+          rows: [
+            ['**Nét liền đậm**', 'Đường liền nét dày, nổi rõ', 'Đường bao thấy, cạnh thấy của vật thể'],
+            ['**Nét liền mảnh**', 'Đường liền nét mảnh', 'Đường kích thước, đường gióng kích thước, đường gạch gạch mặt cắt'],
+            ['**Nét đứt mảnh**', 'Các đoạn gạch ngắn cách đều', 'Đường bao khuất, cạnh khuất nằm phía sau vật thể'],
+            ['**Nét gạch chấm mảnh**', 'Gạch dài xen chấm ngắn mảnh', 'Đường tâm lỗ tròn, trục đối xứng của khối tròn xoay'],
+          ],
+        },
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Hai cái bẫy hay mất điểm nhất ở Chương Vẽ kĩ thuật!',
+            content: '1) **Con số kích thước**: Dù vẽ chi tiết theo tỉ lệ thu nhỏ $1:2$ (đo trên giấy chỉ dài $40\\text{ mm}$), con số kích thước ghi trên bản vẽ **vẫn phải ghi kích thước THẬT là `80`**!\n2) **Tỉ lệ phóng to vs thu nhỏ**: $2:1$ là **phóng to 2 lần**, còn $1:2$ là **thu nhỏ 2 lần**!',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn8-vkt-hinh-chieu',
+        heading: '2. Phương pháp các Hình chiếu vuông góc (Đứng – Bằng – Cạnh)',
+        body: 'Chiếu vật thể bằng các tia chiếu song song và vuông góc lên $3$ mặt phẳng chiếu vuông góc rồi xoay mở về cùng một mặt phẳng giấy thu được $3$ hình chiếu có vị trí cố định:\n- **Hình chiếu đứng**: hướng chiếu từ **trước tới** (đặt ở góc trên bên trái), thể hiện chiều dài và chiều cao.\n- **Hình chiếu bằng**: hướng chiếu từ **trên xuống** (đặt ngay **phía dưới** hình chiếu đứng), thể hiện chiều dài và chiều rộng.\n- **Hình chiếu cạnh**: hướng chiếu từ **trái sang** (đặt ở **bên phải** hình chiếu đứng), thể hiện chiều rộng và chiều cao.\n- Lưu ý: Với **khối tròn xoay** (hình trụ, hình nón, hình cầu), thường chỉ cần **$2$ hình chiếu** (đứng và bằng) kèm kí hiệu đường kính $\\varnothing$ là biểu diễn đủ hình dạng.',
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép mỗi nét vẽ và hình chiếu TCVN với quy ước biểu diễn đúng',
+          pairs: [
+            { left: 'Nét đứt mảnh', right: 'Biểu diễn cạnh khuất và đường bao khuất' },
+            { left: 'Nét gạch chấm mảnh', right: 'Biểu diễn đường tâm và trục đối xứng' },
+            { left: 'Hình chiếu bằng (từ trên xuống)', right: 'Đặt ở ngay phía dưới Hình chiếu đứng' },
+            { left: 'Hình chiếu cạnh (từ trái sang)', right: 'Đặt ở phía bên phải Hình chiếu đứng' },
+          ],
+        },
+      },
+      {
+        id: 'sec-cn8-vkt-ban-ve',
+        heading: '3. Bản vẽ Chi tiết, Bản vẽ Lắp và Bản vẽ Nhà',
+        body: '- **Bản vẽ chi tiết** (dùng để chế tạo $1$ chi tiết đơn): gồm hình biểu diễn, kích thước, yêu cầu kĩ thuật và khung tên. Trình tự đọc: *Khung tên $\\to$ Hình biểu diễn $\\to$ Kích thước $\\to$ Yêu cầu kĩ thuật $\\to$ Tổng hợp*.\n- **Bản vẽ lắp** (dùng để lắp ráp sản phẩm gồm nhiều chi tiết như bộ bu-lông – đai ốc): có thêm **Bảng kê danh sách các chi tiết thành phần** (đây là nội dung KHÔNG có ở bản vẽ chi tiết!).\n- **Bản vẽ nhà**: gồm **Mặt đứng** (kiến trúc bên ngoài), **Mặt cắt** (kết cấu chiều cao tầng, mái) và **Mặt bằng** — hình biểu diễn **quan trọng nhất** (là hình cắt bằng bằng mặt phẳng tưởng tượng cắt ngang cách mặt sàn khoảng $1{,}5\\text{ m}$ bỏ phần mái) chỉ rõ cách bố trí phòng ốc, lối đi, cửa đi $1$ cánh (cung tròn mở cửa), cửa sổ kép và cầu thang.',
+        embeddedWidget: {
+          kind: 'sequence_order',
+          title: 'Sắp xếp Trình tự 6 bước đọc một Bản vẽ lắp chuẩn kĩ thuật',
+          prompt: 'Đặt đúng thứ tự đọc hiểu Bản vẽ lắp từ tổng quan đến chi tiết:',
+          correctOrder: [
+            '1. Khung tên (tên gọi sản phẩm, tỉ lệ, kí hiệu bản vẽ)',
+            '2. Bảng kê (tên gọi, số lượng và vật liệu từng chi tiết thành phần)',
+            '3. Hình biểu diễn (tên gọi các hình chiếu, hình cắt)',
+            '4. Kích thước (kích thước chung, kích thước lắp ráp và xác định)',
+            '5. Phân tích chi tiết (vị trí và mối ghép giữa các chi tiết)',
+            '6. Tổng hợp (trình tự tháo lắp và công dụng của bộ sản phẩm)',
+          ],
+        },
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn8-vkt-1',
+        level: 'co_ban',
+        title: 'Tính kích thước vẽ trên giấy theo tỉ lệ và diện tích khổ giấy A0 – A4',
+        problem: '(a) Một trục thép có chiều dài thật $L_{\\text{thật}} = 160\\text{ mm}$. Nếu vẽ lên bản vẽ theo tỉ lệ thu nhỏ $1:2$, đoạn thẳng vẽ trên giấy dài bao nhiêu $\\text{mm}$ và phải ghi con số kích thước nào?\n(b) Một tờ giấy khổ $A0$ có thể cắt được bao nhiêu tờ giấy khổ $A4$?',
+        steps: [
+          {
+            title: 'Bước 1: Tính độ dài đoạn vẽ trên giấy theo tỉ lệ $1:2$',
+            hint: '$\\text{Tỉ lệ} = \\frac{L_{\\text{vẽ}}}{L_{\\text{thật}}} = \\frac{1}{2}$.',
+            detail: '$L_{\\text{vẽ}} = \\frac{160}{2} = 80\\text{ mm}$. Tuy nhiên **con số kích thước ghi trên bản vẽ vẫn là `160`** (kích thước thật, đơn vị mặc định $\\text{mm}$)!',
+          },
+          {
+            title: 'Bước 2: Tính số tờ khổ $A4$ cắt từ $1$ tờ $A0$',
+            hint: 'Mỗi bậc từ $A0 \\to A1 \\to A2 \\to A3 \\to A4$ chia đôi diện tích $1$ lần.',
+            detail: 'Qua $4$ lần chia đôi: $1\\text{ tờ } A0 = 2^4 = 16\\text{ tờ } A4$.',
+          },
+          {
+            title: 'Bước 3: Kiểm chứng bằng kích thước TCVN',
+            hint: 'So sánh $1189 \\times 841$ với $297 \\times 210$.',
+            detail: '$\\frac{1189 \\cdot 841}{297 \\cdot 210} \\approx 16{,}03 \\implies$ đúng $16$ tờ $A4$.',
+          },
+        ],
+        finalAnswer: '(a) Vẽ trên giấy dài $80\\text{ mm}$, ghi con số kích thước thật `160`; (b) $16$ tờ $A4$.',
+      },
+      {
+        id: 'ex-cn8-vkt-2',
+        level: 'van_dung',
+        title: 'Xác định hình dạng 3 hình chiếu vuông góc của khối hình trụ đứng',
+        problem: 'Đặt một khối hình trụ tròn đứng có đường kính đáy $D = 40\\text{ mm}$ và chiều cao $H = 60\\text{ mm}$ sao cho mặt đáy song song với mặt phẳng chiếu bằng. Xác định hình dạng, kích thước của $3$ hình chiếu đứng, bằng, cạnh và nêu loại nét vẽ dùng vẽ đường trục đối xứng.',
+        steps: [
+          {
+            title: 'Bước 1: Xác định Hình chiếu đứng và Hình chiếu cạnh',
+            hint: 'Nhìn từ trước tới và từ trái sang một hình trụ thẳng đứng thấy hình gì?',
+            detail: 'Cả Hình chiếu đứng và Hình chiếu cạnh đều là **hình chữ nhật** kích thước $40 \\times 60\\text{ mm}$ (rộng $40\\text{ mm}$, cao $60\\text{ mm}$).',
+          },
+          {
+            title: 'Bước 2: Xác định Hình chiếu bằng',
+            hint: 'Nhìn thẳng từ trên xuống đáy hình trụ.',
+            detail: 'Hình chiếu bằng đặt ngay dưới Hình chiếu đứng là **hình tròn** đường kính $\\varnothing 40\\text{ mm}$.',
+          },
+          {
+            title: 'Bước 3: Chọn đúng loại nét vẽ TCVN',
+            hint: 'Đường bao ngoài thấy dùng nét gì; đường trục và tâm tròn dùng nét gì?',
+            detail: 'Đường bao thấy vẽ bằng **nét liền đậm**; đường trục hình trụ và $2$ đường tâm vuông góc của hình tròn vẽ bằng **nét gạch chấm mảnh**.',
+          },
+        ],
+        finalAnswer: 'Đứng & Cạnh: hình chữ nhật $40 \\times 60\\text{ mm}$; Bằng: hình tròn $\\varnothing 40\\text{ mm}$; trục & tâm vẽ nét gạch chấm mảnh.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn8-vkt-1',
+        kind: 'single_choice',
+        question: 'Theo quy chuẩn Vẽ kĩ thuật Việt Nam (TCVN), **Hình chiếu bằng** được đặt ở vị trí nào so với Hình chiếu đứng?',
+        options: [
+          'Đặt ở ngay phía dưới Hình chiếu đứng',
+          'Đặt ở phía bên phải Hình chiếu đứng',
+          'Đặt ở phía bên trái Hình chiếu đứng',
+          'Đặt ở phía trên Hình chiếu đứng',
+        ],
+        answerIndex: 0,
+        optionExplanations: [
+          'Chính xác! Quy ước chiếu góc thứ nhất (TCVN): Hình chiếu bằng ở dưới Hình chiếu đứng, Hình chiếu cạnh ở bên phải Hình chiếu đứng.',
+          'Sai: Phía bên phải Hình chiếu đứng là vị trí của Hình chiếu cạnh.',
+          'Sai: Không đặt ở bên trái Hình chiếu đứng theo TCVN.',
+          'Sai: Phía trên không phải vị trí chuẩn của Hình chiếu bằng.',
+        ],
+      },
+      {
+        id: 'cp-cn8-vkt-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Tiêu chuẩn bản vẽ kĩ thuật:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Đơn vị đo độ dài mặc định không cần ghi kèm trên bản vẽ kĩ thuật là milimét ($\\text{mm}$).',
+            isTrue: true,
+            explanation: 'Đúng: Nếu dùng đơn vị khác ($\\text{cm}$, $\\text{m}$) mới bắt buộc phải ghi rõ kí hiệu đơn vị.',
+          },
+          {
+            label: 'b',
+            text: 'Bản vẽ có tỉ lệ ghi là $1:5$ thuộc loại tỉ lệ phóng to $5$ lần.',
+            isTrue: false,
+            explanation: 'Sai: $1:5$ là **tỉ lệ thu nhỏ $5$ lần**; phóng to $5$ lần phải viết là $5:1$!',
+          },
+          {
+            label: 'c',
+            text: 'Nội dung khác biệt cốt lõi có trên Bản vẽ lắp nhưng không có trên Bản vẽ chi tiết là Bảng kê các chi tiết.',
+            isTrue: true,
+            explanation: 'Đúng: Bảng kê liệt kê thứ tự, tên gọi, số lượng và vật liệu của tất cả chi tiết tạo nên sản phẩm lắp.',
+          },
+          {
+            label: 'd',
+            text: 'Trong Bản vẽ nhà, Mặt bằng là hình biểu diễn quan trọng nhất thể hiện cách bố trí phòng, lối đi, cửa và cầu thang.',
+            isTrue: true,
+            explanation: 'Đúng: Mặt bằng là hình cắt bằng tưởng tượng cắt ngang ngôi nhà cách mặt sàn khoảng $1{,}5\\text{ m}$ (bỏ phần mái).',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn8-vkt-3',
+        kind: 'short_answer',
+        question: 'Từ một tờ giấy vẽ tiêu chuẩn khổ $A0$, ta có thể chia đều thành chính xác bao nhiêu tờ giấy khổ $A4$?',
+        acceptedAnswers: ['16', '16 tờ'],
+        explanation: 'Mỗi cấp khổ giấy giảm một nửa diện tích: $A0 = 2A1 = 4A2 = 8A3 = 16A4$.',
+      },
+      {
+        id: 'cp-cn8-vkt-4',
+        kind: 'matching',
+        question: 'Ghép mỗi kí hiệu / yếu tố bản vẽ nhà với ý nghĩa đọc bản vẽ chuẩn xác:',
+        pairs: [
+          { left: 'Kí hiệu cung tròn nối đoạn thẳng ở tường', right: 'Cửa đi đơn $1$ cánh và hướng mở cánh cửa' },
+          { left: 'Kí hiệu hình chữ nhật nhiều nét song song trong tường', right: 'Cửa sổ trên mặt bằng nhà' },
+          { left: 'Các vạch song song có mũi tên chỉ hướng đi', right: 'Cầu thang bộ và chiều đi lên tầng' },
+          { left: 'Mặt đứng của bản vẽ nhà', right: 'Hình chiếu vuông góc các mặt ngoài thể hiện thẩm mĩ kiến trúc' },
+        ],
+        explanation: 'Thuộc các kí hiệu quy ước giúp đọc hiểu bản vẽ thiết kế nhà ở thực tế cực nhanh.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn8-vkt-1', front: '4 loại nét vẽ chuẩn TCVN 8-24:2002 và công dụng từng nét?', back: 'Liền đậm (bao thấy), Liền mảnh (kích thước, gióng), Đứt mảnh (bao khuất), Gạch chấm mảnh (đường tâm, trục đối xứng).', tag: 'Nét vẽ' },
+      { id: 'fc-cn8-vkt-2', front: 'Vị trí đặt 3 hình chiếu vuông góc trên bản vẽ TCVN?', back: 'Hình chiếu bằng ở **ngay dưới** Hình chiếu đứng; Hình chiếu cạnh ở **bên phải** Hình chiếu đứng.', tag: 'Hình chiếu' },
+      { id: 'fc-cn8-vkt-3', front: 'Phân biệt nhanh Tỉ lệ thu nhỏ ($1:n$) và Tỉ lệ phóng to ($n:1$)?', back: 'Tỉ lệ $= \\frac{\\text{vẽ}}{\\text{thật}}$: số trước nhỏ hơn ($1:2$) là **thu nhỏ**; số trước lớn hơn ($2:1$) là **phóng to**; con số ghi kích thước luôn là số THẬT.', tag: 'Tỉ lệ' },
+      { id: 'fc-cn8-vkt-4', front: 'Nội dung nào có trong Bản vẽ lắp nhưng không có trong Bản vẽ chi tiết?', back: '**Bảng kê** các chi tiết thành phần (tên, số lượng, vật liệu).', tag: 'Bản vẽ lắp' },
+    ],
+    keyTakeaways: [
+      'Tuân thủ TCVN về khổ giấy ($A0\\text{–}A4$), tỉ lệ ($1:n$, $1:1$, $n:1$), $4$ nét vẽ cơ bản và đơn vị ghi kích thước mặc định là $\\text{mm}$.',
+      'Vị trí $3$ hình chiếu vuông góc cố định: Bằng dưới Đứng, Cạnh bên phải Đứng.',
+      'Bản vẽ chi tiết phục vụ gia công đơn lẻ; Bản vẽ lắp có thêm Bảng kê phục vụ lắp ráp nhiều chi tiết.',
+      'Bản vẽ nhà gồm Mặt bằng (quan trọng nhất), Mặt đứng và Mặt cắt với bộ kí hiệu kiến trúc quy ước thống nhất.',
+    ],
+    practiceExamTopic: 'Vẽ kĩ thuật: Tiêu chuẩn TCVN, Hình chiếu vuông góc và Đọc bản vẽ',
+    relatedLabIds: ['tin-10-he-thap-luc-phan-hex-mau-rgb'],
+  },
+  {
+    id: 'cur-congnghe-08-ki-thuat-co-khi-vat-lieu-truyen-dong',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 8,
+    educationLevel: 'THCS',
+    chapter: 'Cơ khí',
+    chapterOrder: 2,
+    lessonOrder: 1,
+    title: 'Kĩ thuật Cơ khí: Vật liệu cơ khí, Truyền – Biến đổi chuyển động và Gia công tay',
+    subtitle: 'Phân biệt Thép (C ≤ 2,14%) vs Gang (C > 2,14%), tính tỉ số truyền i = n₂/n₁ = D₁/D₂ = Z₁/Z₂, cơ cấu tay quay con trượt và kĩ thuật gia công cơ khí cầm tay',
+    level: 'co_ban',
+    estimatedMinutes: 21,
+    tags: ['cơ khí', 'gang và thép', 'tỉ số truyền', 'truyền động bánh răng', 'tay quay con trượt', 'thước cặp', 'lớp 8'],
+    warmup: {
+      hookQuestion: 'Cùng làm từ sắt và carbon, tại sao người ta đúc thân máy, vỏ động cơ bằng **gang**, còn làm cầu thép, lưỡi cưa, khung ô tô lại bắt buộc dùng **thép** — ranh giới hóa học giữa chúng nằm ở đúng con số nào?',
+      realWorldContext: 'Chỉ cần hàm lượng Carbon vượt ranh giới **$2{,}14\\%$**, kim loại đen chuyển từ **Thép** (bền dẻo, chịu va đập tốt) sang **Gang** (rất cứng, chịu mài mòn nhưng giòn dễ gãy)! Kết hợp công thức tỉ số truyền bánh răng – dây đai và cơ cấu biến đổi chuyển động, bạn sẽ hiểu tận gốc cách mọi chiếc xe đạp, đồng hồ và động cơ ô tô vận hành.',
+      quickTakeaway: 'Kim loại đen chia tại ranh giới **$C = 2{,}14\\%$** (**Thép** $C \\le 2{,}14\\%$, **Gang** $C > 2{,}14\\%$); tỉ số truyền **$i = \\frac{n_2}{n_1} = \\frac{D_1}{D_2} = \\frac{Z_1}{Z_2}$**; hành trình tối đa con trượt bằng **$2R$**; đo đường kính trong/ngoài chính xác bằng **thước cặp**.',
+    },
+    sections: [
+      {
+        id: 'sec-cn8-ck-vat-lieu',
+        heading: '1. Phân loại Vật liệu cơ khí và Tính chất cốt lõi',
+        body: 'Vật liệu cơ khí có $4$ nhóm tính chất (cơ học, vật lí, hóa học, công nghệ) và được phân loại thành $2$ nhóm lớn:\n- **Vật liệu kim loại**:\n  • **Kim loại đen** (thành phần chính $\\text{Fe}$ và $\\text{C}$): **Thép** ($C \\le 2{,}14\\%$ — bền, dẻo, chịu va đập, dễ rèn dũa) và **Gang** ($C > 2{,}14\\%$ — cứng, chịu mài mòn, dễ đúc nhưng rất giòn).\n  • **Kim loại màu** (đồng, nhôm và hợp kim): nhẹ, dẫn điện – dẫn nhiệt rất tốt, chống ăn mòn gỉ sét cao.\n- **Vật liệu phi kim loại**: **Chất dẻo** (dẻo nhiệt dễ tái chế vs dẻo nhiệt rắn chịu nhiệt, bền cơ học) và **Cao su** (đàn hồi cao, cách điện, giảm chấn giảm ồn tốt).',
+        callouts: [
+          {
+            kind: 'formula',
+            title: 'Công thức Tỉ số truyền $i$ (Truyền động Đai & Bánh răng/Xích) và Hành trình con trượt',
+            content: '$$i = \\frac{n_2}{n_1} = \\frac{D_1}{D_2} = \\frac{Z_1}{Z_2}, \\qquad S_{\\text{trượt, max}} = 2R$$ Trong đó chỉ số $1$ là **bánh dẫn**, chỉ số $2$ là **bánh bị dẫn**; $n$ là tốc độ quay (vòng/phút), $D$ là đường kính bánh đai ($\\text{mm}$), $Z$ là số răng, $R$ là chiều dài tay quay.',
+            copyableFormula: 'i = \\frac{n_2}{n_1} = \\frac{D_1}{D_2} = \\frac{Z_1}{Z_2}',
+          },
+          {
+            kind: 'trap',
+            title: 'Bẫy đảo ngược tỉ lệ đường kính/số răng với tốc độ quay!',
+            content: 'Bánh nào **nhỏ hơn** (đường kính $D$ nhỏ hoặc số răng $Z$ ít) thì phải quay **NHANH hơn**! Vì vậy $n_2/n_1 = D_1/D_2 = Z_1/Z_2$ (tỉ lệ nghịch): nếu $D_1 > D_2$ thì $i > 1 \\implies n_2 > n_1$ (**truyền động tăng tốc**); nếu $D_1 < D_2$ thì $i < 1 \\implies n_2 < n_1$ (**giảm tốc**).',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn8-ck-truyen-bien-doi',
+        heading: '2. Cơ cấu Truyền chuyển động và Biến đổi chuyển động',
+        body: 'Trong máy móc, các trục thường đặt xa nhau hoặc cần tốc độ và dạng chuyển động khác nhau nên phải dùng cơ cấu truyền và biến đổi chuyển động:',
+        comparisonTable: {
+          headers: ['Cơ cấu cơ khí', 'Nguyên lí làm việc', 'Ưu / Nhược điểm & Ứng dụng'],
+          rows: [
+            ['**Truyền động đai** (ma sát)', 'Truyền quay nhờ lực ma sát giữa dây đai và bánh đai', 'Truyền xa trục, chạy êm, an toàn khi quá tải nhưng dễ trượt đai (tỉ số truyền không tuyệt đối)'],
+            ['**Truyền động bánh răng / xích** (ăn khớp)', 'Các răng khớp trực tiếp (hoặc qua dây xích)', 'Tỉ số truyền chính xác tuyệt đối, chịu tải lớn, không trượt (xe đạp, hộp số, đồng hồ)'],
+            ['**Tay quay – con trượt**', 'Đổi chuyển động quay tròn tay quay $\\leftrightarrow$ tịnh tiến con trượt ($S = 2R$)', 'Trái tim của động cơ đốt trong (piston – trục khuỷu), máy khâu, máy bơm piston'],
+            ['**Tay quay – thanh lắc**', 'Đổi chuyển động quay tròn $\\leftrightarrow$ chuyển động lắc qua lại', 'Cần gạt nước kính chắn gió ô tô, máy dệt, máy khâu đạp chân'],
+          ],
+        },
+      },
+      {
+        id: 'sec-cn8-ck-gia-cong-nganh-nghe',
+        heading: '3. Gia công cơ khí bằng tay và Ngành nghề Kĩ thuật cơ khí',
+        body: 'Gia công cơ khí cầm tay sử dụng các dụng cụ chuẩn xác: **thước lá** đo độ dài thông thường, **thước cặp (thước kẹp)** đo chính xác đường kính ngoài, đường kính trong và chiều sâu rãnh; tiến hành **vạch dấu** trên phôi $\\to$ **cưa tay kim loại** cắt phôi $\\to$ **dũa kim loại** làm phẳng nhẵn đạt dung sai (bôi lớp dầu mỏng khi cưa giảm ma sát, tăng tuổi thọ lưỡi cưa; luôn đeo kính và găng bảo hộ chống mạt kim loại).\n\nBa nhóm nghề trọng điểm: **Kĩ sư cơ khí** (thiết kế CAD 3D, tính ứng suất, nghiên cứu cải tiến máy), **Thợ gia công chế tạo** (vận hành máy tiện, phay, CNC), **Thợ lắp ráp – sửa chữa máy** (lắp ghép, bảo dưỡng, chẩn đoán sự cố cơ khí).',
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép mỗi vật liệu / cơ cấu / dụng cụ cơ khí với đặc trưng kĩ thuật đúng',
+          pairs: [
+            { left: 'Thép ($C \\le 2{,}14\\%$)', right: 'Kim loại đen bền dẻo, chịu va đập, dễ gia công rèn cưa' },
+            { left: 'Gang ($C > 2{,}14\\%$)', right: 'Kim loại đen rất cứng, chịu mài mòn, dễ đúc nhưng giòn' },
+            { left: 'Thước cặp (thước kẹp) cơ khí', right: 'Đo chính xác đường kính trong, đường kính ngoài và chiều sâu lỗ' },
+            { left: 'Cơ cấu tay quay – thanh lắc', right: 'Biến chuyển động quay tròn thành chuyển động lắc qua lại (cần gạt mưa)' },
+          ],
+        },
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn8-ck-1',
+        level: 'co_ban',
+        title: 'Tính tỉ số truyền và tốc độ quay của bộ truyền động bánh răng',
+        problem: 'Một bộ truyền động bánh răng có bánh dẫn $Z_1 = 24\\text{ răng}$ quay với tốc độ $n_1 = 120\\text{ vòng/phút}$, ăn khớp với bánh bị dẫn $Z_2 = 16\\text{ răng}$. Tính tỉ số truyền $i$, tốc độ quay $n_2$ của bánh bị dẫn và cho biết đây là bộ tăng tốc hay giảm tốc.',
+        steps: [
+          {
+            title: 'Bước 1: Tính tỉ số truyền $i = Z_1 / Z_2$',
+            hint: 'Chia số răng bánh dẫn cho số răng bánh bị dẫn.',
+            detail: '$i = \\frac{Z_1}{Z_2} = \\frac{24}{16} = 1{,}5$.',
+          },
+          {
+            title: 'Bước 2: Tính tốc độ quay của bánh bị dẫn $n_2$',
+            hint: 'Từ $i = \\frac{n_2}{n_1} \\implies n_2 = i \\cdot n_1$.',
+            detail: '$n_2 = 1{,}5 \\cdot 120 = 180\\text{ vòng/phút}$.',
+          },
+          {
+            title: 'Bước 3: Kết luận tăng tốc hay giảm tốc',
+            hint: 'So sánh $n_2$ với $n_1$ (hoặc $i$ với $1$).',
+            detail: 'Vì $i = 1{,}5 > 1$ ($n_2 = 180 > n_1 = 120$) nên đây là bộ truyền động **tăng tốc** (và hai bánh răng ăn khớp ngoài quay **ngược chiều** nhau).',
+          },
+        ],
+        finalAnswer: '$i = 1{,}5$, $n_2 = 180\\text{ vòng/phút}$ (bộ truyền động tăng tốc).',
+      },
+      {
+        id: 'ex-cn8-ck-2',
+        level: 'van_dung',
+        title: 'Tính tốc độ truyền động đai và hành trình con trượt động cơ',
+        problem: '(a) Một máy bơm dùng truyền động đai có bánh dẫn $D_1 = 80\\text{ mm}$ quay $n_1 = 100\\text{ vòng/phút}$ kéo bánh bị dẫn $D_2 = 50\\text{ mm}$. Tính $i$ và $n_2$.\n(b) Một cơ cấu tay quay – con trượt có chiều dài tay quay $R = 40\\text{ mm}$. Tính hành trình tịnh tiến cực đại của con trượt.',
+        steps: [
+          {
+            title: 'Bước 1: Tính tỉ số truyền đai $i = D_1 / D_2$ và tốc độ $n_2$',
+            hint: 'Cả hai đường kính đều tính bằng $\\text{mm}$ nên chia trực tiếp.',
+            detail: '$i = \\frac{80}{50} = 1{,}6 \\implies n_2 = 1{,}6 \\cdot 100 = 160\\text{ vòng/phút}$.',
+          },
+          {
+            title: 'Bước 2: Tính hành trình con trượt ở câu (b)',
+            hint: 'Khi tay quay quay $1$ vòng ($360^\\circ$), con trượt đi từ điểm chết gần nhất tới điểm chết xa nhất đúng bằng đường kính quỹ đạo tay quay $2R$.',
+            detail: '$S_{\\max} = 2 \\cdot R = 2 \\cdot 40 = 80\\text{ mm}$.',
+          },
+          {
+            title: 'Bước 3: Kiểm tra lại đơn vị và ý nghĩa kĩ thuật',
+            hint: 'Đơn vị tốc độ là vòng/phút, hành trình là $\\text{mm}$.',
+            detail: 'Truyền động đai cho $n_2 = 160\\text{ vòng/phút}$ (hai bánh quay cùng chiều nếu mắc đai mở); hành trình piston là $80\\text{ mm}$.',
+          },
+        ],
+        finalAnswer: '(a) $i = 1{,}6$, $n_2 = 160\\text{ vòng/phút}$; (b) Hành trình con trượt $80\\text{ mm}$.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn8-ck-1',
+        kind: 'single_choice',
+        question: 'Trong phân loại kim loại đen (hợp kim sắt – carbon), ranh giới tỉ lệ phần trăm Carbon ($\\text{C}$) dùng để phân biệt giữa **Thép** và **Gang** là:',
+        options: ['$0{,}5\\%$', '$2{,}14\\%$', '$5{,}0\\%$', '$10{,}0\\%$'],
+        answerIndex: 1,
+        optionExplanations: [
+          'Sai: $0{,}5\\%$ vẫn nằm hoàn toàn trong phạm vi của thép carbon.',
+          'Chính xác! Hàm lượng $C \\le 2{,}14\\%$ là **Thép** (bền dẻo), còn $C > 2{,}14\\%$ là **Gang** (cứng, giòn).',
+          'Sai: Gang thường có hàm lượng Carbon khoảng $2{,}14\\%\\text{–}4{,}5\\%$.',
+          'Sai: Không phải ranh giới luyện kim chuẩn.',
+        ],
+      },
+      {
+        id: 'cp-cn8-ck-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Kĩ thuật Cơ khí:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Trong truyền động đai, nếu đường kính bánh dẫn lớn hơn đường kính bánh bị dẫn ($D_1 > D_2$) thì trục bị dẫn quay nhanh hơn trục dẫn ($n_2 > n_1$).',
+            isTrue: true,
+            explanation: 'Đúng: $n_2 = n_1 \\cdot \\frac{D_1}{D_2} > n_1$ (truyền động tăng tốc).',
+          },
+          {
+            label: 'b',
+            text: 'Truyền động ma sát (dây đai) bảo đảm tỉ số truyền tức thời chính xác tuyệt đối, không bao giờ xảy ra hiện tượng trượt.',
+            isTrue: false,
+            explanation: 'Sai: Truyền động đai vẫn có hiện tượng trượt đàn hồi/quá tải; chỉ **truyền động ăn khớp (bánh răng, xích)** mới giữ tỉ số truyền chính xác không trượt.',
+          },
+          {
+            label: 'c',
+            text: 'Để đo chính xác đường kính trong, đường kính ngoài và chiều sâu khe rãnh chi tiết cơ khí, thợ cơ khí dùng thước cặp.',
+            isTrue: true,
+            explanation: 'Đúng: Thước cặp có mỏ đo ngoài, mỏ đo trong và thanh đo độ sâu chính xác tới $0{,}02\\text{–}0{,}1\\text{ mm}$.',
+          },
+          {
+            label: 'd',
+            text: 'Trong cơ cấu tay quay – con trượt, hành trình tịnh tiến cực đại của con trượt bằng đúng $2$ lần chiều dài tay quay ($2R$).',
+            isTrue: true,
+            explanation: 'Đúng: Con trượt dao động giữa hai điểm chết cách nhau $2R$.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn8-ck-3',
+        kind: 'short_answer',
+        question: 'Một bộ truyền động xích xe đạp có đĩa trước (bánh dẫn) $Z_1 = 48\\text{ răng}$ và líp sau (bánh bị dẫn) $Z_2 = 16\\text{ răng}$. Tính tỉ số truyền $i$ của bộ truyền động này.',
+        acceptedAnswers: ['3', '3.0', '3,0'],
+        explanation: '$i = \\frac{Z_1}{Z_2} = \\frac{48}{16} = 3$ (đạp $1$ vòng bàn đạp thì bánh sau quay $3$ vòng!).',
+      },
+      {
+        id: 'cp-cn8-ck-4',
+        kind: 'matching',
+        question: 'Ghép mỗi công đoạn / nghề nghiệp cơ khí với nội dung tương ứng:',
+        pairs: [
+          { left: 'Kĩ sư cơ khí thiết kế', right: 'Thiết kế bản vẽ CAD 3D, phân tích ứng suất và cải tiến máy móc' },
+          { left: 'Thợ sửa chữa, lắp ráp máy', right: 'Bảo dưỡng vòng bi, lắp ghép trục ren đai ốc và xử lí lỗi cơ học' },
+          { left: 'Dũa kim loại bằng tay', right: 'Làm phẳng, mịn bề mặt phôi sau cưa đạt chuẩn kích thước' },
+          { left: 'Kim loại màu (Nhôm, Đồng)', right: 'Dẫn điện, dẫn nhiệt tốt, nhẹ và chống ăn mòn gỉ sét cao' },
+        ],
+        explanation: 'Kết nối vững vật liệu – truyền động – gia công tay – định hướng nghề nghiệp giúp làm chủ trọn vẹn Chương Cơ khí lớp 8.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn8-ck-1', front: 'Ranh giới tỉ lệ Carbon phân biệt Thép và Gang?', back: '**Thép**: $C \\le 2{,}14\\%$ (bền dẻo); **Gang**: $C > 2{,}14\\%$ (cứng, giòn, chịu mài mòn, dễ đúc).', tag: 'Vật liệu' },
+      { id: 'fc-cn8-ck-2', front: 'Công thức tổng quát tính tỉ số truyền $i$?', back: '$i = \\frac{n_2}{n_1} = \\frac{D_1}{D_2} = \\frac{Z_1}{Z_2}$ ($i > 1$: tăng tốc; $i < 1$: giảm tốc).', tag: 'Công thức' },
+      { id: 'fc-cn8-ck-3', front: 'Hành trình cực đại của con trượt trong cơ cấu tay quay – con trượt?', back: '$S_{\\max} = 2R$ (bằng đúng $2$ lần chiều dài tay quay $R$).', tag: 'Cơ cấu' },
+      { id: 'fc-cn8-ck-4', front: '4 bước gia công cơ khí cầm tay thông dụng?', back: 'Đo kiểm (thước cặp/lá) $\\to$ Vạch dấu $\\to$ Cưa cắt phôi $\\to$ Dũa phẳng mịn.', tag: 'Gia công' },
+    ],
+    keyTakeaways: [
+      'Kim loại đen gồm Thép ($C \\le 2{,}14\\%$, bền dẻo) và Gang ($C > 2{,}14\\%$, cứng giòn); kim loại màu (Al, Cu) dẫn điện – nhiệt tốt.',
+      'Tỉ số truyền $i = \\frac{n_2}{n_1} = \\frac{D_1}{D_2} = \\frac{Z_1}{Z_2}$ cho biết mức tăng tốc hay giảm tốc của bộ truyền động.',
+      'Cơ cấu tay quay – con trượt đổi quay tròn $\\leftrightarrow$ tịnh tiến ($S = 2R$); tay quay – thanh lắc đổi quay tròn $\\leftrightarrow$ lắc qua lại.',
+      'Dùng thước cặp đo chính xác, vạch dấu – cưa – dũa đúng kĩ thuật và luôn mang kính, găng bảo hộ khi gia công cơ khí.',
+    ],
+    practiceExamTopic: 'Kĩ thuật Cơ khí: Vật liệu, Truyền động và Gia công cơ khí',
+    relatedLabIds: ['vat-li-10-mat-phang-nghieng-ma-sat'],
+  },
+  {
+    id: 'cur-congnghe-08-an-toan-dien-so-cuu-cpr',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 8,
+    educationLevel: 'THCS',
+    chapter: 'Kĩ thuật điện',
+    chapterOrder: 3,
+    lessonOrder: 1,
+    title: 'An toàn điện: Nguyên nhân tai nạn, Biện pháp bảo vệ và Sơ cứu hồi sức CPR',
+    subtitle: 'Hiểu bản chất dòng điện qua cơ thể người, nguyên lí an toàn của bút thử điện (R ≈ 1 MΩ), cầu dao chống giật RCD (30 mA), tách nạn nhân và quy trình CPR 30:2',
+    level: 'co_ban',
+    estimatedMinutes: 20,
+    tags: ['an toàn điện', 'tai nạn điện', 'bút thử điện', 'RCD', 'sơ cứu điện giật', 'CPR 30:2', 'lớp 8'],
+    warmup: {
+      hookQuestion: 'Khi chạm đầu bút thử điện vào lỗ dây nóng $220\\text{ V}$ trong ổ cắm mà ngón tay ta vẫn chạm vào đầu kim loại đuôi bút, vì sao đèn Neon bật sáng nhưng người cầm lại hoàn toàn KHÔNG bị điện giật?',
+      realWorldContext: 'Bên trong bút thử điện có mắc nối tiếp một **điện trở siêu lớn $R \\approx 1\\text{ M}\\Omega$** ($1\\,000\\,000\\,\\Omega$), giới hạn dòng điện chạy qua cơ thể xuống chỉ còn $I \\approx \\frac{220\\text{ V}}{10^6\\,\\Omega} = 0{,}22\\text{ mA}$ — thấp hơn cả trăm lần ngưỡng nguy hiểm! Kiến thức an toàn điện và kĩ năng sơ cứu CPR có thể cứu sống tính mạng trong tình huống khẩn cấp.',
+      quickTakeaway: 'Ba nguyên nhân tai nạn điện: chạm trực tiếp, rò điện ra vỏ máy, vi phạm khoảng cách cao áp (phóng hồ quang); dòng **$10\\text{–}20\\text{ mA}$** gây co cứng cơ không buông được; cứu nạn nhân phải **ngắt điện/dùng vật cách điện khô tách ra trước**, sau đó thực hiện **CPR theo tỉ lệ vàng $30$ ép tim : $2$ thổi ngạt**.',
+    },
+    sections: [
+      {
+        id: 'sec-cn8-atd-nguyen-nhan',
+        heading: '1. Bản chất Tai nạn điện, Ngưỡng dòng điện nguy hiểm và 3 Nguyên nhân chính',
+        body: 'Cơ thể người chứa nước và muối khoáng nên là **vật dẫn điện sinh học** (điện trở da khô cao $\\approx 100\\text{ k}\\Omega$, nhưng khi da **ướt sũng tụt xuống chỉ còn $\\approx 1\\text{ k}\\Omega$**, làm dòng điện tăng vọt hàng trăm lần theo $I = U/R$!).\n\n**Ba nguyên nhân chính gây tai nạn điện**:\n1. **Tiếp xúc trực tiếp** với dây dẫn trần hoặc vỏ cách điện bị hở rách.\n2. **Thiết bị rò rỉ điện ra vỏ kim loại** (lớp cách điện bên trong máy giặt, bình nóng lạnh, nồi cơm hỏng chạm vỏ; giải pháp chống giật là **nối đất vỏ máy** kết hợp **Aptomat chống giật RCD/RCBO** tự ngắt ngay khi dòng rò đạt $30\\text{ mA}$).\n3. **Vi phạm khoảng cách an toàn lưới điện cao áp** ($35\\text{ kV}, 110\\text{ kV}, 220\\text{ kV}, 500\\text{ kV}$) gây hiện tượng **phóng điện hồ quang** xuyên qua không khí dù chưa chạm vào dây!',
+        callouts: [
+          {
+            kind: 'formula',
+            title: 'Định luật Ohm giải thích cơ chế an toàn Bút thử điện và Nguy hiểm khi tay ướt',
+            content: '$$I_{\\text{bút thử}} \\approx \\frac{220\\text{ V}}{1\\,000\\,000\\,\\Omega} = 0{,}22\\text{ mA} \\; (\\text{an toàn})$$ $$I_{\\text{da ướt}} \\approx \\frac{220\\text{ V}}{1000\\,\\Omega} = 220\\text{ mA} \\; (\\text{cực kỳ nguy hiểm tính mạng!})$$',
+            copyableFormula: 'I = \\frac{U}{R}',
+          },
+          {
+            kind: 'trap',
+            title: 'Ngưỡng dòng điện co cứng cơ ($10\\text{–}20\\text{ mA}$) và điện áp bước cao áp',
+            content: 'Ở cường độ **$10\\text{–}20\\text{ mA}$** (dòng xoay chiều $50\\text{ Hz}$), cơ tay bắt đầu **co rút mạnh khiến nạn nhân không thể tự buông tay** rời dây điện! Ở lưới cao áp bị đứt rơi đất, tuyệt đối không chạy lại gần vì vùng xung quanh xuất hiện **điện áp bước** gây giật chết người!',
+          },
+        ],
+        embeddedLabId: 'vat-li-9-dinh-luat-ohm-dien-tro-day',
+      },
+      {
+        id: 'sec-cn8-atd-bien-phap-dung-cu',
+        heading: '2. Biện pháp An toàn khi sử dụng – sửa chữa và Dụng cụ bảo hộ',
+        body: '- **Khi sử dụng**: Thường xuyên kiểm tra vỏ dây dẫn, tuyệt đối không chạm ổ điện khi tay ướt hay đứng chân trần trên nền ướt, lắp Aptomat chống rò dòng **RCD ($30\\text{ mA}$)** và nối đất cho thiết bị vỏ kim loại.\n- **Khi sửa chữa**: Bắt buộc **ngắt Aptomat tổng**, khóa tủ và treo biển cảnh báo, dùng **bút thử điện** kiểm tra chắc chắn không còn điện mới thao tác.\n- **Dụng cụ & bảo hộ chuẩn**: kìm, tua vít bọc nhựa cách điện $\\ge 1000\\text{ V}$; găng tay cao su (phải kiểm tra kín hơi không thủng lỗ kim), ủng cao su liền đế, thảm cách điện, mũ bảo hộ.',
+        comparisonTable: {
+          headers: ['Dụng cụ bảo vệ an toàn', 'Mục đích chính', 'Quy tắc kiểm tra & sử dụng bắt buộc'],
+          rows: [
+            ['**Bút thử điện**', 'Kiểm tra sự tồn tại của điện áp trên vỏ máy/cực điện', 'Cầm đúng phần nhựa cách điện, chạm ngón tay vào kẹp đuôi bút, không chạm mũi kim loại'],
+            ['**Găng tay cao su cách điện**', 'Ngăn dòng điện truyền qua tay khi thao tác mạch điện', 'Giữ khô ráo tuyệt đối, thổi phồng cuộn mép kiểm tra không rách thủng dù lỗ kim'],
+            ['**Sào tre, gậy gỗ, ống nhựa khô**', 'Gạt tách dây điện hạ áp ra khỏi nạn nhân khi khẩn cấp', 'Phải khô hoàn toàn, chắc chắn, không dính nước hay dầu mỡ dẫn điện'],
+            ['**Aptomat chống giật (RCD)**', 'Tự động cắt điện siêu nhanh khi phát hiện dòng rò', 'Ngắt tức thời khi dòng rò lệch ngưỡng $\\approx 30\\text{ mA}$, bảo vệ sinh mạng'],
+          ],
+        },
+      },
+      {
+        id: 'sec-cn8-atd-so-cuu-cpr',
+        heading: '3. Quy trình Sơ cứu người bị tai nạn điện và Hồi sức tim phổi CPR (30 : 2)',
+        body: 'Trong tình huống có người bị điện giật, sự bình tĩnh và đúng trình tự quyết định sống còn:\n- **Bước 1 (Tách nạn nhân an toàn)**: Với điện hạ áp $220\\text{ V}$, **lập tức ngắt Aptomat/cầu dao hoặc rút phích cắm**; nếu chưa ngắt được, **TUYỆT ĐỐI không dùng tay trần kéo nạn nhân**, mà đứng trên vật khô cách điện dùng sào gỗ/tre/nhựa khô gạt dứt khoát dây điện ra. Với điện cao áp, không lại gần — lập tức gọi điện lực cắt khẩn cấp và gọi cấp cứu $115$.\n- **Bước 2 (Kiểm tra và Hồi sức tim phổi CPR)**: Đưa nạn nhân tới nơi thoáng phẳng, kiểm tra ý thức – nhịp thở; khai thông đường thở. Nếu nạn nhân ngừng tim/ngừng thở, tiến hành ngay **CPR theo tỉ lệ chuẩn quốc tế $30$ lần ép tim ngoài lồng ngực** (tần số $100\\text{–}120\\text{ lần/phút}$, sâu $5\\text{–}6\\text{ cm}$) xen kẽ **$2$ lần hà hơi thổi ngạt** liên tục.\n- **Bước 3**: Duy trì đến khi nạn nhân hồi tỉnh hoặc nhân viên y tế tiếp nhận đưa đi bệnh viện theo dõi biến chứng.',
+        embeddedWidget: {
+          kind: 'sequence_order',
+          title: 'Sắp xếp Quy trình chuẩn sơ cứu người bị điện giật hạ áp (220 V)',
+          prompt: 'Đặt đúng thứ tự hành động khẩn cấp đảm bảo an toàn cho cả người cứu lẫn nạn nhân:',
+          correctOrder: [
+            '1. Ngắt ngay Aptomat/cầu dao nguồn hoặc dùng sào tre, gỗ khô gạt tách dây điện khỏi nạn nhân',
+            '2. Đưa nạn nhân ra mặt phẳng thoáng khí, gọi hỗ trợ y tế (115) và kiểm tra ý thức – nhịp thở',
+            '3. Khai thông đường thở và thực hiện CPR (30 lần ép tim : 2 lần thổi ngạt) nếu ngừng thở/ngừng tim',
+            '4. Chuyển nạn nhân tới cơ sở y tế gần nhất để kiểm tra biến chứng tim mạch và nội tạng',
+          ],
+        },
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn8-atd-1',
+        level: 'co_ban',
+        title: 'So sánh cường độ dòng điện qua cơ thể khi da khô và khi tay ướt',
+        problem: 'Nếu vô tình chạm vào dây nóng $U = 220\\text{ V}$, tính cường độ dòng điện chạy qua cơ thể trong $2$ trường hợp: (a) Da khô ráo, đi dép cách điện tốt ($R_1 = 100\\text{ k}\\Omega$); (b) Tay ướt sũng, chân trần đứng nền gạch ẩm ($R_2 = 1\\text{ k}\\Omega$). Đánh giá mức độ nguy hiểm.',
+        steps: [
+          {
+            title: 'Bước 1: Tính cường độ dòng điện khi da khô ($R_1 = 100\\,000\\,\\Omega$)',
+            hint: 'Dùng $I = U / R$ rồi đổi sang $\\text{mA}$ (nhân $1000$).',
+            detail: '$I_1 = \\frac{220}{100\\,000} = 0{,}0022\\text{ A} = 2{,}2\\text{ mA}$ (chỉ gây tê nhẹ, vẫn tự rụt tay lại được).',
+          },
+          {
+            title: 'Bước 2: Tính cường độ dòng điện khi tay ướt sũng ($R_2 = 1000\\,\\Omega$)',
+            hint: 'Chia $220\\text{ V}$ cho $1000\\,\\Omega$.',
+            detail: '$I_2 = \\frac{220}{1000} = 0{,}22\\text{ A} = 220\\text{ mA}$ — cao gấp **$100$ lần** trường hợp da khô và vượt xa ngưỡng co cứng cơ ($10\\text{–}20\\text{ mA}$) lẫn ngưỡng gây rung thất ngừng tim!',
+          },
+          {
+            title: 'Bước 3: Rút ra bài học sinh tử',
+            hint: 'Liên hệ phòng tắm, nhà bếp ẩm ướt.',
+            detail: 'Tuyệt đối không dùng tay ướt chạm vào công tắc, máy sấy tóc hay ổ cắm; lắp RCD cho bình nóng lạnh và nhà tắm.',
+          },
+        ],
+        finalAnswer: 'Da khô: $2{,}2\\text{ mA}$; da ướt sũng: $220\\text{ mA}$ (cực kỳ nguy hiểm tính mạng).',
+      },
+      {
+        id: 'ex-cn8-atd-2',
+        level: 'van_dung',
+        title: 'Xử lí tình huống phát hiện vỏ máy giặt bị rò điện và có người chạm vào',
+        problem: 'Bạn thấy một người bị dính tay vào vỏ kim loại chiếc máy giặt đang cắm điện $220\\text{ V}$ trong phòng giặt ướt. Hãy trình bày chính xác $3$ bước hành động ngay lập tức để cứu người mà chính bạn không bị điện giật.',
+        steps: [
+          {
+            title: 'Bước 1: Ngăn tuyệt đối phản xạ lao vào kéo bằng tay trần',
+            hint: 'Nền phòng giặt đang ướt — chạm trực tiếp vào nạn nhân sẽ làm bạn khép mạch và bị giật cùng!',
+            detail: 'Hô hoán gọi người trợ giúp và chạy ngay tới bảng điện **ngắt Aptomat tổng** (hoặc rút phích cắm máy giặt khi tay khô).',
+          },
+          {
+            title: 'Bước 2: Phương án dự phòng nếu ổ cắm ở xa không ngắt ngay được',
+            hint: 'Dùng vật cách điện khô ráo đứng trên nền khô.',
+            detail: 'Đứng trên tấm ván gỗ khô/dép cao su khô, dùng gậy gỗ khô hoặc cán chổi nhựa khô gạt mạnh tách tay/người nạn nhân ra khỏi vỏ máy giặt.',
+          },
+          {
+            title: 'Bước 3: Kiểm tra sinh hiệu và thực hiện CPR $30:2$ nếu cần',
+            hint: 'Đặt nạn nhân nằm phẳng nơi khô thoáng, gọi $115$.',
+            detail: 'Nếu nạn nhân bất tỉnh không thở, thực hiện ngay chu kì **$30$ ép tim : $2$ thổi ngạt** liên tục đến khi có cấp cứu y tế.',
+          },
+        ],
+        finalAnswer: '1) Ngắt Aptomat/dùng vật cách điện khô tách nạn nhân; 2) Gọi $115$ & kiểm tra nhịp thở; 3) CPR tỉ lệ $30:2$ nếu ngừng tim/thở.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn8-atd-1',
+        kind: 'single_choice',
+        question: 'Tỉ lệ chuẩn quốc tế giữa số lần **ép tim ngoài lồng ngực** và số lần **hà hơi thổi ngạt** trong quy trình sơ cứu hồi sức tim phổi (CPR) là:',
+        options: [
+          '$5$ lần ép tim : $5$ lần thổi ngạt',
+          '$15$ lần ép tim : $10$ lần thổi ngạt',
+          '$30$ lần ép tim : $2$ lần thổi ngạt',
+          'Chỉ thổi ngạt liên tục, không cần ép tim',
+        ],
+        answerIndex: 2,
+        optionExplanations: [
+          'Sai: Không đúng tỉ lệ duy trì tuần hoàn máu lên não.',
+          'Sai: Thổi ngạt quá nhiều làm gián đoạn chu kì bơm máu của tim.',
+          'Chính xác! Quy chuẩn cấp cứu CPR là **$30$ lần ép tim ngoài lồng ngực : $2$ lần thổi ngạt** lặp lại liên tục.',
+          'Sai: Ép tim ngoài lồng ngực là thao tác tối quan trọng giữ oxy tuần hoàn lên não.',
+        ],
+      },
+      {
+        id: 'cp-cn8-atd-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về An toàn điện:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Dòng điện xoay chiều đi qua cơ thể người ở ngưỡng $10\\text{–}20\\text{ mA}$ bắt đầu gây co cứng cơ tay khiến nạn nhân khó tự buông tay khỏi dây điện.',
+            isTrue: true,
+            explanation: 'Đúng: Đây là ngưỡng dòng điện co cứng cơ cực kỳ nguy hiểm.',
+          },
+          {
+            label: 'b',
+            text: 'Bút thử điện an toàn cho người sử dụng nhờ có một điện trở rất lớn ($R \\approx 1\\text{ M}\\Omega$) mắc nối tiếp giúp giới hạn dòng qua người xuống khoảng $0{,}22\\text{ mA}$.',
+            isTrue: true,
+            explanation: 'Đúng: Điện trở hạn dòng siêu lớn giữ dòng điện ở ngưỡng hoàn toàn an toàn.',
+          },
+          {
+            label: 'c',
+            text: 'Khi thấy có người bị điện giật hạ áp $220\\text{ V}$, việc đầu tiên là chạy lại dùng tay không kéo thật nhanh nạn nhân ra khỏi dây điện.',
+            isTrue: false,
+            explanation: 'Sai nghiêm trọng: Dùng tay không kéo nạn nhân khiến người cứu bị điện giật theo! Phải ngắt Aptomat hoặc dùng vật cách điện khô gạt tách dây điện trước.',
+          },
+          {
+            label: 'd',
+            text: 'Lắp đặt Aptomat chống giật (RCD) tự ngắt khi có dòng rò $30\\text{ mA}$ kết hợp nối đất vỏ thiết bị kim loại giúp phòng tránh hiệu quả tai nạn rò điện.',
+            isTrue: true,
+            explanation: 'Đúng: Hai lớp bảo vệ này cắt nguồn trong tích tắc khi xảy ra sự cố rò điện ra vỏ.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn8-atd-3',
+        kind: 'short_answer',
+        question: 'Trong bút thử điện, bóng đèn Neon mắc nối tiếp với một điện trở hạn dòng $R = 1\\text{ M}\\Omega = 10^6\\,\\Omega$. Khi thử dây nóng $220\\text{ V}$, cường độ dòng điện qua người xấp xỉ bao nhiêu miliampe ($\\text{mA}$)?',
+        acceptedAnswers: ['0.22', '0,22', '0.22 mA', '0,22 mA'],
+        unit: 'mA',
+        explanation: '$I = \\frac{220}{10^6} = 2{,}2 \\cdot 10^{-4}\\text{ A} = 0{,}22\\text{ mA}$.',
+      },
+      {
+        id: 'cp-cn8-atd-4',
+        kind: 'matching',
+        question: 'Ghép mỗi tình huống nguy cơ điện với biện pháp phòng ngừa / xử lí chuẩn xác:',
+        pairs: [
+          { left: 'Vỏ nồi cơm, máy giặt bị hỏng cách điện rò ra vỏ', right: 'Nối đất vỏ máy và lắp Aptomat chống rò RCD ($30\\text{ mA}$)' },
+          { left: 'Sửa chữa thay bóng đèn, ổ cắm trong nhà', right: 'Ngắt Aptomat tổng, treo biển cảnh báo, kiểm tra bằng bút thử điện' },
+          { left: 'Đứt dây đường dây điện cao áp $110\\text{ kV}$ rơi xuống đất', right: 'Tránh xa vùng điện áp bước, báo điện lực cắt nguồn khẩn cấp' },
+          { left: 'Găng tay cao su cách điện trước khi đeo', right: 'Kiểm tra khô ráo, thổi hơi cuộn mép đảm bảo không thủng rách' },
+        ],
+        explanation: 'Nắm vững nguyên tắc phòng ngừa và sơ cứu là kỹ năng bảo vệ sinh mạng thiết yếu của mỗi công dân.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn8-atd-1', front: 'Ba nguyên nhân chính gây tai nạn điện?', back: '1) Chạm trực tiếp vật mang điện; 2) Thiết bị rò điện ra vỏ kim loại; 3) Vi phạm khoảng cách an toàn lưới điện cao áp (phóng hồ quang).', tag: 'Nguyên nhân' },
+      { id: 'fc-cn8-atd-2', front: 'Vì sao cầm bút thử điện chạm dây nóng $220\\text{ V}$ lại không bị giật?', back: 'Nhờ điện trở hạn dòng rất lớn ($R \\approx 1\\text{ M}\\Omega$) mắc nối tiếp bên trong giữ dòng qua người chỉ $\\approx 0{,}22\\text{ mA}$.', tag: 'Cơ chế' },
+      { id: 'fc-cn8-atd-3', front: 'Tỉ lệ ép tim : thổi ngạt chuẩn quốc tế trong sơ cứu CPR?', back: '**$30$ lần ép tim ngoài lồng ngực : $2$ lần hà hơi thổi ngạt** (tần số $100\\text{–}120\\text{ lần/phút}$, sâu $5\\text{–}6\\text{ cm}$).', tag: 'CPR' },
+      { id: 'fc-cn8-atd-4', front: 'Dòng điện rò ngưỡng bảo vệ tiêu chuẩn của Aptomat chống giật (RCD) gia đình?', back: '**$30\\text{ mA}$** — ngắt điện siêu nhanh trước khi dòng điện gây nguy hiểm tính mạng.', tag: 'Thiết bị bảo vệ' },
+    ],
+    keyTakeaways: [
+      'Cơ thể người dẫn điện đặc biệt mạnh khi tay ẩm ướt ($R$ tụt xuống $\\sim 1\\text{ k}\\Omega$), dễ vượt ngưỡng co cứng cơ $10\\text{–}20\\text{ mA}$.',
+      'Phòng tránh tai nạn điện bằng nối đất vỏ kim loại, Aptomat chống giật RCD ($30\\text{ mA}$), ngắt nguồn và dùng bút thử điện khi sửa chữa.',
+      'Khi có người bị điện giật hạ áp: ngắt Aptomat hoặc dùng vật cách điện khô tách dây điện, tuyệt đối không kéo bằng tay trần.',
+      'Sơ cứu ngừng tim/thở bằng quy trình CPR tỉ lệ vàng $30$ ép tim : $2$ thổi ngạt và chuyển ngay đến cơ sở y tế.',
+    ],
+    practiceExamTopic: 'An toàn điện, Dụng cụ bảo vệ và Sơ cứu CPR',
+    relatedLabIds: [
+      'vat-li-9-dinh-luat-ohm-dien-tro-day',
+      'vat-li-9-cong-suat-dien-joule-lenz',
+    ],
+  },
+  {
+    id: 'cur-congnghe-08-mach-dien-dieu-khien-va-cam-bien',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 8,
+    educationLevel: 'THCS',
+    chapter: 'Kĩ thuật điện',
+    chapterOrder: 3,
+    lessonOrder: 2,
+    title: 'Mạch điện điều khiển, Cảm biến và Mô đun cảm biến tự động',
+    subtitle: 'Phân biệt mạch động lực vs mạch điều khiển, cấu tạo mô đun cảm biến (Cảm biến – Op-Amp LM393 – Rơ le COM/NO/NC), sơ đồ khối tự động hóa và nghề nghiệp kĩ thuật điện',
+    level: 'co_ban',
+    estimatedMinutes: 20,
+    tags: ['mạch điện điều khiển', 'cảm biến', 'mô đun cảm biến', 'LDR', 'thermistor', 'rơ le', 'tự động hóa', 'lớp 8'],
+    warmup: {
+      hookQuestion: 'Tại sao đèn đường tự bật sáng khi hoàng hôn xuống, quạt thông gió tự chạy khi nhà kính quá nóng và máy bơm tự tưới khi đất khô cằn mà không cần một bàn tay con người nào bấm công tắc?',
+      realWorldContext: 'Đằng sau mọi hệ thống tự động hóa thông minh đó là sự phối hợp nhịp nhàng giữa **Cảm biến (Sensor)** thu nhận tín hiệu môi trường và **Mô đun cảm biến có Rơ le** dùng dòng điều khiển siêu nhỏ ($5\\text{–}12\\text{ V DC}$) để đóng cắt an toàn phụ tải công suất lớn ($220\\text{ V AC}$)!',
+      quickTakeaway: '**Mạch điều khiển** dùng dòng tín hiệu nhỏ điều phối **mạch động lực** mang tải nặng; một **mô đun cảm biến** gồm $3$ khối (**Cảm biến $\\to$ Mạch so sánh Op-Amp + biến trở chỉnh ngưỡng $\\to$ Rơ le tiếp điểm COM–NO–NC**); ứng dụng $3$ mô đun phổ biến là **Ánh sáng (LDR), Nhiệt độ (Thermistor) và Độ ẩm đất**.',
+    },
+    sections: [
+      {
+        id: 'sec-cn8-cb-mach-dien',
+        heading: '1. Mạch điện cơ bản và Mạch điện điều khiển',
+        body: '- **Mạch điện cơ bản** là hệ thống khép kín gồm $5$ phần tử: nguồn điện, thiết bị đóng cắt (công tắc), thiết bị bảo vệ (cầu chì, Aptomat), dây dẫn và phụ tải tiêu thụ điện (đèn, quạt, động cơ).\n- **Mạch điện điều khiển** sử dụng cảm biến, mạch điện tử và rơ le để can thiệp chủ động đóng/ngắt hoặc thay đổi chế độ làm việc của phụ tải.\n- **Phân tách vai trò an toàn**: **Mạch động lực** chịu dòng lớn cấp trực tiếp cho tải nặng (bơm nước, đèn cao áp AC $220\\text{ V}$); **Mạch điều khiển** chỉ dùng dòng điện áp thấp an toàn ($5\\text{–}12\\text{ V DC}$) kích hoạt cuộn hút Rơ le đóng cắt mạch động lực.',
+      },
+      {
+        id: 'sec-cn8-cb-mo-dun-cam-bien',
+        heading: '2. Cảm biến, Cấu tạo 3 khối Mô đun cảm biến và Sơ đồ khối điều khiển',
+        body: '**Cảm biến (Sensor)** là linh kiện biến đổi đại lượng phi điện của môi trường (ánh sáng, nhiệt độ, độ ẩm) thành tín hiệu điện (điện trở, điện áp). Để điều khiển trực tiếp được thiết bị, người ta tích hợp thành **Mô đun cảm biến** gồm $3$ khối chính:\n1. **Khối cảm biến**: đo đại lượng môi trường đầu vào.\n2. **Mạch xử lí / so sánh (IC Op-Amp LM393 + Biến trở chỉnh ngưỡng)**: so sánh tín hiệu cảm biến với ngưỡng cài đặt trước bằng núm xoay biến trở.\n3. **Cơ cấu chấp hành (Rơ le điện từ)**: gồm cuộn hút và $3$ chân tiếp điểm **COM** (chân chung), **NO** (thường mở — hở khi chưa kích, đóng khi kích), **NC** (thường đóng) để đóng cắt phụ tải AC/DC công suất lớn.',
+        comparisonTable: {
+          headers: ['Loại Mô đun cảm biến', 'Linh kiện cảm biến chính', 'Nguyên lí thay đổi tín hiệu', 'Ứng dụng tự động hóa tiêu biểu'],
+          rows: [
+            ['**Mô đun ánh sáng**', 'Quang điện trở (**LDR**)', 'Điện trở giảm mạnh khi ánh sáng chiếu vào mạnh và tăng cao khi trời tối', 'Đèn đường, đèn hành lang tự bật khi trời tối và tắt lúc bình minh'],
+            ['**Mô đun nhiệt độ**', 'Nhiệt điện trở (**Thermistor NTC/PTC**)', 'Điện trở biến thiên nhạy theo nhiệt độ nóng/lạnh môi trường', 'Quạt thông gió, máy sưởi úm gia cầm, hệ thống báo cháy tự động'],
+            ['**Mô đun độ ẩm đất**', 'Đầu dò điện dung / lưỡng cực độ ẩm', 'Nhận biết mật độ nước thấm trong đất qua độ dẫn/hằng số điện môi', 'Hệ thống điều khiển máy bơm tưới cây tự động trong nhà kính'],
+          ],
+        },
+        callouts: [
+          {
+            kind: 'formula',
+            title: 'Sơ đồ khối chuẩn của Mạch điện điều khiển dùng Mô đun cảm biến',
+            content: '$$\\text{[Nguồn DC]} \\longrightarrow \\text{[Mô đun cảm biến + Op-Amp]} \\longrightarrow \\text{[Cuộn hút Rơ le]} \\longrightarrow \\text{[Tiếp điểm COM–NO]} \\longrightarrow \\text{[Phụ tải]}$$',
+          },
+          {
+            kind: 'trap',
+            title: 'Bẫy đấu sai chân rơ le và an toàn dây pha nóng (L)',
+            content: 'Khi đóng cắt tải xoay chiều $220\\text{ V}$, bắt buộc cắt trên **dây pha nóng (L)** đi qua tiếp điểm **COM** và **NO** của rơ le, tuyệt đối không để hở đầu dây AC lộ thiên khi thử nghiệm và luôn dùng nguồn DC thấp ($5\\text{–}12\\text{ V}$) cho mạch thực hành học sinh!',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn8-cb-lap-rap-nghe-nghiep',
+        heading: '3. Quy trình lắp ráp thực hành và Ngành nghề lĩnh vực Kĩ thuật điện',
+        body: 'Lắp ráp mạch điều khiển dùng mô đun cảm biến cần đọc chuẩn sơ đồ chân, đấu mạch điều khiển DC và mạch phụ tải đúng cực, vặn biến trở (trimmer) tinh chỉnh ngưỡng nhạy trước khi đóng điện.\n\n**Ba nhóm nghề tiêu biểu**: **Kĩ sư điện** (thiết kế bản vẽ mạch, quy hoạch lưới điện, tự động hóa công nghiệp), **Thợ lắp đặt và sửa chữa thiết bị điện** (thi công mạng điện nhà ở, tủ điều khiển, khắc phục ngắn mạch) và **Thợ vận hành trạm biến áp / lưới điện** (giám sát SCADA, đo phụ tải, điều độ an toàn hệ thống). Tất cả đòi hỏi tư duy logic, tính cẩn thận và kỉ luật an toàn lao động tuyệt đối.',
+        embeddedWidget: {
+          kind: 'sequence_order',
+          title: 'Sắp xếp Chuỗi truyền tín hiệu trong Mạch điều khiển máy bơm tưới tự động',
+          prompt: 'Đặt đúng thứ tự hoạt động từ lúc đất khô đến khi máy bơm phun nước:',
+          correctOrder: [
+            '1. Đầu dò cảm biến độ ẩm đất phát hiện độ ẩm tụt xuống dưới ngưỡng khô hạn',
+            '2. Mạch so sánh Op-Amp (LM393) so với mức biến trở cài đặt và xuất tín hiệu kích',
+            '3. Cuộn hút nam châm điện của Rơ le có điện, hút đóng cặp tiếp điểm COM – NO',
+            '4. Mạch động lực khép kín cấp nguồn điện cho máy bơm chạy tưới nước cho cây',
+          ],
+        },
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn8-cb-1',
+        level: 'co_ban',
+        title: 'Tính dòng điện phụ tải và chọn cầu chì bảo vệ phù hợp trong mạch điện',
+        problem: 'Một mạch điện gia đình $U = 220\\text{ V}$ cấp nguồn cho một bóng đèn sợi đốt $100\\text{ W}$ hoặc một thiết bị sưởi điện trở $1000\\text{ W}$. Có $3$ cầu chì bảo vệ loại $1\\text{ A}$, $3\\text{ A}$ và $5\\text{ A}$. Tính cường độ dòng điện chạy qua mỗi tải và chọn cầu chì tối ưu cho từng tải.',
+        steps: [
+          {
+            title: 'Bước 1: Tính dòng điện qua bóng đèn $100\\text{ W}$ ($I = P / U$)',
+            hint: 'Chia công suất $100\\text{ W}$ cho điện áp $220\\text{ V}$.',
+            detail: '$I_1 = \\frac{100}{220} \\approx 0{,}45\\text{ A}$ (điện trở tải $R_1 = \\frac{220^2}{100} = 484\\,\\Omega$). Chọn cầu chì **$1\\text{ A}$** (vừa đủ lớn hơn $0{,}45\\text{ A}$ và ngắt nhạy khi chập).',
+          },
+          {
+            title: 'Bước 2: Tính dòng điện qua thiết bị sưởi $1000\\text{ W}$',
+            hint: 'Chia $1000\\text{ W}$ cho $220\\text{ V}$.',
+            detail: '$I_2 = \\frac{1000}{220} \\approx 4{,}55\\text{ A}$. Nếu lắp cầu chì $1\\text{ A}$ hoặc $3\\text{ A}$ cầu chì sẽ đứt ngay lập tức!',
+          },
+          {
+            title: 'Bước 3: Chọn cầu chì cho thiết bị sưởi',
+            hint: 'Chọn trị số định mức lớn hơn $4{,}55\\text{ A}$ gần nhất.',
+            detail: 'Phải chọn cầu chì **$5\\text{ A}$** để thiết bị chạy bình thường và vẫn bảo vệ được khi xảy ra ngắn mạch.',
+          },
+        ],
+        finalAnswer: 'Đèn $100\\text{ W}$ ($0{,}45\\text{ A}$) $\\to$ cầu chì $1\\text{ A}$; Thiết bị sưởi $1000\\text{ W}$ ($4{,}55\\text{ A}$) $\\to$ cầu chì $5\\text{ A}$.',
+      },
+      {
+        id: 'ex-cn8-cb-2',
+        level: 'van_dung',
+        title: 'Thiết kế sơ đồ đấu nối mạch đèn hành lang tự bật khi trời tối bằng mô đun LDR',
+        problem: 'Cho nguồn $12\\text{ V DC}$, $1$ mô đun cảm biến ánh sáng LDR có rơ le $3$ chân (`COM`, `NO`, `NC`), $1$ bóng đèn LED $12\\text{ V}$ và dây dẫn. Hãy mô tả cách chọn cặp chân rơ le và cách hiệu chỉnh biến trở để đèn tự bật sáng khi trời sập tối.',
+        steps: [
+          {
+            title: 'Bước 1: Cấp nguồn DC nuôi mạch mô đun cảm biến',
+            hint: 'Đấu đúng cực `+` (VCC) và `-` (GND) của nguồn $12\\text{ V}$ vào mô đun.',
+            detail: 'Cấp $12\\text{ V DC}$ vào đầu vào `VCC` – `GND` của mô đun LDR.',
+          },
+          {
+            title: 'Bước 2: Đấu bóng đèn nối tiếp qua tiếp điểm `COM` – `NO` của rơ le',
+            hint: 'Ban ngày sáng rơ le ngắt (hở), ban đêm tối rơ le hút đóng `COM – NO`.',
+            detail: 'Nối cực `+` nguồn vào chân `COM`, chân `NO` nối tới cực `+` đèn LED, cực `-` đèn LED về cực `-` nguồn để khép mạch.',
+          },
+          {
+            title: 'Bước 3: Hiệu chỉnh ngưỡng bằng biến trở (Trimmer)',
+            hint: 'Dùng tay che cảm biến LDR mô phỏng trời hoàng hôn và xoay biến trở.',
+            detail: 'Che nhẹ cảm biến đến độ tối mong muốn rồi vặn biến trở từ từ đến đúng điểm rơ le kêu "tách" bật đèn sáng.',
+          },
+        ],
+        finalAnswer: 'Nuôi mô đun $12\\text{ V DC}$, đấu đèn qua cặp tiếp điểm `COM–NO` và vặn biến trở đặt ngưỡng tối thích hợp.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn8-cb-1',
+        kind: 'single_choice',
+        question: 'Linh kiện **Rơ le điện từ** tích hợp ở ngõ ra của mô đun cảm biến thực hiện vai trò chủ chốt nào sau đây?',
+        options: [
+          'Trực tiếp đo cường độ ánh sáng mặt trời theo đơn vị Lux',
+          'Lưu trữ điện năng lâu dài như bình ắc quy',
+          'Hoạt động như công tắc cơ điện dùng dòng điều khiển nhỏ đóng/ngắt an toàn mạch phụ tải công suất lớn',
+          'Biến đổi điện áp $12\\text{ V DC}$ thành nhiệt năng sưởi ấm',
+        ],
+        answerIndex: 2,
+        optionExplanations: [
+          'Sai: Đo ánh sáng là nhiệm vụ của quang điện trở LDR.',
+          'Sai: Rơ le không tích trữ điện năng.',
+          'Chính xác! Rơ le cách li và đóng cắt mạch động lực tải lớn bằng dòng tín hiệu nhỏ từ mạch so sánh.',
+          'Sai: Rơ le không phải phần tử gia nhiệt.',
+        ],
+      },
+      {
+        id: 'cp-cn8-cb-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Mạch điện điều khiển và Cảm biến:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Cảm biến là thiết bị thu nhận đại lượng vật lí/hóa học của môi trường (ánh sáng, nhiệt độ, độ ẩm) và chuyển thành tín hiệu điện.',
+            isTrue: true,
+            explanation: 'Đúng: Đây là chức năng cốt lõi của mọi loại cảm biến.',
+          },
+          {
+            label: 'b',
+            text: 'Một mô đun cảm biến tiêu chuẩn gồm $3$ khối: Khối cảm biến, Mạch so sánh (có biến trở chỉnh ngưỡng) và Cơ cấu chấp hành (Rơ le).',
+            isTrue: true,
+            explanation: 'Đúng: Nhờ cấu tạo $3$ khối này, mô đun có thể tự động đóng cắt phụ tải mà không cần lập trình phức tạp.',
+          },
+          {
+            label: 'c',
+            text: 'Quang điện trở (LDR) là linh kiện chính dùng trong mô đun cảm biến nhiệt độ để đóng cắt điều hòa không khí.',
+            isTrue: false,
+            explanation: 'Sai: Quang điện trở LDR cảm nhận **ánh sáng**; cảm biến nhiệt độ dùng **nhiệt điện trở Thermistor (NTC/PTC)**.',
+          },
+          {
+            label: 'd',
+            text: 'Kí hiệu 3 chân tiếp điểm của rơ le lần lượt là COM (chân chung), NO (thường mở) và NC (thường đóng).',
+            isTrue: true,
+            explanation: 'Đúng: Hiểu chuẩn 3 chân COM – NO – NC là bắt buộc khi đấu nối mạch điều khiển.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn8-cb-3',
+        kind: 'short_answer',
+        question: 'Trên tiếp điểm rơ le điện từ, cặp chân gồm chân chung `COM` và chân "thường mở" có kí hiệu tiếng Anh viết tắt 2 chữ cái là gì?',
+        acceptedAnswers: ['NO', 'no', 'COM-NO'],
+        explanation: '**NO** (*Normally Open*) là tiếp điểm thường mở — hở khi cuộn hút chưa có điện và đóng kín khi rơ le được kích hoạt.',
+      },
+      {
+        id: 'cp-cn8-cb-4',
+        kind: 'matching',
+        question: 'Ghép mỗi mô đun cảm biến / nghề nghiệp điện với mô tả chuẩn xác:',
+        pairs: [
+          { left: 'Mô đun cảm biến ánh sáng (LDR)', right: 'Tự động bật đèn đường khi trời tối và tắt khi trời sáng' },
+          { left: 'Mô đun cảm biến nhiệt độ (Thermistor)', right: 'Tự động đóng quạt làm mát khi nhiệt độ vượt ngưỡng cài đặt' },
+          { left: 'Mô đun cảm biến độ ẩm đất', right: 'Tự động đóng máy bơm tưới nước khi đất bị khô' },
+          { left: 'Thợ vận hành trạm biến áp', right: 'Giám sát thông số lưới điện SCADA, đo phụ tải và bảo đảm cấp điện ổn định' },
+        ],
+        explanation: 'Ba mô đun cảm biến ánh sáng – nhiệt độ – độ ẩm đất là nền tảng thực hành tự động hóa lớp 8.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn8-cb-1', front: 'Phân biệt Mạch động lực và Mạch điều khiển?', back: 'Mạch động lực cấp dòng lớn trực tiếp cho phụ tải nặng; Mạch điều khiển dùng tín hiệu nhỏ điều khiển đóng/ngắt mạch động lực an toàn.', tag: 'Khái niệm' },
+      { id: 'fc-cn8-cb-2', front: '3 khối chính cấu tạo nên một Mô đun cảm biến?', back: '1) Khối cảm biến (LDR/Thermistor/độ ẩm), 2) Mạch so sánh Op-Amp + biến trở chỉnh ngưỡng, 3) Rơ le đóng cắt phụ tải.', tag: 'Cấu tạo' },
+      { id: 'fc-cn8-cb-3', front: 'Ý nghĩa 3 kí hiệu chân tiếp điểm rơ le: COM, NO, NC?', back: '**COM** = Chân chung; **NO** = Thường mở (Normally Open); **NC** = Thường đóng (Normally Closed).', tag: 'Rơ le' },
+      { id: 'fc-cn8-cb-4', front: 'Công dụng của núm xoay biến trở (Trimmer) trên mô đun cảm biến?', back: 'Dùng để **đặt mức ngưỡng kích hoạt** (độ tối, nhiệt độ hoặc độ khô đất) mà tại đó rơ le sẽ tự động đóng/ngắt.', tag: 'Hiệu chỉnh' },
+    ],
+    keyTakeaways: [
+      'Mạch điện điều khiển tách biệt dòng tín hiệu nhỏ an toàn với mạch động lực công suất lớn thông qua rơ le.',
+      'Mô đun cảm biến tích hợp 3 khối: cảm biến đầu vào, mạch so sánh Op-Amp có biến trở đặt ngưỡng và rơ le COM – NO – NC.',
+      'Nhận diện đúng linh kiện lõi: LDR (ánh sáng), Thermistor NTC/PTC (nhiệt độ), đầu dò độ ẩm đất.',
+      'Lĩnh vực kĩ thuật điện mang lại nhiều cơ hội nghề nghiệp (Kĩ sư điện, Thợ lắp đặt – sửa chữa, Thợ vận hành) đòi hỏi kỉ luật an toàn nghiêm ngặt.',
+    ],
+    practiceExamTopic: 'Mạch điện điều khiển, Cảm biến và Mô đun cảm biến',
+    relatedLabIds: [
+      'vat-li-9-dinh-luat-ohm-dien-tro-day',
+      'tin-12-he-thong-iot-cam-bien-adc-pwm',
+    ],
+  },
+  {
+    id: 'cur-congnghe-08-thiet-ke-ki-thuat-du-an-tuoi-tu-dong',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 8,
+    educationLevel: 'THCS',
+    chapter: 'Thiết kế kĩ thuật',
+    chapterOrder: 4,
+    lessonOrder: 1,
+    title: 'Thiết kế kĩ thuật (5 bước lặp) và Dự án Hệ thống tưới cây tự động',
+    subtitle: 'Hiểu mục đích – vai trò thiết kế kĩ thuật, làm chủ quy trình lặp 5 bước, so sánh thiết kế tay vs CAD/CAE và thiết kế hệ thống tưới tự động kết hợp cảm biến ẩm + LDR',
+    level: 'co_ban',
+    estimatedMinutes: 20,
+    tags: ['thiết kế kĩ thuật', 'quy trình 5 bước', 'nguyên mẫu', 'tưới cây tự động', 'CAD', 'lớp 8'],
+    warmup: {
+      hookQuestion: 'Một học sinh chế tạo máy tưới cây tự động bằng cảm biến độ ẩm đất, nhưng phát hiện cây vẫn bị héo do máy bơm tưới nước lạnh ngay lúc $12\\text{ giờ trưa}$ nắng gay gắt gây sốc nhiệt — làm sao cải tiến mạch theo tư duy thiết kế kĩ thuật?',
+      realWorldContext: 'Chỉ cần **lặp lại quy trình thiết kế** và mắc nối tiếp thêm một **mô đun cảm biến ánh sáng (LDR)** để hệ thống chỉ tưới khi **đất khô VÀ trời chiều mát/tối**! Thiết kế kĩ thuật là một **chu trình lặp sáng tạo** biến ý tưởng thành sản phẩm tối ưu, tiết kiệm và giải quyết trọn vẹn bài toán thực tế.',
+      quickTakeaway: 'Quy trình thiết kế kĩ thuật chuẩn gồm **$5$ bước lặp**: (1) Xác định vấn đề & tiêu chí $\\to$ (2) Tìm hiểu & đề xuất giải pháp $\\to$ (3) Xây dựng nguyên mẫu $\\to$ (4) Thử nghiệm & đánh giá (chưa đạt thì **quay lại bước đề xuất giải pháp**) $\\to$ (5) Lập hồ sơ kĩ thuật.',
+    },
+    sections: [
+      {
+        id: 'sec-cn8-tkkt-khai-niem-5-buoc',
+        heading: '1. Mục đích, Vai trò và Quy trình Thiết kế kĩ thuật 5 bước lặp',
+        body: '**Thiết kế kĩ thuật** là hoạt động sáng tạo có tính logic nhằm xác định hình dáng, cấu trúc, kích thước và thông số kĩ thuật của sản phẩm mới hoặc cải tiến sản phẩm cũ đáp ứng nhu cầu thực tiễn, đồng thời tối ưu vật liệu và hạ giá thành.\n\n**Năm bước cốt lõi của Thiết kế kĩ thuật** không đi thẳng một chiều mà có **vòng lặp phản hồi**: nếu ở Bước 4 (Thử nghiệm, đánh giá) nguyên mẫu chưa đạt tiêu chí an toàn/hiệu năng, kĩ sư **lập tức quay ngược lại bước đề xuất/cải tiến giải pháp** cho đến khi đạt chuẩn rồi mới lập hồ sơ kĩ thuật sản xuất!',
+        embeddedWidget: {
+          kind: 'sequence_order',
+          title: 'Sắp xếp đúng thứ tự 5 bước của Quy trình Thiết kế kĩ thuật chuẩn',
+          prompt: 'Đặt đúng $5$ giai đoạn từ khi nhận diện nhu cầu đến khi hoàn tất hồ sơ sản phẩm:',
+          correctOrder: [
+            '1. Xác định vấn đề và xây dựng các tiêu chí kĩ thuật – tài chính cho sản phẩm',
+            '2. Tìm hiểu tổng quan, thu thập thông tin và đề xuất, lựa chọn giải pháp tối ưu',
+            '3. Xây dựng nguyên mẫu (Prototype) hoặc mô phỏng thử nghiệm',
+            '4. Thử nghiệm, đánh giá nguyên mẫu (chưa đạt thì lặp lại bước đề xuất giải pháp)',
+            '5. Lập hồ sơ kĩ thuật hoàn chỉnh (bản vẽ, danh mục vật tư BOM, hướng dẫn vận hành)',
+          ],
+        },
+      },
+      {
+        id: 'sec-cn8-tkkt-cad-truyen-thong',
+        heading: '2. So sánh Thiết kế truyền thống với Thiết kế hiện đại CAD/CAE',
+        body: 'Công nghệ máy tính đã cách mạng hóa ngành thiết kế (Kĩ sư cơ khí, Kiến trúc sư, Kĩ sư điện tử, Thiết kế kiểu dáng công nghiệp) nhờ phần mềm vẽ 2D/3D (CAD) và mô phỏng chịu lực – khí động học (CAE):',
+        comparisonTable: {
+          headers: ['Tiêu chí so sánh', 'Thiết kế truyền thống (vẽ tay)', 'Thiết kế hiện đại (CAD / CAE trên máy tính)'],
+          rows: [
+            ['Công cụ thực thi', 'Bút chì, thước kĩ thuật, compa trên giấy vẽ', 'Phần mềm CAD 2D/3D chuyên dụng và mô phỏng vật lí'],
+            ['Tốc độ chỉnh sửa', 'Chậm — sửa một kích thước thường phải vẽ lại cả bản vẽ', 'Cực nhanh — thay đổi tham số cập nhật đồng bộ toàn mô hình'],
+            ['Độ chính xác & kiểm thử', 'Dễ sai số thao tác tay, khó tính trước ứng suất gãy', 'Độ chính xác cực cao, thử nghiệm ảo ứng suất/khí động trước khi chế tạo thật'],
+          ],
+        },
+      },
+      {
+        id: 'sec-cn8-tkkt-du-an-tuoi',
+        heading: '3. Dự án Thiết kế Hệ thống tưới cây tự động (Vòng lặp phản hồi + Tích hợp LDR)',
+        body: 'Hệ thống tưới cây tự động cho ban công/nhà kính hoạt động theo **vòng lặp điều khiển phản hồi kín (Feedback Loop)**:\n- Khi độ ẩm đất hiện thời $H_s$ tụt thấp hơn ngưỡng cài đặt $T_s$ ($H_s < T_s$), mô đun cảm biến độ ẩm đất kích đóng tiếp điểm `COM–NO` của rơ le cấp điện cho máy bơm $5\\text{–}12\\text{ V}$ phun tưới.\n- Khi nước ngấm đều làm độ ẩm đất tăng vượt ngưỡng ($H_s \\ge T_s$), cảm biến tự động ngắt rơ le dừng bơm tiết kiệm nước.\n- **Cải tiến chống sốc nhiệt cây trồng**: Ghép nối tiếp thêm một **Mô đun cảm biến ánh sáng (LDR)** vào đường cấp nguồn mạch điều khiển sao cho máy bơm chỉ chạy khi đồng thời thỏa mãn **$2$ điều kiện**: đất khô ($H_s < T_s$) **VÀ** trời mát/tối (không tưới nước lạnh giữa trưa nắng gắt)!',
+        callouts: [
+          {
+            kind: 'intuition',
+            title: 'Logic điều khiển kết hợp Độ ẩm đất AND Ánh sáng (LDR)',
+            content: 'Mắc nối tiếp tiếp điểm rơ le của cảm biến độ ẩm đất và cảm biến ánh sáng (chế độ đóng khi tối) chính là một **cổng logic AND vật lí**: chỉ khi **Đất khô (`1`) AND Trời mát/tối (`1`)** thì máy bơm mới chạy (`1`)!',
+          },
+          {
+            kind: 'tip',
+            title: 'Danh mục hồ sơ kĩ thuật (Bước 5) cần có cho dự án trường học',
+            content: 'Một bộ hồ sơ hoàn chỉnh gồm: (1) Sơ đồ khối & sơ đồ đấu nối chân linh kiện, (2) Bảng kê vật tư (BOM) kèm đơn giá dự toán, (3) Bảng kết quả đo thử nghiệm thực tế và (4) Hướng dẫn vận hành – bảo trì an toàn.',
+          },
+        ],
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn8-tkkt-1',
+        level: 'co_ban',
+        title: 'Phân tích trạng thái hoạt động của hệ thống tưới tự động theo ngưỡng độ ẩm',
+        problem: 'Hệ thống tưới cây tự động cài đặt ngưỡng kích hoạt độ ẩm đất $T_s = 45\\%$ với máy bơm lưu lượng $1{,}2\\text{ lít/phút}$. Xác định trạng thái máy bơm khi độ ẩm đất đo được là: (a) $H_s = 35\\%$; (b) $H_s = 55\\%$. Nếu máy bơm chạy liên tục $2\\text{ phút } 30\\text{ giây}$ để đưa đất từ $35\\%$ lên $45\\%$, hệ thống đã tưới bao nhiêu lít nước?',
+        steps: [
+          {
+            title: 'Bước 1: Xác định trạng thái rơ le ở (a) và (b)',
+            hint: 'Bơm chạy khi $H_s < T_s$ và ngắt khi $H_s \\ge T_s$.',
+            detail: '- (a) $35\\% < 45\\%$ (đất khô) $\\implies$ Rơ le **ĐÓNG**, máy bơm **CHẠY**.\n- (b) $55\\% \\ge 45\\%$ (đất đủ ẩm) $\\implies$ Rơ le **NGẮT**, máy bơm **DỪNG**.',
+          },
+          {
+            title: 'Bước 2: Đổi thời gian tưới sang phút',
+            hint: '$2\\text{ phút } 30\\text{ giây} = 2{,}5\\text{ phút}$.',
+            detail: '$t = 2{,}5\\text{ phút}$.',
+          },
+          {
+            title: 'Bước 3: Tính lượng nước đã bơm',
+            hint: 'Nhân lưu lượng với thời gian tưới.',
+            detail: '$V = 1{,}2 \\cdot 2{,}5 = 3{,}0\\text{ lít}$ nước.',
+          },
+        ],
+        finalAnswer: '(a) Bơm CHẠY; (b) Bơm DỪNG; lượng nước đã tưới là $3{,}0\\text{ lít}$.',
+      },
+      {
+        id: 'ex-cn8-tkkt-2',
+        level: 'van_dung',
+        title: 'Áp dụng vòng lặp Thiết kế kĩ thuật để cải tiến mẫu thử tưới cây bị lỗi',
+        problem: 'Ở Bước 4 (Thử nghiệm), nhóm học sinh nhận thấy đầu dò kim loại cắm trong đất bị ăn mòn oxi hóa nhanh sau $2$ tuần và máy bơm tưới nhầm lúc nắng trưa gắt. Theo quy trình $5$ bước thiết kế kĩ thuật, nhóm cần thực hiện gì tiếp theo và đề xuất $2$ cải tiến cụ thể.',
+        steps: [
+          {
+            title: 'Bước 1: Xác định bước cần quay lại trong vòng lặp thiết kế',
+            hint: 'Nguyên mẫu chưa đạt tiêu chí bền và an toàn sinh học cây trồng.',
+            detail: 'Không xuất bản hồ sơ vội — phải **lặp ngược về Bước 2 (Đề xuất giải pháp cải tiến)** và cập nhật lại nguyên mẫu ở Bước 3.',
+          },
+          {
+            title: 'Bước 2: Đề xuất giải pháp chống ăn mòn đầu dò',
+            hint: 'Thay cảm biến điện trở đồng trần bằng cảm biến điện dung bọc kín.',
+            detail: 'Đổi sang **cảm biến độ ẩm đất điện dung (Capacitive Soil Sensor)** có lớp phủ chống ăn mòn thay vì đầu dò điện trở kim loại dễ gỉ sét.',
+          },
+          {
+            title: 'Bước 3: Đề xuất giải pháp chống tưới giữa trưa nắng gắt',
+            hint: 'Kết hợp thêm mô đun cảm biến ánh sáng LDR.',
+            detail: 'Mắc nối tiếp thêm **Mô đun cảm biến ánh sáng LDR** để chỉ cho phép bơm tưới vào sáng sớm, chiều mát hoặc ban đêm, tránh sốc nhiệt cho rễ cây.',
+          },
+        ],
+        finalAnswer: 'Quay về Bước 2 cải tiến: đổi sang cảm biến độ ẩm điện dung chống ăn mòn và mắc nối tiếp thêm mô đun LDR chống tưới giữa trưa.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn8-tkkt-1',
+        kind: 'single_choice',
+        question: 'Trong quy trình thiết kế kĩ thuật $5$ bước, nếu nguyên mẫu thử nghiệm (Bước 4) KHÔNG đạt tiêu chí an toàn hoặc hiệu năng đặt ra, nhà thiết kế cần làm gì?',
+        options: [
+          'Bỏ qua lỗi và lập ngay hồ sơ sản xuất hàng loạt',
+          'Hủy bỏ hoàn toàn dự án và không thiết kế nữa',
+          'Quay trở lại bước đề xuất giải pháp để điều chỉnh, tối ưu hóa rồi thử nghiệm lại',
+          'Chỉ sửa tên sản phẩm trong hồ sơ kĩ thuật',
+        ],
+        answerIndex: 2,
+        optionExplanations: [
+          'Sai: Tung ra sản phẩm lỗi gây mất an toàn và lãng phí nghiêm trọng.',
+          'Sai: Thử nghiệm thất bại là dữ liệu quý để cải tiến chứ không phải dấu chấm hết.',
+          'Chính xác! Thiết kế kĩ thuật là chu trình lặp liên tục tối ưu nguyên mẫu cho đến khi đạt chuẩn tiêu chí.',
+          'Sai: Không giải quyết được nguyên nhân kĩ thuật.',
+        ],
+      },
+      {
+        id: 'cp-cn8-tkkt-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Thiết kế kĩ thuật và Dự án tưới tự động:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Thiết kế kĩ thuật nhằm tạo ra sản phẩm mới hoặc cải tiến sản phẩm cũ đáp ứng nhu cầu thực tiễn và tối ưu chi phí.',
+            isTrue: true,
+            explanation: 'Đúng: Vừa phục vụ công năng vừa tối ưu vật liệu và giá thành.',
+          },
+          {
+            label: 'b',
+            text: 'Tích hợp thêm mô đun cảm biến ánh sáng (LDR) vào hệ thống tưới tự động giúp ngăn việc tưới nước lạnh giữa trưa nắng gắt gây sốc nhiệt cho cây.',
+            isTrue: true,
+            explanation: 'Đúng: Hệ thống chỉ tưới khi đất khô và cường độ ánh sáng đã dịu xuống.',
+          },
+          {
+            label: 'c',
+            text: 'Quy trình thiết kế kĩ thuật tiêu chuẩn gồm $3$ bước tuyến tính một chiều, không có bước thử nghiệm nguyên mẫu.',
+            isTrue: false,
+            explanation: 'Sai: Quy trình chuẩn gồm **$5$ bước** có vòng lặp phản hồi thử nghiệm – đánh giá nguyên mẫu.',
+          },
+          {
+            label: 'd',
+            text: 'Phần mềm CAD/CAE hiện đại cho phép sửa nhanh tham số kích thước và mô phỏng chịu lực chính xác hơn vẽ tay truyền thống.',
+            isTrue: true,
+            explanation: 'Đúng: Giúp rút ngắn thời gian thiết kế và phát hiện lỗi kết cấu từ trước khi chế tạo thật.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn8-tkkt-3',
+        kind: 'short_answer',
+        question: 'Quy trình thiết kế kĩ thuật tiêu chuẩn gồm mấy bước cơ bản?',
+        acceptedAnswers: ['5', '5 bước'],
+        explanation: 'Gồm **$5$ bước**: Xác định vấn đề/tiêu chí $\\to$ Tìm hiểu, đề xuất giải pháp $\\to$ Xây dựng nguyên mẫu $\\to$ Thử nghiệm, đánh giá $\\to$ Lập hồ sơ kĩ thuật.',
+      },
+      {
+        id: 'cp-cn8-tkkt-4',
+        kind: 'matching',
+        question: 'Ghép mỗi thành phần trong Dự án tưới tự động với chức năng tương ứng:',
+        pairs: [
+          { left: 'Cảm biến độ ẩm đất', right: 'Đo độ ẩm thực tế của đất trồng và gửi tín hiệu điện về mạch so sánh' },
+          { left: 'Mô đun ánh sáng (LDR) bổ sung', right: 'Ngăn tưới nước lúc nắng gắt gây sốc nhiệt cho cây trồng' },
+          { left: 'Tiếp điểm Rơ le điện từ', right: 'Đóng/ngắt an toàn mạch nguồn cho động cơ máy bơm nước' },
+          { left: 'Hồ sơ kĩ thuật (Bước 5)', right: 'Tổng hợp bản vẽ sơ đồ mạch, danh mục vật tư BOM và hướng dẫn vận hành' },
+        ],
+        explanation: 'Dự án tưới cây tự động kết hợp trọn vẹn mạch cảm biến và chu trình 5 bước thiết kế kĩ thuật lớp 8.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn8-tkkt-1', front: 'Kể tên 5 bước cơ bản của Quy trình Thiết kế kĩ thuật?', back: '1) Xác định vấn đề & tiêu chí $\\to$ 2) Tìm hiểu & đề xuất giải pháp $\\to$ 3) Xây dựng nguyên mẫu $\\to$ 4) Thử nghiệm & đánh giá $\\to$ 5) Lập hồ sơ kĩ thuật.', tag: 'Quy trình' },
+      { id: 'fc-cn8-tkkt-2', front: 'Khi nào vòng lặp phản hồi trong thiết kế kĩ thuật được kích hoạt?', back: 'Khi nguyên mẫu ở Bước 4 (Thử nghiệm, đánh giá) chưa đạt tiêu chí — cần quay lại Bước 2 cải tiến giải pháp.', tag: 'Vòng lặp' },
+      { id: 'fc-cn8-tkkt-3', front: 'Tại sao nên ghép thêm cảm biến ánh sáng LDR vào hệ thống tưới đất tự động?', back: 'Để chặn tưới nước lạnh giữa trưa nắng gắt gây sốc nhiệt làm héo hỏng cây trồng.', tag: 'Dự án' },
+      { id: 'fc-cn8-tkkt-4', front: 'Ưu điểm vượt trội của thiết kế CAD/CAE so với vẽ tay truyền thống?', back: 'Sửa đổi tham số đồng bộ cực nhanh, độ chính xác cao và mô phỏng kiểm thử độ bền trước khi chế tạo thật.', tag: 'CAD/CAE' },
+    ],
+    keyTakeaways: [
+      'Thiết kế kĩ thuật tạo ra hoặc cải tiến sản phẩm đáp ứng nhu cầu thực tiễn với độ bền cao và chi phí hợp lí.',
+      'Quy trình 5 bước thiết kế kĩ thuật là một vòng lặp phản hồi chặt chẽ qua bước Thử nghiệm – Đánh giá nguyên mẫu.',
+      'Thiết kế hiện đại CAD/CAE vượt trội về tốc độ, độ chính xác và khả năng mô phỏng kiểm định so với vẽ tay.',
+      'Dự án tưới cây tự động ứng dụng vòng lặp phản hồi cảm biến độ ẩm đất kết hợp LDR chống sốc nhiệt cho cây.',
+    ],
+    practiceExamTopic: 'Thiết kế kĩ thuật 5 bước và Dự án hệ thống tưới tự động',
+    relatedLabIds: ['tin-12-he-thong-iot-cam-bien-adc-pwm'],
+  },
+
+  // =========================================================================
+  // LỚP 9 (2 CHUYÊN ĐỀ)
+  // =========================================================================
+  {
+    id: 'cur-congnghe-09-dinh-huong-nghe-nghiep-ki-thuat-cong-nghe',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 9,
+    educationLevel: 'THCS',
+    chapter: 'Định hướng nghề nghiệp',
+    chapterOrder: 1,
+    lessonOrder: 1,
+    title: 'Định hướng nghề nghiệp Kĩ thuật – Công nghệ, Phân luồng sau THCS và Mô hình Holland – Ikigai',
+    subtitle: 'Hiểu đặc điểm thị trường lao động 4.0 tại Việt Nam, 3 hướng phân luồng sau tốt nghiệp lớp 9 và vận dụng Mật mã Holland (RIASEC), Cây nghề nghiệp, Ikigai chọn nghề đúng',
+    level: 'co_ban',
+    estimatedMinutes: 20,
+    tags: ['định hướng nghề nghiệp', 'phân luồng THCS', 'thị trường lao động', 'Holland RIASEC', 'Ikigai', 'cây nghề nghiệp', 'lớp 9'],
+    warmup: {
+      hookQuestion: 'Ngay sau khi tốt nghiệp THCS (Lớp 9), ngoài con đường thi vào trường THPT công lập, học sinh Việt Nam còn có những cánh cửa học tập và lập nghiệp chính thống nào khác?',
+      realWorldContext: 'Hệ thống giáo dục quốc dân mở ra ít nhất **$3$ hướng phân luồng linh hoạt** ngay sau lớp 9 (THPT, Trung cấp nghề, hoặc vừa học văn hóa vừa học nghề tại GDNN–GDTX). Kết hợp thấu hiểu bản thân qua **Mật mã Holland (RIASEC)**, **Cây nghề nghiệp** và **Ikigai** giúp bạn chọn con đường phù hợp nhất thay vì chọn theo số đông!',
+      quickTakeaway: 'Sau lớp 9 có $3$ hướng phân luồng rõ ràng; thị trường lao động kĩ thuật Việt Nam hiện **thừa lao động phổ thông nhưng khan hiếm nhân lực tay nghề cao và ngoại ngữ**; chọn nghề khoa học dựa trên giao điểm của **Holland (RIASEC)**, **Cây nghề nghiệp (Rễ $\\to$ Quả)** và **Ikigai ($4$ vòng tròn)**.',
+    },
+    sections: [
+      {
+        id: 'sec-cn9-dhnn-nghe-nghiep-phan-luong',
+        heading: '1. Đặc điểm ngành Kĩ thuật – Công nghệ và Phân luồng Giáo dục Quốc dân',
+        body: '**Nghề nghiệp** là tập hợp công việc ổn định, được xã hội công nhận, tạo ra giá trị vật chất/tinh thần và mang lại thu nhập bền vững. Các ngành **Kĩ thuật – Công nghệ** (cơ khí, điện tử, tự động hóa, công nghệ thông tin...) có môi trường năng động, hiện đại nhưng **biến đổi nhanh, áp lực cao**, đòi hỏi hiểu biết nguyên lí khoa học, tư duy thiết kế, khả năng tự học suốt đời và **kỉ luật an toàn lao động nghiêm ngặt**.\n\n**Hai thời điểm phân luồng giáo dục lớn tại Việt Nam**:\n- **Sau tốt nghiệp THCS (Lớp 9)**: (1) Học tiếp lên **THPT**; (2) Học **Trung cấp nghề**; (3) **Vừa học văn hóa THPT vừa học nghề** tại Trung tâm GDNN–GDTX (sau đó vẫn có quyền liên thông lên Cao đẳng, Đại học!).\n- **Sau tốt nghiệp THPT (Lớp 12)**: (1) Học **Đại học** (Kĩ sư, Cử nhân); (2) Học **Cao đẳng nghề / chuyên nghiệp**; (3) Tham gia trực tiếp thị trường lao động.',
+      },
+      {
+        id: 'sec-cn9-dhnn-thi-truong',
+        heading: '2. Thị trường lao động Kĩ thuật – Công nghệ Việt Nam trong kỉ nguyên 4.0',
+        body: '**Thị trường lao động** là nơi gặp gỡ giữa bên cung (người lao động) và bên cầu (doanh nghiệp sử dụng lao động) trên cơ sở tiền lương, phúc lợi và điều kiện làm việc. Sự bùng nổ của AI, IoT và tự động hóa làm **cầu nhân lực trình độ cao tăng vọt**.\n\n**Thực trạng cốt lõi tại Việt Nam**: **Dư thừa lao động phổ thông tay nghề thấp**, trong khi **rất khan hiếm nhân lực kĩ thuật có chuyên môn cao, thành thạo công cụ hiện đại và ngoại ngữ**, kèm sự chênh lệch rõ rệt giữa các trung tâm công nghiệp lớn và vùng nông thôn. Học sinh có thể tra cứu xu hướng tuyển dụng chính thống qua cổng thông tin của Bộ LĐ-TB&XH, Trung tâm dịch vụ việc làm địa phương và báo cáo Tổ chức Lao động Quốc tế (ILO).',
+        callouts: [
+          {
+            kind: 'trap',
+            title: 'Hai ngộ nhận phổ biến của học sinh lớp 9 khi hướng nghiệp',
+            content: '1) Cho rằng "học trường nghề sau lớp 9 là chấm dứt cơ hội lên Cao đẳng/Đại học" — **SAI**: hệ thống giáo dục Việt Nam cho phép liên thông học tập suốt đời!\n2) Chỉ nhìn vào "quả ngọt" (lương cao, ngành hot) mà bỏ quên "bộ rễ" (sở thích, năng lực, tính cách của chính mình)!',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn9-dhnn-ly-thuyet-chon-nghe',
+        heading: '3. Ba mô hình khoa học lựa chọn nghề nghiệp: Holland (RIASEC), Cây nghề nghiệp và Ikigai',
+        body: 'Chọn đúng nghề mang lại động lực cống hiến cho cá nhân, thu nhập ổn định cho gia đình và giảm lãng phí nhân lực làm trái ngành cho xã hội. Ba công cụ khoa học giúp bạn tự đánh giá mức độ phù hợp:',
+        comparisonTable: {
+          headers: ['Mô hình hướng nghiệp', 'Cấu trúc cốt lõi', 'Cách vận dụng cho học sinh lớp 9'],
+          rows: [
+            ['**Mật mã Holland (RIASEC)**', '$6$ nhóm tính cách: **R** (Kĩ thuật), **I** (Nghiên cứu), **A** (Nghệ thuật), **S** (Xã hội), **E** (Quản lí), **C** (Nghiệp vụ)', 'Đối chiếu $2\\text{–}3$ nhóm nổi trội nhất của bản thân với ngành kĩ thuật (ví dụ R–I hợp Kĩ sư cơ khí/CNTT/Tự động hóa)'],
+            ['**Lí thuyết Cây nghề nghiệp**', '**Bộ rễ**: Khả năng, sở thích, tính cách, giá trị; **Quả ngọt**: Việc làm tốt, thu nhập cao, thăng tiến', 'Ưu tiên hiểu và nuôi dưỡng "bộ rễ" bên trong trước khi chọn "quả ngọt" bên ngoài'],
+            ['**Mô hình Ikigai (Nhật Bản)**', 'Điểm giao thoa của **$4$ yếu tố**: Điều bạn thích + Điều bạn giỏi + Điều thế giới cần + Điều tạo ra thu nhập', 'Tìm nghề cân bằng giữa đam mê cá nhân và nhu cầu thực tế của thị trường lao động'],
+          ],
+        },
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép 4 nhóm tính cách Holland (RIASEC) tiêu biểu với thiên hướng hoạt động đúng',
+          pairs: [
+            { left: 'Nhóm R (Realistic — Kĩ thuật)', right: 'Thích lắp ráp, sửa chữa thiết bị điện, cơ khí, làm việc với máy móc' },
+            { left: 'Nhóm I (Investigative — Nghiên cứu)', right: 'Thích tư duy logic, thuật toán, tìm hiểu nguyên lí khoa học – máy tính' },
+            { left: 'Nhóm C (Conventional — Nghiệp vụ)', right: 'Thích lập bảng biểu số liệu, hồ sơ quy chuẩn, tỉ mỉ ngăn nắp' },
+            { left: 'Mô hình Ikigai', right: 'Giao điểm $4$ yếu tố: Thích – Giỏi – Xã hội cần – Có thu nhập' },
+          ],
+        },
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn9-dhnn-1',
+        level: 'co_ban',
+        title: 'Tư vấn lộ trình phân luồng sau THCS phù hợp hoàn cảnh và năng lực',
+        problem: 'Bạn Nam lớp 9 rất yêu thích sửa chữa mạch điện tử, lắp ráp xe máy (nhóm R cao), muốn sớm có tay nghề vững để đi làm hỗ trợ gia đình nhưng vẫn mong lấy được bằng tốt nghiệp THPT để sau này học lên Cao đẳng Kĩ thuật. Hãy tư vấn hướng đi phân luồng phù hợp nhất trong $3$ lựa chọn sau lớp 9.',
+        steps: [
+          {
+            title: 'Bước 1: Đối chiếu $3$ hướng phân luồng sau tốt nghiệp THCS',
+            hint: 'Gồm: (1) THPT chính quy; (2) Trung cấp nghề thuần túy; (3) Vừa học văn hóa THPT vừa học nghề tại GDNN–GDTX.',
+            detail: 'Hướng (1) chưa đào tạo tay nghề sớm; Hướng (2) không có đủ bằng tốt nghiệp THPT nếu không học bổ sung văn hóa.',
+          },
+          {
+            title: 'Bước 2: Chọn lộ trình tối ưu đáp ứng đủ cả $2$ mục tiêu của Nam',
+            hint: 'Mô hình song song văn hóa + trung cấp nghề.',
+            detail: 'Hướng **(3): Học song song chương trình văn hóa THPT và Trung cấp nghề Điện – Điện tử tại Trung tâm GDNN–GDTX / Trường Cao đẳng nghề** giúp Nam sau $3$ năm vừa có bằng nghề đi làm ngay, vừa đủ điều kiện thi tốt nghiệp THPT để học liên thông Cao đẳng/Đại học!',
+          },
+          {
+            title: 'Bước 3: Lưu ý kĩ năng bổ trợ theo nhu cầu thị trường 4.0',
+            hint: 'Thị trường đang thiếu kĩ năng nào ở lao động kĩ thuật?',
+            detail: 'Khuyên Nam trau dồi thêm tiếng Anh kĩ thuật cơ bản và kỉ luật an toàn điện để nâng thu nhập vượt trội.',
+          },
+        ],
+        finalAnswer: 'Chọn hướng vừa học văn hóa THPT vừa học Trung cấp nghề tại GDNN–GDTX, kết hợp rèn tiếng Anh kĩ thuật và an toàn lao động.',
+      },
+      {
+        id: 'ex-cn9-dhnn-2',
+        level: 'van_dung',
+        title: 'Phân tích chọn nghề bằng bộ đôi Cây nghề nghiệp và Ikigai',
+        problem: 'Bạn Linh rất giỏi Toán – Tin học, thích tìm tòi thuật toán (nhóm I), có tính kiên trì tỉ mỉ (nhóm C) và yêu thích tạo ứng dụng giúp học sinh ôn thi. Hãy phân tích $4$ vòng tròn Ikigai để gợi ý nhóm nghề công nghệ phù hợp nhất cho Linh.',
+        steps: [
+          {
+            title: 'Bước 1: Xác định 2 yếu tố nội tại ("Rễ cây": Thích & Giỏi)',
+            hint: 'Từ dữ kiện đề bài rút ra sở thích và năng lực lõi.',
+            detail: '- **Điều thích**: Lập trình ứng dụng hỗ trợ học tập, khám phá thuật toán.\n- **Điều giỏi**: Tư duy logic Toán – Tin, tỉ mỉ, kiên trì.',
+          },
+          {
+            title: 'Bước 2: Đối chiếu 2 yếu tố thị trường (Xã hội cần & Có thu nhập)',
+            hint: 'Chuyển đổi số giáo dục và công nghệ phần mềm đang có cầu nhân lực ra sao?',
+            detail: '- **Xã hội cần**: Chuyển đổi số giáo dục (EdTech) và phần mềm thông minh đang phát triển rất mạnh.\n- **Thu nhập**: Nhóm nghề Kĩ sư phần mềm / Khoa học dữ liệu có mức thu nhập và cơ hội thăng tiến cao.',
+          },
+          {
+            title: 'Bước 3: Chốt định hướng và lộ trình học tập',
+            hint: 'Xác định nghề giao điểm Ikigai và hướng đi sau lớp 9.',
+            detail: 'Nhóm nghề rất phù hợp: **Kĩ sư phần mềm / Kĩ sư AI & Dữ liệu**; lộ trình phù hợp là học THPT khối Toán – Tin/Lí – Tiếng Anh rồi vào Đại học CNTT.',
+          },
+        ],
+        finalAnswer: 'Định hướng **Kĩ sư phần mềm / Kĩ sư Dữ liệu – AI** hội tụ đủ $4$ vòng tròn Ikigai và khớp mã Holland I–C.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn9-dhnn-1',
+        kind: 'single_choice',
+        question: 'Học sinh sau khi tốt nghiệp Trung học cơ sở (Lớp 9) có thể chọn hướng phân luồng nào để **vừa học văn hóa THPT vừa học nghề**?',
+        options: [
+          'Đăng kí thi thẳng vào chương trình Đại học kĩ thuật chính quy ngay lập tức',
+          'Học tại Trung tâm Giáo dục nghề nghiệp – Giáo dục thường xuyên (GDNN–GDTX) hoặc trường nghề có hệ song bằng',
+          'Chỉ có duy nhất một con đường là vào trường THPT công lập',
+          'Thi tuyển thẳng vào chương trình Thạc sĩ kĩ thuật',
+        ],
+        answerIndex: 1,
+        optionExplanations: [
+          'Sai: Muốn vào Đại học phải có bằng tốt nghiệp THPT (hoặc tương đương).',
+          'Chính xác! Đây là một trong $3$ hướng phân luồng chính thống rất linh hoạt ngay sau tốt nghiệp THCS.',
+          'Sai: Ngoài THPT còn có Trung cấp nghề và mô hình kết hợp GDNN–GDTX.',
+          'Sai: Chương trình Thạc sĩ yêu cầu đã tốt nghiệp Đại học.',
+        ],
+      },
+      {
+        id: 'cp-cn9-dhnn-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Định hướng nghề nghiệp Kĩ thuật – Công nghệ:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Thực trạng nổi bật của thị trường lao động kĩ thuật Việt Nam hiện nay là thừa lao động phổ thông nhưng khan hiếm lao động tay nghề cao có ngoại ngữ.',
+            isTrue: true,
+            explanation: 'Đúng: Chuyển dịch số làm cầu nhân lực chuyên môn cao tăng mạnh.',
+          },
+          {
+            label: 'b',
+            text: 'Môi trường làm việc ngành kĩ thuật – công nghệ rất ổn định cố định, gần như không thay đổi công nghệ trong nhiều thập kỉ.',
+            isTrue: false,
+            explanation: 'Sai: Ngành kĩ thuật – công nghệ biến đổi rất nhanh, năng động, áp lực cao và đòi hỏi tinh thần tự học suốt đời.',
+          },
+          {
+            label: 'c',
+            text: 'Trong Lí thuyết Cây nghề nghiệp, "bộ rễ" gồm khả năng, sở thích, tính cách và giá trị nghề nghiệp của bản thân.',
+            isTrue: true,
+            explanation: 'Đúng: Hiểu vững bộ rễ là tiền đề tạo ra "quả ngọt" việc làm bền vững.',
+          },
+          {
+            label: 'd',
+            text: 'Mô hình Mật mã Holland phân chia tính cách nghề nghiệp thành $6$ nhóm (R – I – A – S – E – C).',
+            isTrue: true,
+            explanation: 'Đúng: Realistic, Investigative, Artistic, Social, Enterprising, Conventional.',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn9-dhnn-3',
+        kind: 'short_answer',
+        question: 'Mô hình hướng nghiệp nổi tiếng của Nhật Bản đi tìm giao điểm của $4$ yếu tố (Điều bạn thích – Điều bạn giỏi – Điều thế giới cần – Điều mang lại thu nhập) có tên gọi là gì (1 từ)?',
+        acceptedAnswers: ['Ikigai', 'ikigai', 'IKIGAI'],
+        explanation: '**Ikigai** ("lí do để thức dậy mỗi sáng") là giao điểm cân bằng của cả $4$ vòng tròn đam mê – năng lực – nhu cầu xã hội – thu nhập.',
+      },
+      {
+        id: 'cp-cn9-dhnn-4',
+        kind: 'matching',
+        question: 'Ghép mỗi khái niệm định hướng nghề nghiệp với nội dung tương ứng:',
+        pairs: [
+          { left: 'Phân luồng sau THCS (Lớp 9)', right: '3 hướng: THPT, Trung cấp nghề, hoặc GDNN–GDTX học song song văn hóa & nghề' },
+          { left: 'Quả ngọt trong Cây nghề nghiệp', right: 'Việc làm bền vững, mức lương tốt, cơ hội thăng tiến và hài lòng' },
+          { left: 'Yêu cầu phẩm chất ngành kĩ thuật', right: 'Kỉ luật cao, tuân thủ an toàn lao động, tự học liên tục' },
+          { left: 'Nguồn tra cứu thị trường lao động tin cậy', right: 'Cổng thông tin Bộ LĐ-TB&XH, Trung tâm dịch vụ việc làm, báo cáo ILO' },
+        ],
+        explanation: 'Kết hợp hiểu mình, hiểu ngành và hiểu thị trường lao động giúp chọn đúng nghề ngay từ bậc THCS.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn9-dhnn-1', front: 'Ba hướng phân luồng giáo dục chính sau tốt nghiệp THCS (Lớp 9)?', back: '1) Học tiếp THPT, 2) Học Trung cấp nghề, 3) Vừa học văn hóa THPT vừa học nghề tại Trung tâm GDNN–GDTX.', tag: 'Phân luồng' },
+      { id: 'fc-cn9-dhnn-2', front: 'Vấn đề cốt lõi nhất của thị trường lao động kĩ thuật Việt Nam hiện nay?', back: 'Dư thừa lao động phổ thông thô nhưng **khan hiếm nhân lực kĩ thuật trình độ chuyên môn cao, có ngoại ngữ và kĩ năng số**.', tag: 'Thị trường' },
+      { id: 'fc-cn9-dhnn-3', front: '6 nhóm tính cách trong Mật mã Holland (RIASEC)?', back: '**R** (Kĩ thuật), **I** (Nghiên cứu), **A** (Nghệ thuật), **S** (Xã hội), **E** (Quản lí), **C** (Nghiệp vụ).', tag: 'Holland' },
+      { id: 'fc-cn9-dhnn-4', front: '4 vòng tròn cấu thành mô hình hướng nghiệp Ikigai?', back: '1) Điều bạn thích, 2) Điều bạn giỏi, 3) Điều thế giới cần, 4) Điều mang lại thu nhập.', tag: 'Ikigai' },
+    ],
+    keyTakeaways: [
+      'Ngành kĩ thuật – công nghệ năng động, biến đổi nhanh, đòi hỏi kiến thức khoa học, tư duy thiết kế, tự học và kỉ luật an toàn cao.',
+      'Sau lớp 9 học sinh có 3 hướng phân luồng linh hoạt (THPT, Trung cấp nghề, GDNN–GDTX) đều mở cơ hội học tập suốt đời.',
+      'Thị trường lao động 4.0 tại Việt Nam rất cần lao động kĩ thuật tay nghề cao, thành thạo công cụ số và ngoại ngữ.',
+      'Vận dụng bộ ba Holland (RIASEC), Cây nghề nghiệp và Ikigai để chọn nghề hài hòa giữa năng lực bản thân và nhu cầu xã hội.',
+    ],
+    practiceExamTopic: 'Định hướng nghề nghiệp Kĩ thuật – Công nghệ và Phân luồng sau THCS',
+    relatedLabIds: ['tin-11-sap-xep-topo-do-thi-dag'],
+  },
+  {
+    id: 'cur-congnghe-09-dinh-duong-va-an-toan-thuc-pham',
+    subject: 'cong_nghe',
+    subjectLabel: 'Công nghệ',
+    grade: 9,
+    educationLevel: 'THCS',
+    chapter: 'Dinh dưỡng và Chế biến thực phẩm',
+    chapterOrder: 2,
+    lessonOrder: 1,
+    title: 'Dinh dưỡng và An toàn thực phẩm: Năng lượng vi chất, Bảo quản và Ngành chế biến',
+    subtitle: 'Tính năng lượng khẩu phần chuẩn (Protein 4, Carb 4, Lipid 9 Kcal/g), phân biệt vitamin – khoáng – chất xơ – nước, kĩ thuật bảo quản an toàn và nghề nghiệp ngành thực phẩm',
+    level: 'co_ban',
+    estimatedMinutes: 20,
+    tags: ['dinh dưỡng', 'an toàn thực phẩm', 'kcal', 'protein lipid', 'bảo quản thực phẩm', 'chế biến thực phẩm', 'lớp 9'],
+    warmup: {
+      hookQuestion: 'Cùng khối lượng $1\\text{ gam}$, vì sao $1\\text{ g}$ dầu ăn/mỡ (Lipid) lại cung cấp tới **$9\\text{ Kcal}$** — lớn hơn gấp đôi so với $1\\text{ g}$ tinh bột hay thịt nạc ($4\\text{ Kcal}$), và tại sao phải rửa rau xanh TRƯỚC khi thái?',
+      realWorldContext: 'Hiểu định lượng giá trị năng lượng ($4\\text{ – }9\\text{ – }4\\text{ Kcal/g}$), cơ chế hòa tan vitamin tan trong nước (B, C) so với vitamin tan trong dầu (A, D, E, K) và các công nghệ bảo quản nhiệt – thẩm thấu – pH giúp bạn thiết kế khẩu phần khoa học và bước đầu tiếp cận ngành công nghiệp thực phẩm hiện đại.',
+      quickTakeaway: 'Định mức sinh năng lượng: **$1\\text{ g Protein} = 4\\text{ Kcal}$, $1\\text{ g Carbohydrate} = 4\\text{ Kcal}$, $1\\text{ g Lipid} = 9\\text{ Kcal}$**; rửa rau **trước khi thái** và không vo gạo quá kĩ để giữ vitamin tan trong nước ($\\text{B}_1, \\text{C}$); bảo quản bằng nhiệt thấp, thanh/tiệt trùng, làm khô, thẩm thấu muối/đường và lên men hạ pH.',
+    },
+    sections: [
+      {
+        id: 'sec-cn9-attp-thanh-phan-dinh-duong',
+        heading: '1. Các chất sinh năng lượng (4 – 9 – 4 Kcal/g) và Vi chất – Chất xơ – Nước',
+        body: 'Cơ thể nhận năng lượng trực tiếp từ $3$ nhóm chất hữu cơ chính, đồng thời không thể thiếu vitamin, khoáng chất, chất xơ và nước:\n- **Protein (Chất đạm — $4\\text{ Kcal/g}$)**: cấu tạo từ khoảng $22$ loại amino acid (có **$9$ loại thiết yếu** cơ thể không tự tổng hợp được), giữ vai trò tạo hình tế bào, enzyme, hormone.\n- **Lipid (Chất béo — $9\\text{ Kcal/g}$)**: mật độ năng lượng cao nhất, cấu tạo màng tế bào và hòa tan hấp thu **vitamin tan trong dầu (A, D, E, K)**.\n- **Carbohydrate ($4\\text{ Kcal/g}$)**: gồm đường, tinh bột (năng lượng tức thì) và **chất xơ** (không sinh năng lượng nhưng làm mềm phân, giảm nguy cơ béo phì, mỡ máu, đái tháo đường).\n- **Vitamin, Khoáng & Nước**: **Vitamin tan trong nước (nhóm B, C)** dễ thất thoát khi rửa/đun nấu; **Chất khoáng** gồm đa lượng ($\\text{Ca}, \\text{Mg}$, nhu cầu $> 100\\text{ mg/ngày}$) và vi lượng ($\\text{Fe}$ tạo máu, $\\text{I}$ tuyến giáp, $\\text{Zn}$); **Nước** chiếm $50\\%\\text{–}60\\%$ trọng lượng người trưởng thành ($\\approx 74\\%$ ở trẻ sơ sinh).',
+        callouts: [
+          {
+            kind: 'formula',
+            title: 'Công thức tính Tổng năng lượng khẩu phần dinh dưỡng hằng ngày',
+            content: '$$E_{\\text{tổng}}\\,(\\text{Kcal}) = 4 \\cdot m_{\\text{Protein}} + 9 \\cdot m_{\\text{Lipid}} + 4 \\cdot m_{\\text{Carb}}$$ Trong đó các khối lượng $m$ tính bằng **gam ($\\text{g}$)**. Ví dụ $60\\text{ g}$ đạm + $50\\text{ g}$ béo + $300\\text{ g}$ tinh bột $= 240 + 450 + 1200 = 1890\\text{ Kcal}$.',
+            copyableFormula: 'E = 4m_{\\text{Protein}} + 9m_{\\text{Lipid}} + 4m_{\\text{Carb}}',
+          },
+          {
+            kind: 'trap',
+            title: 'Hai thói quen sơ chế làm thất thoát nặng Vitamin tan trong nước!',
+            content: '1) **Thái rau nhỏ rồi mới rửa** làm nước hòa tan cuốn trôi mạnh vitamin C và nhóm B (phải **rửa sạch nguyên lá/củ trước khi cắt thái**!).\n2) **Vo gạo quá kĩ chà xát mạnh** làm mất lớp cám giàu **Vitamin $\\text{B}_1$**; đun nấu quá lâu hoặc hâm nóng đi hâm lại nhiều lần cũng phá hủy vitamin.',
+          },
+        ],
+      },
+      {
+        id: 'sec-cn9-attp-lua-chon-bao-quan',
+        heading: '2. Kĩ năng lựa chọn Thực phẩm tươi và 5 Phương pháp Bảo quản khoa học',
+        body: 'Lựa chọn nguyên liệu tươi sạch là hàng rào an toàn đầu tiên: thịt lợn màu hồng tươi, thớ săn chắc đàn hồi tốt, không mùi lạ; thịt gà da trắng/vàng nhạt dính sát thân; hải sản (cua, ghẹ) còn sống phản xạ nhanh, nghêu sò khép miệng chặt; rau củ tươi nguyên cuống không dập nát.',
+        comparisonTable: {
+          headers: ['Phương pháp bảo quản', 'Thông số / Nguyên lí khoa học', 'Tác động lên vi sinh vật'],
+          rows: [
+            ['**Nhiệt độ thấp**', 'Làm lạnh ($1^\\circ\\text{C}\\text{–}7^\\circ\\text{C}$) & Đông lạnh ($< 0^\\circ\\text{C}$, sâu $-18^\\circ\\text{C}$)', 'Kìm hãm mạnh hoặc đóng băng hoạt động sinh sản của vi khuẩn'],
+            ['**Nhiệt độ cao**', '**Thanh trùng** ($< 100^\\circ\\text{C}$) & **Tiệt trùng** ($100^\\circ\\text{C}\\text{–}130^\\circ\\text{C}$)', 'Tiêu diệt mầm vi khuẩn gây bệnh và kéo dài hạn sử dụng sữa, đồ hộp'],
+            ['**Làm khô (Phơi, sấy)**', 'Làm bay hơi triệt để độ ẩm tự do trong thực phẩm', 'Vi sinh vật và bào tử nấm mốc thiếu nước không thể phát triển'],
+            ['**Ướp muối / đường đặc**', 'Tạo dung dịch ưu trương có **áp suất thẩm thấu** rất cao', 'Kéo rút nước khỏi tế bào vi khuẩn làm teo và tiêu diệt chúng'],
+            ['**Điều chỉnh pH (Muối chua)**', 'Lên men lactic tự nhiên hạ độ pH xuống môi trường acid nhẹ', 'Ức chế vi khuẩn gây thối phát triển, tạo hương vị thơm ngon'],
+          ],
+        },
+        embeddedWidget: {
+          kind: 'concept_matcher',
+          title: 'Ghép mỗi vi chất / phương pháp bảo quản với vai trò hoặc nguyên lí đúng',
+          pairs: [
+            { left: 'Vitamin A, D, E, K', right: 'Nhóm vitamin tan trong chất béo (Lipid)' },
+            { left: 'Sắt ($\\text{Fe}$) và Iodine ($\\text{I}$)', right: 'Khoáng vi lượng tham gia tạo hồng cầu và hormone tuyến giáp' },
+            { left: 'Ướp muối hạt / ướp đường đậm đặc', right: 'Nguyên lí áp suất thẩm thấu rút nước làm teo vi khuẩn' },
+            { left: 'Tiệt trùng ($100^\\circ\\text{C}\\text{–}130^\\circ\\text{C}$)', right: 'Dùng nhiệt độ cao tiêu diệt vi khuẩn hiếu khí và kị khí gây hỏng' },
+          ],
+        },
+      },
+      {
+        id: 'sec-cn9-attp-nganh-nghe',
+        heading: '3. Một số ngành nghề trong lĩnh vực Chế biến thực phẩm',
+        body: 'Công nghiệp thực phẩm kết hợp sinh học, dinh dưỡng và tự động hóa, mở ra $4$ nhóm nghề đặc trưng:\n- **Thợ chế biến thực phẩm**: trực tiếp sơ chế, lọc cắt, tẩm ướp nguyên liệu nông – lâm – thủy sản thành sản phẩm tiêu dùng.\n- **Thợ vận hành máy sản xuất thực phẩm**: thiết lập thông số và giám sát dây chuyền sấy, thanh/tiệt trùng, đóng gói tự động hóa.\n- **Đầu bếp trưởng**: thiết kế thực đơn cân đối dinh dưỡng, sáng tạo món ăn và điều hành toàn bộ quy trình an toàn bếp nhà hàng – khách sạn.\n- **Người chuẩn bị đồ ăn nhanh**: chế biến nhanh gọn, trình bày chuẩn vệ sinh các món phục vụ tại quầy hoặc mang đi.',
+        callouts: [
+          {
+            kind: 'tip',
+            title: 'Phân biệt nhanh Thanh trùng ($< 100^\\circ\\text{C}$) và Tiệt trùng ($100\\text{–}130^\\circ\\text{C}$)',
+            content: 'Sữa **thanh trùng** xử lí ở nhiệt độ dưới $100^\\circ\\text{C}$ nên giữ trọn hương vị tươi nhưng bắt buộc trữ lạnh và hạn dùng ngắn ($7\\text{–}10\\text{ ngày}$); sữa **tiệt trùng (UHT)** xử lí ở nhiệt độ siêu cao trên $100^\\circ\\text{C}$ diệt sạch bào tử nên bảo quản ở nhiệt độ thường tới $6\\text{ tháng}$!',
+          },
+        ],
+      },
+    ],
+    workedExamples: [
+      {
+        id: 'ex-cn9-attp-1',
+        level: 'co_ban',
+        title: 'Tính tổng năng lượng và tỉ lệ phần trăm Kcal của khẩu phần ăn một ngày',
+        problem: 'Khẩu phần ăn trong một ngày của một bạn học sinh lớp 9 chứa $75\\text{ g}$ Protein, $60\\text{ g}$ Lipid và $340\\text{ g}$ Carbohydrate. Tính tổng năng lượng (Kcal) và tỉ lệ phần trăm năng lượng do từng nhóm chất cung cấp.',
+        steps: [
+          {
+            title: 'Bước 1: Tính năng lượng do từng nhóm chất giải phóng',
+            hint: 'Dùng định mức $4\\text{ Kcal/g}$ (Protein, Carb) và $9\\text{ Kcal/g}$ (Lipid).',
+            detail: '- Protein: $75 \\cdot 4 = 300\\text{ Kcal}$.\n- Lipid: $60 \\cdot 9 = 540\\text{ Kcal}$.\n- Carbohydrate: $340 \\cdot 4 = 1360\\text{ Kcal}$.',
+          },
+          {
+            title: 'Bước 2: Cộng tổng năng lượng cả ngày',
+            hint: 'Cộng 3 giá trị vừa tính.',
+            detail: '$E_{\\text{tổng}} = 300 + 540 + 1360 = 2200\\text{ Kcal}$.',
+          },
+          {
+            title: 'Bước 3: Tính tỉ lệ phần trăm năng lượng từng nhóm chất',
+            hint: 'Chia năng lượng từng nhóm cho $2200$ rồi nhân $100\\%$.',
+            detail: '- Protein: $\\frac{300}{2200} \\cdot 100\\% \\approx 13{,}6\\%$.\n- Lipid: $\\frac{540}{2200} \\cdot 100\\% \\approx 24{,}5\\%$.\n- Carbohydrate: $\\frac{1360}{2200} \\cdot 100\\% \\approx 61{,}8\\%$ (rất gần tỉ lệ chuẩn cân đối!).',
+          },
+        ],
+        finalAnswer: 'Tổng năng lượng $2200\\text{ Kcal}$ (Đạm $13{,}6\\%$, Béo $24{,}5\\%$, Đường bột $61{,}8\\%$).',
+      },
+      {
+        id: 'ex-cn9-attp-2',
+        level: 'van_dung',
+        title: 'Phân tích chọn phương pháp bảo quản phù hợp cho $3$ loại thực phẩm thực tế',
+        problem: 'Đề xuất phương pháp bảo quản tối ưu và giải thích nguyên lí khoa học cho: (a) Thịt bò tươi cần dùng sau $3\\text{ tuần}$; (b) Sữa bò tươi đóng hộp giấy lưu kho nhiệt độ phòng $5\\text{ tháng}$; (c) Mứt gừng hoặc cá khô mang đi xa không có tủ lạnh.',
+        steps: [
+          {
+            title: 'Bước 1: Chọn phương pháp cho thịt bò tươi dùng sau $3\\text{ tuần}$',
+            hint: 'Ngăn mát ($1\\text{–}7^\\circ\\text{C}$) chỉ giữ được vài ngày.',
+            detail: 'Dùng **đông lạnh sâu ($-18^\\circ\\text{C}$)** trong túi kín để làm ngừng hoàn toàn sự tăng trưởng vi khuẩn và hạn chế cháy lạnh.',
+          },
+          {
+            title: 'Bước 2: Chọn phương pháp cho sữa đóng hộp lưu kho nhiệt độ phòng',
+            hint: 'Cần tiêu diệt cả bào tử vi khuẩn chịu nhiệt.',
+            detail: 'Dùng công nghệ **tiệt trùng nhiệt độ cao ($100\\text{–}130^\\circ\\text{C}$, UHT)** kết hợp đóng hộp vô trùng nhiều lớp.',
+          },
+          {
+            title: 'Bước 3: Chọn phương pháp cho mứt gừng và cá khô',
+            hint: 'Dùng nguyên lí áp suất thẩm thấu và loại bỏ độ ẩm.',
+            detail: 'Mứt gừng dùng **ướp đường đậm đặc** (áp suất thẩm thấu cao rút nước vi khuẩn); cá khô dùng **sấy/phơi làm khô** kết hợp ướp muối loại bỏ môi trường ẩm của vi sinh vật.',
+          },
+        ],
+        finalAnswer: '(a) Đông lạnh sâu ($-18^\\circ\\text{C}$); (b) Tiệt trùng nhiệt độ cao; (c) Ướp đường thẩm thấu / Làm khô phơi sấy.',
+      },
+    ],
+    checkpoints: [
+      {
+        id: 'cp-cn9-attp-1',
+        kind: 'single_choice',
+        question: 'Phương pháp bảo quản thực phẩm nào dựa trên nguyên lí **áp suất thẩm thấu** kéo rút nước ra khỏi tế bào vi khuẩn để ngăn thực phẩm bị hư hỏng?',
+        options: [
+          'Thanh trùng ở nhiệt độ dưới $100^\\circ\\text{C}$',
+          'Bảo quản mát trong tủ lạnh ở $4^\\circ\\text{C}$',
+          'Đóng túi hút chân không đặt ở nhiệt độ phòng',
+          'Ướp muối hạt hoặc ướp đường ở nồng độ đậm đặc',
+        ],
+        answerIndex: 3,
+        optionExplanations: [
+          'Sai: Thanh trùng hoạt động bằng nguyên lí diệt khuẩn bằng nhiệt độ cao.',
+          'Sai: Tủ mát dùng nhiệt độ thấp làm chậm tốc độ phân chia của vi khuẩn.',
+          'Sai: Hút chân không loại bỏ oxy ức chế vi khuẩn hiếu khí, không phải áp suất thẩm thấu.',
+          'Chính xác! Nồng độ muối/đường ưu trương kéo rút nước khỏi tế bào vi sinh vật làm chúng teo lại và ngừng phát triển.',
+        ],
+      },
+      {
+        id: 'cp-cn9-attp-2',
+        kind: 'true_false_4',
+        question: 'Đánh giá tính đúng/sai của 4 phát biểu về Dinh dưỡng và An toàn thực phẩm:',
+        statements: [
+          {
+            label: 'a',
+            text: 'Khi cơ thể oxi hóa hoàn toàn, $1\\text{ g}$ Lipid cung cấp khoảng $9\\text{ Kcal}$, trong khi $1\\text{ g}$ Protein và $1\\text{ g}$ Carbohydrate cung cấp khoảng $4\\text{ Kcal}$.',
+            isTrue: true,
+            explanation: 'Đúng: Chất béo có mật độ năng lượng cao gấp hơn $2$ lần chất đạm và tinh bột.',
+          },
+          {
+            label: 'b',
+            text: 'Nên cắt thái nhỏ rau xanh trước rồi mới ngâm rửa thật kĩ để rau sạch hoàn toàn và giữ nhiều vitamin C nhất.',
+            isTrue: false,
+            explanation: 'Sai: Thái nhỏ rồi mới rửa làm tăng diện tích tiếp xúc với nước, cuốn trôi lượng lớn vitamin tan trong nước (nhóm B, C); phải **rửa trước khi cắt thái**!',
+          },
+          {
+            label: 'c',
+            text: 'Chất xơ không sinh năng lượng nhưng rất quan trọng cho hệ tiêu hóa và giúp giảm nguy cơ tim mạch, đái tháo đường.',
+            isTrue: true,
+            explanation: 'Đúng: Chất xơ hỗ trợ nhu động ruột và điều hòa hấp thu đường – mỡ.',
+          },
+          {
+            label: 'd',
+            text: 'Ở người trưởng thành, nước chiếm khoảng $50\\%\\text{–}60\\%$ khối lượng cơ thể và đóng vai trò điều hòa thân nhiệt, vận chuyển dưỡng chất.',
+            isTrue: true,
+            explanation: 'Đúng: Ở trẻ sơ sinh tỉ lệ nước còn cao hơn (khoảng $74\\%$).',
+          },
+        ],
+      },
+      {
+        id: 'cp-cn9-attp-3',
+        kind: 'short_answer',
+        question: 'Một khẩu phần ăn nhẹ có chứa $10\\text{ g}$ Protein, $10\\text{ g}$ Lipid và $40\\text{ g}$ Carbohydrate. Tổng năng lượng khẩu phần đó cung cấp là bao nhiêu $\\text{Kcal}$?',
+        acceptedAnswers: ['290', '290 Kcal', '290 kcal', '290Kcal'],
+        unit: 'Kcal',
+        explanation: '$E = 10 \\cdot 4 + 10 \\cdot 9 + 40 \\cdot 4 = 40 + 90 + 160 = 290\\text{ Kcal}$.',
+      },
+      {
+        id: 'cp-cn9-attp-4',
+        kind: 'matching',
+        question: 'Ghép mỗi dưỡng chất / nghề nghiệp chế biến thực phẩm với mô tả đúng:',
+        pairs: [
+          { left: 'Vitamin C và Vitamin nhóm B', right: 'Nhóm vitamin tan trong nước, dễ mất nếu thái trước khi rửa hoặc vo gạo quá kĩ' },
+          { left: 'Calcium ($\\text{Ca}$) và Vitamin D', right: 'Phối hợp xây dựng và tăng cường cốt hóa xương, răng' },
+          { left: 'Thợ vận hành máy sản xuất thực phẩm', right: 'Thiết lập thông số và giám sát dây chuyền sấy, tiệt trùng, đóng gói tự động' },
+          { left: 'Đầu bếp trưởng nhà hàng – khách sạn', right: 'Thiết kế thực đơn cân đối dinh dưỡng, sáng tạo món ăn và chỉ huy khu bếp' },
+        ],
+        explanation: 'Nắm trọn định lượng dinh dưỡng, bảo quản thực phẩm và các vị trí nghề nghiệp hoàn tất chương trình Công nghệ THCS.',
+      },
+    ],
+    flashcards: [
+      { id: 'fc-cn9-attp-1', front: 'Định mức năng lượng sinh ra từ $1\\text{ g}$ Protein, Lipid và Carbohydrate?', back: 'Protein: **$4\\text{ Kcal/g}$**; Carbohydrate: **$4\\text{ Kcal/g}$**; Lipid: **$9\\text{ Kcal/g}$**.', tag: 'Năng lượng' },
+      { id: 'fc-cn9-attp-2', front: 'Phân biệt nhóm Vitamin tan trong dầu và nhóm Vitamin tan trong nước?', back: 'Tan trong dầu (Lipid): **A, D, E, K**; Tan trong nước: **nhóm B và C**.', tag: 'Vi chất' },
+      { id: 'fc-cn9-attp-3', front: 'Ba lưu ý vàng khi sơ chế và nấu nướng để không mất vitamin?', back: '1) Rửa rau củ **trước khi cắt thái**; 2) Không vo gạo quá kĩ (giữ $\\text{B}_1$); 3) Chế biến nhanh, không hâm đi hâm lại nhiều lần.', tag: 'Chế biến' },
+      { id: 'fc-cn9-attp-4', front: 'Phân biệt Thanh trùng và Tiệt trùng thực phẩm?', back: '**Thanh trùng** ở nhiệt độ dưới $100^\\circ\\text{C}$ (giữ hương tươi, hạn ngắn); **Tiệt trùng** ở $100\\text{–}130^\\circ\\text{C}$ (diệt triệt để vi khuẩn, bảo quản dài).', tag: 'Bảo quản' },
+    ],
+    keyTakeaways: [
+      'Công thức tính năng lượng khẩu phần: $E = 4m_{\\text{Protein}} + 9m_{\\text{Lipid}} + 4m_{\\text{Carb}}$ ($\\text{Kcal}$).',
+      'Cơ thể cần đủ cả chất sinh năng lượng lẫn vitamin (tan dầu A, D, E, K; tan nước B, C), khoáng chất ($\\text{Ca}, \\text{Fe}, \\text{I}$), chất xơ và nước.',
+      'Rửa rau trước khi thái, không vo gạo quá kĩ và chọn phương pháp bảo quản phù hợp (lạnh, thanh/tiệt trùng, sấy khô, ướp thẩm thấu, lên men pH).',
+      'Ngành chế biến thực phẩm mở ra nhiều nghề nghiệp hấp dẫn: Thợ chế biến, Thợ vận hành dây chuyền tự động, Đầu bếp trưởng và Dịch vụ ăn nhanh.',
+    ],
+    practiceExamTopic: 'Dinh dưỡng, Bảo quản an toàn thực phẩm và Nghề chế biến thực phẩm',
+    relatedLabIds: ['vat-li-6-nhiet-luong-can-bang-nhiet'],
+  },
+];
