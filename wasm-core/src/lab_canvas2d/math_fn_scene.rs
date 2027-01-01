@@ -121,8 +121,114 @@ pub struct LocalExtremum {
     pub y: f64,
 }
 
+#[inline]
 fn clean_zero(v: f64) -> f64 {
-    if v.abs() < 1e-9 { 0.0 } else { v }
+    if !v.is_finite() || v.abs() < 1e-9 { 0.0 } else { v }
+}
+
+#[inline]
+fn r2_clean(v: f64) -> f64 {
+    clean_zero(r2(v))
+}
+
+fn fmt_compact(v: f64) -> String {
+    let c = r2_clean(v);
+    if (c - c.round()).abs() < 1e-6 {
+        format!("{}", c.round() as i64)
+    } else if ((c * 10.0) - (c * 10.0).round()).abs() < 1e-6 {
+        format!("{:.1}", c)
+    } else {
+        format!("{:.2}", c)
+    }
+}
+
+/// Refines a sign-change root on `[lo_in, hi_in]` using 32-step bisection.
+fn bisect_root<F>(lo_in: f64, hi_in: f64, flo_in: f64, eval_fn: &F) -> f64
+where
+    F: Fn(f64) -> f64,
+{
+    let mut lo = lo_in;
+    let mut hi = hi_in;
+    let mut flo = flo_in;
+    for _ in 0..32 {
+        let mid = 0.5 * (lo + hi);
+        let fm = eval_fn(mid);
+        if !fm.is_finite() {
+            break;
+        }
+        if fm.abs() < 1e-13 {
+            return mid;
+        }
+        if flo * fm <= 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+            flo = fm;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Minimizes `|f(x)|` over `[a_in, b_in]` using 40-step golden-section search
+/// to pin even-multiplicity / tangent roots (e.g. `x^2`, `x^4`, `1 - cos(x)`).
+fn refine_abs_min<F>(a_in: f64, b_in: f64, eval_fn: &F) -> (f64, f64)
+where
+    F: Fn(f64) -> f64,
+{
+    let (mut a, mut b) = if a_in <= b_in { (a_in, b_in) } else { (b_in, a_in) };
+    let inv_phi = 0.6180339887498949_f64;
+    let inv_phi2 = 0.3819660112501051_f64;
+
+    let mut best_x = 0.5 * (a + b);
+    let mut best_y = eval_fn(best_x);
+    for &cand in &[a, b] {
+        let y = eval_fn(cand);
+        if y.is_finite() && (!best_y.is_finite() || y.abs() < best_y.abs()) {
+            best_x = cand;
+            best_y = y;
+        }
+    }
+
+    if (b - a).abs() < 1e-12 {
+        return (best_x, best_y);
+    }
+
+    let mut c = a + inv_phi2 * (b - a);
+    let mut d = a + inv_phi * (b - a);
+    let mut fc = eval_fn(c);
+    let mut fd = eval_fn(d);
+
+    if fc.is_finite() && fd.is_finite() {
+        for _ in 0..40 {
+            if fc.abs() <= fd.abs() {
+                b = d;
+                d = c;
+                fd = fc;
+                c = a + inv_phi2 * (b - a);
+                fc = eval_fn(c);
+                if !fc.is_finite() {
+                    break;
+                }
+            } else {
+                a = c;
+                c = d;
+                fc = fd;
+                d = a + inv_phi * (b - a);
+                fd = eval_fn(d);
+                if !fd.is_finite() {
+                    break;
+                }
+            }
+        }
+        let mid = 0.5 * (a + b);
+        let fmid = eval_fn(mid);
+        if fmid.is_finite() && (!best_y.is_finite() || fmid.abs() < best_y.abs()) {
+            best_x = mid;
+            best_y = fmid;
+        }
+    }
+
+    (best_x, best_y)
 }
 
 /// Detects local maxima & minima on sampled `(x, y)` points using plateau-aware scanning
@@ -363,8 +469,8 @@ pub fn lab_math_fn_2d3d_frame_json_impl(req_json: &str) -> String {
         );
         scene.hud = Some(json!({
             "viewMode": "3d",
-            "zMin": r2(z_min),
-            "zMax": r2(z_max),
+            "zMin": r2_clean(z_min),
+            "zMax": r2_clean(z_max),
         }));
         return scene.to_json();
     }
@@ -465,49 +571,105 @@ pub fn lab_math_fn_2d3d_frame_json_impl(req_json: &str) -> String {
         scene.arrow(x0_scr, pad_t + plot_h, x0_scr, pad_t, axis_col, 1.6, false, Some("y".to_string()));
     }
 
-    // Roots (bisection) & local extrema (plateau-aware + golden-section refinement)
-    let mut roots: Vec<f64> = Vec::new();
-    let jump_limit = (y_max - y_min) * 0.7;
+    // Roots (sign-change bisection + endpoint check + even-multiplicity tangent roots via local extrema)
+    let eval_f = |x: f64| eval_xy(&req.expr, &base_vars, x, None);
+    let y_span = (y_max - y_min).abs().max(1.0);
+    let jump_limit = y_span * 0.7;
+    let dx_sample = (x_max - x_min) / ((samples - 1).max(1) as f64);
+    let tangent_root_tol = 1e-3 * (1.0 + y_span * 1e-2);
 
+    let local_extrema = find_local_extrema(&pts, jump_limit, y_span, 8, eval_f);
+
+    let mut raw_roots: Vec<f64> = Vec::new();
     for i in 0..pts.len().saturating_sub(1) {
         let (x0_p, y0_p) = pts[i];
         let (x1_p, y1_p) = pts[i + 1];
         if y0_p.is_finite() && y1_p.is_finite() && (y1_p - y0_p).abs() < jump_limit {
-            if y0_p.abs() < 1e-4 {
-                if roots.last().map(|r| (r - x0_p).abs() > 0.08).unwrap_or(true) {
-                    roots.push(x0_p);
-                }
-            } else if y0_p * y1_p < 0.0 {
-                let mut lo = x0_p;
-                let mut hi = x1_p;
-                let mut flo = y0_p;
-                for _ in 0..16 {
-                    let mid = 0.5 * (lo + hi);
-                    let fm = eval_xy(&req.expr, &base_vars, mid, None);
-                    if !fm.is_finite() {
-                        break;
-                    }
-                    if flo * fm <= 0.0 {
-                        hi = mid;
+            if y0_p * y1_p < 0.0 {
+                raw_roots.push(bisect_root(x0_p, x1_p, y0_p, &eval_f));
+            } else if y0_p.abs() < 1e-4 {
+                // Only accept/refine non-sign-changing near-zero samples at a local minimum of |f(x)|
+                // (prevents spurious shoulder roots on flat even-order curves like x^4 or x^6).
+                let left_ok = i == 0
+                    || !pts[i - 1].1.is_finite()
+                    || y0_p.abs() <= pts[i - 1].1.abs() + 1e-12;
+                let right_ok = y0_p.abs() <= y1_p.abs() + 1e-12;
+                if left_ok && right_ok {
+                    let left_x = if i > 0 { pts[i - 1].0 } else { x0_p };
+                    let (rx, ry) = refine_abs_min(left_x, x1_p, &eval_f);
+                    if ry.is_finite() && ry.abs() <= y0_p.abs() {
+                        raw_roots.push(rx);
                     } else {
-                        lo = mid;
-                        flo = fm;
+                        raw_roots.push(x0_p);
                     }
-                }
-                let r = 0.5 * (lo + hi);
-                if roots.last().map(|prev| (prev - r).abs() > 0.08).unwrap_or(true) && roots.len() < 12 {
-                    roots.push(r);
                 }
             }
         }
     }
 
-    let extrema: Vec<Value> = find_local_extrema(&pts, jump_limit, y_max - y_min, 8, |x| {
-        eval_xy(&req.expr, &base_vars, x, None)
-    })
-    .into_iter()
-    .map(|e| json!({ "kind": e.kind, "x": e.x, "y": e.y }))
-    .collect();
+    // Check right endpoint (x = x_max) for |y| < 1e-4 when approaching zero at boundary
+    if let Some(&(x_last, y_last)) = pts.last() {
+        if y_last.is_finite() && y_last.abs() < 1e-4 {
+            let prev_ok = pts.len() < 2
+                || !pts[pts.len() - 2].1.is_finite()
+                || y_last.abs() <= pts[pts.len() - 2].1.abs() + 1e-12;
+            if prev_ok {
+                let prev_x = if pts.len() >= 2 {
+                    pts[pts.len() - 2].0
+                } else {
+                    x_last
+                };
+                let (rx, ry) = refine_abs_min(prev_x, x_last, &eval_f);
+                if ry.is_finite() && ry.abs() <= y_last.abs() && ry.abs() < 1e-4 {
+                    raw_roots.push(rx);
+                } else {
+                    raw_roots.push(x_last);
+                }
+            }
+        }
+    }
+
+    // Check every local extremum for even-multiplicity / tangent roots (|f(e.x)| near 0)
+    for e in &local_extrema {
+        let y_at_e = eval_f(e.x);
+        let near_zero = (y_at_e.is_finite() && y_at_e.abs() <= tangent_root_tol)
+            || e.y.abs() <= tangent_root_tol;
+        if near_zero {
+            let lo = (e.x - dx_sample * 1.5).max(x_min);
+            let hi = (e.x + dx_sample * 1.5).min(x_max);
+            let (rx, ry) = refine_abs_min(lo, hi, &eval_f);
+            if ry.is_finite() && ry.abs() <= tangent_root_tol {
+                raw_roots.push(clean_zero(rx));
+            } else if y_at_e.is_finite() && y_at_e.abs() <= tangent_root_tol {
+                raw_roots.push(clean_zero(e.x));
+            }
+        }
+    }
+
+    // Sort roots ascending, deduplicate within 0.05 (keeping lowest |f(r)|), clean -0.0
+    raw_roots.sort_by(|a, b| a.total_cmp(b));
+    let mut roots: Vec<f64> = Vec::new();
+    for r in raw_roots {
+        let rc = clean_zero(r);
+        if let Some(last) = roots.last_mut() {
+            if (rc - *last).abs() <= 0.05 {
+                let f_new = eval_f(rc).abs();
+                let f_old = eval_f(*last).abs();
+                if f_new.is_finite() && (!f_old.is_finite() || f_new < f_old) {
+                    *last = rc;
+                }
+                continue;
+            }
+        }
+        if roots.len() < 12 {
+            roots.push(rc);
+        }
+    }
+
+    let extrema: Vec<Value> = local_extrema
+        .iter()
+        .map(|e| json!({ "kind": e.kind, "x": clean_zero(e.x), "y": clean_zero(e.y) }))
+        .collect();
 
     // Plot derivative f'(x) if enabled
     let h_d = 1e-3;
@@ -580,14 +742,56 @@ pub fn lab_math_fn_2d3d_frame_json_impl(req_json: &str) -> String {
         }
     }
 
-    // Probe point x0, tangent line & X-ray crosshair
-    let x0_val = clamp_f(req.x0, x_min, x_max);
-    let y0_val = eval_xy(&req.expr, &base_vars, x0_val, None);
+    // Optional draggable quadratic vertex handle I(x_I; y_I) — compute first for tag non-overlap
+    let mut vertex_screen: Option<[f64; 2]> = None;
+    let mut vertex_label_box: Option<(f64, f64, f64, f64)> = None;
+    if req.is_quadratic_draggable {
+        let a = *base_vars.get("a").unwrap_or(&1.0);
+        let b = *base_vars.get("b").unwrap_or(&0.0);
+        let c = *base_vars.get("c").unwrap_or(&0.0);
+        if a.abs() > 1e-4 {
+            let vx = clean_zero(-b / (2.0 * a));
+            let vy = clean_zero(a * vx * vx + b * vx + c);
+            if vx >= x_min && vx <= x_max && vy >= y_min && vy <= y_max {
+                let svx = to_sx(vx);
+                let svy = to_sy(vy);
+                vertex_screen = Some([r2(svx), r2(svy)]);
+                scene.circle(svx, svy, 8.0, Some("#f97316"), Some("#ffffff"), 2.4);
+                let v_label = format!("I({}; {})", fmt_compact(vx), fmt_compact(vy));
+                let vw = (v_label.len() as f64 * 6.8 + 8.0).clamp(52.0, (plot_w - 8.0).max(52.0));
+                let lx = clamp_f(svx + 10.0, pad_l + 4.0, (pad_l + plot_w - vw - 4.0).max(pad_l + 4.0));
+                let ly = clamp_f(svy - 8.0, pad_t + 14.0, pad_t + plot_h - 6.0);
+                vertex_label_box = Some((lx, ly - 13.0, lx + vw, ly + 4.0));
+                scene.text(
+                    lx,
+                    ly,
+                    v_label,
+                    "#f97316",
+                    Some("bold 11px ui-monospace, monospace"),
+                    None,
+                );
+            }
+        }
+    }
+
+    // Probe point x0, high-accuracy central-difference derivative (h = 1e-6), tangent line, X-ray crosshair & M(x0; y0) tag
+    let x0_val = clean_zero(clamp_f(req.x0, x_min, x_max));
+    let y0_raw = eval_f(x0_val);
+    let y0_val = if y0_raw.is_finite() { clean_zero(y0_raw) } else { f64::NAN };
     let slope_x0 = {
-        let yp = eval_xy(&req.expr, &base_vars, x0_val + h_d, None);
-        let ym = eval_xy(&req.expr, &base_vars, x0_val - h_d, None);
-        let s = (yp - ym) / (2.0 * h_d);
-        if s.is_finite() { s } else { 0.0 }
+        let h_probe = 1e-6_f64;
+        let yp = eval_f(x0_val + h_probe);
+        let ym = eval_f(x0_val - h_probe);
+        let s = if yp.is_finite() && ym.is_finite() {
+            (yp - ym) / (2.0 * h_probe)
+        } else if yp.is_finite() && y0_val.is_finite() {
+            (yp - y0_val) / h_probe
+        } else if ym.is_finite() && y0_val.is_finite() {
+            (y0_val - ym) / h_probe
+        } else {
+            0.0
+        };
+        if s.is_finite() { clean_zero(s) } else { 0.0 }
     };
 
     if y0_val.is_finite() {
@@ -612,48 +816,92 @@ pub fn lab_math_fn_2d3d_frame_json_impl(req_json: &str) -> String {
             2.0,
         );
         scene.circle(px, py, 6.0, Some("#f43f5e"), Some("#ffffff"), 2.0);
-    }
 
-    // Optional draggable quadratic vertex handle I(x_I, y_I)
-    let mut vertex_screen: Option<[f64; 2]> = None;
-    if req.is_quadratic_draggable {
-        let a = *base_vars.get("a").unwrap_or(&1.0);
-        let b = *base_vars.get("b").unwrap_or(&0.0);
-        let c = *base_vars.get("c").unwrap_or(&0.0);
-        if a.abs() > 1e-4 {
-            let vx = -b / (2.0 * a);
-            let vy = a * vx * vx + b * vx + c;
-            if vx >= x_min && vx <= x_max && vy >= y_min && vy <= y_max {
-                let svx = to_sx(vx);
-                let svy = to_sy(vy);
-                vertex_screen = Some([r2(svx), r2(svy)]);
-                scene.circle(svx, svy, 8.0, Some("#f97316"), Some("#ffffff"), 2.4);
-                scene.text(
-                    svx + 10.0,
-                    svy - 8.0,
-                    format!("I({:.2}, {:.2})", vx, vy),
-                    "#f97316",
-                    Some("bold 11px ui-monospace, monospace"),
-                    None,
-                );
+        // Clean compact on-canvas coordinate tag M(x0; y0), clamped inside plot bounds & non-overlapping
+        let tag_text = format!("M({}; {})", fmt_compact(x0_val), fmt_compact(y0_val));
+        let tag_w = (tag_text.len() as f64 * 6.8 + 14.0).clamp(64.0, (plot_w - 8.0).max(64.0));
+        let tag_h = 20.0;
+        let min_tx = pad_l + 4.0;
+        let max_tx = (pad_l + plot_w - tag_w - 4.0).max(min_tx);
+        let min_ty = pad_t + 4.0;
+        let max_ty = (pad_t + plot_h - tag_h - 4.0).max(min_ty);
+
+        let candidates = [
+            (px + 10.0, py - tag_h - 8.0),
+            (px - 10.0 - tag_w, py - tag_h - 8.0),
+            (px + 10.0, py + 10.0),
+            (px - 10.0 - tag_w, py + 10.0),
+        ];
+        let overlaps_vertex = |tx: f64, ty: f64| -> bool {
+            if let Some((vx1, vy1, vx2, vy2)) = vertex_label_box {
+                tx < vx2 + 4.0 && tx + tag_w > vx1 - 4.0 && ty < vy2 + 4.0 && ty + tag_h > vy1 - 4.0
+            } else {
+                false
             }
-        }
+        };
+        let fits_bounds = |tx: f64, ty: f64| -> bool {
+            tx >= min_tx && tx <= max_tx && ty >= min_ty && ty <= max_ty
+        };
+
+        let chosen = candidates
+            .iter()
+            .copied()
+            .find(|&(tx, ty)| fits_bounds(tx, ty) && !overlaps_vertex(tx, ty))
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .copied()
+                    .map(|(tx, ty)| (clamp_f(tx, min_tx, max_tx), clamp_f(ty, min_ty, max_ty)))
+                    .find(|&(tx, ty)| !overlaps_vertex(tx, ty))
+            })
+            .unwrap_or_else(|| {
+                (
+                    clamp_f(candidates[0].0, min_tx, max_tx),
+                    clamp_f(candidates[0].1, min_ty, max_ty),
+                )
+            });
+
+        let (tag_x, tag_y) = chosen;
+        let pill_fill = if req.is_dark {
+            "rgba(15,23,42,0.88)"
+        } else {
+            "rgba(255,255,255,0.92)"
+        };
+        let text_fill = if req.is_dark { "#fda4af" } else { "#be123c" };
+        scene.round_rect(
+            tag_x,
+            tag_y,
+            tag_w,
+            tag_h,
+            6.0,
+            Some(pill_fill),
+            Some("rgba(244,63,94,0.75)"),
+            1.2,
+        );
+        scene.text(
+            tag_x + tag_w * 0.5,
+            tag_y + 13.5,
+            tag_text,
+            text_fill,
+            Some("bold 11px ui-monospace, monospace"),
+            Some("center"),
+        );
     }
 
     scene.hud = Some(json!({
         "viewMode": "2d",
-        "xMin": r2(x_min),
-        "xMax": r2(x_max),
-        "yMin": r2(y_min),
-        "yMax": r2(y_max),
+        "xMin": r2_clean(x_min),
+        "xMax": r2_clean(x_max),
+        "yMin": r2_clean(y_min),
+        "yMax": r2_clean(y_max),
         "padL": pad_l,
         "padR": pad_r,
         "padT": pad_t,
         "padB": pad_b,
-        "x0": r2(x0_val),
-        "y0": if y0_val.is_finite() { json!(r2(y0_val)) } else { Value::Null },
-        "slope": r2(slope_x0),
-        "roots": roots.into_iter().map(r2).collect::<Vec<f64>>(),
+        "x0": r2_clean(x0_val),
+        "y0": if y0_val.is_finite() { json!(r2_clean(y0_val)) } else { Value::Null },
+        "slope": r2_clean(slope_x0),
+        "roots": roots.into_iter().map(r2_clean).collect::<Vec<f64>>(),
         "extrema": extrema,
         "vertexScreen": vertex_screen,
     }));
@@ -761,5 +1009,83 @@ mod tests {
         });
         let vl: Value = serde_json::from_str(&lab_math_fn_2d3d_frame_json_impl(&req_lin.to_string())).unwrap();
         assert_eq!(vl["hud"]["extrema"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn detects_even_multiplicity_tangent_roots_and_exact_probe_values() {
+        // 1. f(x) = x^2 on [-4, 4] at x0 = 2.0 -> root 0, f(2)=4.0, f'(2)=4.0, M(2; 4) tag present, no -0.0
+        let req_sq = json!({
+            "view_mode": "2d",
+            "expr": "a * x^2",
+            "params": { "a": 1.0 },
+            "x_min": -4.0,
+            "x_max": 4.0,
+            "x0": 2.0
+        });
+        let out_sq = lab_math_fn_2d3d_frame_json_impl(&req_sq.to_string());
+        let vsq: Value = serde_json::from_str(&out_sq).unwrap();
+        let roots_sq: Vec<f64> = vsq["hud"]["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect();
+        assert_eq!(roots_sq.len(), 1, "x^2 on [-4, 4] must report 1 tangent root at 0");
+        assert!((roots_sq[0] - 0.0).abs() < 1e-6);
+        assert!(roots_sq[0].is_sign_positive(), "root 0 must not be -0.0");
+        assert!((vsq["hud"]["x0"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+        assert!((vsq["hud"]["y0"].as_f64().unwrap() - 4.0).abs() < 1e-6);
+        assert!((vsq["hud"]["slope"].as_f64().unwrap() - 4.0).abs() < 1e-6);
+        assert!(out_sq.contains("M(2; 4)"), "must render on-canvas M(2; 4) tag");
+
+        // 2. f(x) = -x^2 on [-4, 4] -> tangent root 0
+        let v_neg = serde_json::from_str::<Value>(&lab_math_fn_2d3d_frame_json_impl(
+            &json!({ "view_mode": "2d", "expr": "-x^2", "x_min": -4.0, "x_max": 4.0, "x0": 0.0 }).to_string(),
+        ))
+        .unwrap();
+        let roots_neg: Vec<f64> = v_neg["hud"]["roots"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        assert_eq!(roots_neg.len(), 1);
+        assert!((roots_neg[0] - 0.0).abs() < 1e-6);
+        assert!(v_neg["hud"]["y0"].as_f64().unwrap().is_sign_positive());
+        assert!(v_neg["hud"]["slope"].as_f64().unwrap().is_sign_positive());
+
+        // 3. f(x) = (x - 1)^2 on [-4, 4] -> tangent root 1
+        let v_shift = serde_json::from_str::<Value>(&lab_math_fn_2d3d_frame_json_impl(
+            &json!({ "view_mode": "2d", "expr": "(x - 1)^2", "x_min": -4.0, "x_max": 4.0, "x0": 3.0 }).to_string(),
+        ))
+        .unwrap();
+        let roots_shift: Vec<f64> = v_shift["hud"]["roots"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        assert_eq!(roots_shift.len(), 1);
+        assert!((roots_shift[0] - 1.0).abs() < 1e-2);
+        assert!((v_shift["hud"]["y0"].as_f64().unwrap() - 4.0).abs() < 1e-6);
+        assert!((v_shift["hud"]["slope"].as_f64().unwrap() - 4.0).abs() < 1e-6);
+
+        // 4. f(x) = x^4 on [-4, 4] -> order-4 tangent root 0
+        let v_q4 = serde_json::from_str::<Value>(&lab_math_fn_2d3d_frame_json_impl(
+            &json!({ "view_mode": "2d", "expr": "x^4", "x_min": -4.0, "x_max": 4.0, "x0": 1.0 }).to_string(),
+        ))
+        .unwrap();
+        let roots_q4: Vec<f64> = v_q4["hud"]["roots"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        assert_eq!(roots_q4.len(), 1, "x^4 must collapse to a single root at 0");
+        assert!((roots_q4[0] - 0.0).abs() < 1e-2);
+
+        // 5. f(x) = 1 - cos(x) on [-4, 4] -> tangent root 0; on [-7, 7] -> roots -2pi, 0, 2pi
+        let v_cos = serde_json::from_str::<Value>(&lab_math_fn_2d3d_frame_json_impl(
+            &json!({ "view_mode": "2d", "expr": "1 - cos(x)", "x_min": -4.0, "x_max": 4.0, "x0": 0.0 }).to_string(),
+        ))
+        .unwrap();
+        let roots_cos: Vec<f64> = v_cos["hud"]["roots"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        assert_eq!(roots_cos.len(), 1);
+        assert!((roots_cos[0] - 0.0).abs() < 1e-2);
+
+        // 6. Right endpoint root check: f(x) = x^2 - 4 on [-2, 2] -> roots -2 and 2
+        let v_end = serde_json::from_str::<Value>(&lab_math_fn_2d3d_frame_json_impl(
+            &json!({ "view_mode": "2d", "expr": "x^2 - 4", "x_min": -2.0, "x_max": 2.0, "x0": 0.0 }).to_string(),
+        ))
+        .unwrap();
+        let roots_end: Vec<f64> = v_end["hud"]["roots"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        assert_eq!(roots_end.len(), 2);
+        assert!((roots_end[0] + 2.0).abs() < 1e-2);
+        assert!((roots_end[1] - 2.0).abs() < 1e-2);
     }
 }

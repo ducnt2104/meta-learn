@@ -379,6 +379,109 @@ fn env_from_params(p: &Value) -> EvalEnv {
     }
 }
 
+fn clean_zero(v: f64) -> f64 {
+    if !v.is_finite() || v.abs() < 1e-9 {
+        0.0
+    } else {
+        v
+    }
+}
+
+fn round4_clean(v: f64) -> f64 {
+    clean_zero(round4(v))
+}
+
+fn round6_clean(v: f64) -> f64 {
+    clean_zero(round6(v))
+}
+
+fn bisect_root_f64<F>(lo_in: f64, hi_in: f64, flo_in: f64, eval_at: &F) -> f64
+where
+    F: Fn(f64) -> f64,
+{
+    let mut lo = lo_in;
+    let mut hi = hi_in;
+    let mut flo = flo_in;
+    for _ in 0..32 {
+        let mid = 0.5 * (lo + hi);
+        let fmid = eval_at(mid);
+        if !fmid.is_finite() {
+            break;
+        }
+        if fmid.abs() < 1e-13 {
+            return mid;
+        }
+        if flo * fmid <= 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+            flo = fmid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+fn refine_abs_min_f64<F>(a_in: f64, b_in: f64, eval_at: &F) -> (f64, f64)
+where
+    F: Fn(f64) -> f64,
+{
+    let (mut a, mut b) = if a_in <= b_in {
+        (a_in, b_in)
+    } else {
+        (b_in, a_in)
+    };
+    let inv_phi = 0.6180339887498949_f64;
+    let inv_phi2 = 0.3819660112501051_f64;
+
+    let mut best_x = 0.5 * (a + b);
+    let mut best_y = eval_at(best_x);
+    for &cand in &[a, b] {
+        let y = eval_at(cand);
+        if y.is_finite() && (!best_y.is_finite() || y.abs() < best_y.abs()) {
+            best_x = cand;
+            best_y = y;
+        }
+    }
+    if (b - a).abs() < 1e-12 {
+        return (best_x, best_y);
+    }
+
+    let mut c = a + inv_phi2 * (b - a);
+    let mut d = a + inv_phi * (b - a);
+    let mut fc = eval_at(c);
+    let mut fd = eval_at(d);
+    if fc.is_finite() && fd.is_finite() {
+        for _ in 0..40 {
+            if fc.abs() <= fd.abs() {
+                b = d;
+                d = c;
+                fd = fc;
+                c = a + inv_phi2 * (b - a);
+                fc = eval_at(c);
+                if !fc.is_finite() {
+                    break;
+                }
+            } else {
+                a = c;
+                c = d;
+                fc = fd;
+                d = a + inv_phi * (b - a);
+                fd = eval_at(d);
+                if !fd.is_finite() {
+                    break;
+                }
+            }
+        }
+        let mid = 0.5 * (a + b);
+        let fmid = eval_at(mid);
+        if fmid.is_finite() && (!best_y.is_finite() || fmid.abs() < best_y.abs()) {
+            best_x = mid;
+            best_y = fmid;
+        }
+    }
+    (best_x, best_y)
+}
+
 // ============================================================================
 // Kernel 1: `math_fn_2d_3d`
 // ============================================================================
@@ -508,56 +611,198 @@ pub fn compute_fn_2d_3d(p: &Value) -> Result<Value, String> {
                 if y.is_finite() && y.abs() < 1e5 {
                     y_min = y_min.min(y);
                     y_max = y_max.max(y);
-                    points.push(json!({ "x": round4(x), "y": round4(y) }));
+                    points.push(json!({ "x": round4_clean(x), "y": round4_clean(y) }));
                 } else {
-                    points.push(json!({ "x": round4(x), "y": Value::Null }));
+                    points.push(json!({ "x": round4_clean(x), "y": Value::Null }));
                 }
             }
 
-            // Detect real roots via sign change + bisection
-            let mut roots = Vec::new();
+            let y_span = if y_min.is_finite() && y_max.is_finite() {
+                (y_max - y_min).abs().max(1.0)
+            } else {
+                10.0
+            };
+            let jump_limit = y_span * 0.7;
+            let dx_sample = (x_max - x_min) / ((samples - 1).max(1) as f64);
+            let tangent_root_tol = 1e-3 * (1.0 + y_span * 1e-2);
+
+            // Detect local extrema (plateau-aware + golden-section refinement)
+            let flat_eps = 1e-9_f64 * (1.0 + y_span);
+            let inv_phi = 0.6180339887498949_f64;
+            let inv_phi2 = 0.3819660112501051_f64;
+            let mut extrema_raw: Vec<(&'static str, f64, f64)> = Vec::new();
+            let mut idx = 1usize;
+            while idx + 1 < samples {
+                let y_cur = ys[idx];
+                if !y_cur.is_finite() || y_cur.abs() >= 1e4 {
+                    idx += 1;
+                    continue;
+                }
+                let mut end = idx;
+                while end + 1 < samples - 1
+                    && ys[end + 1].is_finite()
+                    && (ys[end + 1] - y_cur).abs() <= flat_eps
+                {
+                    end += 1;
+                }
+                let y_before = ys[idx - 1];
+                let y_after = ys[end + 1];
+                if y_before.is_finite()
+                    && y_after.is_finite()
+                    && (y_cur - y_before).abs() < jump_limit
+                    && (y_cur - y_after).abs() < jump_limit
+                {
+                    let is_max = y_cur > y_before + flat_eps && y_cur > y_after + flat_eps;
+                    let is_min = y_cur < y_before - flat_eps && y_cur < y_after - flat_eps;
+                    if is_max || is_min {
+                        let mut a = xs[idx - 1];
+                        let mut b = xs[end + 1];
+                        let mut c = a + inv_phi2 * (b - a);
+                        let mut d = a + inv_phi * (b - a);
+                        let mut fc = eval_at(c);
+                        let mut fd = eval_at(d);
+                        let mut ok = fc.is_finite() && fd.is_finite();
+                        if ok {
+                            for _ in 0..36 {
+                                let pick_left = if is_min { fc < fd } else { fc > fd };
+                                if pick_left {
+                                    b = d;
+                                    d = c;
+                                    fd = fc;
+                                    c = a + inv_phi2 * (b - a);
+                                    fc = eval_at(c);
+                                    if !fc.is_finite() {
+                                        ok = false;
+                                        break;
+                                    }
+                                } else {
+                                    a = c;
+                                    c = d;
+                                    fc = fd;
+                                    d = a + inv_phi * (b - a);
+                                    fd = eval_at(d);
+                                    if !fd.is_finite() {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if ok {
+                            let x_star = clean_zero(0.5 * (a + b));
+                            let y_star = eval_at(x_star);
+                            if y_star.is_finite()
+                                && (y_star - y_before).abs() < jump_limit
+                                && (y_star - y_after).abs() < jump_limit
+                            {
+                                let is_dup = extrema_raw
+                                    .last()
+                                    .map(|prev| (prev.1 - x_star).abs() <= 0.04)
+                                    .unwrap_or(false);
+                                if !is_dup {
+                                    extrema_raw.push((
+                                        if is_max { "local_max" } else { "local_min" },
+                                        x_star,
+                                        clean_zero(y_star),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                idx = end + 1;
+            }
+
+            // Detect real roots via sign change + bisection + endpoint check + even-multiplicity tangent roots
+            let mut raw_roots: Vec<f64> = Vec::new();
             for i in 0..(samples - 1) {
                 let (y0, y1) = (ys[i], ys[i + 1]);
-                if y0.is_finite() && y1.is_finite() && y0.abs() < 1e4 && y1.abs() < 1e4 {
-                    if y0.abs() < 1e-7 {
-                        roots.push(round4(xs[i]));
-                    } else if y0 * y1 < 0.0 {
-                        let mut lo = xs[i];
-                        let mut hi = xs[i + 1];
-                        let mut flo = y0;
-                        for _ in 0..24 {
-                            let mid = 0.5 * (lo + hi);
-                            let fmid = eval_at(mid);
-                            if !fmid.is_finite() {
-                                break;
-                            }
-                            if flo * fmid <= 0.0 {
-                                hi = mid;
+                if y0.is_finite()
+                    && y1.is_finite()
+                    && y0.abs() < 1e4
+                    && y1.abs() < 1e4
+                    && (y1 - y0).abs() < jump_limit
+                {
+                    if y0 * y1 < 0.0 {
+                        raw_roots.push(bisect_root_f64(xs[i], xs[i + 1], y0, &eval_at));
+                    } else if y0.abs() < 1e-4 {
+                        let left_ok = i == 0
+                            || !ys[i - 1].is_finite()
+                            || y0.abs() <= ys[i - 1].abs() + 1e-12;
+                        let right_ok = y0.abs() <= y1.abs() + 1e-12;
+                        if left_ok && right_ok {
+                            let left_x = if i > 0 { xs[i - 1] } else { xs[i] };
+                            let (rx, ry) = refine_abs_min_f64(left_x, xs[i + 1], &eval_at);
+                            if ry.is_finite() && ry.abs() <= y0.abs() {
+                                raw_roots.push(rx);
                             } else {
-                                lo = mid;
-                                flo = fmid;
+                                raw_roots.push(xs[i]);
                             }
-                        }
-                        let r = round4(0.5 * (lo + hi));
-                        if roots.last().is_none_or(|&prev: &f64| (prev - r).abs() > 1e-3) {
-                            roots.push(r);
                         }
                     }
                 }
             }
 
-            // Detect local extrema
-            let mut extrema = Vec::new();
-            for i in 1..(samples - 1) {
-                let (a, m, b) = (ys[i - 1], ys[i], ys[i + 1]);
-                if a.is_finite() && m.is_finite() && b.is_finite() {
-                    if m > a && m >= b && (m - a) > 1e-6 {
-                        extrema.push(json!({ "kind": "local_max", "x": round4(xs[i]), "y": round4(m) }));
-                    } else if m < a && m <= b && (a - m) > 1e-6 {
-                        extrema.push(json!({ "kind": "local_min", "x": round4(xs[i]), "y": round4(m) }));
+            // Right endpoint check (x = x_max)
+            if samples >= 2 {
+                let x_last = xs[samples - 1];
+                let y_last = ys[samples - 1];
+                let y_prev = ys[samples - 2];
+                if y_last.is_finite()
+                    && y_last.abs() < 1e-4
+                    && (!y_prev.is_finite() || y_last.abs() <= y_prev.abs() + 1e-12)
+                {
+                    let (rx, ry) = refine_abs_min_f64(xs[samples - 2], x_last, &eval_at);
+                    if ry.is_finite() && ry.abs() <= y_last.abs() && ry.abs() < 1e-4 {
+                        raw_roots.push(rx);
+                    } else {
+                        raw_roots.push(x_last);
                     }
                 }
             }
+
+            // Tangent / even-multiplicity root pass over detected local extrema
+            for &(_, ex, ey) in &extrema_raw {
+                let y_at_e = eval_at(ex);
+                let near_zero = (y_at_e.is_finite() && y_at_e.abs() <= tangent_root_tol)
+                    || ey.abs() <= tangent_root_tol;
+                if near_zero {
+                    let lo = (ex - dx_sample * 1.5).max(x_min);
+                    let hi = (ex + dx_sample * 1.5).min(x_max);
+                    let (rx, ry) = refine_abs_min_f64(lo, hi, &eval_at);
+                    if ry.is_finite() && ry.abs() <= tangent_root_tol {
+                        raw_roots.push(clean_zero(rx));
+                    } else if y_at_e.is_finite() && y_at_e.abs() <= tangent_root_tol {
+                        raw_roots.push(clean_zero(ex));
+                    }
+                }
+            }
+
+            // Sort, deduplicate within 0.05 (keeping best |f(r)|), clean -0.0
+            raw_roots.sort_by(|a, b| a.total_cmp(b));
+            let mut roots_dedup: Vec<f64> = Vec::new();
+            for r in raw_roots {
+                let rc = clean_zero(r);
+                if let Some(last) = roots_dedup.last_mut() {
+                    if (rc - *last).abs() <= 0.05 {
+                        let f_new = eval_at(rc).abs();
+                        let f_old = eval_at(*last).abs();
+                        if f_new.is_finite() && (!f_old.is_finite() || f_new < f_old) {
+                            *last = rc;
+                        }
+                        continue;
+                    }
+                }
+                roots_dedup.push(rc);
+            }
+            let roots: Vec<f64> = roots_dedup.into_iter().map(round4_clean).collect();
+
+            let extrema: Vec<Value> = extrema_raw
+                .into_iter()
+                .map(|(kind, x, y)| {
+                    json!({ "kind": kind, "x": round4_clean(x), "y": round4_clean(y) })
+                })
+                .collect();
 
             let y_intercept = eval_at(0.0);
             Ok(json!({
@@ -566,9 +811,9 @@ pub fn compute_fn_2d_3d(p: &Value) -> Result<Value, String> {
                 "points": points,
                 "roots": roots,
                 "extrema": extrema,
-                "y_intercept": if y_intercept.is_finite() { json!(round4(y_intercept)) } else { Value::Null },
-                "y_min": round4(if y_min.is_finite() { y_min } else { 0.0 }),
-                "y_max": round4(if y_max.is_finite() { y_max } else { 0.0 })
+                "y_intercept": if y_intercept.is_finite() { json!(round4_clean(y_intercept)) } else { Value::Null },
+                "y_min": round4_clean(if y_min.is_finite() { y_min } else { 0.0 }),
+                "y_max": round4_clean(if y_max.is_finite() { y_max } else { 0.0 })
             }))
         }
     }
@@ -1124,22 +1369,22 @@ pub fn compute_calculus(p: &Value) -> Result<Value, String> {
 
     Ok(json!({
         "expr": expr_str,
-        "x0": round4(x0),
-        "f_x0": round6(fx0),
-        "f_prime_x0": round6(df1),
-        "f_double_prime_x0": round6(df2),
-        "curvature": round6(curvature),
-        "tangent_intercept": round6(fx0 - df1 * x0),
+        "x0": round4_clean(x0),
+        "f_x0": round6_clean(fx0),
+        "f_prime_x0": round6_clean(df1),
+        "f_double_prime_x0": round6_clean(df2),
+        "curvature": round6_clean(curvature),
+        "tangent_intercept": round6_clean(fx0 - df1 * x0),
         "integral": {
-            "a": round4(a),
-            "b": round4(b),
+            "a": round4_clean(a),
+            "b": round4_clean(b),
             "subintervals": n,
-            "left_riemann": round6(left_sum),
-            "right_riemann": round6(right_sum),
-            "midpoint": round6(mid_sum),
-            "trapezoid": round6(trap_sum),
-            "simpson": round6(simp_sum),
-            "est_error": round6((simp_sum - trap_sum).abs())
+            "left_riemann": round6_clean(left_sum),
+            "right_riemann": round6_clean(right_sum),
+            "midpoint": round6_clean(mid_sum),
+            "trapezoid": round6_clean(trap_sum),
+            "simpson": round6_clean(simp_sum),
+            "est_error": round6_clean((simp_sum - trap_sum).abs())
         },
         "bars": bars,
         "curve": curve
@@ -1688,6 +1933,92 @@ mod tests {
 
         let f32_3d = eval_f32_fn_2d_3d(&json!({ "mode": "3d", "grid_x": 8, "grid_y": 8 }));
         assert_eq!(f32_3d.len(), 8 * 8 * 6);
+    }
+
+    #[test]
+    fn math_fn_2d_detects_even_multiplicity_tangent_roots() {
+        // f(x) = x^2 on [-4, 4] with even samples = 240 -> root 0 and extremum (0, 0)
+        let r_sq = compute_fn_2d_3d(&json!({
+            "mode": "2d",
+            "expr": "x^2",
+            "x_min": -4.0,
+            "x_max": 4.0,
+            "samples": 240
+        }))
+        .unwrap();
+        let roots_sq: Vec<f64> = r_sq["roots"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(roots_sq.len(), 1);
+        assert!((roots_sq[0] - 0.0).abs() < 1e-4);
+        assert!(roots_sq[0].is_sign_positive());
+        let ext_sq = r_sq["extrema"].as_array().unwrap();
+        assert_eq!(ext_sq.len(), 1);
+        assert_eq!(ext_sq[0]["kind"], "local_min");
+        assert!((ext_sq[0]["x"].as_f64().unwrap() - 0.0).abs() < 1e-3);
+
+        // f(x) = -x^2 on [-4, 4] -> root 0, local_max at 0
+        let r_neg = compute_fn_2d_3d(&json!({
+            "mode": "2d",
+            "expr": "-x^2",
+            "x_min": -4.0,
+            "x_max": 4.0,
+            "samples": 240
+        }))
+        .unwrap();
+        let roots_neg: Vec<f64> = r_neg["roots"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(roots_neg.len(), 1);
+        assert!((roots_neg[0] - 0.0).abs() < 1e-4);
+        assert_eq!(r_neg["extrema"][0]["kind"], "local_max");
+
+        // f(x) = (x - 1)^2 on [-4, 4] -> root 1
+        let r_shift = compute_fn_2d_3d(&json!({
+            "mode": "2d",
+            "expr": "(x - 1)^2",
+            "x_min": -4.0,
+            "x_max": 4.0,
+            "samples": 240
+        }))
+        .unwrap();
+        let roots_shift: Vec<f64> = r_shift["roots"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(roots_shift.len(), 1);
+        assert!((roots_shift[0] - 1.0).abs() < 1e-3);
+
+        // f(x) = x^4 on [-4, 4] -> root 0
+        let r_q4 = compute_fn_2d_3d(&json!({
+            "mode": "2d",
+            "expr": "x^4",
+            "x_min": -4.0,
+            "x_max": 4.0,
+            "samples": 240
+        }))
+        .unwrap();
+        let roots_q4: Vec<f64> = r_q4["roots"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(roots_q4.len(), 1);
+        assert!((roots_q4[0] - 0.0).abs() < 1e-3);
+
+        // f(x) = 1 - cos(x) on [-4, 4] -> root 0
+        let r_cos = compute_fn_2d_3d(&json!({
+            "mode": "2d",
+            "expr": "1 - cos(x)",
+            "x_min": -4.0,
+            "x_max": 4.0,
+            "samples": 240
+        }))
+        .unwrap();
+        let roots_cos: Vec<f64> = r_cos["roots"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(roots_cos.len(), 1);
+        assert!((roots_cos[0] - 0.0).abs() < 1e-3);
+
+        // f(x) = x^2 at x0 = 2.0 in calculus kernel -> f(2) = 4.0, f'(2) = 4.0
+        let calc_sq = compute_calculus(&json!({
+            "expr": "x^2",
+            "x0": 2.0,
+            "a_bound": 0.0,
+            "b_bound": 2.0,
+            "subintervals": 20
+        }))
+        .unwrap();
+        assert!((calc_sq["f_x0"].as_f64().unwrap() - 4.0).abs() < 1e-6);
+        assert!((calc_sq["f_prime_x0"].as_f64().unwrap() - 4.0).abs() < 1e-6);
     }
 
     #[test]
