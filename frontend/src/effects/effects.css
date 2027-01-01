@@ -1009,9 +1009,259 @@ html[data-low-spec='true'][data-ui-effect] .btn-accent::after {
   .ml-frame-spin,
   .ml-frame-spin-slow,
   .ml-frame-pulse,
-  .ml-badge-shimmer::after {
+  .ml-badge-shimmer::after,
+  .ml-v8-orbit-cw,
+  .ml-v8-orbit-ccw,
+  .ml-v8-sheen-sweep,
+  .ml-v8-float-star,
+  .ml-v8-breathe,
+  .ml-v8-wing-glide,
+  .ml-v8-gear-spin,
+  .ml-v8-title-shimmer::after,
+  .ml-v8-chat-sheen::after {
     animation: none !important;
   }
+}
+
+/* =====================================================================
+   8. v8.0 HAND-CRAFTED 60FPS AVATAR FRAMES, BADGES, TITLES & CHAT SURFACES
+   GPU-composited transform & opacity only — crisp architectural craft.
+   ===================================================================== */
+@keyframes ml-v8-orbit-kf {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ml-v8-orbit-rev-kf {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes ml-v8-breathe-kf {
+  0%,
+  100% {
+    opacity: 0.86;
+    transform: scale(0.992);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.018);
+  }
+}
+
+@keyframes ml-v8-wing-kf {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.032, 0.985);
+  }
+}
+
+@keyframes ml-v8-float-star-kf {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: translate3d(0, 0, 0) scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(0, -2.5px, 0) scale(1.18);
+  }
+}
+
+.ml-v8-avatar-root {
+  isolation: isolate;
+  contain: layout style;
+}
+
+.ml-v8-frame-svg {
+  overflow: visible;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.ml-v8-orbit-cw {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ml-v8-orbit-kf var(--ml-v8-orbit-dur, 16s) linear infinite;
+}
+
+.ml-v8-orbit-ccw {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ml-v8-orbit-rev-kf var(--ml-v8-orbit-rev-dur, 20s) linear infinite;
+}
+
+.ml-v8-gear-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ml-v8-orbit-kf 12s linear infinite;
+}
+
+.ml-v8-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ml-v8-breathe-kf 3.8s ease-in-out infinite;
+}
+
+.ml-v8-wing-glide {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ml-v8-wing-kf 4.2s ease-in-out infinite;
+}
+
+.ml-v8-float-star {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ml-v8-float-star-kf 2.8s ease-in-out infinite;
+}
+
+.ml-v8-sheen-sweep {
+  position: relative;
+  overflow: hidden;
+}
+
+.ml-v8-sheen-sweep::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  background: linear-gradient(
+    112deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.36) 50%,
+    transparent 66%
+  );
+  transform: translateX(-140%) skewX(-18deg);
+  animation: ml-shimmer-sweep 4.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Curated v8 Titles — Clean Editorial / Metallic / Shimmer Pills */
+.ml-v8-title-pill {
+  position: relative;
+  overflow: hidden;
+  border-width: 1px;
+  border-style: solid;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+  transition: transform 160ms ease, box-shadow 180ms ease;
+}
+
+.ml-v8-title-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    108deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.34) 50%,
+    transparent 70%
+  );
+  transform: translateX(-150%) skewX(-18deg);
+  animation: ml-shimmer-sweep 4.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Curated v8 Chat Frame Surfaces — Distinct Patterns, Crisp Contrast */
+.ml-v8-chat-frame {
+  position: relative;
+  overflow: hidden;
+}
+
+.ml-v8-chat-ruled::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    180deg,
+    transparent,
+    transparent 21px,
+    rgba(180, 83, 9, 0.1) 21px,
+    rgba(180, 83, 9, 0.1) 22px
+  );
+  pointer-events: none;
+}
+
+.ml-v8-chat-hud::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 12px;
+  background:
+    linear-gradient(90deg, var(--ml-chat-accent, #22d3ee) 10px, transparent 10px) 0 0 / 100% 1.5px no-repeat,
+    linear-gradient(180deg, var(--ml-chat-accent, #22d3ee) 10px, transparent 10px) 0 0 / 1.5px 100% no-repeat,
+    linear-gradient(270deg, var(--ml-chat-accent, #22d3ee) 10px, transparent 10px) 100% 100% / 100% 1.5px no-repeat,
+    linear-gradient(0deg, var(--ml-chat-accent, #22d3ee) 10px, transparent 10px) 100% 100% / 1.5px 100% no-repeat;
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.ml-v8-chat-royal::before {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 13px;
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  pointer-events: none;
+}
+
+.ml-v8-chat-stars::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle at 14% 24%, rgba(255, 255, 255, 0.7) 1px, transparent 1.5px),
+    radial-gradient(circle at 82% 28%, rgba(167, 139, 250, 0.8) 1.2px, transparent 1.8px),
+    radial-gradient(circle at 68% 78%, rgba(56, 189, 248, 0.75) 1px, transparent 1.5px),
+    radial-gradient(circle at 28% 76%, rgba(255, 255, 255, 0.55) 1px, transparent 1.4px);
+  pointer-events: none;
+}
+
+.ml-v8-chat-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    112deg,
+    transparent 32%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 68%
+  );
+  transform: translateX(-140%) skewX(-18deg);
+  animation: ml-shimmer-sweep 5.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+html[data-reduce-motion='true'] .ml-v8-orbit-cw,
+html[data-reduce-motion='true'] .ml-v8-orbit-ccw,
+html[data-reduce-motion='true'] .ml-v8-gear-spin,
+html[data-reduce-motion='true'] .ml-v8-breathe,
+html[data-reduce-motion='true'] .ml-v8-wing-glide,
+html[data-reduce-motion='true'] .ml-v8-float-star,
+html[data-reduce-motion='true'] .ml-v8-sheen-sweep::after,
+html[data-reduce-motion='true'] .ml-v8-title-shimmer::after,
+html[data-reduce-motion='true'] .ml-v8-chat-sheen::after,
+html[data-low-spec='true'] .ml-v8-orbit-cw,
+html[data-low-spec='true'] .ml-v8-orbit-ccw,
+html[data-low-spec='true'] .ml-v8-gear-spin,
+html[data-low-spec='true'] .ml-v8-breathe,
+html[data-low-spec='true'] .ml-v8-wing-glide,
+html[data-low-spec='true'] .ml-v8-float-star,
+html[data-low-spec='true'] .ml-v8-sheen-sweep::after,
+html[data-low-spec='true'] .ml-v8-title-shimmer::after,
+html[data-low-spec='true'] .ml-v8-chat-sheen::after {
+  animation: none !important;
 }
 
 @media print {

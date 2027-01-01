@@ -48,15 +48,17 @@ import { useEconomy, type EconomyEffectToggles } from '@/contexts/EconomyContext
 import { useGraphics } from '@/contexts/GraphicsContext';
 import {
   BORDER_RADIUS_OPTIONS,
+  CURATED_LEARNING_THEMES,
   FONT_SCALE_OPTIONS,
   THEME_CATALOG,
   THEME_CATEGORY_LABELS,
+  isCuratedThemeActive,
   useTheme,
   type FontFamilyOption,
   type ThemeCategory,
 } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
-import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
+import { UserAvatarWithFrame, UserBadgeTitle } from '@/effects/AvatarRenderer';
 import { pruneExpiredAiCache } from '@/lib/aiLocalCache';
 import {
   getLocalAiMode,
@@ -155,13 +157,24 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, isAuthenticated, updateProfile } = useAuth();
-  const { settings, persistedTheme, isSystemTheme, setColorMode, updateSettings, setBorderRadius, resetSettings } = useTheme();
+  const {
+    settings,
+    activeTheme,
+    persistedTheme,
+    isSystemTheme,
+    setThemeId,
+    setColorMode,
+    updateSettings,
+    setBorderRadius,
+    resetSettings,
+  } = useTheme();
   const {
     wallet,
     syncStatus,
     pendingCount,
     syncNow,
     isThemeOwned,
+    getItemTier,
     equipItem,
     effectToggles,
     updateEffectToggles,
@@ -367,6 +380,11 @@ export function SettingsPage() {
   };
 
   const ownedThemesCount = THEME_CATALOG.filter((t) => t.free || isThemeOwned(t.id)).length;
+  const equippedFrameTier = wallet.equipped.avatar_frame
+    ? getItemTier(wallet.equipped.avatar_frame)
+    : 1;
+  const equippedBadgeTier = wallet.equipped.badge ? getItemTier(wallet.equipped.badge) : 1;
+  const equippedTitleTier = wallet.equipped.title ? getItemTier(wallet.equipped.title) : 1;
 
   return (
     <Layout>
@@ -433,22 +451,28 @@ export function SettingsPage() {
           <div className="space-y-6">
             <section className="card flex flex-wrap items-center justify-between gap-4 p-5">
               <div className="flex items-center gap-3.5">
-                <AvatarRenderer
+                <UserAvatarWithFrame
                   size={60}
                   avatarId={wallet.equipped.avatar}
                   frameId={wallet.equipped.avatar_frame}
+                  frameTier={equippedFrameTier}
+                  tier={equippedFrameTier}
                   customAvatarUrl={wallet.equipped.custom_avatar_url}
                   showFrame={effectToggles.avatarFrames}
+                  name={user?.full_name || 'Hồ sơ của bạn'}
                   alt={user?.full_name || 'Hồ sơ của bạn'}
                 />
                 <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-1.5">
-                    <p className="truncate text-base font-bold text-ink">
-                      {user?.full_name || 'Chưa đăng nhập'}
-                    </p>
-                    <BadgeRenderer badgeId={wallet.equipped.badge} size={20} />
-                  </div>
-                  <TitleRenderer titleId={wallet.equipped.title} size="sm" />
+                  <p className="truncate text-base font-bold text-ink">
+                    {user?.full_name || 'Chưa đăng nhập'}
+                  </p>
+                  <UserBadgeTitle
+                    badgeId={wallet.equipped.badge}
+                    titleId={wallet.equipped.title}
+                    badgeTier={equippedBadgeTier}
+                    titleTier={equippedTitleTier}
+                    size="sm"
+                  />
                   <p className="text-xs text-ink-muted">
                     Số dư: <strong className="font-mono text-ink">{formatNumber(wallet.balance)} MLC</strong>
                   </p>
@@ -572,8 +596,121 @@ export function SettingsPage() {
         {/* TAB 2: Giao diện & Kho đồ đã sở hữu */}
         {activeTab === 'appearance' && (
           <div className="space-y-6">
+            {/* 5 Curated Learning Themes — Primary Theme Switcher */}
+            <section className="card space-y-4 p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
+                    <Palette className="h-4 w-4 text-accent-600" />
+                    Chủ đề học tập tuyển chọn
+                  </h2>
+                  <p className="mt-0.5 text-xs text-ink-muted">
+                    5 bảng màu học thuật tối ưu độ tương phản và bảo vệ mắt — chuyển đổi tức thì không cần tải lại trang.
+                  </p>
+                </div>
+                <div className="inline-flex rounded-xl border border-line bg-surface-muted/50 p-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setColorMode('system')}
+                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                      isSystemTheme
+                        ? 'bg-accent-600 text-white shadow-sm'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    Theo hệ thống
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setThemeId('academic_paper')}
+                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                      !isSystemTheme && isCuratedThemeActive(activeTheme, 'academic_paper')
+                        ? 'bg-accent-600 text-white shadow-sm'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    Sáng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setThemeId('midnight_focus')}
+                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                      !isSystemTheme && isCuratedThemeActive(activeTheme, 'midnight_focus')
+                        ? 'bg-accent-600 text-white shadow-sm'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    Tối
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {CURATED_LEARNING_THEMES.map((item) => {
+                  const active = !isSystemTheme && isCuratedThemeActive(activeTheme, item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-theme-choice={item.id}
+                      aria-pressed={active}
+                      onClick={() => setThemeId(item.id)}
+                      className={`flex flex-col items-start gap-2.5 rounded-2xl border p-3.5 text-left transition-colors ${
+                        active
+                          ? 'border-accent-600 bg-accent-500/15 ring-1 ring-accent-500/35'
+                          : 'border-line bg-surface hover:border-line-strong hover:bg-surface-muted'
+                      }`}
+                    >
+                      {/* Mini UI Preview Box */}
+                      <div
+                        className="flex h-16 w-full flex-col justify-between rounded-xl border border-line-strong p-2.5"
+                        style={{ backgroundColor: item.swatches[0] }}
+                        aria-hidden="true"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className="h-3 w-1/2 rounded-md"
+                            style={{ backgroundColor: item.swatches[1] }}
+                          />
+                          <div
+                            className="h-3 w-6 rounded-full"
+                            style={{ backgroundColor: item.swatches[2] }}
+                          />
+                        </div>
+                        <div
+                          className="flex items-center justify-between rounded-lg px-2 py-1.5"
+                          style={{ backgroundColor: item.swatches[1] }}
+                        >
+                          <span
+                            className="h-1.5 w-14 rounded-full opacity-80"
+                            style={{ backgroundColor: item.isDark ? '#F8FAFC' : '#1E2430' }}
+                          />
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: item.swatches[2] }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-ink">{item.label}</p>
+                        {active ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                            <Check className="h-3 w-3" /> Đang dùng
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-medium text-ink-muted">Miễn phí</span>
+                        )}
+                      </div>
+                      <p className="text-xs leading-relaxed text-ink-muted">{item.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
             {/* Ultra-Smooth Battery Saver Toggle */}
-            <section className="card border-accent-500/35 bg-accent-50/40 p-5 dark:bg-accent-950/25">
+            <section className="card border-accent-500/35 bg-accent-500/10 p-5">
               <label className="flex cursor-pointer flex-wrap items-center justify-between gap-4">
                 <div className="flex items-start gap-3">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent-600 text-white shadow-sm">
@@ -587,7 +724,7 @@ export function SettingsPage() {
                       Ưu tiên phản hồi nhanh tức thì, tắt hạt nền và kính mờ nặng nhưng vẫn giữ trọn bảng màu sắc nét.
                     </p>
                     {autoThrottled && !ultraSmoothMode && (
-                      <p className="mt-1 text-[11px] font-semibold text-accent-700 dark:text-accent-300">
+                      <p className="mt-1 text-[11px] font-semibold text-accent-600">
                         Bộ bảo vệ hiệu năng tự động đang giảm nhẹ hiệu ứng nền để máy chạy êm hơn.
                       </p>
                     )}
@@ -603,64 +740,17 @@ export function SettingsPage() {
               </label>
             </section>
 
-            {/* Auto System Light/Dark Mode Selector (Zero-FOUC) */}
-            <section className="card space-y-3 p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold text-ink">Chế độ Sáng / Tối tự động</h2>
-                  <p className="mt-0.5 text-xs text-ink-muted">
-                    Mặc định đồng bộ tức thì theo hệ điều hành của bạn và chuyển mượt mà khi thiết bị đổi chế độ ngày/đêm.
-                  </p>
-                </div>
-                <div className="inline-flex rounded-xl border border-line bg-surface-muted/50 p-1 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setColorMode('system')}
-                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
-                      isSystemTheme
-                        ? 'bg-accent-600 text-white shadow-sm'
-                        : 'text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    Tự động theo hệ thống
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setColorMode('light')}
-                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
-                      !isSystemTheme && persistedTheme === 'light'
-                        ? 'bg-accent-600 text-white shadow-sm'
-                        : 'text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    Sáng
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setColorMode('dark')}
-                    className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
-                      !isSystemTheme && persistedTheme === 'dark'
-                        ? 'bg-accent-600 text-white shadow-sm'
-                        : 'text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    Tối
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* 5-Tier Adaptive Graphics & Live FPS Preview */}
+            {/* 5-Tier Adaptive Graphics & Live Preview */}
             <GraphicsTierPanel />
 
             <section className="card space-y-5 p-5 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
-                    <Palette className="h-4 w-4 text-accent-600" /> Kho giao diện ({ownedThemesCount}/{THEME_CATALOG.length} đã sở hữu)
+                    <Palette className="h-4 w-4 text-accent-600" /> Kho giao diện mở rộng ({ownedThemesCount}/{THEME_CATALOG.length} đã sở hữu)
                   </h2>
                   <p className="mt-0.5 text-xs text-ink-muted">
-                    Chỉ những chủ đề bạn đã sở hữu mới có thể kích hoạt và lưu. Chủ đề đang khóa cần mở khóa tại Cửa hàng.
+                    Các bộ chủ đề đặc biệt theo mùa và phong cách nghệ thuật mở khóa từ Cửa hàng.
                   </p>
                 </div>
                 <Link to="/shop?tab=themes" className="btn-secondary text-xs">
@@ -694,10 +784,10 @@ export function SettingsPage() {
                             }}
                             className={`flex flex-col items-start gap-2 rounded-xl border p-3.5 text-left transition-colors ${
                               active
-                                ? 'border-accent-600 bg-accent-50/70 dark:bg-accent-950/40'
+                                ? 'border-accent-600 bg-accent-500/15'
                                 : owned
                                 ? 'border-line bg-surface hover:bg-surface-muted'
-                                : 'border-dashed border-line bg-surface-muted/35 opacity-85 hover:border-amber-400/70'
+                                : 'border-dashed border-line bg-surface-muted/35 opacity-85 hover:border-status-warning/70'
                             }`}
                           >
                             <div className="flex w-full items-center justify-between gap-2">
@@ -705,7 +795,7 @@ export function SettingsPage() {
                                 {item.swatches.map((hex, i) => (
                                   <span
                                     key={i}
-                                    className="h-4 w-4 rounded-full border border-black/15"
+                                    className="h-4 w-4 rounded-full border border-line-strong"
                                     style={{ backgroundColor: hex }}
                                   />
                                 ))}
@@ -715,7 +805,7 @@ export function SettingsPage() {
                                   <Check className="h-3.5 w-3.5" /> Đang dùng
                                 </span>
                               ) : !owned ? (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-status-warning/15 px-2 py-0.5 font-mono text-[11px] font-bold text-status-warning">
                                   <Lock className="h-3 w-3" />
                                   {item.coinPrice} MLC
                                 </span>
@@ -765,61 +855,61 @@ export function SettingsPage() {
                       type="button"
                       onClick={() => updateSettings({ fontScale: opt.id })}
                       className={`rounded-xl border p-3 text-left transition-colors ${
+                      active
+                        ? 'border-accent-600 bg-accent-500/15 text-ink'
+                        : 'border-line text-ink-secondary hover:bg-surface-muted'
+                    }`}
+                  >
+                    <p className="text-sm font-semibold">{opt.label}</p>
+                    <p className="mt-0.5 font-mono text-[11px] text-ink-muted">{opt.hint}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {FONT_OPTIONS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => updateSettings({ fontFamily: f.id })}
+                  className={`rounded-xl border p-3 text-left transition-colors ${
+                    settings.fontFamily === f.id
+                      ? 'border-accent-600 bg-accent-500/15'
+                      : 'border-line hover:bg-surface-muted'
+                  }`}
+                >
+                  <p className="text-xs font-semibold text-ink">{f.label}</p>
+                  <p className="text-[11px] text-ink-muted">{f.sample}</p>
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-2 border-t border-line pt-4">
+              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <Square className="h-3.5 w-3.5" /> Độ bo góc
+              </p>
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                {BORDER_RADIUS_OPTIONS.map((opt) => {
+                  const active = settings.borderRadius === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setBorderRadius(opt.id)}
+                      className={`rounded-xl border p-3 text-left transition-colors ${
                         active
-                          ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
+                          ? 'border-accent-600 bg-accent-500/15 text-ink'
                           : 'border-line text-ink-secondary hover:bg-surface-muted'
                       }`}
                     >
                       <p className="text-sm font-semibold">{opt.label}</p>
-                      <p className="mt-0.5 font-mono text-[11px] opacity-80">{opt.hint}</p>
+                      <p className="mt-0.5 text-[11px] text-ink-muted">{opt.hint}</p>
                     </button>
                   );
                 })}
               </div>
-
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                {FONT_OPTIONS.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => updateSettings({ fontFamily: f.id })}
-                    className={`rounded-xl border p-3 text-left transition-colors ${
-                      settings.fontFamily === f.id
-                        ? 'border-accent-600 bg-accent-50/70 dark:bg-accent-950/40'
-                        : 'border-line hover:bg-surface-muted'
-                    }`}
-                  >
-                    <p className="text-xs font-semibold text-ink">{f.label}</p>
-                    <p className="text-[11px] text-ink-muted">{f.sample}</p>
-                  </button>
-                ))}
-              </div>
-
-              <div className="space-y-2 border-t border-line pt-4">
-                <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                  <Square className="h-3.5 w-3.5" /> Độ bo góc
-                </p>
-                <div className="grid gap-2.5 sm:grid-cols-3">
-                  {BORDER_RADIUS_OPTIONS.map((opt) => {
-                    const active = settings.borderRadius === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setBorderRadius(opt.id)}
-                        className={`rounded-xl border p-3 text-left transition-colors ${
-                          active
-                            ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
-                            : 'border-line text-ink-secondary hover:bg-surface-muted'
-                        }`}
-                      >
-                        <p className="text-sm font-semibold">{opt.label}</p>
-                        <p className="mt-0.5 text-[11px] opacity-80">{opt.hint}</p>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+            </div>
             </section>
 
             {/* Effects Layer Controls */}
@@ -1003,7 +1093,7 @@ export function SettingsPage() {
               </div>
 
               {user?.role === 'ADMIN' && (
-                <div className="flex items-center justify-between rounded-xl border border-accent-300/60 bg-accent-50/40 p-4 text-xs dark:border-accent-800/60 dark:bg-accent-950/30">
+                <div className="flex items-center justify-between rounded-xl border border-accent-500/40 bg-accent-500/10 p-4 text-xs">
                   <div>
                     <p className="font-semibold text-ink">Quyền Quản trị viên</p>
                     <p className="text-ink-muted">Truy cập trung tâm điều hành tài khoản, khóa AI và phản hồi.</p>
@@ -1146,10 +1236,10 @@ export function SettingsPage() {
                   <span
                     className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
                       hardwareProfile.tier === 'high'
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        ? 'bg-status-success/15 text-status-success'
                         : hardwareProfile.tier === 'standard'
-                        ? 'bg-accent-500/15 text-accent-700 dark:text-accent-300'
-                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        ? 'bg-accent-500/15 text-accent-600'
+                        : 'bg-status-warning/15 text-status-warning'
                     }`}
                   >
                     {hardwareProfile.tier === 'high'
@@ -1165,9 +1255,9 @@ export function SettingsPage() {
                 <div className="rounded-xl border border-line bg-surface-muted/40 p-3.5 text-xs">
                   <p className="font-medium text-ink">{hardwareProfile.summaryVi}</p>
                   <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-ink-muted">
-                    <span>CPU: {hardwareProfile.cpuCores} luồng</span>
+                    <span>Xử lý đa luồng: {hardwareProfile.cpuCores} luồng</span>
                     {hardwareProfile.deviceMemoryGb !== null && (
-                      <span>· RAM ước tính: {hardwareProfile.deviceMemoryGb} GB</span>
+                      <span>· Bộ nhớ thiết bị: {hardwareProfile.deviceMemoryGb} GB</span>
                     )}
                     <span>
                       · Tăng tốc đồ họa: {hardwareProfile.hasWebGpu ? 'Có sẵn' : 'Tiêu chuẩn'}
@@ -1210,7 +1300,7 @@ export function SettingsPage() {
                       onClick={() => handleSelectLocalAiMode(opt.id)}
                       className={`rounded-xl border p-3.5 text-left transition-colors ${
                         active
-                          ? 'border-accent-600 bg-accent-50/70 dark:bg-accent-950/40'
+                          ? 'border-accent-600 bg-accent-500/15'
                           : 'border-line bg-surface hover:bg-surface-muted/50'
                       }`}
                     >

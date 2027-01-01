@@ -12,7 +12,7 @@ import {
   Sparkles,
   Trophy,
 } from 'lucide-react';
-import { AvatarRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
+import { UserAvatarWithFrame, UserBadgeTitle } from '@/effects/AvatarRenderer';
 import { QuickProfileDrawer } from '@/components/social/QuickProfileDrawer';
 import { useAuth } from '@/contexts/AuthContext';
 import { api } from '@/lib/api';
@@ -272,11 +272,12 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
                     </div>
 
                     <div className={`rounded-full p-0.5 border-2 ${frameCls}`}>
-                      <AvatarRenderer
+                      <UserAvatarWithFrame
                         size={56}
                         avatarId={row.equipped?.avatar}
                         frameId={row.equipped?.avatar_frame}
                         customAvatarUrl={row.equipped?.custom_avatar_url}
+                        name={row.display_name}
                         alt={row.display_name}
                       />
                     </div>
@@ -286,9 +287,13 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
                         {row.display_name}
                         {category === 'affinity' && row.partner_name ? ` ♥ ${row.partner_name}` : ''}
                       </p>
-                      {row.equipped?.title && (
+                      {((row.equipped as { badge?: string | null } | null)?.badge || row.equipped?.title) && (
                         <div className="mt-0.5 flex justify-center">
-                          <TitleRenderer titleId={row.equipped.title} size="xs" />
+                          <UserBadgeTitle
+                            badgeId={(row.equipped as { badge?: string | null } | null)?.badge}
+                            titleId={row.equipped?.title}
+                            size="xs"
+                          />
                         </div>
                       )}
                     </div>
@@ -360,11 +365,12 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
                           : ''
                       }`}
                     >
-                      <AvatarRenderer
+                      <UserAvatarWithFrame
                         size={38}
                         avatarId={row.equipped?.avatar}
                         frameId={row.equipped?.avatar_frame}
                         customAvatarUrl={row.equipped?.custom_avatar_url}
+                        name={row.display_name}
                         alt={row.display_name}
                       />
                     </div>

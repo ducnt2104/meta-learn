@@ -35,8 +35,22 @@ import { ChatGiftMlcModal } from '@/components/chat/ChatModals';
 import { ProfileWardrobePanel } from '@/components/shop/ProfileWardrobePanel';
 import { StudyPetWidget } from '@/components/shop/StudyPetWidget';
 import { presenceLabelVi } from '@/components/social/FriendsAndWeeklyPanel';
-import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
-import { ALL_SHOP_ITEMS, CATALOG_BY_CATEGORY, getBannerById } from '@/catalog';
+import {
+  AvatarRenderer,
+  BadgeRenderer,
+  CuratedBannerArtwork,
+  TitleRenderer,
+  UserAvatarWithFrame,
+  UserBadgeTitle,
+} from '@/effects/AvatarRenderer';
+import {
+  ALL_SHOP_ITEMS,
+  CATALOG_BY_CATEGORY,
+  CURATED_V8_BADGES,
+  getBannerById,
+  getCuratedBannerById,
+  resolveCuratedItemId,
+} from '@/catalog';
 import { V7_EXPANDED_CATALOG } from '@/catalog/v7CatalogData';
 import {
   fetchFriendsAffinityV7,
@@ -269,10 +283,24 @@ export function PublicProfilePage() {
 
   const levelInfo = useMemo(() => computeRpgLevel(profile?.xp ?? 0), [profile?.xp]);
 
-  const ownedBadges = useMemo(
-    () => (CATALOG_BY_CATEGORY.badges || []).filter((b) => b.price === 0 || isOwned(b.id)),
-    [isOwned]
-  );
+  const ownedBadges = useMemo(() => {
+    const curated = CURATED_V8_BADGES.filter((b) => b.price === 0 || isOwned(b.id)).map((b) => ({
+      id: b.id,
+      name: b.name,
+    }));
+    const legacy = (CATALOG_BY_CATEGORY.badges || [])
+      .filter((b) => b.price === 0 || isOwned(b.id))
+      .map((b) => ({ id: b.id, name: b.name }));
+    const seen = new Set<string>();
+    const out: Array<{ id: string; name: string }> = [];
+    for (const item of [...curated, ...legacy]) {
+      const resolved = resolveCuratedItemId(item.id, 'badges');
+      if (seen.has(resolved)) continue;
+      seen.add(resolved);
+      out.push({ id: resolved, name: item.name });
+    }
+    return out;
+  }, [isOwned]);
 
   const handleSaveBioAndPrivacy = async () => {
     setSavingBio(true);
@@ -395,13 +423,19 @@ export function PublicProfilePage() {
   }
 
   const equippedBannerId = profile.equipped?.banner;
-  const legacyBanner = equippedBannerId ? getBannerById(equippedBannerId) : undefined;
+  const curatedBanner = equippedBannerId ? getCuratedBannerById(equippedBannerId) : undefined;
+  const legacyBanner = !curatedBanner && equippedBannerId ? getBannerById(equippedBannerId) : undefined;
   const p2Banner =
-    !legacyBanner && equippedBannerId && isPhase2ItemId(equippedBannerId)
+    !curatedBanner && !legacyBanner && equippedBannerId && isPhase2ItemId(equippedBannerId)
       ? resolvePhase2VisualMeta(equippedBannerId)
       : undefined;
-  const bannerName = legacyBanner?.name ?? p2Banner?.name;
-  const bannerStyle: React.CSSProperties = legacyBanner
+  const bannerName = curatedBanner?.name ?? legacyBanner?.name ?? p2Banner?.name;
+  const bannerStyle: React.CSSProperties = curatedBanner
+    ? {
+        backgroundImage: `linear-gradient(125deg, ${curatedBanner.colors[0]}, ${curatedBanner.colors[1]}, ${curatedBanner.colors[2]})`,
+        color: curatedBanner.textColor,
+      }
+    : legacyBanner
     ? {
         backgroundImage: `linear-gradient(125deg, ${legacyBanner.config.colors[0]}, ${legacyBanner.config.colors[1]}, ${legacyBanner.config.colors[2]})`,
         color: legacyBanner.config.textColor,
@@ -415,6 +449,24 @@ export function PublicProfilePage() {
         backgroundImage: 'linear-gradient(125deg, #1E3A8A, #4F46E5, #0EA5E9)',
         color: '#FFFFFF',
       };
+  const selfTiers = isSelf ? wallet.cosmetic_tiers : undefined;
+  const profileFrameId = isSelf
+    ? wallet.equipped?.avatar_frame || profile.equipped?.avatar_frame
+    : profile.equipped?.avatar_frame;
+  const profileFrameTier = profileFrameId
+    ? selfTiers?.[profileFrameId] ??
+      selfTiers?.[resolveCuratedItemId(profileFrameId, 'avatar_frames')]
+    : undefined;
+  const profileBannerTier = equippedBannerId
+    ? selfTiers?.[equippedBannerId] ??
+      selfTiers?.[resolveCuratedItemId(equippedBannerId, 'banners')]
+    : undefined;
+  const profileBadgeId = isSelf
+    ? wallet.equipped?.badge || profile.equipped?.badge
+    : profile.equipped?.badge;
+  const profileTitleId = isSelf
+    ? wallet.equipped?.title || profile.equipped?.title
+    : profile.equipped?.title;
 
   const resolvedPetId =
     profile.pet_id ?? profile.pet ?? profile.pet_state?.pet_id ?? profile.equipped?.pet_id;
@@ -433,8 +485,9 @@ export function PublicProfilePage() {
       <div className="mx-auto max-w-5xl space-y-6">
         {/* Hero Banner Card */}
         <section className="card overflow-hidden">
-          <div style={bannerStyle} className="relative h-32 px-5 py-4 sm:h-40 sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div style={bannerStyle} className="relative h-32 overflow-hidden px-5 py-4 sm:h-40 sm:px-6">
+            <CuratedBannerArtwork bannerId={equippedBannerId} tier={profileBannerTier ?? 1} />
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-xs font-semibold text-white">
                 <span className={`h-2 w-2 rounded-full ${presence.dotCls}`} />
                 {presence.label}
@@ -450,7 +503,7 @@ export function PublicProfilePage() {
           <div className="relative bg-surface px-5 pb-6 pt-3 sm:px-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:gap-5">
-                <div className="-mt-14 shrink-0 self-start rounded-full border-4 border-surface bg-surface p-0.5 shadow-lg sm:-mt-16">
+                <div className="-mt-14 shrink-0 self-start rounded-full border-4 border-surface bg-surface p-1 shadow-lg sm:-mt-16">
                 <div
                   className={`rounded-full p-0.5 ${
                     rankEffectTier === 'top1'
@@ -464,12 +517,18 @@ export function PublicProfilePage() {
                       : ''
                   }`}
                 >
-                  <AvatarRenderer
+                  <UserAvatarWithFrame
                     size={88}
-                    avatarId={profile.equipped?.avatar}
-                    frameId={profile.equipped?.avatar_frame}
-                    customAvatarUrl={profile.equipped?.custom_avatar_url}
+                    avatarId={isSelf ? wallet.equipped?.avatar || profile.equipped?.avatar : profile.equipped?.avatar}
+                    frameId={profileFrameId}
+                    frameTier={profileFrameTier}
+                    customAvatarUrl={
+                      isSelf
+                        ? wallet.equipped?.custom_avatar_url ?? profile.equipped?.custom_avatar_url
+                        : profile.equipped?.custom_avatar_url
+                    }
                     showFrame={effectToggles.avatarFrames}
+                    name={profile.full_name || profile.username}
                     alt={profile.full_name || profile.username}
                   />
                 </div>
@@ -537,9 +596,13 @@ export function PublicProfilePage() {
                     )}
                   </div>
 
-                  {profile.equipped?.title && (
+                  {(profileBadgeId || profileTitleId) && (
                     <div className="pt-0.5">
-                      <TitleRenderer titleId={profile.equipped.title} size="sm" />
+                      <UserBadgeTitle
+                        badgeId={profileBadgeId}
+                        titleId={profileTitleId}
+                        size="sm"
+                      />
                     </div>
                   )}
 

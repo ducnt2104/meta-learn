@@ -44,9 +44,12 @@ import {
 import {
   CATALOG_BY_CATEGORY,
   CATEGORY_META,
+  CURATED_V8_ALL_ITEMS,
   V3_CATALOG_BY_CATEGORY,
   V6_LIMITED_SHOWCASE,
   V6_VOICE_PACKS,
+  isCuratedStorefrontItem,
+  resolveCuratedItemId,
   type AnyV3ExtensionItem,
   type LimitedShopShowcaseItem,
   type V3ExtensionCategoryId,
@@ -1429,6 +1432,7 @@ export function ShopPage() {
   const [directUpgradeTarget, setDirectUpgradeTarget] = useState<{
     id: string;
     name: string;
+    category?: string;
     tier: number;
     colors?: [string, string, string];
   } | null>(null);
@@ -1635,11 +1639,46 @@ export function ShopPage() {
     syncQueryParams({ tab: chipId === 'all' ? activeSection : chipId, page: '1' });
   };
 
-  // Build strict 4-section unified catalog with zero cross-shop leakage & deduped "Không Gian ..." clones
+  // Build curated v8 4-section unified storefront (ZERO AI-slop clones, ZERO repetitive no-op items!)
   const allUnifiedEntries = useMemo<UnifiedEntry[]>(() => {
     const out: UnifiedEntry[] = [];
     const seenIds = new Set<string>();
     const seenBgNames = new Set<string>();
+
+    // 0. Curated v8 High-Craft Collection (20 Frames + 14 Titles + 14 Badges + 10 Chat Frames + 10 Banners = 68 signature items)
+    for (const curated of CURATED_V8_ALL_ITEMS) {
+      if (seenIds.has(curated.id)) continue;
+      seenIds.add(curated.id);
+      const colors: [string, string, string] =
+        curated.category === 'chat_bubbles'
+          ? [curated.bgGradient[0], curated.bgGradient[1], curated.borderColor]
+          : curated.colors;
+      out.push({
+        kind: 'server_v6',
+        id: curated.id,
+        section: categoryToV5Section(curated.category),
+        category: curated.category,
+        name: curated.name,
+        description: curated.description,
+        rarity: curated.rarity,
+        price: curated.price,
+        priceMld: curated.priceMld,
+        style: inferStyleTagFromText(`${curated.name} ${curated.description}`),
+        colors,
+        item: {
+          id: curated.id,
+          name: curated.name,
+          description: curated.description,
+          category: curated.category,
+          rarity: curated.rarity,
+          price: curated.price,
+          price_mlc: curated.price,
+          price_mld: curated.priceMld ?? 0,
+          colors,
+          free: curated.price === 0 && !curated.priceMld,
+        },
+      });
+    }
 
     // 1. Exam Room items -> vip_fx_themes
     for (const ex of examItems) {
@@ -1692,9 +1731,9 @@ export function ShopPage() {
       });
     }
 
-    // 3. Expanded 36 BGM Focus Soundscapes -> audio_bgm
+    // 3. Curated BGM Focus Soundscapes -> audio_bgm
     for (const bgm of getFocusBgmCatalog()) {
-      if (seenIds.has(bgm.id)) continue;
+      if (seenIds.has(bgm.id) || !isCuratedStorefrontItem(bgm.id, 'bgm_packs')) continue;
       seenIds.add(bgm.id);
       out.push({
         kind: 'bgm16',
@@ -1711,9 +1750,9 @@ export function ShopPage() {
       });
     }
 
-    // 4. Expanded 8 Interactive SFX Packs -> audio_bgm
+    // 4. Curated Interactive SFX Packs -> audio_bgm
     for (const sfx of SFX_PACKS_CATALOG_8) {
-      if (seenIds.has(sfx.id)) continue;
+      if (seenIds.has(sfx.id) || !isCuratedStorefrontItem(sfx.id, 'sound_packs')) continue;
       seenIds.add(sfx.id);
       out.push({
         kind: 'sfx8',
@@ -1730,10 +1769,11 @@ export function ShopPage() {
       });
     }
 
-    // 5. Core catalog items (strict section routing)
+    // 5. Core catalog items (strictly curated — prunes legacy clones replaced by v8 curated collection)
     for (const cat of Object.keys(CATALOG_BY_CATEGORY) as ShopCategoryId[]) {
       for (const c of CATALOG_BY_CATEGORY[cat]) {
         if (seenIds.has(c.id)) continue;
+        if (!isCuratedStorefrontItem(c.id, c.category)) continue;
         if (isLeakedKhongGianClone(c.name, c.category)) continue;
         if (c.category === 'backgrounds') {
           const nk = normalizeVnSearch(c.name);
@@ -1757,10 +1797,11 @@ export function ShopPage() {
       }
     }
 
-    // 6. V3 extension items (banners, chat_bubbles, stickers, pets, bgm_packs, animated_themes)
+    // 6. V3 extension items (curated pets, stickers, animated themes — legacy banners/bubbles replaced by v8)
     for (const cat of Object.keys(V3_CATALOG_BY_CATEGORY) as V3ExtensionCategoryId[]) {
       for (const v of V3_CATALOG_BY_CATEGORY[cat]) {
         if (seenIds.has(v.id)) continue;
+        if (!isCuratedStorefrontItem(v.id, v.category)) continue;
         if (isLeakedKhongGianClone(v.name, v.category)) continue;
         if (v.category === 'animated_themes') {
           const nk = normalizeVnSearch(v.name);
@@ -1794,35 +1835,10 @@ export function ShopPage() {
       }
     }
 
-    // 7. Phase 2 Expansion items — deduplicate leaked "Không Gian ..." clones in backgrounds/animated_themes!
-    for (const ex of expansionItems) {
-      if (seenIds.has(ex.id)) continue;
-      if (isLeakedKhongGianClone(ex.name, ex.category)) continue;
-      if (ex.category === 'backgrounds' || ex.category === 'animated_themes') {
-        const nk = normalizeVnSearch(ex.name);
-        if (seenBgNames.has(nk)) continue;
-        seenBgNames.add(nk);
-      }
-      seenIds.add(ex.id);
-      out.push({
-        kind: 'expansion',
-        id: ex.id,
-        section: categoryToV5Section(ex.category),
-        category: ex.category,
-        name: ex.name,
-        description: ex.description,
-        rarity: ex.rarity,
-        price: ex.price,
-        priceMld: ex.price_mld,
-        style: ex.style,
-        colors: ex.colors,
-        item: ex,
-      });
-    }
-
-    // 8. MLD Vault Exclusive Catalog -> mld_vault
+    // 7. MLD Vault Utilities & Upgrade Stones -> mld_vault (only functional / non-duplicate items)
     for (const mv of MLD_VAULT_CATALOG) {
       if (seenIds.has(mv.id)) continue;
+      if (mv.category === 'mld_exclusive' && !isCuratedStorefrontItem(mv.id, mv.category)) continue;
       seenIds.add(mv.id);
       out.push({
         kind: 'mld_vault',
@@ -1840,7 +1856,7 @@ export function ShopPage() {
       });
     }
 
-    // 9. Neural Voice Packs (6 voices) -> audio_bgm
+    // 8. Neural Voice Packs (6 voices) -> audio_bgm
     for (const vp of V6_VOICE_PACKS) {
       if (seenIds.has(vp.id)) continue;
       seenIds.add(vp.id);
@@ -1860,41 +1876,11 @@ export function ShopPage() {
       });
     }
 
-    // 10. Limited / SSS Showcase Items -> mld_vault (hydrated with live server stock/timers)
-    for (const lim of V6_LIMITED_SHOWCASE) {
-      if (seenIds.has(lim.id)) continue;
-      seenIds.add(lim.id);
-      const live = liveStockMap[lim.id];
-      const mergedLim: LimitedShopShowcaseItem = live
-        ? {
-            ...lim,
-            stock_remaining:
-              typeof live.stock_remaining === 'number' ? live.stock_remaining : lim.stock_remaining,
-            stock_total:
-              typeof live.stock_total === 'number' ? live.stock_total : lim.stock_total,
-            sale_ends_at: live.sale_ends_at || lim.sale_ends_at,
-          }
-        : lim;
-      out.push({
-        kind: 'limited',
-        id: mergedLim.id,
-        section: 'mld_vault',
-        category: 'limited',
-        name: mergedLim.name,
-        description: mergedLim.description,
-        rarity: mergedLim.rarity,
-        price: mergedLim.price,
-        priceMld: mergedLim.price_mld,
-        style: inferStyleTagFromText(`${mergedLim.name} ${mergedLim.description}`),
-        colors: mergedLim.colors,
-        item: mergedLim,
-      });
-    }
-
-    // 11. Additional Server v6 Catalog Items returned by GET /api/shop/catalog
+    // 9. Server-curated live Admin / Limited items (filtered through curated storefront policy)
     for (const srv of serverV6Items) {
       if (!srv?.id || seenIds.has(srv.id)) continue;
       const normCat = normalizeCanonicalShopCategory(srv.category || 'backgrounds');
+      if (!isCuratedStorefrontItem(srv.id, normCat)) continue;
       if (isLeakedKhongGianClone(srv.name || '', normCat)) continue;
       seenIds.add(srv.id);
       const rawColors = Array.isArray(srv.colors) && srv.colors.length >= 3
@@ -1908,7 +1894,7 @@ export function ShopPage() {
         section: categoryToV5Section(normCat),
         category: normCat,
         name: srv.name || srv.id,
-        description: srv.description || 'Vật phẩm phiên bản mới với hiệu ứng tinh tế.',
+        description: srv.description || 'Vật phẩm tinh tuyển với hiệu ứng chuyển động mượt mà.',
         rarity: normalizeRarity(srv.rarity),
         price: priceMlc,
         priceMld: priceMld > 0 ? priceMld : undefined,
@@ -1918,38 +1904,8 @@ export function ShopPage() {
       });
     }
 
-    // 11b. Lean v7 Shop Catalog Items (only acquisition_source === 'shop'; rare/event/pass/gacha live in Compendium!)
-    for (const v7 of V7_LEAN_SHOP_ITEMS) {
-      if (seenIds.has(v7.id)) continue;
-      seenIds.add(v7.id);
-      const normCat = normalizeCanonicalShopCategory(v7.category);
-      out.push({
-        kind: 'server_v6',
-        id: v7.id,
-        section: categoryToV5Section(normCat),
-        category: normCat,
-        name: v7.name,
-        description: v7.description,
-        rarity: v7.rarity,
-        price: v7.price_mlc,
-        priceMld: v7.price_mld > 0 ? v7.price_mld : undefined,
-        style: inferStyleTagFromText(`${v7.name} ${v7.series}`),
-        colors: v7.colors,
-        item: {
-          id: v7.id,
-          name: v7.name,
-          description: v7.description,
-          category: normCat,
-          rarity: v7.rarity,
-          price_mlc: v7.price_mlc,
-          price_mld: v7.price_mld,
-          colors: v7.colors,
-        },
-      });
-    }
-
     return out;
-  }, [examItems, expansionItems, liveStockMap, serverV6Items]);
+  }, [examItems, serverV6Items]);
 
   const checkExamOwned = useCallback(
     (item: ExamShopItem): boolean => {
@@ -2031,8 +1987,12 @@ export function ShopPage() {
           : entry.kind === 'server_v6' && (entry.item.underlying_category || entry.item.equip_slot)
           ? normalizeCanonicalShopCategory(entry.item.underlying_category || entry.item.equip_slot)
           : entry.category;
-      if (effectiveCat === 'banners') return wallet.equipped.banner === entry.id;
-      if (effectiveCat === 'chat_bubbles') return wallet.equipped.chat_bubble === entry.id;
+      if (effectiveCat === 'banners') {
+        return resolveCuratedItemId(wallet.equipped.banner, 'banners') === resolveCuratedItemId(entry.id, 'banners');
+      }
+      if (effectiveCat === 'chat_bubbles') {
+        return resolveCuratedItemId(wallet.equipped.chat_bubble, 'chat_bubbles') === resolveCuratedItemId(entry.id, 'chat_bubbles');
+      }
       if (effectiveCat === 'pets') return wallet.equipped.pet_id === entry.id;
       if (effectiveCat === 'bgm_packs') return wallet.equipped.bgm_pack === entry.id;
       if (effectiveCat === 'stickers') {
@@ -2040,6 +2000,15 @@ export function ShopPage() {
       }
       if (effectiveCat === 'animated_themes') return wallet.equipped.animated_theme === entry.id;
       if (effectiveCat === 'backgrounds') return wallet.equipped.background === entry.id;
+      if (effectiveCat === 'avatar_frames') {
+        return resolveCuratedItemId(wallet.equipped.avatar_frame, 'avatar_frames') === resolveCuratedItemId(entry.id, 'avatar_frames');
+      }
+      if (effectiveCat === 'titles') {
+        return resolveCuratedItemId(wallet.equipped.title, 'titles') === resolveCuratedItemId(entry.id, 'titles');
+      }
+      if (effectiveCat === 'badges') {
+        return resolveCuratedItemId(wallet.equipped.badge, 'badges') === resolveCuratedItemId(entry.id, 'badges');
+      }
       if (effectiveCat in CATEGORY_META) {
         const slot = CATEGORY_META[effectiveCat as ShopCategoryId].equipSlot;
         return wallet.equipped[slot] === entry.id;
@@ -2133,31 +2102,16 @@ export function ShopPage() {
     checkEntryEquipped,
   ]);
 
-  const totalMatchingCount =
-    viewMode === 'catalog' && serverTotalCount !== null && serverPageIds && serverPageIds.length > 0
-      ? Math.max(serverTotalCount, filteredItems.length)
-      : filteredItems.length;
+  const totalMatchingCount = filteredItems.length;
 
   const totalPages = Math.max(1, Math.ceil(totalMatchingCount / SHOP_PAGE_SIZE));
   const safeCurrentPage = Math.max(1, Math.min(totalPages, currentPage));
 
-  // Strict Scientific Page Slice (ALWAYS <= 24 items mounted in DOM — ZERO Load More!)
+  // Strict Scientific Page Slice (ALWAYS <= 24 curated items mounted in DOM)
   const visiblePaginatedItems = useMemo<UnifiedEntry[]>(() => {
     const startIdx = (safeCurrentPage - 1) * SHOP_PAGE_SIZE;
-    if (viewMode === 'catalog' && serverPageIds && serverPageIds.length > 0) {
-      const byId = new Map<string, UnifiedEntry>();
-      for (const e of filteredItems) byId.set(e.id, e);
-      const ordered: UnifiedEntry[] = [];
-      for (const id of serverPageIds) {
-        const hit = byId.get(id);
-        if (hit) ordered.push(hit);
-      }
-      if (ordered.length >= Math.min(SHOP_PAGE_SIZE, filteredItems.length - startIdx)) {
-        return ordered.slice(0, SHOP_PAGE_SIZE);
-      }
-    }
     return filteredItems.slice(startIdx, startIdx + SHOP_PAGE_SIZE);
-  }, [filteredItems, serverPageIds, safeCurrentPage, viewMode]);
+  }, [filteredItems, safeCurrentPage]);
 
   const handleBuyStreakFreezeMlc = useCallback(async () => {
     if (!isAuthenticated) {
@@ -2503,9 +2457,14 @@ export function ShopPage() {
     [checkEntryOwned, checkEntryEquipped, wallet.cosmetic_tiers]
   );
 
-  // Phase 4: Open Direct 7-Tier Upgrade Modal (1->7) triggering Worker B's UpgradeCinemaModal on success
+  // Phase 4: Open Direct 7-Tier Upgrade Modal (1->7) with live Before/After preview
   const handleUpgradeCosmetic = useCallback(
-    async (itemId: string, itemName: string, colors?: [string, string, string]) => {
+    async (
+      itemId: string,
+      itemName: string,
+      colors?: [string, string, string],
+      category?: string
+    ) => {
       if (upgradingItemId) return;
       const cleanId = itemId.trim();
       const curTier = getItemTier(cleanId);
@@ -2513,7 +2472,7 @@ export function ShopPage() {
         toast.info(`"${itemName}" đã đạt bậc tối đa Bậc 7 · Siêu Việt (SSS)!`);
         return;
       }
-      setDirectUpgradeTarget({ id: cleanId, name: itemName, tier: curTier, colors });
+      setDirectUpgradeTarget({ id: cleanId, name: itemName, category, tier: curTier, colors });
     },
     [upgradingItemId, getItemTier, toast]
   );
@@ -2752,7 +2711,8 @@ export function ShopPage() {
       const vfxPreset = isLim ? entry.item.vfx_preset : entry.item.vfx_preset;
       const isSoldOut = typeof stockRemaining === 'number' && stockRemaining <= 0;
       const upgradeCost =
-        owned && cosmeticTier < 4 ? computeUpgradeTierCost(cosmeticTier, entry.rarity) : null;
+        owned && cosmeticTier < 7 ? computeUpgradeTierCost(cosmeticTier, entry.rarity) : null;
+      const tierMeta = getTierDisplayMetaV7(cosmeticTier);
       const rarityBadgeCls =
         entry.rarity === 'supreme'
           ? 'ml-rarity-badge-sss'
@@ -2765,7 +2725,9 @@ export function ShopPage() {
           key={entry.id}
           onMouseEnter={() => playSfx('hover')}
           className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-all ${
-            entry.rarity === 'supreme'
+            cosmeticTier >= 2
+              ? tierMeta.cardClass
+              : entry.rarity === 'supreme'
               ? 'ml-rarity-card-supreme'
               : entry.rarity === 'limited'
               ? 'ml-rarity-card-limited'
@@ -2786,16 +2748,8 @@ export function ShopPage() {
                 {rarityMeta.label}
               </span>
               {owned && cosmeticTier >= 2 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold text-white ${
-                    cosmeticTier >= 4
-                      ? 'ml-tier-badge-4'
-                      : cosmeticTier === 3
-                      ? 'ml-tier-badge-3'
-                      : 'ml-tier-badge-2'
-                  }`}
-                >
-                  {cosmeticTier >= 4 ? 'Bậc 4 Tối Thượng' : `Bậc ${cosmeticTier}`}
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${tierMeta.badgeClass}`}>
+                  {tierMeta.name}
                 </span>
               )}
             </div>
@@ -2881,7 +2835,7 @@ export function ShopPage() {
               <button
                 type="button"
                 disabled={upgradingItemId === entry.id}
-                onClick={() => void handleUpgradeCosmetic(entry.id, entry.name)}
+                onClick={() => void handleUpgradeCosmetic(entry.id, entry.name, entry.colors, entry.category)}
                 className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-fuchsia-500/35 bg-fuchsia-500/10 px-2 text-[10.5px] font-bold text-fuchsia-700 hover:bg-fuchsia-500/20 disabled:opacity-50 dark:text-fuchsia-300"
               >
                 <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
@@ -3184,7 +3138,7 @@ export function ShopPage() {
           onBuy={() => handleBuyEntry(entry)}
           onEquip={() => handleEquipEntry(entry)}
           onPreview={() => handleOpenLivePreview(entry)}
-          onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name)}
+          onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name, entry.colors, entry.category)}
           onPlayAudio={
             entry.category === 'sound_packs' ? () => previewSoundPack(entry.id) : undefined
           }
@@ -3220,7 +3174,7 @@ export function ShopPage() {
           onBuy={() => handleBuyEntry(entry)}
           onEquip={() => handleEquipEntry(entry)}
           onPreview={() => handleOpenLivePreview(entry)}
-          onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name, entry.colors)}
+          onUpgradeTier={() => void handleUpgradeCosmetic(entry.id, entry.name, entry.colors, entry.category)}
         />
       );
     }
@@ -3558,21 +3512,6 @@ export function ShopPage() {
             <button
               type="button"
               role="tab"
-              aria-selected={viewMode === 'gacha' || viewMode === 'chests'}
-              onClick={() => handleSelectViewMode('gacha')}
-              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
-                viewMode === 'gacha' || viewMode === 'chests'
-                  ? 'bg-gradient-to-r from-violet-600 to-amber-500 text-white shadow-sm'
-                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
-              }`}
-            >
-              <Box className="h-4 w-4 shrink-0" />
-              <span>Triệu hồi & Rương</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
               aria-selected={viewMode === 'compendium'}
               onClick={() => handleSelectViewMode('compendium')}
               className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
@@ -3582,37 +3521,7 @@ export function ShopPage() {
               }`}
             >
               <BookOpen className="h-4 w-4 shrink-0" />
-              <span>Thư viện Vật phẩm</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'market'}
-              onClick={() => handleSelectViewMode('market')}
-              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
-                viewMode === 'market'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
-              }`}
-            >
-              <Store className="h-4 w-4 shrink-0" />
-              <span>Chợ P2P</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'events'}
-              onClick={() => handleSelectViewMode('events')}
-              className={`inline-flex min-h-[44px] shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 transition-all ${
-                viewMode === 'events'
-                  ? 'bg-gradient-to-r from-amber-500 to-rose-500 text-white shadow-sm'
-                  : 'text-ink-secondary hover:bg-surface hover:text-ink'
-              }`}
-            >
-              <Flame className="h-4 w-4 shrink-0" />
-              <span>Sự kiện</span>
+              <span>Bộ sưu tập</span>
             </button>
 
             <button
@@ -4117,11 +4026,12 @@ export function ShopPage() {
         </div>
       )}
 
-      {/* Direct 7-Tier Upgrade Modal -> Triggers Worker B's Cinematic UpgradeCinemaModal */}
+      {/* Direct 7-Tier Upgrade Modal -> Live Before/After Preview + UpgradeCinemaModal */}
       <DirectUpgradeModal
         open={Boolean(directUpgradeTarget)}
         itemId={directUpgradeTarget?.id || ''}
         itemName={directUpgradeTarget?.name || ''}
+        category={directUpgradeTarget?.category}
         currentTier={directUpgradeTarget?.tier || 1}
         colors={directUpgradeTarget?.colors}
         onClose={() => setDirectUpgradeTarget(null)}
@@ -4162,7 +4072,13 @@ export function ShopPage() {
         }}
         onUpgradeTier={
           livePreviewSpec
-            ? () => void handleUpgradeCosmetic(livePreviewSpec.entry.id, livePreviewSpec.entry.name)
+            ? () =>
+                void handleUpgradeCosmetic(
+                  livePreviewSpec.entry.id,
+                  livePreviewSpec.entry.name,
+                  livePreviewSpec.entry.colors,
+                  livePreviewSpec.entry.category
+                )
             : undefined
         }
       />

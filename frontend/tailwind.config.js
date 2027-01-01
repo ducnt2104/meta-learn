@@ -12,6 +12,7 @@ export default {
       },
       colors: {
         canvas: 'rgb(var(--color-canvas) / <alpha-value>)',
+        elevated: 'rgb(var(--color-surface-elevated) / <alpha-value>)',
         surface: {
           DEFAULT: 'rgb(var(--color-surface) / <alpha-value>)',
           muted: 'rgb(var(--color-surface-muted) / <alpha-value>)',
@@ -19,10 +20,12 @@ export default {
         },
         line: {
           DEFAULT: 'rgb(var(--color-border) / <alpha-value>)',
+          subtle: 'rgb(var(--color-border) / <alpha-value>)',
           strong: 'rgb(var(--color-border-strong) / <alpha-value>)',
         },
         ink: {
           DEFAULT: 'rgb(var(--color-text) / <alpha-value>)',
+          primary: 'rgb(var(--color-text) / <alpha-value>)',
           secondary: 'rgb(var(--color-text-secondary) / <alpha-value>)',
           muted: 'rgb(var(--color-text-muted) / <alpha-value>)',
           inverse: 'rgb(var(--color-text-inverse) / <alpha-value>)',

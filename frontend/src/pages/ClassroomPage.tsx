@@ -52,7 +52,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useToast } from '@/contexts/ToastContext';
-import { AvatarRenderer, BadgeRenderer } from '@/effects/AvatarRenderer';
+import { UserAvatarWithFrame, UserBadgeTitle } from '@/effects/AvatarRenderer';
 import {
   activateGroupFundBuff,
   contributeGroupFund,
@@ -2343,10 +2343,11 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                 }`}
                               >
                                 <div className="relative shrink-0">
-                                  <AvatarRenderer
+                                  <UserAvatarWithFrame
                                     size={42}
                                     avatarId={entry.avatar || undefined}
                                     frameId={entry.avatar_frame || undefined}
+                                    name={entry.full_name}
                                     alt={entry.full_name}
                                   />
                                   <span
@@ -2365,7 +2366,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                   <div className="flex items-center gap-1">
                                     {isTop1 && <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
                                     <p className="truncate text-sm font-bold text-ink">{entry.full_name}</p>
-                                    {entry.badge && <BadgeRenderer badgeId={entry.badge} size={16} />}
+                                    <UserBadgeTitle badgeId={entry.badge} size="xs" compact />
                                   </div>
                                   <p className="truncate text-[11px] text-ink-muted">
                                     {entry.completed}/{entry.total_assignments || classLb?.total_assignments || 0} bài ·{' '}
@@ -2422,7 +2423,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                         </span>
                                       )}
                                     </p>
-                                    {entry.badge && <BadgeRenderer badgeId={entry.badge} size={15} />}
+                                    <UserBadgeTitle badgeId={entry.badge} size="xs" compact />
                                   </div>
                                   <p className="text-[11px] text-ink-muted">
                                     @{entry.username} · {entry.completed}/{entry.total_assignments} bài
@@ -2481,10 +2482,11 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                 </td>
                                 <td className="py-3 pr-3">
                                   <div className="flex items-center gap-2.5">
-                                    <AvatarRenderer
+                                    <UserAvatarWithFrame
                                       size={32}
                                       avatarId={entry.avatar || undefined}
                                       frameId={entry.avatar_frame || undefined}
+                                      name={entry.full_name}
                                       alt={entry.full_name}
                                     />
                                     <div className="min-w-0">
@@ -2492,7 +2494,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                         <p className="truncate font-semibold text-ink">
                                           {entry.full_name}
                                         </p>
-                                        {entry.badge && <BadgeRenderer badgeId={entry.badge} size={16} />}
+                                        <UserBadgeTitle badgeId={entry.badge} size="xs" compact />
                                         {entry.is_me && (
                                           <span className="rounded-full bg-accent-600 px-2 py-0.5 text-[10px] font-bold text-white">
                                             Bạn

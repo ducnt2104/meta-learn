@@ -12,7 +12,369 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-pub const CATALOG_VERSION: &str = "7.0.0";
+pub const CATALOG_VERSION: &str = "8.0.0";
+
+/// Curated MetaLearn v8.0 High-Craft Collection:
+/// 20 genuinely distinct Avatar Frames + 14 Titles + 14 Badges + 10 Chat Frames + 10 Banners = 68 signature items.
+/// Zero repetitive clones, zero no-op items.
+#[derive(Debug, Clone, Copy)]
+pub struct CuratedV8ItemSpec {
+    pub item: CatalogItem,
+    pub price_mld: i64,
+    #[allow(dead_code)]
+    pub visual_style_key: &'static str,
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn v8_item(
+    id: &'static str,
+    name: &'static str,
+    category: &'static str,
+    rarity: &'static str,
+    price: i64,
+    price_mld: i64,
+    mega_group: &'static str,
+    styles: &'static [&'static str],
+    description: &'static str,
+    visual_style_key: &'static str,
+) -> CuratedV8ItemSpec {
+    CuratedV8ItemSpec {
+        item: CatalogItem {
+            id,
+            name,
+            category,
+            rarity,
+            price,
+            free: price == 0 && price_mld == 0,
+            mega_group,
+            engine: "svg",
+            styles,
+            description,
+            glb_path: None,
+        },
+        price_mld,
+        visual_style_key,
+    }
+}
+
+pub const CURATED_V8_ITEMS: &[CuratedV8ItemSpec] = &[
+    // --- 20 Genuinely Distinct Avatar Frames (20 unique geometries) ---
+    v8_item("v8_frame_vong_bac_toi_gian", "Vòng Bạc Tối Giản", "avatar_frames", "common", 0, 0, "profile_identity", &["minimal", "classic"], "Vòng hợp kim bạc chải xước tinh tế với 4 điểm chuẩn kiến trúc sắc nét.", "brushed_silver_ring"),
+    v8_item("v8_frame_khung_kinh_mo_bac_cuc", "Khung Kính Mờ Bắc Cực", "avatar_frames", "common", 0, 0, "profile_identity", &["crystal", "minimal"], "Lớp viền kính băng trong mờ với ánh khúc xạ lạnh dịu mắt.", "arctic_frosted_glass"),
+    v8_item("v8_frame_luc_giac_pha_le_bang", "Lục Giác Pha Lê Băng", "avatar_frames", "common", 120, 0, "profile_identity", &["crystal", "ocean"], "Khung lục giác cắt giác pha lê sắc sảo với tinh thể băng ở 6 đỉnh.", "ice_crystal_hex"),
+    v8_item("v8_frame_khung_sach_co_dien", "Khung Sách Cổ Điển", "avatar_frames", "common", 160, 0, "profile_identity", &["classic"], "Viền hoa văn gáy sách đồng cổ cùng 4 góc chạm khắc thư viện học thuật.", "classic_bookplate"),
+    v8_item("v8_frame_khien_kim_loai_hoang_gia", "Khiên Kim Loại Hoàng Gia", "avatar_frames", "rare", 360, 0, "profile_identity", &["classic"], "Khung huy hiệu vát cạnh kim loại hoàng kim cùng đinh tán danh dự.", "royal_metal_shield"),
+    v8_item("v8_frame_song_bien_luu_ly", "Sóng Biển Lưu Ly", "avatar_frames", "rare", 390, 0, "profile_identity", &["ocean"], "Làn sóng lưu ly uốn lượn mềm mại điểm xuyết bọt sóng ngọc trai.", "lapis_ocean_waves"),
+    v8_item("v8_frame_bat_giac_obsidian", "Bát Giác Obsidian", "avatar_frames", "rare", 420, 0, "profile_identity", &["minimal", "galaxy"], "Hình khối bát giác đá hắc diện sắc cạnh với đường chỉ ánh tím khảm tinh gọn.", "obsidian_octagon"),
+    v8_item("v8_frame_khung_mach_dien_tinh_gon", "Khung Mạch Điện Tinh Gọn", "avatar_frames", "rare", 450, 0, "profile_identity", &["cyberpunk", "minimal"], "Đường dẫn vi mạch mạ vàng và nút tín hiệu công nghệ cân xứng 45 độ.", "precision_circuit_pcb"),
+    v8_item("v8_frame_dai_sen_bach_ngoc", "Đài Sen Bạch Ngọc", "avatar_frames", "rare", 480, 0, "profile_identity", &["nature", "crystal"], "Cánh sen bạch ngọc chạm khắc thanh tao nâng đỡ vòng tròn chân dung.", "white_jade_lotus"),
+    v8_item("v8_frame_vong_thien_van_quy_dao", "Vòng Thiên Văn Quỹ Đạo", "avatar_frames", "epic", 780, 0, "profile_identity", &["galaxy", "classic"], "Hỗn thiên nghi bằng đồng và tinh cầu chuyển động theo quỹ đạo nghiêng.", "orbital_astrolabe"),
+    v8_item("v8_frame_nguyet_que_hoc_thuat_vang", "Nguyệt Quế Học Thuật Vàng", "avatar_frames", "epic", 860, 0, "profile_identity", &["classic", "nature"], "Đôi nhành nguyệt quế lá vàng rèn thủ công biểu trưng cho vinh danh thủ khoa.", "golden_laurel_wreath"),
+    v8_item("v8_frame_lang_kinh_thach_anh", "Lăng Kính Thạch Anh", "avatar_frames", "epic", 890, 0, "profile_identity", &["crystal", "galaxy"], "Mặt cắt thạch anh đa diện phản chiếu ánh sáng tán sắc tinh khiết.", "quartz_prism_facets"),
+    v8_item("v8_frame_canh_buom_ngoc_lam", "Cánh Bướm Ngọc Lam", "avatar_frames", "epic", 920, 0, "profile_identity", &["nature", "ocean"], "Đôi cánh bướm kính màu ngọc lam đối xứng khẽ rung nhẹ đầy nghệ thuật.", "turquoise_butterfly_wings"),
+    v8_item("v8_frame_quang_cuc_quang_tinh", "Quầng Cực Quang Tĩnh", "avatar_frames", "epic", 960, 0, "profile_identity", &["galaxy", "nature"], "Dải lụa cực quang phương Bắc chuyển sắc êm dịu giữa xanh lục và tím lam.", "still_aurora_halo"),
+    v8_item("v8_frame_tinh_van_ho_phach", "Tinh Vân Hổ Phách", "avatar_frames", "legendary", 1480, 0, "profile_identity", &["fire", "galaxy"], "Dòng bụi sao hổ phách ấm áp xoay nhẹ cùng cặp sao đôi rực sáng.", "amber_nebula_swirl"),
+    v8_item("v8_frame_khung_sao_choi", "Khung Sao Chổi", "avatar_frames", "legendary", 1550, 0, "profile_identity", &["galaxy", "ocean"], "Ngôi sao chổi dẫn đầu vệt bụi tinh tú lướt gọn quanh quỹ đạo tròn.", "comet_arc_trail"),
+    v8_item("v8_frame_vuong_mien_tinh_tu", "Vương Miện Tinh Tú", "avatar_frames", "legendary", 1650, 0, "profile_identity", &["classic", "crystal"], "Vương miện năm đỉnh đính sao tinh xảo tỏa ánh sáng bạch kim thanh lịch.", "starlight_crown"),
+    v8_item("v8_frame_vong_dong_ho_co_khi", "Vòng Đồng Hồ Cơ Khí", "avatar_frames", "legendary", 1720, 0, "profile_identity", &["retro", "classic"], "Mặt số đồng hồ cơ khí với 12 vạch chia giờ và bánh răng đồng chuyển động mượt.", "mechanical_clockwork"),
+    v8_item("v8_frame_nhat_thuc_vang_den", "Nhật Thực Vàng Đen", "avatar_frames", "mythic", 2400, 12, "profile_identity", &["fire", "classic"], "Vầng nhật thực hắc diện sắc nét bừng sáng điểm nhẫn kim cương hoàng kim.", "black_gold_eclipse"),
+    v8_item("v8_frame_thien_ha_nguyen_ban", "Thiên Hà Nguyên Bản", "avatar_frames", "supreme", 2800, 18, "profile_identity", &["galaxy", "crystal"], "Hai nhánh xoắn ốc thiên hà đồng tâm cùng quỹ đạo tinh tú nguyên bản đẳng cấp.", "primordial_galaxy"),
+
+    // --- 14 Genuinely Distinct Titles ---
+    v8_item("v8_title_hoc_gia_tre", "Học Giả Trẻ", "titles", "common", 0, 0, "profile_identity", &["minimal"], "Danh hiệu khởi đầu tinh gọn cho mọi thành viên bắt đầu hành trình học tập.", "editorial_slate"),
+    v8_item("v8_title_nguoi_ham_hoc", "Người Ham Học", "titles", "common", 0, 0, "profile_identity", &["classic"], "Sắc giấy ngà cổ điển tôn vinh thói quen đọc và ghi chép bền bỉ mỗi ngày.", "parchment_ink"),
+    v8_item("v8_title_ngon_den_dem", "Ngọn Đèn Thư Viện", "titles", "common", 120, 0, "profile_identity", &["classic", "fire"], "Ánh hổ phách ấm áp dành cho những giờ tự học tập trung sâu buổi tối.", "warm_amber_plate"),
+    v8_item("v8_title_ky_su_tu_duy", "Kiến Trúc Sư Tư Duy", "titles", "rare", 340, 0, "profile_identity", &["minimal", "ocean"], "Phong cách bản vẽ xanh cobalt sắc sảo cho người yêu toán học và logic.", "cobalt_blueprint"),
+    v8_item("v8_title_bac_thay_tap_trung", "Bậc Thầy Tập Trung", "titles", "rare", 380, 0, "profile_identity", &["nature"], "Tông ngọc bích tĩnh lặng ghi dấu kỷ luật phiên học không xao nhãng.", "jade_zen_pill"),
+    v8_item("v8_title_chien_binh_on_thi", "Chiến Binh Phòng Thi", "titles", "rare", 420, 0, "profile_identity", &["fire"], "Sắc thép đỏ trầm vững vàng của thí sinh chinh phục hàng chục đề thi chuẩn.", "crimson_steel"),
+    v8_item("v8_title_nha_thien_van", "Nhà Thiên Văn Trẻ", "titles", "epic", 760, 0, "profile_identity", &["galaxy"], "Ánh sao đêm chàm sâu lấp lánh bên tên người dùng tại lớp học và hồ sơ.", "indigo_starlight"),
+    v8_item("v8_title_nguyet_que_bac", "Nguyệt Quế Học Thuật", "titles", "epic", 840, 0, "profile_identity", &["classic", "minimal"], "Thẻ kim loại bạc chải xước với vệt ánh sáng trượt mượt đầy uy tín.", "brushed_silver"),
+    v8_item("v8_title_cuc_quang_phuong_bac", "Cực Quang Phương Bắc", "titles", "epic", 920, 0, "profile_identity", &["galaxy", "nature"], "Dải chuyển sắc ngọc lam — tím oải hương dịu mắt lấy cảm hứng từ cực quang.", "aurora_ribbon"),
+    v8_item("v8_title_thu_khoa_tien_phong", "Thủ Khoa Tiên Phong", "titles", "legendary", 1480, 0, "profile_identity", &["classic"], "Ánh vàng hoàng kim sắc nét tôn vinh người dẫn đầu trên bảng xếp hạng.", "gilded_gold"),
+    v8_item("v8_title_phuong_hoang_tri_thuc", "Phượng Hoàng Tri Thức", "titles", "legendary", 1620, 0, "profile_identity", &["fire"], "Sắc cam hổ phách và vàng rực tỏa khí chất bứt phá bền bỉ sau mỗi kỳ thi.", "solar_ember"),
+    v8_item("v8_title_kien_truc_su_luong_tu", "Bậc Thầy Lượng Tử", "titles", "mythic", 2200, 8, "profile_identity", &["crystal", "cyberpunk"], "Hiệu ứng lăng kính ánh sáng thanh thoát cho học giả yêu khoa học hiện đại.", "quantum_prism"),
+    v8_item("v8_title_vuong_mien_kim_cuong", "Vương Miện Kim Cương", "titles", "mythic", 2450, 12, "profile_identity", &["crystal", "classic"], "Ánh phản xạ kim cương bạch kim tinh khiết dành riêng cho bộ sưu tập đỉnh cao.", "diamond_foil"),
+    v8_item("v8_title_huyen_thoai_metalearn", "Huyền Thoại MetaLearn", "titles", "supreme", 2900, 16, "profile_identity", &["classic", "fire"], "Danh xưng tối thượng đen-vàng nhật thực khắc dấu ấn riêng trên toàn hệ thống.", "sovereign_eclipse"),
+
+    // --- 14 Genuinely Distinct Badges ---
+    v8_item("v8_badge_khoi_hanh", "La Bàn Khởi Hành", "badges", "common", 0, 0, "profile_identity", &["minimal", "ocean"], "Biểu trưng la bàn định hướng mục tiêu học tập rõ ràng ngay từ ngày đầu.", "compass_rose"),
+    v8_item("v8_badge_la_mam", "Lá Mầm Hiếu Học", "badges", "common", 0, 0, "profile_identity", &["nature"], "Chiếc lá xanh non biểu tượng cho tri thức nảy mầm từng ngày.", "botanical_sprout"),
+    v8_item("v8_badge_long_vu", "Bút Lông Ghi Chép", "badges", "common", 110, 0, "profile_identity", &["classic"], "Ngòi bút lông cổ điển dành cho học giả chăm chút từng trang sổ tay.", "academic_quill"),
+    v8_item("v8_badge_banh_rang", "Bánh Răng Logic", "badges", "rare", 320, 0, "profile_identity", &["minimal", "cyberpunk"], "Cặp bánh răng ăn khớp tượng trưng cho tư duy phân tích chuẩn xác.", "logic_gears"),
+    v8_item("v8_badge_cu_meo", "Cú Mèo Thông Thái", "badges", "rare", 360, 0, "profile_identity", &["classic", "galaxy"], "Phù hiệu cú mèo hình học biểu tượng cho sự sáng suốt và bền bỉ.", "sage_owl"),
+    v8_item("v8_badge_pha_le_nguyen_tu", "Quỹ Đạo Nguyên Tử", "badges", "rare", 400, 0, "profile_identity", &["crystal", "ocean"], "Ba vòng quỹ đạo electron trong khối lục giác pha lê khoa học.", "atomic_orbit"),
+    v8_item("v8_badge_hoa_sen_ngoc", "Liên Hoa Bạch Ngọc", "badges", "epic", 740, 0, "profile_identity", &["nature", "crystal"], "Đóa sen chạm ngọc tĩnh tại giữ tâm trí vững vàng trước mọi kỳ thi.", "jade_lotus"),
+    v8_item("v8_badge_khien_luc_bao", "Khiên Ngọc Lục Bảo", "badges", "epic", 820, 0, "profile_identity", &["nature", "classic"], "Chiếc khiên ngọc lục bảo đa giác bảo vệ chuỗi học tập bất bại.", "emerald_shield"),
+    v8_item("v8_badge_lang_kinh_sang_tao", "Lăng Kính Sáng Tạo", "badges", "epic", 890, 0, "profile_identity", &["crystal", "galaxy"], "Lăng kính tam giác tách chùm ánh sáng tri thức thành nhiều góc nhìn sắc bén.", "optical_prism"),
+    v8_item("v8_badge_nguyet_que_vang", "Nguyệt Quế Hoàng Kim", "badges", "legendary", 1420, 0, "profile_identity", &["classic"], "Vòng nguyệt quế vàng ôm lấy ngọn đuốc học thuật rực sáng.", "golden_laurel"),
+    v8_item("v8_badge_tinh_cau_ngan_ha", "Tinh Cầu Ngân Hà", "badges", "legendary", 1580, 0, "profile_identity", &["galaxy"], "Hành tinh có vành đai nghiêng đặt trong tấm khiên lam ngọc sâu thẳm.", "ringed_planet"),
+    v8_item("v8_badge_canh_phuong_hoang", "Cánh Phượng Hoàng Kim", "badges", "mythic", 2150, 8, "profile_identity", &["fire", "classic"], "Đôi cánh phượng hoàng chạm vàng biểu tượng cho tinh thần vươn lên mạnh mẽ.", "phoenix_wings"),
+    v8_item("v8_badge_an_chuong_thoi_gian", "Đồng Hồ Thiên Văn", "badges", "mythic", 2350, 10, "profile_identity", &["retro", "classic"], "Đồng hồ cát khắc vàng lồng trong ấn chương bát giác tinh xảo.", "astral_hourglass"),
+    v8_item("v8_badge_vuong_quyen_tri_thuc", "Vương Quyền Tri Thức", "badges", "supreme", 2800, 15, "profile_identity", &["classic", "crystal"], "Vương miện kim cương đa tầng dành cho học giả chinh phục đỉnh cao.", "sovereign_crown"),
+
+    // --- 10 Genuinely Distinct Chat Frames ---
+    v8_item("v8_bubble_tinh_gian_lam", "Tinh Giản Lam Ngọc", "chat_bubbles", "common", 0, 0, "social_chat", &["minimal", "ocean"], "Khung tin nhắn xanh lam tinh gọn, độ tương phản chuẩn và dễ đọc mọi lúc.", "clean_slate"),
+    v8_item("v8_bubble_giay_hoc_thuat", "Giấy Học Thuật Ấm", "chat_bubbles", "common", 0, 0, "social_chat", &["classic"], "Chất giấy ngà kẻ dòng nhẹ với viền mực cổ điển sang trọng.", "ruled_paper"),
+    v8_item("v8_bubble_bac_ha_suong", "Bạc Hà Sương Mai", "chat_bubbles", "common", 140, 0, "social_chat", &["nature"], "Tông xanh ngọc dịu mát điểm nhấn góc lá thanh thoát cho nhóm học.", "mint_botanical"),
+    v8_item("v8_bubble_kinh_bang_bac_cuc", "Kính Băng Bắc Cực", "chat_bubbles", "rare", 360, 0, "social_chat", &["crystal", "ocean"], "Mặt kính mờ ánh băng cùng đường phản sáng tinh khiết phía mép trên.", "arctic_glass"),
+    v8_item("v8_bubble_mach_dien_so", "Mạch Điện Tinh Gọn", "chat_bubbles", "rare", 420, 0, "social_chat", &["cyberpunk", "minimal"], "Nền tối hắc diện đi kèm ngoặc góc kỹ thuật ánh lam chính xác.", "circuit_hud"),
+    v8_item("v8_bubble_hoa_dao_kyoto", "Sắc Đào Kyoto", "chat_bubbles", "epic", 740, 0, "social_chat", &["anime", "nature"], "Bề mặt lụa hồng trầm điểm cánh anh đào tinh tế cho phòng trò chuyện.", "sakura_silk"),
+    v8_item("v8_bubble_cuc_quang_ngoc", "Cực Quang Ngọc Bích", "chat_bubbles", "epic", 860, 0, "social_chat", &["galaxy", "nature"], "Dải cực quang xanh lục và chàm lam trượt nhẹ dọc viền khung tin nhắn.", "aurora_ribbon"),
+    v8_item("v8_bubble_hoang_gia_vang", "Hoàng Gia Ánh Kim", "chat_bubbles", "legendary", 1380, 0, "social_chat", &["classic"], "Khung satin nâu trầm viền chỉ vàng kép chạm góc cổ điển đẳng cấp.", "royal_gilded"),
+    v8_item("v8_bubble_tinh_van_sau", "Tinh Vân Ngân Hà", "chat_bubbles", "mythic", 2050, 8, "social_chat", &["galaxy"], "Bầu trời tinh vân sâu thẳm điểm những đốm sao nhỏ sắc nét.", "cosmic_starfield"),
+    v8_item("v8_bubble_nhat_thuc_chi_ton", "Nhật Thực Chí Tôn", "chat_bubbles", "supreme", 2600, 14, "social_chat", &["fire", "classic"], "Nền obsidian sâu thẳm cùng ánh quét vàng nhật thực sắc sảo.", "eclipse_foil"),
+
+    // --- 10 Genuinely Distinct Profile Banners ---
+    v8_item("v8_banner_binh_minh_hoc_thuat", "Bình Minh Học Thuật", "banners", "common", 0, 0, "profile_identity", &["classic", "minimal"], "Đường chân trời bình minh ấm áp với các cung mặt trời hình học thanh lịch.", "academic_dawn"),
+    v8_item("v8_banner_giay_luoi_toi_gian", "Bản Vẽ Kiến Trúc", "banners", "common", 0, 0, "profile_identity", &["minimal", "ocean"], "Nền giấy thiết kế kẻ lưới mảnh cùng đường compa toán học tối giản.", "blueprint_draft"),
+    v8_item("v8_banner_song_bien_luu_ly", "Sóng Biển Lưu Ly", "banners", "common", 160, 0, "profile_identity", &["ocean"], "Lớp sóng đại dương lưu ly nhiều tầng ánh trăng thanh bình.", "lapis_waves"),
+    v8_item("v8_banner_thu_vien_co_dien", "Thư Viện Ánh Nến", "banners", "rare", 380, 0, "profile_identity", &["classic"], "Khung vòm thư viện cổ điển ngập tràn ánh sáng hổ phách ấm cúng.", "candlelit_library"),
+    v8_item("v8_banner_rung_thong_suong", "Rừng Thông Sương Sớm", "banners", "rare", 420, 0, "profile_identity", &["nature"], "Dãy núi rừng thông nhiều tầng trong sương sớm cùng ánh đom đóm dịu.", "misty_pine_ridge"),
+    v8_item("v8_banner_vuon_anh_dao", "Vườn Anh Đào Mùa Thi", "banners", "epic", 780, 0, "profile_identity", &["anime", "nature"], "Bầu trời hoàng hôn tím hồng điểm cành hoa anh đào và cánh hoa bay nhẹ.", "kyoto_sakura"),
+    v8_item("v8_banner_cuc_quang_bac_cuc", "Cực Quang Bắc Cực", "banners", "epic", 920, 0, "profile_identity", &["galaxy", "nature"], "Dải cực quang uốn lượn mềm mại phía trên rặng núi tuyết phương Bắc.", "polar_aurora"),
+    v8_item("v8_banner_tram_thien_van", "Đài Thiên Văn Hoàng Kim", "banners", "legendary", 1480, 0, "profile_identity", &["galaxy", "classic"], "Vòng thiên cầu hoàng kim, bản đồ chòm sao và quỹ đạo hành tinh cổ điển.", "gilded_observatory"),
+    v8_item("v8_banner_nhat_thuc_hoang_kim", "Nhật Thực Hoàng Kim", "banners", "mythic", 2150, 10, "profile_identity", &["fire", "classic"], "Vầng nhật thực toàn phần tỏa hào quang vàng rực trên nền trời obsidian.", "solar_eclipse_horizon"),
+    v8_item("v8_banner_thien_ha_nguyen_ban", "Thiên Hà Nguyên Bản", "banners", "supreme", 2750, 16, "profile_identity", &["galaxy", "crystal"], "Toàn cảnh dải ngân hà xoắn ốc đa tầng kết hợp quỹ đạo tinh tú và sao băng.", "primordial_galaxy_vista"),
+];
+
+pub fn lookup_curated_v8_spec(item_id: &str) -> Option<&'static CuratedV8ItemSpec> {
+    let trimmed = item_id.trim();
+    CURATED_V8_ITEMS
+        .iter()
+        .find(|s| s.item.id.eq_ignore_ascii_case(trimmed))
+}
+
+/// Deterministic explicit legacy -> curated v8 migration pairs (100% synchronized with frontend).
+pub const LEGACY_ITEM_MIGRATION_MAP: &[(&str, &str)] = &[
+    // Frames
+    ("frame_vong_lam_tinh_gon", "v8_frame_vong_bac_toi_gian"),
+    ("frame_vong_bac_co_dien", "v8_frame_vong_bac_toi_gian"),
+    ("frame_la_cat_tien", "v8_frame_dai_sen_bach_ngoc"),
+    ("frame_anh_dao_nhe", "v8_frame_canh_buom_ngoc_lam"),
+    ("frame_hoa_anh_dao_kyoto", "v8_frame_canh_buom_ngoc_lam"),
+    ("frame_vong_hoa_mai_tet", "v8_frame_nguyet_que_hoc_thuat_vang"),
+    ("frame_nhip_tho_ho_phach", "v8_frame_tinh_van_ho_phach"),
+    ("frame_hat_quy_dao_xanh", "v8_frame_vong_thien_van_quy_dao"),
+    ("frame_luc_giac_bang", "v8_frame_luc_giac_pha_le_bang"),
+    ("frame_dai_cuc_quang_nhe", "v8_frame_quang_cuc_quang_tinh"),
+    ("frame_cuc_quang_bac_cuc", "v8_frame_quang_cuc_quang_tinh"),
+    ("frame_cuc_quang_tim_ngoc", "v8_frame_quang_cuc_quang_tinh"),
+    ("frame_cuc_quang_khoi_nguyen", "v8_frame_quang_cuc_quang_tinh"),
+    ("frame_nhip_tho_oai_huong", "v8_frame_khung_kinh_mo_bac_cuc"),
+    ("frame_tia_dien_nho", "v8_frame_khung_mach_dien_tinh_gon"),
+    ("frame_ho_quang_dien", "v8_frame_khung_mach_dien_tinh_gon"),
+    ("frame_ho_quang_luong_tu", "v8_frame_khung_mach_dien_tinh_gon"),
+    ("frame_vong_nang_luong_neon", "v8_frame_khung_mach_dien_tinh_gon"),
+    ("frame_hologram_cyber", "v8_frame_khung_mach_dien_tinh_gon"),
+    ("frame_hologram_ma_tran", "v8_frame_bat_giac_obsidian"),
+    ("frame_hologram_sieu_viet", "v8_frame_lang_kinh_thach_anh"),
+    ("frame_hanh_tinh_nho", "v8_frame_vong_thien_van_quy_dao"),
+    ("frame_he_mat_troi", "v8_frame_vong_thien_van_quy_dao"),
+    ("frame_hanh_tinh_ngan_ha", "v8_frame_vong_thien_van_quy_dao"),
+    ("frame_he_tinh_tu_vu_tru", "v8_frame_thien_ha_nguyen_ban"),
+    ("frame_tinh_van_cham", "v8_frame_tinh_van_ho_phach"),
+    ("frame_tinh_van_tim_hong", "v8_frame_tinh_van_ho_phach"),
+    ("frame_tinh_van_ngan_ha", "v8_frame_thien_ha_nguyen_ban"),
+    ("frame_thien_ha_xoay_vinh_cuu", "v8_frame_thien_ha_nguyen_ban"),
+    ("frame_anh_lua_am", "v8_frame_tinh_van_ho_phach"),
+    ("frame_vuong_mien_lua_do", "v8_frame_vuong_mien_tinh_tu"),
+    ("frame_lua_thai_duong", "v8_frame_nhat_thuc_vang_den"),
+    ("frame_vong_thai_duong_than", "v8_frame_nhat_thuc_vang_den"),
+    ("frame_hoang_kim_dong", "v8_frame_khung_sach_co_dien"),
+    ("frame_hoang_gia_bac_vang", "v8_frame_khien_kim_loai_hoang_gia"),
+    ("frame_hoang_kim_de_vuong", "v8_frame_khien_kim_loai_hoang_gia"),
+    ("frame_hoang_de_thien_dinh", "v8_frame_vuong_mien_tinh_tu"),
+    ("frame_ao_anh_lam", "v8_frame_khung_kinh_mo_bac_cuc"),
+    ("frame_canh_may_trang", "v8_frame_canh_buom_ngoc_lam"),
+    ("frame_canh_thien_thanh", "v8_frame_canh_buom_ngoc_lam"),
+    ("frame_canh_phuong_hoang", "v8_frame_tinh_van_ho_phach"),
+    ("frame_canh_thien_than_hoang_kim", "v8_frame_nguyet_que_hoc_thuat_vang"),
+    ("frame_canh_vo_cuc", "v8_frame_thien_ha_nguyen_ban"),
+    ("frame_quy_dao_sao_vang", "v8_frame_khung_sao_choi"),
+    ("frame_quy_dao_kim_cuong", "v8_frame_khung_sao_choi"),
+    ("frame_pha_le_thach_anh", "v8_frame_lang_kinh_thach_anh"),
+    ("frame_pha_le_cau_vong", "v8_frame_lang_kinh_thach_anh"),
+    ("frame_kim_cuong_bach_kim", "v8_frame_lang_kinh_thach_anh"),
+    ("frame_nhip_tho_ngoc_bich", "v8_frame_song_bien_luu_ly"),
+    ("frame_loi_dinh_toan_nang", "v8_frame_bat_giac_obsidian"),
+    ("frame_phuong_hoang_thien_ha", "v8_frame_nhat_thuc_vang_den"),
+    ("frame_meta_toi_thuong", "v8_frame_thien_ha_nguyen_ban"),
+    ("vault_quantum_prism_frame", "v8_frame_lang_kinh_thach_anh"),
+    ("lim_v6_frame_hac_long_chi_ton", "v8_frame_nhat_thuc_vang_den"),
+    ("v6_frame_ngan_ha_vo_cuc", "v8_frame_thien_ha_nguyen_ban"),
+    // Titles
+    ("title_hoc_gia_tre", "v8_title_hoc_gia_tre"),
+    ("title_nguoi_ham_hoc", "v8_title_nguoi_ham_hoc"),
+    ("title_khoi_dau_moi", "v8_title_hoc_gia_tre"),
+    ("title_ngon_den_dem", "v8_title_ngon_den_dem"),
+    ("title_kien_truc_su_tu_duy", "v8_title_ky_su_tu_duy"),
+    ("title_bac_thay_pomodoro", "v8_title_bac_thay_tap_trung"),
+    ("title_chien_binh_on_thi", "v8_title_chien_binh_on_thi"),
+    ("title_thien_van_gia", "v8_title_nha_thien_van"),
+    ("title_hoang_gia_hoc_thuat", "v8_title_nguyet_que_bac"),
+    ("title_cuc_quang_bac_cuc", "v8_title_cuc_quang_phuong_bac"),
+    ("title_phuong_hoang_tri_thuc", "v8_title_phuong_hoang_tri_thuc"),
+    ("title_huyen_thoai_meta", "v8_title_huyen_thoai_metalearn"),
+    ("title_ma_tran_luong_tu", "v8_title_kien_truc_su_luong_tu"),
+    ("title_hoang_de_kim_cuong", "v8_title_vuong_mien_kim_cuong"),
+    ("vault_diamond_crown_title", "v8_title_vuong_mien_kim_cuong"),
+    ("lim_v6_title_chi_ton_hoc_gia", "v8_title_huyen_thoai_metalearn"),
+    // Badges
+    ("badge_khoi_hanh", "v8_badge_khoi_hanh"),
+    ("badge_khoi_dau", "v8_badge_khoi_hanh"),
+    ("badge_mam_xanh", "v8_badge_la_mam"),
+    ("badge_tia_sang", "v8_badge_khoi_hanh"),
+    ("badge_la_ban_so", "v8_badge_khoi_hanh"),
+    ("badge_long_vu_bac", "v8_badge_long_vu"),
+    ("badge_banh_rang_logic", "v8_badge_banh_rang"),
+    ("badge_cu_meo_thong_thai", "v8_badge_cu_meo"),
+    ("badge_pha_le_nguyen_tu", "v8_badge_pha_le_nguyen_tu"),
+    ("badge_hoa_sen_tinh_lang", "v8_badge_hoa_sen_ngoc"),
+    ("badge_khien_ngoc_luc_bao", "v8_badge_khien_luc_bao"),
+    ("badge_lang_kinh_sang_tao", "v8_badge_lang_kinh_sang_tao"),
+    ("badge_vuong_mien_vang", "v8_badge_nguyet_que_vang"),
+    ("badge_tinh_cau_ngan_ha", "v8_badge_tinh_cau_ngan_ha"),
+    ("badge_canh_phuong_thien_ha", "v8_badge_canh_phuong_hoang"),
+    ("badge_vong_thoi_gian", "v8_badge_an_chuong_thoi_gian"),
+    ("badge_vuong_quyen_vo_cuc", "v8_badge_vuong_quyen_tri_thuc"),
+    ("badge_an_ky_meta_toi_thuong", "v8_badge_vuong_quyen_tri_thuc"),
+    ("lim_v6_badge_vuong_mien_sao_bang", "v8_badge_vuong_quyen_tri_thuc"),
+    // Chat Frames
+    ("bubble_tinh_gian_xanh", "v8_bubble_tinh_gian_lam"),
+    ("bubble_giay_kraft_am", "v8_bubble_giay_hoc_thuat"),
+    ("bubble_bac_ha_mat", "v8_bubble_bac_ha_suong"),
+    ("bubble_pastel_oai_huong", "v8_bubble_hoa_dao_kyoto"),
+    ("bubble_kinh_bang_gia", "v8_bubble_kinh_bang_bac_cuc"),
+    ("bubble_vien_neon_xanh", "v8_bubble_mach_dien_so"),
+    ("bubble_hoa_dao_xuan", "v8_bubble_hoa_dao_kyoto"),
+    ("bubble_synthwave_hoang_hon", "v8_bubble_tinh_van_sau"),
+    ("bubble_cuc_quang_ngoc", "v8_bubble_cuc_quang_ngoc"),
+    ("bubble_hoang_gia_vang", "v8_bubble_hoang_gia_vang"),
+    ("bubble_ngan_ha_tim", "v8_bubble_tinh_van_sau"),
+    ("bubble_lang_kinh_than_thoai", "v8_bubble_nhat_thuc_chi_ton"),
+    ("lim_v6_bubble_lang_kinh_vo_cuc", "v8_bubble_nhat_thuc_chi_ton"),
+    // Profile Banners
+    ("banner_binh_minh_hoc_thuat", "v8_banner_binh_minh_hoc_thuat"),
+    ("banner_giay_note_toi_gian", "v8_banner_giay_luoi_toi_gian"),
+    ("banner_song_bien_xanh", "v8_banner_song_bien_luu_ly"),
+    ("banner_thu_vien_co_dien", "v8_banner_thu_vien_co_dien"),
+    ("banner_mua_hoa_anh_dao", "v8_banner_vuon_anh_dao"),
+    ("banner_cuc_quang_phuong_bac", "v8_banner_cuc_quang_bac_cuc"),
+    ("banner_luoi_cyber_neon", "v8_banner_giay_luoi_toi_gian"),
+    ("banner_dai_ngan_cat_tien", "v8_banner_rung_thong_suong"),
+    ("banner_tinh_van_ngan_ha", "v8_banner_thien_ha_nguyen_ban"),
+    ("banner_nhat_thuc_hoang_kim", "v8_banner_nhat_thuc_hoang_kim"),
+    ("banner_phuong_hoang_tri_thuc", "v8_banner_nhat_thuc_hoang_kim"),
+    ("banner_thien_ha_vo_cuc", "v8_banner_thien_ha_nguyen_ban"),
+    ("lim_v6_banner_phuong_hoang_tai_sinh", "v8_banner_nhat_thuc_hoang_kim"),
+];
+
+fn fnv1a_hash(s: &str) -> usize {
+    let mut h: u32 = 2166136261;
+    for b in s.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    h as usize
+}
+
+/// Maps any consolidated/retired legacy item ID into its deterministic curated v8 equivalent.
+/// Returns `Some(target_v8_id)` if the item is a retired legacy/p2/v6/v7 cosmetic in the 5 overhauled categories;
+/// returns `None` if it is already a curated v8 item or belongs to a non-consolidated category.
+pub fn resolve_legacy_v8_migration(raw_id: &str) -> Option<&'static str> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lookup_curated_v8_spec(&lower).is_some() {
+        return None;
+    }
+    for &(legacy, target) in LEGACY_ITEM_MIGRATION_MAP {
+        if legacy.eq_ignore_ascii_case(&lower) {
+            return Some(target);
+        }
+    }
+
+    // Semantic fallback for remaining legacy / p2 / v6 / v7 clones in the 5 consolidated visual categories
+    if lower.starts_with("frame_")
+        || lower.starts_with("v6_frame_")
+        || lower.starts_with("v7_frm_")
+        || lower.starts_with("v7_frame_")
+    {
+        let pool: Vec<&'static str> = CURATED_V8_ITEMS
+            .iter()
+            .filter(|s| s.item.category == "avatar_frames")
+            .map(|s| s.item.id)
+            .collect();
+        return Some(pool[fnv1a_hash(&lower) % pool.len()]);
+    }
+    if lower.starts_with("title_")
+        || lower.starts_with("v6_title_")
+        || lower.starts_with("v7_ttl_")
+        || lower.starts_with("v7_title_")
+    {
+        let pool: Vec<&'static str> = CURATED_V8_ITEMS
+            .iter()
+            .filter(|s| s.item.category == "titles")
+            .map(|s| s.item.id)
+            .collect();
+        return Some(pool[fnv1a_hash(&lower) % pool.len()]);
+    }
+    if lower.starts_with("badge_")
+        || lower.starts_with("v6_badge_")
+        || lower.starts_with("v7_bdg_")
+        || lower.starts_with("v7_badge_")
+    {
+        let pool: Vec<&'static str> = CURATED_V8_ITEMS
+            .iter()
+            .filter(|s| s.item.category == "badges")
+            .map(|s| s.item.id)
+            .collect();
+        return Some(pool[fnv1a_hash(&lower) % pool.len()]);
+    }
+    if lower.starts_with("bubble_")
+        || lower.starts_with("bub_p2_")
+        || lower.starts_with("v6_bub_")
+        || lower.starts_with("v7_bbl_")
+    {
+        let pool: Vec<&'static str> = CURATED_V8_ITEMS
+            .iter()
+            .filter(|s| s.item.category == "chat_bubbles")
+            .map(|s| s.item.id)
+            .collect();
+        return Some(pool[fnv1a_hash(&lower) % pool.len()]);
+    }
+    if lower.starts_with("banner_")
+        || lower.starts_with("ban_p2_")
+        || lower.starts_with("v6_ban_")
+        || lower.starts_with("v7_bnr_")
+    {
+        let pool: Vec<&'static str> = CURATED_V8_ITEMS
+            .iter()
+            .filter(|s| s.item.category == "banners")
+            .map(|s| s.item.id)
+            .collect();
+        return Some(pool[fnv1a_hash(&lower) % pool.len()]);
+    }
+    None
+}
+
+/// Returns `true` if the item belongs to the active curated v8 storefront
+/// (used by Shop storefront filtering while keeping legacy IDs resolvable in `lookup_item`).
+#[allow(dead_code)]
+pub fn is_curated_v8_storefront_item(it: &CatalogItem) -> bool {
+    if lookup_curated_v8_spec(it.id).is_some() {
+        return true;
+    }
+    if matches!(
+        it.category,
+        "avatar_frames" | "titles" | "badges" | "chat_bubbles" | "banners"
+    ) {
+        return false;
+    }
+    !it.id.contains("_p2_") && !it.id.starts_with("v7_") && !it.id.starts_with("v6_")
+}
 
 #[allow(dead_code)]
 pub const VALID_SHOP_SECTIONS: &[&str] = &[
@@ -278,6 +640,9 @@ pub fn lookup_mld_vault_spec(item_id: &str) -> Option<&'static MldVaultSpec> {
 }
 
 pub fn price_mld_for_item(item_id: &str) -> i64 {
+    if let Some(v8) = lookup_curated_v8_spec(item_id) {
+        return v8.price_mld;
+    }
     if let Some(s) = lookup_mld_vault_spec(item_id) {
         return s.price_mld;
     }
@@ -1183,7 +1548,8 @@ fn index() -> &'static CatalogIndex {
         let v6_count = catalog_v6_data::V6_EXPANSION_ITEMS.len()
             + catalog_v6_data::V6_VOICE_PACKS.len()
             + catalog_v6_data::V6_LIMITED_ITEMS.len();
-        let total = LEGACY_CATALOG_ITEMS.len()
+        let total = CURATED_V8_ITEMS.len()
+            + LEGACY_CATALOG_ITEMS.len()
             + PHASE2_EXPANSION_ITEMS.len()
             + MLD_VAULT_SPECS.len()
             + V5_AUDIO_CATALOG_ITEMS.len()
@@ -1256,6 +1622,14 @@ fn index() -> &'static CatalogIndex {
                 continue;
             }
             all_items.push(v7.item);
+        }
+        // Append curated v8 signature collection (68 items) after legacy/v6/v7 so existing index ordering stays backward-compatible
+        // and `sort="newest"` surfaces curated v8 items first!
+        for v8 in CURATED_V8_ITEMS {
+            if !seen_ids.insert(v8.item.id) {
+                continue;
+            }
+            all_items.push(v8.item);
         }
 
         let mut by_key = HashMap::with_capacity(all_items.len() + 256);
@@ -2536,5 +2910,65 @@ mod tests {
         assert!(has_ownership(&wallet, "v6_pet_hac_long_chi_ton", &[free_ov]));
         wallet.equipped.avatar_frame.clear();
         assert!(!has_ownership(&wallet, "v6_frame_ngan_ha_vo_cuc", &[]));
+    }
+
+    #[test]
+    fn v8_curated_catalog_counts_unique_visual_styles_and_zero_duplicates() {
+        let mut ids = HashSet::new();
+        let mut frame_styles = HashSet::new();
+        let mut title_styles = HashSet::new();
+        let mut badge_styles = HashSet::new();
+        let mut bubble_styles = HashSet::new();
+        let mut banner_styles = HashSet::new();
+
+        for spec in CURATED_V8_ITEMS {
+            assert!(ids.insert(spec.item.id), "duplicate curated v8 id: {}", spec.item.id);
+            assert!(lookup_item(spec.item.id).is_some(), "curated v8 item not indexed: {}", spec.item.id);
+            assert!(!spec.visual_style_key.is_empty());
+            match spec.item.category {
+                "avatar_frames" => {
+                    assert!(frame_styles.insert(spec.visual_style_key), "duplicate frame style: {}", spec.visual_style_key);
+                }
+                "titles" => {
+                    assert!(title_styles.insert(spec.visual_style_key), "duplicate title style: {}", spec.visual_style_key);
+                }
+                "badges" => {
+                    assert!(badge_styles.insert(spec.visual_style_key), "duplicate badge style: {}", spec.visual_style_key);
+                }
+                "chat_bubbles" => {
+                    assert!(bubble_styles.insert(spec.visual_style_key), "duplicate chat frame style: {}", spec.visual_style_key);
+                }
+                "banners" => {
+                    assert!(banner_styles.insert(spec.visual_style_key), "duplicate banner style: {}", spec.visual_style_key);
+                }
+                other => panic!("unexpected curated category: {other}"),
+            }
+        }
+
+        // Required curated counts: 20 frames (16..=24), 14 titles, 14 badges, 10 chat frames, 10 banners
+        assert_eq!(frame_styles.len(), 20);
+        assert!((16..=24).contains(&frame_styles.len()));
+        assert_eq!(title_styles.len(), 14);
+        assert_eq!(badge_styles.len(), 14);
+        assert_eq!(bubble_styles.len(), 10);
+        assert_eq!(banner_styles.len(), 10);
+
+        // Every explicit legacy migration entry maps to a valid curated v8 item
+        for &(legacy, target) in LEGACY_ITEM_MIGRATION_MAP {
+            assert!(
+                lookup_curated_v8_spec(target).is_some(),
+                "migration target '{target}' for '{legacy}' is missing from CURATED_V8_ITEMS"
+            );
+            assert_eq!(resolve_legacy_v8_migration(legacy), Some(target));
+        }
+
+        // Curated v8 storefront filter keeps curated items and prunes legacy/p2/v6/v7 clones
+        assert!(is_curated_v8_storefront_item(&CURATED_V8_ITEMS[0].item));
+        assert!(!is_curated_v8_storefront_item(lookup_item("frame_vong_nang_luong_neon").unwrap()));
+        // Curated v8 items do not re-migrate
+        assert_eq!(resolve_legacy_v8_migration("v8_frame_nhat_thuc_vang_den"), None);
+        // Arbitrary Phase-2 / v6 / v7 clones deterministically resolve into valid curated v8 IDs
+        let p2_target = resolve_legacy_v8_migration("frame_p2_ngan_ha_01").expect("p2 frame migrates");
+        assert!(lookup_curated_v8_spec(p2_target).is_some());
     }
 }

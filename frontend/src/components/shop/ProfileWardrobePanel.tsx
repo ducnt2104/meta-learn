@@ -13,7 +13,12 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { CATALOG_BY_CATEGORY } from '@/catalog';
+import {
+  CATALOG_BY_CATEGORY,
+  CURATED_V8_ALL_ITEMS,
+  isCuratedStorefrontItem,
+  resolveCuratedItemId,
+} from '@/catalog';
 import type { Rarity, ShopCategoryId } from '@/catalog/types';
 import { normalizeRarityId } from '@/catalog/shopTaxonomy';
 import { V7_EXPANDED_CATALOG, V7_SHOP_BUNDLES } from '@/catalog/v7CatalogData';
@@ -162,10 +167,26 @@ export const ProfileWardrobePanel: React.FC = () => {
 
   const ownedSlotItems = useMemo<OwnedWardrobeItem[]>(() => {
     if (activeSlot === 'exam_room') return ownedExamPieces;
-    const catItems = CATALOG_BY_CATEGORY[activeSlot as ShopCategoryId] || [];
     const map = new Map<string, OwnedWardrobeItem>();
+    for (const curated of CURATED_V8_ALL_ITEMS) {
+      if (curated.category !== activeSlot) continue;
+      if (curated.price > 0 && !isOwned(curated.id)) continue;
+      const colors: [string, string, string] =
+        'colors' in curated ? curated.colors : ['#4F46E5', '#0EA5E9', '#EC4899'];
+      map.set(curated.id, {
+        id: curated.id,
+        name: curated.name,
+        category: curated.category,
+        rarity: curated.rarity,
+        colors,
+        isExam: false,
+      });
+    }
+    const catItems = CATALOG_BY_CATEGORY[activeSlot as ShopCategoryId] || [];
     for (const item of catItems) {
+      if (!isCuratedStorefrontItem(item.id, item.category)) continue;
       if (item.price > 0 && !isOwned(item.id)) continue;
+      if (map.has(item.id)) continue;
       map.set(item.id, {
         id: item.id,
         name: item.name,
@@ -177,6 +198,7 @@ export const ProfileWardrobePanel: React.FC = () => {
     }
     for (const v7 of V7_EXPANDED_CATALOG) {
       if (v7.category !== activeSlot) continue;
+      if (!isCuratedStorefrontItem(v7.id, v7.category)) continue;
       if (!isOwned(v7.id) || map.has(v7.id)) continue;
       map.set(v7.id, {
         id: v7.id,
@@ -209,9 +231,15 @@ export const ProfileWardrobePanel: React.FC = () => {
     }
     const eq = wallet.equipped;
     if (item.category === 'avatars') return eq.avatar === item.id;
-    if (item.category === 'avatar_frames') return eq.avatar_frame === item.id;
-    if (item.category === 'titles') return eq.title === item.id;
-    if (item.category === 'badges') return eq.badge === item.id;
+    if (item.category === 'avatar_frames') {
+      return resolveCuratedItemId(eq.avatar_frame, 'avatar_frames') === resolveCuratedItemId(item.id, 'avatar_frames');
+    }
+    if (item.category === 'titles') {
+      return resolveCuratedItemId(eq.title, 'titles') === resolveCuratedItemId(item.id, 'titles');
+    }
+    if (item.category === 'badges') {
+      return resolveCuratedItemId(eq.badge, 'badges') === resolveCuratedItemId(item.id, 'badges');
+    }
     if (item.category === 'cursor_trails') return eq.cursor_trail === item.id;
     if (item.category === 'backgrounds') return eq.background === item.id;
     if (item.category === 'ui_effects') return eq.ui_effect === item.id;

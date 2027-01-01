@@ -621,10 +621,162 @@ pub fn wallet_owns_item(
 }
 
 /// Auto-migrates legacy `owned_items`, `cosmetic_tiers`, `equipped`, `exam_equipped`,
-/// and `inventory` into a synchronized v7 canonical representation on read (never losing user items).
-/// Returns `true` if any drift was detected and repaired in memory.
+/// and `inventory` into a synchronized v7/v8 canonical representation on read (100% zero data loss):
+/// - Any retired legacy cosmetic in the 5 consolidated visual categories maps deterministically via
+///   `catalog_registry::resolve_legacy_v8_migration`, preserving the HIGHEST `cosmetic_tier`!
+/// - If the user already owns the mapped curated v8 target from another legacy item, their fair
+///   `MLC`/`MLD` value is refunded atomically once (guarded by `claimed_milestones` marker `v8_migrated_refund:<legacy>`).
+/// - Existing v7 non-consolidated wallets remain 100% backward compatible and idempotent.
+///
+/// Returns `true` if any drift or migration occurred in memory.
 pub fn sync_wallet_ownership_on_read(wallet: &mut UserWalletDoc) -> bool {
-    let mut needs_sync = wallet.schema_version < 7;
+    let mut migrated_v8 = false;
+
+    // Step 1: Deterministic legacy -> curated v8 migration preserving max tier + fair one-time duplicate refund
+    let mut existing_targets: HashSet<String> = HashSet::new();
+    for raw in &wallet.owned_items {
+        let cid = crate::models_v3::canonicalize_inventory_id(raw);
+        if catalog_registry::lookup_curated_v8_spec(&cid).is_some() {
+            existing_targets.insert(cid);
+        }
+    }
+    for (k, entry) in &wallet.inventory {
+        if entry.quantity == 0 {
+            continue;
+        }
+        let cid = crate::models_v3::canonicalize_inventory_id(if entry.item_id.trim().is_empty() {
+            k
+        } else {
+            &entry.item_id
+        });
+        if catalog_registry::lookup_curated_v8_spec(&cid).is_some() {
+            existing_targets.insert(cid);
+        }
+    }
+
+    let mut legacy_candidates: Vec<String> = Vec::new();
+    for raw in &wallet.owned_items {
+        let cid = crate::models_v3::canonicalize_inventory_id(raw);
+        if catalog_registry::resolve_legacy_v8_migration(&cid).is_some()
+            && !legacy_candidates.iter().any(|x| x == &cid)
+        {
+            legacy_candidates.push(cid);
+        }
+    }
+    for (k, entry) in &wallet.inventory {
+        if entry.quantity == 0 {
+            continue;
+        }
+        let cid = crate::models_v3::canonicalize_inventory_id(if entry.item_id.trim().is_empty() {
+            k
+        } else {
+            &entry.item_id
+        });
+        if catalog_registry::resolve_legacy_v8_migration(&cid).is_some()
+            && !legacy_candidates.iter().any(|x| x == &cid)
+        {
+            legacy_candidates.push(cid);
+        }
+    }
+    for eq_id in catalog_registry::wallet_equipped_ids_all(wallet) {
+        let cid = crate::models_v3::canonicalize_inventory_id(eq_id);
+        if catalog_registry::resolve_legacy_v8_migration(&cid).is_some()
+            && !legacy_candidates.iter().any(|x| x == &cid)
+        {
+            legacy_candidates.push(cid);
+        }
+    }
+
+    for legacy_id in &legacy_candidates {
+        let Some(target_v8) = catalog_registry::resolve_legacy_v8_migration(legacy_id) else {
+            continue;
+        };
+        let target_key = target_v8.to_string();
+        let legacy_tier = wallet
+            .cosmetic_tiers
+            .get(legacy_id)
+            .copied()
+            .or_else(|| wallet.inventory.get(legacy_id).map(|e| e.tier))
+            .unwrap_or(1)
+            .clamp(1, V7_MAX_COSMETIC_TIER);
+        let target_cur_tier = wallet
+            .cosmetic_tiers
+            .get(&target_key)
+            .copied()
+            .or_else(|| wallet.inventory.get(&target_key).map(|e| e.tier))
+            .unwrap_or(1)
+            .clamp(1, V7_MAX_COSMETIC_TIER);
+        let preserved_max_tier = legacy_tier.max(target_cur_tier);
+
+        // Preserve the legacy ID in `owned_items` too so legacy audit/preset checks never lose track of it
+        if !wallet
+            .owned_items
+            .iter()
+            .any(|o| crate::models_v3::canonicalize_inventory_id(o) == *legacy_id)
+        {
+            wallet.owned_items.push(legacy_id.clone());
+            migrated_v8 = true;
+        }
+
+        // If user already owns the mapped curated target AND hasn't been refunded for this consolidated legacy item yet,
+        // credit fair MLC/MLD value atomically once (never refund free starter items, and never refund the first legacy item
+        // that originally created the target — mark it as migrated so subsequent reads stay idempotent!).
+        let refund_marker = format!("v8_migrated_refund:{legacy_id}");
+        let claimed_marker = format!("v8_migrated_source:{legacy_id}");
+        if !wallet.claimed_milestones.iter().any(|m| m == &claimed_marker) {
+            if existing_targets.contains(&target_key)
+                && !wallet.claimed_milestones.iter().any(|m| m == &refund_marker)
+            {
+                if let Some(leg_item) = catalog_registry::lookup_item(legacy_id) {
+                    let refund_mlc = leg_item.price.max(0);
+                    let refund_mld = catalog_registry::price_mld_for_item(leg_item.id).max(0);
+                    if refund_mlc > 0 || refund_mld > 0 {
+                        wallet.balance = wallet.balance.saturating_add(refund_mlc);
+                        wallet.mld_balance = wallet.mld_balance.saturating_add(refund_mld);
+                        wallet.claimed_milestones.push(refund_marker);
+                    }
+                }
+            }
+            wallet.claimed_milestones.push(claimed_marker);
+            migrated_v8 = true;
+        }
+
+        if !wallet
+            .owned_items
+            .iter()
+            .any(|o| crate::models_v3::canonicalize_inventory_id(o) == target_key)
+        {
+            wallet.owned_items.push(target_key.clone());
+            migrated_v8 = true;
+        }
+        existing_targets.insert(target_key.clone());
+
+        if preserved_max_tier > 1
+            && wallet.cosmetic_tiers.get(&target_key).copied().unwrap_or(1) < preserved_max_tier
+        {
+            wallet
+                .cosmetic_tiers
+                .insert(target_key.clone(), preserved_max_tier);
+            migrated_v8 = true;
+        }
+    }
+
+    // Migrate equipped slots seamlessly so old profiles & chats upgrade to curated v8 IDs automatically
+    let migrate_slot = |slot: &mut String, changed: &mut bool| {
+        if let Some(target_v8) = catalog_registry::resolve_legacy_v8_migration(slot) {
+            if !slot.eq_ignore_ascii_case(target_v8) {
+                *slot = target_v8.to_string();
+                *changed = true;
+            }
+        }
+    };
+    migrate_slot(&mut wallet.equipped.avatar_frame, &mut migrated_v8);
+    migrate_slot(&mut wallet.equipped.title, &mut migrated_v8);
+    migrate_slot(&mut wallet.equipped.badge, &mut migrated_v8);
+    migrate_slot(&mut wallet.equipped.chat_bubble, &mut migrated_v8);
+    migrate_slot(&mut wallet.equipped.banner, &mut migrated_v8);
+
+    let mut needs_sync = migrated_v8 || wallet.schema_version < 7;
 
     if !needs_sync {
         for raw in &wallet.owned_items {
@@ -1358,12 +1510,14 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
     };
 
     // Auto-migrate-on-read: reconcile any drift between `owned_items`, `inventory`, `cosmetic_tiers`, & `equipped`
-    // (never losing any previously purchased or equipped user items!)
+    // plus lossless legacy -> curated v8 migration & one-time duplicate refund!
     if sync_wallet_ownership_on_read(&mut wallet) {
-        if let (Ok(inv_b), Ok(own_b), Ok(tier_b)) = (
+        if let (Ok(inv_b), Ok(own_b), Ok(tier_b), Ok(eq_b), Ok(milestones_b)) = (
             to_bson(&wallet.inventory),
             to_bson(&wallet.owned_items),
             to_bson(&wallet.cosmetic_tiers),
+            to_bson(&wallet.equipped),
+            to_bson(&wallet.claimed_milestones),
         ) {
             let _ = col
                 .update_one(
@@ -1373,6 +1527,10 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
                             "inventory": inv_b,
                             "owned_items": own_b,
                             "cosmetic_tiers": tier_b,
+                            "equipped": eq_b,
+                            "balance": wallet.balance,
+                            "mld_balance": wallet.mld_balance,
+                            "claimed_milestones": milestones_b,
                             "schema_version": 7_i32,
                         }
                     },
@@ -6265,5 +6423,50 @@ mod tests {
             .code_str(),
             "MAX_TIER_REACHED"
         );
+    }
+
+    #[test]
+    fn v8_lossless_legacy_migration_preserves_max_tier_and_refunds_duplicates_once() {
+        let mut wallet = sample_wallet(
+            1_000,
+            vec![
+                "frame_vong_nang_luong_neon", // 240 MLC -> v8_frame_khung_mach_dien_tinh_gon
+                "frame_ho_quang_luong_tu",    // 780 MLC -> v8_frame_khung_mach_dien_tinh_gon (duplicate target!)
+                "title_hoang_gia_hoc_thuat",  // 800 MLC -> v8_title_nguyet_que_bac
+            ],
+        );
+        wallet.cosmetic_tiers.insert("frame_vong_nang_luong_neon".into(), 2);
+        wallet.cosmetic_tiers.insert("frame_ho_quang_luong_tu".into(), 5);
+        wallet.equipped.avatar_frame = "frame_ho_quang_luong_tu".into();
+        wallet.equipped.title = "title_hoang_gia_hoc_thuat".into();
+
+        // First read migrates legacy items -> curated v8, keeps MAX tier (5), updates equipped slots, and refunds duplicate (780 MLC) once!
+        assert!(sync_wallet_ownership_on_read(&mut wallet));
+        assert_eq!(wallet.equipped.avatar_frame, "v8_frame_khung_mach_dien_tinh_gon");
+        assert_eq!(wallet.equipped.title, "v8_title_nguyet_que_bac");
+        assert!(wallet_owns_item(&wallet, "v8_frame_khung_mach_dien_tinh_gon", &[]));
+        assert!(wallet_owns_item(&wallet, "v8_title_nguyet_que_bac", &[]));
+        assert_eq!(
+            wallet.cosmetic_tiers.get("v8_frame_khung_mach_dien_tinh_gon").copied(),
+            Some(5),
+            "must preserve highest cosmetic_tier across merged legacy items"
+        );
+        assert_eq!(
+            wallet.inventory.get("v8_frame_khung_mach_dien_tinh_gon").map(|e| e.tier),
+            Some(5)
+        );
+        assert_eq!(
+            wallet.balance,
+            1_000 + 780,
+            "duplicate mapped legacy item must refund fair MLC value once"
+        );
+
+        // Second call is strictly idempotent (zero double refund!)
+        assert!(!sync_wallet_ownership_on_read(&mut wallet));
+        assert_eq!(wallet.balance, 1_000 + 780);
+
+        // Third call also strictly idempotent!
+        assert!(!sync_wallet_ownership_on_read(&mut wallet));
+        assert_eq!(wallet.balance, 1_000 + 780);
     }
 }

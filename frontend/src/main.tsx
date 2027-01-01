@@ -8,6 +8,132 @@ import {
 } from './components/LightBootShell';
 import './index.css';
 
+const EARLY_DARK_THEMES = new Set([
+  'midnight_focus',
+  'dark',
+  'forest_calm',
+  'forest',
+  'warm_amber',
+  'sunset',
+  'high_contrast',
+  'cyberpunk',
+  'synthwave',
+  'nord',
+  'tokyo-night',
+  'dracula',
+  'catppuccin',
+  'nebula',
+  'eclipse',
+  'mid-autumn',
+]);
+
+const EARLY_VALID_THEMES = new Set([
+  'midnight_focus',
+  'academic_paper',
+  'forest_calm',
+  'warm_amber',
+  'high_contrast',
+  'light',
+  'dark',
+  'paper',
+  'high-contrast',
+  'glass-ice',
+  'cyberpunk',
+  'synthwave',
+  'bento-pastel',
+  'nord',
+  'tokyo-night',
+  'dracula',
+  'catppuccin',
+  'cattien',
+  'ocean',
+  'nebula',
+  'eclipse',
+  'tet',
+  'xmas',
+  'mid-autumn',
+  'sakura',
+]);
+
+const EARLY_THEME_ALIASES: Record<string, string> = {
+  forest: 'forest_calm',
+  sunset: 'warm_amber',
+};
+
+const EARLY_THEME_META_COLORS: Record<string, string> = {
+  midnight_focus: '#0A0E17',
+  dark: '#0A0E17',
+  academic_paper: '#FAF8F4',
+  light: '#FAF8F4',
+  forest_calm: '#0D1914',
+  warm_amber: '#1A1310',
+  high_contrast: '#000000',
+};
+
+/**
+ * Synchronously restores persisted `data-theme` and `.dark` class before the first React paint.
+ * Zero inline `<script>` in `index.html` (strict CSP `script-src 'self'` compliant).
+ */
+function applyPersistedThemeBeforeFirstPaint(): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  try {
+    const root = document.documentElement;
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('metalearn_settings') : null;
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    const legacy = typeof localStorage !== 'undefined' ? localStorage.getItem('metalearn_theme') : null;
+    const prefersDark = Boolean(
+      typeof window !== 'undefined' &&
+        window.matchMedia &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches
+    );
+
+    const normalizeEarly = (val: unknown): string | null => {
+      if (typeof val !== 'string') return null;
+      const bare = val.trim().replace(/^theme:/, '');
+      if (!bare) return null;
+      const mapped = EARLY_THEME_ALIASES[bare] ?? bare;
+      return EARLY_VALID_THEMES.has(mapped) ? mapped : null;
+    };
+
+    const rawTheme = normalizeEarly(parsed?.theme);
+    const wantsSystem =
+      parsed?.colorMode === 'system' &&
+      (!rawTheme || rawTheme === 'light' || rawTheme === 'dark') &&
+      !parsed?.customThemeId;
+
+    let resolvedTheme = prefersDark ? 'dark' : 'light';
+    if (wantsSystem) {
+      resolvedTheme = prefersDark ? 'dark' : 'light';
+    } else if (rawTheme) {
+      resolvedTheme = rawTheme;
+    } else if (parsed?.theme === 'festive') {
+      resolvedTheme = parsed?.festiveVariant === 'xmas' || parsed?.themePack === 'xmas' ? 'xmas' : 'tet';
+    } else if (legacy === 'system') {
+      resolvedTheme = prefersDark ? 'dark' : 'light';
+    } else {
+      const fromLegacy = normalizeEarly(legacy);
+      if (fromLegacy) resolvedTheme = fromLegacy;
+    }
+
+    const isDark =
+      EARLY_DARK_THEMES.has(resolvedTheme) ||
+      (resolvedTheme === 'high-contrast' && parsed?.highContrastDark === true);
+
+    root.setAttribute('data-theme', resolvedTheme);
+    root.classList.toggle('dark', isDark);
+    root.style.colorScheme = isDark ? 'dark' : 'light';
+
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta && EARLY_THEME_META_COLORS[resolvedTheme]) {
+      meta.setAttribute('content', EARLY_THEME_META_COLORS[resolvedTheme]);
+    }
+  } catch {
+    // Ignore storage/parsing issues so boot never blocks
+  }
+}
+
+applyPersistedThemeBeforeFirstPaint();
+
 function scheduleBackgroundSetup(): void {
   if (typeof window === 'undefined') return;
 

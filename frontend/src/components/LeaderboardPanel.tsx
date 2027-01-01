@@ -16,6 +16,8 @@ import {
   Trophy,
   Zap,
 } from 'lucide-react';
+import { UserAvatarWithFrame, UserBadgeTitle } from '@/effects/AvatarRenderer';
+import { useEconomy } from '@/contexts/EconomyContext';
 import { RankingConfigEditor } from '@/components/exams/RankingConfigEditor';
 import { useGraphics } from '@/contexts/GraphicsContext';
 import { useToast } from '@/contexts/ToastContext';
@@ -157,6 +159,7 @@ export function LeaderboardPanel({
   bountyPool,
 }: LeaderboardPanelProps) {
   const { tier } = useGraphics();
+  const { wallet } = useEconomy();
   const toast = useToast();
   const [data, setData] = useState<ExamLeaderboardResponse | null>(null);
   const [entries, setEntries] = useState<ExamLeaderboardEntry[]>([]);
@@ -435,33 +438,55 @@ export function LeaderboardPanel({
       <>
         <td className="py-2.5 pr-3 align-middle">{renderRankBadge(row.rank)}</td>
         <td className="py-2.5 pr-3 align-middle text-ink">
-          <div className="flex flex-wrap items-center gap-1">
-            <span className={rankNameCls}>{row.name}</span>
-            {row.is_viewer && <span className="badge-accent py-0 text-[10px]">Bạn</span>}
-            {row.is_guest && (
-              <span className="rounded-full border border-line bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
-                Khách
-              </span>
+          <div className="flex items-center gap-2">
+            {row.is_viewer && (
+              <UserAvatarWithFrame
+                size={28}
+                avatarId={wallet.equipped?.avatar}
+                frameId={wallet.equipped?.avatar_frame}
+                customAvatarUrl={wallet.equipped?.custom_avatar_url}
+                name={row.name}
+                alt={row.name}
+              />
             )}
-            {row.sub_exam_code && (
-              <span className="font-mono text-[10px] text-ink-muted">#{row.sub_exam_code}</span>
-            )}
-          </div>
-          {chase && (
-            <div className="mt-0.5">
-              <span
-                title={chase.title}
-                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                  chase.tone === 'speed'
-                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                    : 'bg-surface-muted text-ink-muted'
-                }`}
-              >
-                {chase.tone === 'speed' ? <Zap className="h-2.5 w-2.5" /> : null}
-                {chase.short}
-              </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className={rankNameCls}>{row.name}</span>
+                {row.is_viewer && <span className="badge-accent py-0 text-[10px]">Bạn</span>}
+                {row.is_viewer && (wallet.equipped?.badge || wallet.equipped?.title) && (
+                  <UserBadgeTitle
+                    badgeId={wallet.equipped?.badge}
+                    titleId={wallet.equipped?.title}
+                    size="xs"
+                    compact
+                  />
+                )}
+                {row.is_guest && (
+                  <span className="rounded-full border border-line bg-surface-muted px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+                    Khách
+                  </span>
+                )}
+                {row.sub_exam_code && (
+                  <span className="font-mono text-[10px] text-ink-muted">#{row.sub_exam_code}</span>
+                )}
+              </div>
+              {chase && (
+                <div className="mt-0.5">
+                  <span
+                    title={chase.title}
+                    className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                      chase.tone === 'speed'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'bg-surface-muted text-ink-muted'
+                    }`}
+                  >
+                    {chase.tone === 'speed' ? <Zap className="h-2.5 w-2.5" /> : null}
+                    {chase.short}
+                  </span>
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </td>
         <td className="py-2.5 pr-3 align-middle text-ink-muted">{row.class_name || '—'}</td>
         {visibleColumns.map((col) => renderMetricCell(row, col))}
