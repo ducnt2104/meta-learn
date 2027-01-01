@@ -158,11 +158,12 @@ async fn async_main() {
     }
     db.spawn_health_monitor();
 
-    let gemini = Arc::new(GeminiPool::new_tiered(
+    let gemini = Arc::new(GeminiPool::new_with_fallbacks(
         cfg.gemini_api_keys.clone(),
         cfg.gemini_model.clone(),
         cfg.gemini_fast_model.clone(),
         cfg.gemini_deep_model.clone(),
+        cfg.gemini_fallback_models.clone(),
     ));
     let email = Arc::new(EmailService::new(cfg.clone()));
     if !cfg.has_email_transport() {
@@ -266,6 +267,11 @@ async fn async_main() {
         .route("/api/admin/keys/{id}", delete(routes::admin::delete_key))
         .route("/api/admin/keys/{id}/test", post(routes::admin::test_key))
         .route("/api/admin/keys/{id}/reset", post(routes::admin::reset_key))
+        .route(
+            "/api/admin/gemini/config",
+            get(routes::admin::get_gemini_config).put(routes::admin::update_gemini_config),
+        )
+        .route("/api/admin/gemini/test", post(routes::admin::test_gemini_gateway))
         // Admin Panel v2 (Giftcodes, User Resources, Mail Broadcast, Audit Logs)
         .route(
             "/api/admin/giftcodes",

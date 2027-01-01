@@ -140,6 +140,30 @@ pub struct AddKeyRequest {
     pub label: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct UpdateGeminiConfigRequest {
+    #[serde(default, alias = "model")]
+    pub primary_model: Option<String>,
+    #[serde(default)]
+    pub fast_model: Option<String>,
+    #[serde(default)]
+    pub deep_model: Option<String>,
+    #[serde(default)]
+    pub fallback_models: Option<Vec<String>>,
+    #[serde(default)]
+    pub reset_unavailable_cache: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AdminGeminiTestRequest {
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub reset_keys_before_test: Option<bool>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct CachedAdminDbCounts {
     total_users: u64,
@@ -805,10 +829,16 @@ pub async fn list_keys(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
     let (keys, summary) = state.gemini.list_masked().await;
+    let cfg = state.gemini.config_view();
     Ok(Json(serde_json::json!({
         "keys": keys,
         "summary": summary,
-        "model": state.gemini.model(),
+        "model": cfg.primary_model,
+        "primary_model": cfg.primary_model,
+        "fast_model": cfg.fast_model,
+        "deep_model": cfg.deep_model,
+        "fallback_models": cfg.fallback_models,
+        "active_model": cfg.active_model,
     })))
 }
 
@@ -852,12 +882,29 @@ pub async fn test_key(
         .await
         .ok_or_else(|| AppError::not_found("Không tìm thấy API key trong pool."))?;
     let summary = state.gemini.summary().await;
+    let diag = serde_json::json!({
+        "id": result.key.id,
+        "label": result.key.label,
+        "masked": result.key.masked_key,
+        "masked_key": result.key.masked_key,
+        "status": result.status,
+        "ok": result.ok,
+        "status_code": result.status_code,
+        "model_used": result.model_used,
+        "latency_ms": result.latency_ms,
+        "error": result.error,
+    });
     Ok(Json(serde_json::json!({
         "ok": result.ok,
         "status": result.status,
+        "status_code": result.status_code,
+        "model_used": result.model_used,
+        "fallback_models": result.fallback_models,
         "latency_ms": result.latency_ms,
+        "sample_reply": result.sample_reply,
         "error": result.error,
         "key": result.key,
+        "keys": [diag],
         "summary": summary,
     })))
 }
@@ -875,4 +922,113 @@ pub async fn reset_key(
         .ok_or_else(|| AppError::not_found("Không tìm thấy API key trong pool."))?;
     let summary = state.gemini.summary().await;
     Ok(Json(serde_json::json!({ "key": key, "summary": summary })))
+}
+
+/// `GET /api/admin/gemini/config` — View active Gemini primary/fast/deep models & fallback chain.
+pub async fn get_gemini_config(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let cfg = state.gemini.config_view();
+    let summary = state.gemini.summary().await;
+    Ok(Json(serde_json::json!({
+        "model": cfg.model,
+        "primary_model": cfg.primary_model,
+        "fast_model": cfg.fast_model,
+        "deep_model": cfg.deep_model,
+        "fallback_models": cfg.fallback_models,
+        "active_model": cfg.active_model,
+        "summary": summary,
+    })))
+}
+
+/// `PUT /api/admin/gemini/config` — Update Gemini primary/fast/deep models & fallback chain at runtime.
+pub async fn update_gemini_config(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<UpdateGeminiConfigRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let reset_cache = req.reset_unavailable_cache.unwrap_or(true);
+    let updated = state
+        .gemini
+        .update_model_config(
+            req.primary_model,
+            req.fast_model,
+            req.deep_model,
+            req.fallback_models,
+            reset_cache,
+        )
+        .map_err(AppError::bad_request)?;
+    let summary = state.gemini.summary().await;
+
+    if let Ok(db) = state.db.get().await {
+        record_admin_audit(
+            &db,
+            &auth.user,
+            "GEMINI_CONFIG_UPDATE",
+            "gemini_config",
+            None,
+            "Cập nhật cấu hình model & fallback chain Gemini AI",
+            serde_json::json!({
+                "primary_model": updated.primary_model,
+                "fast_model": updated.fast_model,
+                "deep_model": updated.deep_model,
+                "fallback_models": updated.fallback_models,
+            }),
+        )
+        .await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "model": updated.model,
+        "primary_model": updated.primary_model,
+        "fast_model": updated.fast_model,
+        "deep_model": updated.deep_model,
+        "fallback_models": updated.fallback_models,
+        "active_model": updated.active_model,
+        "summary": summary,
+    })))
+}
+
+/// `POST /api/admin/gemini/test` — Test every configured Gemini key AND run a real live analysis prompt.
+pub async fn test_gemini_gateway(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    body: Option<Json<AdminGeminiTestRequest>>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    if let Some(ref kid) = req.key_id {
+        if !kid.trim().is_empty() && !state.gemini.has_key(kid.trim()) {
+            return Err(AppError::not_found("Không tìm thấy API key trong pool."));
+        }
+    }
+    let key_id_clean = req
+        .key_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let report = state
+        .gemini
+        .test_gateway(
+            req.prompt.as_deref(),
+            key_id_clean,
+            req.reset_keys_before_test.unwrap_or(false),
+        )
+        .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": report.ok,
+        "model_used": report.model_used,
+        "primary_model": report.primary_model,
+        "fallback_models": report.fallback_models,
+        "latency_ms": report.latency_ms,
+        "sample_reply": report.sample_reply,
+        "error": report.error,
+        "summary": report.summary,
+        "keys": report.keys,
+    })))
 }

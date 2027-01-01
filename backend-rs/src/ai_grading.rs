@@ -103,7 +103,23 @@ pub async fn grade_essay_with_ai(
     images: &[(String, String)], // (mime_type, base64)
 ) -> EssayGradingResult {
     let max_centi = question.points_centi.max(0);
-    if gemini.summary().await.healthy == 0 {
+    let pool_summary = gemini.summary().await;
+    if pool_summary.healthy == 0 {
+        let notice = if pool_summary.total == 0 {
+            "Chưa cấu hình GEMINI_API_KEYS trong `.env` (xem `.env.example`). Hệ thống không giả lập điểm AI — bài làm đã chuyển sang trạng thái chờ giáo viên chấm tay (PENDING_MANUAL_REVIEW)."
+                .to_string()
+        } else {
+            format!(
+                "Tất cả {} khóa GEMINI_API_KEYS hiện không khả dụng ({} tạm nghỉ, {} lỗi xác thực). Vui lòng chạy kiểm tra Gemini trong trang Admin — bài làm đã chuyển sang chờ giáo viên chấm tay (PENDING_MANUAL_REVIEW).",
+                pool_summary.total, pool_summary.cooldown, pool_summary.dead
+            )
+        };
+        tracing::warn!(
+            total = pool_summary.total,
+            cooldown = pool_summary.cooldown,
+            dead = pool_summary.dead,
+            "grade_essay_with_ai skipped because no healthy Gemini key is available"
+        );
         return EssayGradingResult {
             status: GradingStatus::PendingManualReview,
             graded_by: GradedBy::Auto,
@@ -115,10 +131,7 @@ pub async fn grade_essay_with_ai(
             improvement_suggestions: Vec::new(),
             manual_override_score_centi: None,
             teacher_comment: None,
-            notice: Some(
-                "Chưa cấu hình GEMINI_API_KEYS trong `.env` (xem `.env.example`). Hệ thống không giả lập điểm AI — bài làm đã chuyển sang trạng thái chờ giáo viên chấm tay (PENDING_MANUAL_REVIEW)."
-                    .to_string(),
-            ),
+            notice: Some(notice),
             graded_at: None,
         };
     }
@@ -173,8 +186,40 @@ pub async fn grade_essay_with_ai(
     {
         Ok(raw) => match parse_ai_essay_grade_json(&raw, question) {
             Ok(graded) => graded,
-            Err(e) => EssayGradingResult {
-                status: GradingStatus::FailedAi,
+            Err(e) => {
+                let preview: String = raw.chars().take(240).collect();
+                tracing::warn!(
+                    question_id = %question.id,
+                    error = %e,
+                    raw_preview = %preview,
+                    "AI essay grading returned unparseable JSON"
+                );
+                EssayGradingResult {
+                    status: GradingStatus::FailedAi,
+                    graded_by: GradedBy::Auto,
+                    awarded_score_centi: None,
+                    max_score_centi: max_centi,
+                    criteria_breakdown: Vec::new(),
+                    strengths: Vec::new(),
+                    mistakes: Vec::new(),
+                    improvement_suggestions: Vec::new(),
+                    manual_override_score_centi: None,
+                    teacher_comment: None,
+                    notice: Some(format!(
+                        "AI trả về kết quả không hợp lệ ({e}). Đã chuyển chờ giáo viên kiểm tra thủ công."
+                    )),
+                    graded_at: None,
+                }
+            }
+        },
+        Err(e) => {
+            tracing::warn!(
+                question_id = %question.id,
+                error = %e,
+                "AI essay grading request failed"
+            );
+            EssayGradingResult {
+                status: GradingStatus::PendingManualReview,
                 graded_by: GradedBy::Auto,
                 awarded_score_centi: None,
                 max_score_centi: max_centi,
@@ -185,27 +230,11 @@ pub async fn grade_essay_with_ai(
                 manual_override_score_centi: None,
                 teacher_comment: None,
                 notice: Some(format!(
-                    "AI trả về kết quả không hợp lệ ({e}). Đã chuyển chờ giáo viên kiểm tra thủ công."
+                    "Không gọi được AI chấm bài ({e}). Đã chuyển sang chờ giáo viên chấm tay."
                 )),
                 graded_at: None,
-            },
-        },
-        Err(e) => EssayGradingResult {
-            status: GradingStatus::PendingManualReview,
-            graded_by: GradedBy::Auto,
-            awarded_score_centi: None,
-            max_score_centi: max_centi,
-            criteria_breakdown: Vec::new(),
-            strengths: Vec::new(),
-            mistakes: Vec::new(),
-            improvement_suggestions: Vec::new(),
-            manual_override_score_centi: None,
-            teacher_comment: None,
-            notice: Some(format!(
-                "Không gọi được AI chấm bài ({e}). Đã chuyển sang chờ giáo viên chấm tay."
-            )),
-            graded_at: None,
-        },
+            }
+        }
     }
 }
 
