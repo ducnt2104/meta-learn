@@ -1,28 +1,30 @@
 use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
+use crate::cpu_guard::measure_db;
 use crate::error::{AppError, AppResult};
 use crate::gemini::{
     strip_json_fences, wrap_untrusted_input, ModelTier, SYS_PROMPT_DIAGNOSTIC_SLIM,
     SYS_PROMPT_LEARNING_PATH, SYS_PROMPT_VIRTUAL_LAB,
 };
+use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::labs::sanitize_virtual_lab_html;
 use crate::matching::{badge_for_score, normalize_vn, rank_matches, MATCH_HIGH_THRESHOLD};
 use crate::models::{
-    compute_focus_purity, compute_sm2_next, now_iso, AiContentCacheEntry, ClassAssignment,
-    ClassSubmission, Classroom, DiagnosticOptionMeta, DiagnosticQuestion, DistractionEvent,
-    FocusSession, LearningPath, PublicDiagnosticQuestion, Sm2ReviewItem, Submission,
+    compute_focus_purity, compute_sm2_next, now_iso, AiContentCacheEntry, AssignmentKind,
+    DiagnosticOptionMeta, DiagnosticQuestion, DistractionEvent, FocusSession, LearningPath,
+    PublicDiagnosticQuestion, Sm2ReviewItem,
 };
 use crate::routes::learning::{check_path_access, extract_markdown_bullets, sanitize_mindmap_tree};
 use crate::routes::library::find_matching_library_candidates;
 use crate::state::AppState;
 use crate::worker::BgJob;
 use axum::extract::{Path, State};
-use axum::http::header;
+use axum::http::{header, HeaderMap};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::{StreamExt, TryStreamExt};
-use mongodb::bson::{doc, DateTime as BsonDateTime};
+use mongodb::bson::{doc, Bson, DateTime as BsonDateTime, Document};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -870,9 +872,11 @@ pub async fn save_focus_session(
     };
 
     let db = state.db.get().await?;
-    db.col::<FocusSession>("focus_sessions")
-        .insert_one(&session)
-        .await?;
+    measure_db(db.col::<FocusSession>("focus_sessions").insert_one(&session)).await?;
+    // Active write invalidation for user analytics, profile heatmap, bootstrap & quests
+    state.cache.invalidate_user_analytics(&auth.user.id).await;
+    state.cache.invalidate_user_profile(&auth.user.id).await;
+    state.cache.invalidate_user_bootstrap(&auth.user.id).await;
     if session.completed && !session.broken_focus {
         if let Some(uid) = session.user_id.as_deref() {
             let _ = crate::routes::quests::record_quest_action(
@@ -883,10 +887,12 @@ pub async fn save_focus_session(
                 1,
             )
             .await;
+            state.cache.invalidate_user_quests(uid).await;
 
             // Transparent Pomodoro Focus Streak Milestone MLD reward (3d: +1, 7d: +3, 14d: +6, 30d: +12 MLD)
             let bg_db = db.clone();
             let bg_realtime = state.realtime.clone();
+            let bg_cache = state.cache.clone();
             let bg_uid = uid.to_string();
             let today_prefix = crate::routes::economy::today_utc7();
             let month_key = crate::routes::economy::utc7_month_from_ms(
@@ -894,14 +900,23 @@ pub async fn save_focus_session(
             );
             tokio::spawn(async move {
                 if let Ok(cur) = bg_db
-                    .col::<FocusSession>("focus_sessions")
+                    .col::<ProjectedFocusMetric>("focus_sessions")
                     .find(doc! { "user_id": &bg_uid, "completed": true, "broken_focus": false })
+                    .projection(doc! {
+                        "_id": 0,
+                        "completed": 1,
+                        "broken_focus": 1,
+                        "started_at": 1,
+                    })
                     .sort(doc! { "started_at": -1 })
                     .limit(120)
                     .await
                 {
-                    let recent: Vec<FocusSession> = cur.try_collect().await.unwrap_or_default();
-                    let streak = compute_focus_streak_days(&recent, &today_prefix);
+                    let recent: Vec<ProjectedFocusMetric> = cur.try_collect().await.unwrap_or_default();
+                    let streak = compute_focus_streak_days_from_iter(
+                        recent.iter().map(|s| (s.completed, s.broken_focus, s.started_at.as_str())),
+                        &today_prefix,
+                    );
                     let mld_bonus = match streak {
                         3 => 1_i64,
                         7 => 3_i64,
@@ -930,6 +945,7 @@ pub async fn save_focus_session(
                         )
                         .await
                         {
+                            bg_cache.put_wallet_hot(&tx.wallet).await;
                             if !tx.duplicate {
                                 let patch = crate::economy_tx::build_wallet_ws_patch(
                                     &tx.wallet,
@@ -950,11 +966,14 @@ pub async fn save_focus_session(
     Ok(Json(session))
 }
 
-pub fn compute_focus_streak_days(sessions: &[FocusSession], today_date_prefix: &str) -> u32 {
+fn compute_focus_streak_days_from_iter<'a, I>(sessions: I, today_date_prefix: &str) -> u32
+where
+    I: IntoIterator<Item = (bool, bool, &'a str)>,
+{
     let mut days: HashSet<String> = HashSet::new();
-    for s in sessions {
-        if s.completed && !s.broken_focus && s.started_at.len() >= 10 {
-            days.insert(s.started_at[..10].to_string());
+    for (completed, broken_focus, started_at) in sessions {
+        if completed && !broken_focus && started_at.len() >= 10 {
+            days.insert(started_at[..10].to_string());
         }
     }
     if days.is_empty() {
@@ -982,6 +1001,15 @@ pub fn compute_focus_streak_days(sessions: &[FocusSession], today_date_prefix: &
     streak
 }
 
+pub fn compute_focus_streak_days(sessions: &[FocusSession], today_date_prefix: &str) -> u32 {
+    compute_focus_streak_days_from_iter(
+        sessions
+            .iter()
+            .map(|s| (s.completed, s.broken_focus, s.started_at.as_str())),
+        today_date_prefix,
+    )
+}
+
 pub async fn list_my_focus_sessions(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -989,14 +1017,15 @@ pub async fn list_my_focus_sessions(
     let db = state.db.get().await?;
     let filter = doc! { "user_id": &auth.user.id };
 
-    let sessions = db
-        .col::<FocusSession>("focus_sessions")
-        .find(filter)
-        .sort(doc! { "started_at": -1 })
-        .limit(100)
-        .await?
-        .try_collect::<Vec<_>>()
-        .await?;
+    let sessions = measure_db(
+        db.col::<FocusSession>("focus_sessions")
+            .find(filter)
+            .sort(doc! { "started_at": -1 })
+            .limit(100),
+    )
+    .await?
+    .try_collect::<Vec<_>>()
+    .await?;
 
     let total_eff: u64 = sessions.iter().map(|s| s.effective_focus_seconds).sum();
     let avg_purity = if sessions.is_empty() {
@@ -1017,79 +1046,247 @@ pub async fn list_my_focus_sessions(
 }
 
 // =========================================================================
-// REAL LEARNING ANALYTICS OVERVIEW (PARALLEL QUERIES + SM-2)
+// REAL LEARNING ANALYTICS OVERVIEW (SWR + SINGLEFLIGHT + PARALLEL PROJECTED QUERIES + SM-2)
 // =========================================================================
 
-pub async fn get_analytics_overview(
-    State(state): State<AppState>,
-    auth: AuthUser,
-) -> AppResult<Json<serde_json::Value>> {
-    let db = state.db.get().await?;
-    let uid = auth.user.id.clone();
+const ANALYTICS_OVERVIEW_SOFT_TTL: Duration = Duration::from_secs(45);
+const ANALYTICS_OVERVIEW_HARD_TTL: Duration = Duration::from_secs(240);
+
+#[derive(Debug, Deserialize)]
+struct ProjectedFocusMetric {
+    #[serde(default)]
+    effective_focus_seconds: u64,
+    #[serde(default)]
+    purity_percent: f64,
+    #[serde(default)]
+    completed: bool,
+    #[serde(default)]
+    broken_focus: bool,
+    #[serde(default)]
+    started_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectedClassRef {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectedSubScore {
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    score: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectedClassSubRef {
+    #[serde(default)]
+    assignment_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectedClassAssignment {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    class_id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    kind: AssignmentKind,
+    #[serde(default)]
+    due_at: Option<String>,
+    #[serde(default)]
+    exam_share_code: Option<String>,
+    #[serde(default)]
+    target_student_ids: Vec<String>,
+}
+
+async fn load_analytics_overview_payload(
+    db: &mongodb::Database,
+    uid: &str,
+) -> Result<serde_json::Value, String> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
 
     let focus_fut = async {
-        db.col::<FocusSession>("focus_sessions")
-            .find(doc! { "user_id": &uid })
-            .sort(doc! { "started_at": -1 })
-            .limit(120)
-            .await?
-            .try_collect::<Vec<_>>()
+        let pipeline = vec![
+            doc! { "$match": { "user_id": uid } },
+            doc! {
+                "$facet": {
+                    "recent": [
+                        { "$sort": { "started_at": -1 } },
+                        { "$limit": 10 }
+                    ],
+                    "metrics": [
+                        { "$sort": { "started_at": -1 } },
+                        { "$limit": 120 },
+                        {
+                            "$project": {
+                                "_id": 0,
+                                "effective_focus_seconds": 1,
+                                "purity_percent": 1,
+                                "completed": 1,
+                                "broken_focus": 1,
+                                "started_at": 1,
+                            }
+                        }
+                    ]
+                }
+            },
+        ];
+        let facet_doc = measure_db(db.col::<Document>("focus_sessions").aggregate(pipeline))
             .await
+            .map_err(|e| e.to_string())?
+            .try_collect::<Vec<Document>>()
+            .await
+            .map_err(|e| e.to_string())?
+            .pop();
+
+        let Some(fdoc) = facet_doc else {
+            return Ok::<(Vec<FocusSession>, Vec<ProjectedFocusMetric>), String>((
+                Vec::new(),
+                Vec::new(),
+            ));
+        };
+        let recent: Vec<FocusSession> = fdoc
+            .get_array("recent")
+            .ok()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|b| b.as_document())
+                    .filter_map(|d| mongodb::bson::from_document::<FocusSession>(d.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let metrics: Vec<ProjectedFocusMetric> = fdoc
+            .get_array("metrics")
+            .ok()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|b| b.as_document())
+                    .filter_map(|d| {
+                        mongodb::bson::from_document::<ProjectedFocusMetric>(d.clone()).ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok((recent, metrics))
     };
+
     let classes_fut = async {
-        db.col::<Classroom>("classes")
-            .find(doc! { "$or": [{ "student_ids": &uid }, { "teacher_id": &uid }, { "co_teacher_ids": &uid }] })
-            .await?
-            .try_collect::<Vec<_>>()
-            .await
+        measure_db(
+            db.col::<ProjectedClassRef>("classes")
+                .find(doc! {
+                    "is_disbanded": { "$ne": true },
+                    "$or": [
+                        { "student_ids": uid },
+                        { "teacher_id": uid },
+                        { "co_teacher_ids": uid },
+                    ]
+                })
+                .projection(doc! { "_id": 0, "id": 1, "name": 1 }),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .try_collect::<Vec<ProjectedClassRef>>()
+        .await
+        .map_err(|e| e.to_string())
     };
+
+    // Strict inclusion projection + indexed sort (`submitted_at_ms: -1`) avoids pulling MBs of question_results!
     let subs_fut = async {
-        db.col::<Submission>("submissions")
-            .find(doc! { "student_id": &uid })
-            .sort(doc! { "submitted_at": -1 })
-            .limit(100)
-            .await?
-            .try_collect::<Vec<_>>()
-            .await
+        measure_db(
+            db.col::<ProjectedSubScore>("submissions")
+                .find(doc! { "student_id": uid })
+                .projection(doc! { "_id": 0, "subject": 1, "score": 1 })
+                .sort(doc! { "submitted_at_ms": -1 })
+                .limit(100),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .try_collect::<Vec<ProjectedSubScore>>()
+        .await
+        .map_err(|e| e.to_string())
     };
+
     let sm2_fut = async {
-        db.col::<Sm2ReviewItem>("sm2_reviews")
-            .find(doc! { "user_id": &uid })
-            .sort(doc! { "next_review_at_ms": 1 })
-            .limit(40)
-            .await?
-            .try_collect::<Vec<_>>()
-            .await
+        measure_db(
+            db.col::<Sm2ReviewItem>("sm2_reviews")
+                .find(doc! {
+                    "user_id": uid,
+                    "next_review_at_ms": { "$lte": now_ms + 86_400_000 }
+                })
+                .sort(doc! { "next_review_at_ms": 1 })
+                .limit(15),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .try_collect::<Vec<Sm2ReviewItem>>()
+        .await
+        .map_err(|e| e.to_string())
     };
 
-    let (sessions, classes, subs, sm2_items) =
-        tokio::try_join!(focus_fut, classes_fut, subs_fut, sm2_fut)?;
+    // Run student's own submitted assignment IDs IN PARALLEL with Batch 1 (eliminates sequential RTT!)
+    let my_csubs_fut = async {
+        measure_db(
+            db.col::<ProjectedClassSubRef>("class_submissions")
+                .find(doc! { "student_id": uid })
+                .projection(doc! { "_id": 0, "assignment_id": 1 }),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .try_collect::<Vec<ProjectedClassSubRef>>()
+        .await
+        .map_err(|e| e.to_string())
+    };
 
-    let class_ids: Vec<String> = classes.iter().map(|c| c.id.clone()).collect();
+    let ((recent_sessions, focus_metrics), classes, subs, due_sm2, my_csubs) =
+        tokio::try_join!(focus_fut, classes_fut, subs_fut, sm2_fut, my_csubs_fut)?;
+
+    let class_ids: Vec<String> = classes
+        .iter()
+        .filter(|c| !c.id.is_empty())
+        .map(|c| c.id.clone())
+        .collect();
     let mut upcoming_deadlines = Vec::new();
     if !class_ids.is_empty() {
-        let assignments = db
-            .col::<ClassAssignment>("class_assignments")
-            .find(doc! { "class_id": { "$in": &class_ids } })
-            .sort(doc! { "due_at": 1 })
-            .limit(50)
-            .await?
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap_or_default();
-        let my_csubs = db
-            .col::<ClassSubmission>("class_submissions")
-            .find(doc! { "student_id": &uid, "class_id": { "$in": &class_ids } })
-            .await?
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap_or_default();
+        let assignments = measure_db(
+            db.col::<ProjectedClassAssignment>("class_assignments")
+                .find(doc! {
+                    "class_id": { "$in": &class_ids },
+                    "due_at": { "$ne": Bson::Null }
+                })
+                .projection(doc! {
+                    "_id": 0,
+                    "id": 1,
+                    "class_id": 1,
+                    "title": 1,
+                    "kind": 1,
+                    "due_at": 1,
+                    "exam_share_code": 1,
+                    "target_student_ids": 1,
+                })
+                .sort(doc! { "due_at": 1 })
+                .limit(50),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .try_collect::<Vec<ProjectedClassAssignment>>()
+        .await
+        .map_err(|e| e.to_string())?;
+
         let done_asg: HashSet<&str> = my_csubs.iter().map(|s| s.assignment_id.as_str()).collect();
         let class_names: HashMap<&str, &str> =
             classes.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect();
 
         for a in assignments {
-            if !a.target_student_ids.is_empty() && !a.target_student_ids.contains(&uid) {
+            if !a.target_student_ids.is_empty()
+                && !a.target_student_ids.iter().any(|id| id.as_str() == uid)
+            {
                 continue;
             }
             if let Some(ref due) = a.due_at {
@@ -1108,7 +1305,7 @@ pub async fn get_analytics_overview(
         }
     }
 
-    // Real mastery aggregation by subject from submissions
+    // Real mastery aggregation by subject from projected submissions
     let mut subject_totals: HashMap<String, (f64, u64)> = HashMap::new();
     for s in &subs {
         let key = if s.subject.trim().is_empty() {
@@ -1131,33 +1328,70 @@ pub async fn get_analytics_overview(
         })
         .collect();
 
-    let total_eff_sec: u64 = sessions.iter().map(|s| s.effective_focus_seconds).sum();
-    let avg_purity = if sessions.is_empty() {
+    let total_eff_sec: u64 = focus_metrics.iter().map(|s| s.effective_focus_seconds).sum();
+    let avg_purity = if focus_metrics.is_empty() {
         0.0
     } else {
-        ((sessions.iter().map(|s| s.purity_percent).sum::<f64>() / sessions.len() as f64) * 10.0).round() / 10.0
+        ((focus_metrics.iter().map(|s| s.purity_percent).sum::<f64>() / focus_metrics.len() as f64)
+            * 10.0)
+            .round()
+            / 10.0
     };
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let streak_days = compute_focus_streak_days(&sessions, &today);
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let due_sm2: Vec<_> = sm2_items
-        .into_iter()
-        .filter(|it| it.next_review_at_ms <= now_ms + 86_400_000)
-        .take(15)
-        .collect();
+    let streak_days = compute_focus_streak_days_from_iter(
+        focus_metrics
+            .iter()
+            .map(|s| (s.completed, s.broken_focus, s.started_at.as_str())),
+        &today,
+    );
 
-    Ok(Json(json!({
+    Ok(json!({
         "focus": {
-            "total_sessions": sessions.len(),
+            "total_sessions": focus_metrics.len(),
             "total_effective_seconds": total_eff_sec,
             "avg_purity_percent": avg_purity,
             "streak_days": streak_days,
-            "recent_sessions": sessions.into_iter().take(10).collect::<Vec<_>>(),
+            "recent_sessions": recent_sessions,
         },
         "mastery_by_subject": mastery_by_subject,
         "upcoming_deadlines": upcoming_deadlines,
         "sm2_due_items": due_sm2,
-    })))
+    }))
+}
+
+pub async fn get_analytics_overview(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let db = state.db.get().await?;
+    let uid = auth.user.id.clone();
+    let db_c = db.clone();
+    let uid_c = uid.clone();
+
+    let (payload, outcome) = state
+        .cache
+        .get_or_load_swr_value(
+            &state.cache.analytics_overview_swr,
+            uid,
+            "analytics_overview",
+            ANALYTICS_OVERVIEW_SOFT_TTL,
+            ANALYTICS_OVERVIEW_HARD_TTL,
+            move || {
+                let db_i = db_c.clone();
+                let u = uid_c.clone();
+                async move { load_analytics_overview_payload(&db_i, &u).await }
+            },
+        )
+        .await
+        .map_err(|e| AppError::internal(format!("Analytics overview error: {e}")))?;
+
+    Ok(json_response_with_etag(
+        &headers,
+        &payload,
+        CachePolicy::PRIVATE_REVALIDATE,
+        Some(outcome.header_str()),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1173,8 +1407,7 @@ pub async fn review_sm2_item(
 ) -> AppResult<Json<Sm2ReviewItem>> {
     let db = state.db.get().await?;
     let col = db.col::<Sm2ReviewItem>("sm2_reviews");
-    let item = col
-        .find_one(doc! { "id": id.trim(), "user_id": &auth.user.id })
+    let item = measure_db(col.find_one(doc! { "id": id.trim(), "user_id": &auth.user.id }))
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy thẻ ôn tập SM-2."))?;
 
@@ -1187,7 +1420,7 @@ pub async fn review_sm2_item(
     let next_ms = chrono::Utc::now().timestamp_millis() + (interval as i64) * 86_400_000;
     let now = now_iso();
 
-    col.update_one(
+    measure_db(col.update_one(
         doc! { "id": &item.id, "user_id": &auth.user.id },
         doc! {
             "$set": {
@@ -1199,8 +1432,10 @@ pub async fn review_sm2_item(
                 "updated_at": &now,
             }
         },
-    )
+    ))
     .await?;
+
+    state.cache.invalidate_user_analytics(&auth.user.id).await;
 
     Ok(Json(Sm2ReviewItem {
         ease_factor: ef,

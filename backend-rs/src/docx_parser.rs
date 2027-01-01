@@ -2,8 +2,9 @@ use crate::error::{AppError, AppResult};
 use crate::gemini::{strip_json_fences, wrap_untrusted_input, GeminiPool};
 use crate::matching::normalize_vn;
 use crate::models::{
-    now_iso, CognitiveLevel, ExamMedia, ExamMode, ExamSection, Question, QuestionType,
-    ReadingPassage, ReviewPolicy, RubricCriterion, SubExamConfig, SubExamMode, TrueFalseSubItem,
+    now_iso, CognitiveLevel, ExamMedia, ExamMode, ExamPassageGroup, ExamSection, ExamSectionDef,
+    Question, QuestionType, ReadingPassage, ReviewPolicy, RubricCriterion, SubExamConfig,
+    SubExamMode, TrueFalseSubItem,
 };
 use crate::scoring::{points_to_centi, validate_a50_short_answer};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -119,6 +120,10 @@ pub struct ParsedExamMetadata {
 pub struct ImportPreviewResult {
     #[serde(default)]
     pub metadata: ParsedExamMetadata,
+    #[serde(default)]
+    pub sections: Vec<ExamSectionDef>,
+    #[serde(default)]
+    pub passage_groups: Vec<ExamPassageGroup>,
     #[serde(default)]
     pub passages: Vec<ReadingPassage>,
     pub questions: Vec<Question>,
@@ -1077,6 +1082,163 @@ fn detect_section_header(line: &str) -> Option<ExamSection> {
     None
 }
 
+/// Parses explicit `[PHAN: Title]` / `[PHẦN: Title | shuffle=false]` / `[PHAN: Title | khoa_thu_tu]` markers.
+/// Returns `(clean_title, inferred_exam_section, shuffle_items)`.
+fn parse_explicit_section_marker(line: &str) -> Option<(String, ExamSection, bool)> {
+    static RE_EXPLICIT_PHAN: OnceLock<Regex> = OnceLock::new();
+    let re = RE_EXPLICIT_PHAN.get_or_init(|| {
+        Regex::new(r"(?i)^\s*\[\s*(?:PHAN|PHẦN)\s*:\s*([^\]]+)\]\s*(.*)$").expect("explicit_phan")
+    });
+    let cap = re.captures(line.trim())?;
+    let inside = cap[1].trim();
+    let trailing = cap.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+    let mut title_parts: Vec<&str> = Vec::new();
+    let mut shuffle_items = true;
+
+    for seg in inside.split('|') {
+        let s = seg.trim();
+        let sn = normalize_vn(s);
+        if sn == "khoa thu tu"
+            || sn == "shuffle false"
+            || sn == "tron false"
+            || sn == "khong tron"
+        {
+            shuffle_items = false;
+        } else if sn == "shuffle true" || sn == "tron true" {
+            shuffle_items = true;
+        } else if !s.is_empty() {
+            title_parts.push(s);
+        }
+    }
+    let mut title = title_parts.join(" — ").trim().to_string();
+    if !trailing.is_empty() {
+        if title.is_empty() {
+            title = trailing.to_string();
+        } else {
+            title = format!("{title} {trailing}");
+        }
+    }
+    if title.is_empty() {
+        title = "Phần thi".to_string();
+    }
+    let norm_title = normalize_vn(&title);
+    let inferred = if norm_title.contains("tu luan") || norm_title.contains("phan iv") || norm_title.contains("phan 4") {
+        ExamSection::PartIv
+    } else if norm_title.contains("tra loi ngan") || norm_title.contains("phan iii") || norm_title.contains("phan 3") {
+        ExamSection::PartIii
+    } else if norm_title.contains("dung sai") || norm_title.contains("phan ii") || norm_title.contains("phan 2") {
+        ExamSection::PartIi
+    } else {
+        ExamSection::PartI
+    };
+    Some((title, inferred, shuffle_items))
+}
+
+/// Parses explicit `[DOAN_VAN]` / `[DOAN_VAN: Tiêu đề]` / `[DOAN_VAN khoa_thu_tu]` / `[DOAN_VAN shuffle=true]` markers.
+/// Returns `(title, explicit_shuffle_inner, inline_body_after_tag)`.
+fn parse_passage_open_marker(line: &str) -> Option<(String, Option<bool>, String)> {
+    static RE_PASSAGE_OPEN: OnceLock<Regex> = OnceLock::new();
+    let re = RE_PASSAGE_OPEN.get_or_init(|| {
+        Regex::new(r"(?i)^\s*\[\s*(?:DOAN_VAN|ĐOẠN_VĂN|DOAN\s+VAN|ĐOẠN\s+VĂN)(?:\s*[:\-]\s*|\s+)?([^\]]*)\]\s*(.*)$")
+            .expect("passage_open")
+    });
+    let trimmed = line.trim();
+    if trimmed.starts_with("[/") {
+        return None;
+    }
+    let cap = re.captures(trimmed)?;
+    let attrs_raw = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+    let trailing = cap.get(2).map(|m| m.as_str().trim()).unwrap_or("").to_string();
+    let mut explicit_shuffle: Option<bool> = None;
+    let mut title_chunks: Vec<String> = Vec::new();
+
+    for seg in attrs_raw.split('|') {
+        let mut s = seg.trim().to_string();
+        if s.is_empty() {
+            continue;
+        }
+        let sn = normalize_vn(&s);
+        if sn.contains("khoa thu tu")
+            || sn.contains("shuffle false")
+            || sn.contains("tron cau false")
+            || sn.contains("tron false")
+            || sn == "cloze"
+        {
+            explicit_shuffle = Some(false);
+            // Strip pure flag tokens, keep any remaining human title words
+            for tok in [
+                "khoa_thu_tu",
+                "KHOA_THU_TU",
+                "khóa thứ tự",
+                "khoa thu tu",
+                "shuffle=false",
+                "shuffle = false",
+                "tron_cau=false",
+                "tron=false",
+            ] {
+                s = s.replace(tok, "");
+            }
+            let cleaned = s.trim().trim_matches(|c: char| c == ':' || c == '-' || c == ',').trim();
+            if !cleaned.is_empty() && normalize_vn(cleaned) != "cloze" {
+                title_chunks.push(cleaned.to_string());
+            }
+        } else if sn.contains("shuffle true")
+            || sn.contains("tron cau true")
+            || sn.contains("tron true")
+        {
+            explicit_shuffle = Some(true);
+            for tok in ["shuffle=true", "shuffle = true", "tron_cau=true", "tron=true"] {
+                s = s.replace(tok, "");
+            }
+            let cleaned = s.trim().trim_matches(|c: char| c == ':' || c == '-' || c == ',').trim();
+            if !cleaned.is_empty() {
+                title_chunks.push(cleaned.to_string());
+            }
+        } else {
+            title_chunks.push(s);
+        }
+    }
+
+    let title = title_chunks.join(" — ").trim().to_string();
+    Some((title, explicit_shuffle, trailing))
+}
+
+fn is_passage_close_marker(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+        return false;
+    }
+    let inner = trimmed[1..trimmed.len() - 1].trim();
+    let is_slash = inner.starts_with('/');
+    let norm = normalize_vn(inner);
+    (is_slash && matches!(norm.as_str(), "doan van" | "passage"))
+        || norm == "ket thuc doan van"
+}
+
+fn is_passage_group_end_marker(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+        return false;
+    }
+    let inner = trimmed[1..trimmed.len() - 1].trim();
+    let is_slash = inner.starts_with('/');
+    let norm = normalize_vn(inner);
+    (is_slash && norm == "nhom cau")
+        || matches!(norm.as_str(), "ket thuc nhom cau" | "cau don le")
+}
+
+fn looks_like_cloze_passage(content: &str) -> bool {
+    static RE_CLOZE_BLANK: OnceLock<Regex> = OnceLock::new();
+    let re = RE_CLOZE_BLANK.get_or_init(|| {
+        Regex::new(r"\(\s*[1-9]\d?\s*\)\s*(?:_{2,}|\.{3,})|(?:_{2,}|\.{3,})\s*\(\s*[1-9]\d?\s*\)")
+            .expect("cloze_blank")
+    });
+    if re.is_match(content) {
+        return true;
+    }
+    content.contains("(1)") && content.contains("(2)")
+}
+
 fn parse_section_default_points(line: &str) -> Option<i64> {
     static RE_SEC_PTS: OnceLock<Regex> = OnceLock::new();
     let re = RE_SEC_PTS.get_or_init(|| {
@@ -1875,15 +2037,18 @@ fn build_questions_from_elements(
         media_urls: Vec<String>,
         source_line: usize,
         unbounded_passage_id: Option<String>,
+        custom_section_id: Option<String>,
     }
 
     struct PassageDraft {
         id: String,
+        section_id: Option<String>,
         title: String,
         content: Vec<String>,
         media_urls: Vec<String>,
         start_q: usize,
         end_q: usize,
+        explicit_shuffle_inner: Option<bool>,
     }
 
     let mut metadata = ParsedExamMetadata::default();
@@ -1894,7 +2059,10 @@ fn build_questions_from_elements(
     let mut current: Option<Draft> = None;
     let mut passages: Vec<PassageDraft> = Vec::new();
     let mut active_passage: Option<PassageDraft> = None;
+    let mut in_explicit_passage_block = false;
     let mut current_unbounded_passage_id: Option<String> = None;
+    let mut custom_sections: Vec<ExamSectionDef> = Vec::new();
+    let mut current_custom_section_id: Option<String> = None;
     let mut current_sec = ExamSection::PartI;
     let mut mode: u8 = 0; // 0 = questions, 1 = answer key, 2 = trailing explanations
     let mut answer_key_sec = ExamSection::PartI;
@@ -2095,6 +2263,73 @@ fn build_questions_from_elements(
                     continue;
                 }
 
+                // Explicit `[/DOAN_VAN]` closing tag ends passage text capture while keeping
+                // `current_unbounded_passage_id` active so following child questions stay bound!
+                if is_passage_close_marker(&text) {
+                    in_explicit_passage_block = false;
+                    flush_passage(&mut active_passage, &mut passages);
+                    continue;
+                }
+
+                // Inside `[DOAN_VAN] ... [/DOAN_VAN]`, capture ALL paragraphs/lines verbatim!
+                if in_explicit_passage_block {
+                    if let Some(pa) = active_passage.as_mut() {
+                        if !text.is_empty() {
+                            pa.content.push(text);
+                        }
+                        for u in para_media_urls {
+                            if !pa.media_urls.contains(&u) {
+                                pa.media_urls.push(u);
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                // Explicit `[/NHOM_CAU]` detaches subsequent standalone questions from the previous passage
+                if is_passage_group_end_marker(&text) {
+                    flush_passage(&mut active_passage, &mut passages);
+                    if let Some(prev) = current.take() {
+                        drafts.push(prev);
+                    }
+                    current_unbounded_passage_id = None;
+                    continue;
+                }
+
+                // Explicit `[PHAN: ...]` multi-section marker (takes priority over legacy section regex)
+                if let Some((sec_title, inferred_sec, shuffle_items)) =
+                    parse_explicit_section_marker(&text)
+                {
+                    seen_exam_body = true;
+                    flush_passage(&mut active_passage, &mut passages);
+                    current_unbounded_passage_id = None;
+                    if let Some(prev) = current.take() {
+                        drafts.push(prev);
+                    }
+                    let sec_id = format!("sec_{}", custom_sections.len() + 1);
+                    custom_sections.push(ExamSectionDef {
+                        id: sec_id.clone(),
+                        title: sec_title,
+                        description: String::new(),
+                        order: custom_sections.len(),
+                        shuffle_items,
+                        part: Some(inferred_sec),
+                        question_ids: Vec::new(),
+                        passage_group_ids: Vec::new(),
+                    });
+                    current_custom_section_id = Some(sec_id);
+                    current_sec = inferred_sec;
+                    if let Some(pts) = parse_section_default_points(&text) {
+                        section_default_points.insert(inferred_sec, pts);
+                    }
+                    if let Some(sec_total) = parse_section_total_points(&text) {
+                        metadata
+                            .section_scores
+                            .insert(section_code_key(inferred_sec).to_string(), sec_total);
+                    }
+                    continue;
+                }
+
                 if let Some(sec) = detect_section_header(&text) {
                     seen_exam_body = true;
                     flush_passage(&mut active_passage, &mut passages);
@@ -2102,6 +2337,18 @@ fn build_questions_from_elements(
                     if let Some(prev) = current.take() {
                         drafts.push(prev);
                     }
+                    let sec_id = format!("sec_{}", custom_sections.len() + 1);
+                    custom_sections.push(ExamSectionDef {
+                        id: sec_id.clone(),
+                        title: text.trim().to_string(),
+                        description: String::new(),
+                        order: custom_sections.len(),
+                        shuffle_items: true,
+                        part: Some(sec),
+                        question_ids: Vec::new(),
+                        passage_group_ids: Vec::new(),
+                    });
+                    current_custom_section_id = Some(sec_id);
                     current_sec = sec;
                     if let Some(pts) = parse_section_default_points(&text) {
                         section_default_points.insert(sec, pts);
@@ -2111,6 +2358,39 @@ fn build_questions_from_elements(
                             .section_scores
                             .insert(section_code_key(sec).to_string(), sec_total);
                     }
+                    continue;
+                }
+
+                // Explicit `[DOAN_VAN]` / `[DOAN_VAN: Tiêu đề | khoa_thu_tu]` / `[DOAN_VAN shuffle=true]`
+                if let Some((p_title, explicit_shuffle, inline_body)) =
+                    parse_passage_open_marker(&text)
+                {
+                    seen_exam_body = true;
+                    flush_passage(&mut active_passage, &mut passages);
+                    if let Some(prev) = current.take() {
+                        drafts.push(prev);
+                    }
+                    let pid = format!("p{}", passages.len() + 1);
+                    current_unbounded_passage_id = Some(pid.clone());
+                    let mut initial_lines = Vec::new();
+                    if !inline_body.is_empty() {
+                        initial_lines.push(inline_body);
+                    }
+                    in_explicit_passage_block = true;
+                    active_passage = Some(PassageDraft {
+                        id: pid,
+                        section_id: current_custom_section_id.clone(),
+                        title: if p_title.is_empty() {
+                            format!("Đoạn đọc hiểu {}", passages.len() + 1)
+                        } else {
+                            p_title
+                        },
+                        content: initial_lines,
+                        media_urls: para_media_urls,
+                        start_q: 0,
+                        end_q: 0,
+                        explicit_shuffle_inner: explicit_shuffle,
+                    });
                     continue;
                 }
 
@@ -2128,11 +2408,13 @@ fn build_questions_from_elements(
                     };
                     active_passage = Some(PassageDraft {
                         id: pid,
+                        section_id: current_custom_section_id.clone(),
                         title: text,
                         content: Vec::new(),
                         media_urls: para_media_urls,
                         start_q: ps,
                         end_q: pe,
+                        explicit_shuffle_inner: None,
                     });
                     continue;
                 }
@@ -2169,6 +2451,7 @@ fn build_questions_from_elements(
                         media_urls: para_media_urls,
                         source_line: line_no,
                         unbounded_passage_id: current_unbounded_passage_id.clone(),
+                        custom_section_id: current_custom_section_id.clone(),
                     });
                     continue;
                 }
@@ -2346,7 +2629,7 @@ fn build_questions_from_elements(
 
     extract_natural_vn_metadata(&header_lines, &mut metadata);
 
-    // Build ReadingPassages and link question numbers to passage IDs
+    // Build ReadingPassages + v8 ExamPassageGroups and link question numbers to passage IDs
     let mut final_passages: Vec<ReadingPassage> = passages
         .iter()
         .map(|p| ReadingPassage {
@@ -2357,6 +2640,25 @@ fn build_questions_from_elements(
             question_indices: Vec::new(),
         })
         .collect();
+    let mut final_passage_groups: Vec<ExamPassageGroup> = passages
+        .iter()
+        .map(|p| {
+            let content_str = p.content.join("\n").trim().to_string();
+            let shuffle_inner = match p.explicit_shuffle_inner {
+                Some(v) => v,
+                None => !looks_like_cloze_passage(&content_str) && false,
+            };
+            ExamPassageGroup {
+                id: p.id.clone(),
+                section_id: p.section_id.clone(),
+                title: p.title.clone(),
+                passage_content: content_str,
+                media_urls: p.media_urls.clone(),
+                shuffle_inner_questions: shuffle_inner,
+                question_ids: Vec::new(),
+            }
+        })
+        .collect();
 
     // Build final typed `Question`s, confidence indicators, and structured warnings
     let mut questions = Vec::new();
@@ -2364,9 +2666,12 @@ fn build_questions_from_elements(
     let mut warnings = Vec::new();
     let mut structured_warnings = Vec::new();
     let mut detected_answers = 0usize;
+    let mut question_custom_sec_ids: Vec<Option<String>> = Vec::new();
 
     for d in drafts {
         let q_idx = questions.len();
+        let draft_custom_sec_id = d.custom_section_id.clone();
+        question_custom_sec_ids.push(draft_custom_sec_id);
         let content = d.content.join("\n").trim().to_string();
         let mut explanation = d.explanation.join("\n").trim().to_string();
         if explanation.is_empty() {
@@ -2654,6 +2959,34 @@ fn build_questions_from_elements(
         }
     }
 
+    // Link question IDs into final_passage_groups and custom_sections
+    for (qi, q) in questions.iter().enumerate() {
+        if let Some(ref pid) = q.passage_id {
+            if let Some(pg) = final_passage_groups.iter_mut().find(|g| &g.id == pid) {
+                pg.question_ids.push(q.id.clone());
+            }
+        }
+        if let Some(Some(ref sec_id)) = question_custom_sec_ids.get(qi) {
+            if let Some(sec_def) = custom_sections.iter_mut().find(|s| &s.id == sec_id) {
+                sec_def.question_ids.push(q.id.clone());
+                if let Some(ref pid) = q.passage_id {
+                    if !sec_def.passage_group_ids.contains(pid) {
+                        sec_def.passage_group_ids.push(pid.clone());
+                    }
+                }
+            }
+        }
+    }
+    let final_sections: Vec<ExamSectionDef> = custom_sections
+        .into_iter()
+        .filter(|s| !s.question_ids.is_empty() || !s.passage_group_ids.is_empty())
+        .enumerate()
+        .map(|(i, mut s)| {
+            s.order = i;
+            s
+        })
+        .collect();
+
     let confidence = if questions.is_empty() {
         0.0
     } else {
@@ -2662,6 +2995,8 @@ fn build_questions_from_elements(
 
     let mut result = ImportPreviewResult {
         metadata,
+        sections: final_sections,
+        passage_groups: final_passage_groups,
         passages: final_passages,
         questions,
         question_confidences,
@@ -2785,6 +3120,8 @@ pub async fn parse_with_ai_chunked(
 
     let mut res = ImportPreviewResult {
         metadata: ParsedExamMetadata::default(),
+        sections: Vec::new(),
+        passage_groups: Vec::new(),
         passages: Vec::new(),
         detected_answer_key_count: questions.len(),
         question_confidences: Vec::new(),
@@ -3093,6 +3430,8 @@ pub fn parse_xlsx_smart(bytes: &[u8]) -> AppResult<ImportPreviewResult> {
     };
     let mut res = ImportPreviewResult {
         metadata,
+        sections: Vec::new(),
+        passage_groups: Vec::new(),
         passages: Vec::new(),
         questions,
         question_confidences: Vec::new(),
@@ -3263,9 +3602,19 @@ pub fn parse_json_exam_smart(raw: &str) -> AppResult<ImportPreviewResult> {
         .get("passages")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
+    let sections: Vec<ExamSectionDef> = val
+        .get("sections")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let passage_groups: Vec<ExamPassageGroup> = val
+        .get("passage_groups")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
     let q_len = questions.len();
     let mut res = ImportPreviewResult {
         metadata,
+        sections,
+        passage_groups,
         passages,
         questions,
         question_confidences: Vec::new(),
@@ -3340,6 +3689,8 @@ pub async fn parse_image_with_vision(
     let q_len = questions.len();
     let mut res = ImportPreviewResult {
         metadata,
+        sections: Vec::new(),
+        passage_groups: Vec::new(),
         passages: Vec::new(),
         questions,
         question_confidences: Vec::new(),
@@ -3900,5 +4251,94 @@ Câu 1: Ta có $y' = 3x^2 - 3$.
             .review_reasons
             .iter()
             .any(|r| r.contains("OCR")));
+    }
+
+    #[test]
+    fn parses_explicit_phan_and_doan_van_with_cloze_lock_and_comprehension_shuffle() {
+        let raw = r#"
+@TIEU_DE: Đề Tiếng Anh Multi-Section & Passage Groups
+@MON: Tiếng Anh
+@THOI_GIAN: 60
+
+[PHAN: Phần 1 — Ngữ pháp & Từ vựng]
+Câu 1: Choose the correct tense: She ____ to school every day.
+A. go
+*B. goes
+C. going
+D. gone
+
+[PHAN: Phần 2 — Đọc hiểu & Cloze Test | shuffle=true]
+[DOAN_VAN: Bài đọc 1 — AI in Education | shuffle=true]
+Artificial intelligence is transforming modern classrooms by personalizing study plans.
+Students receive timely explanations tailored to their individual pace.
+[/DOAN_VAN]
+Câu 2: What is the main idea of the passage?
+*A. AI personalizes classroom learning.
+B. Classrooms no longer need teachers.
+C. Students avoid technology.
+D. Exams are canceled.
+Câu 3: What do students receive according to paragraph 1?
+A. Free laptops
+*B. Timely tailored explanations
+C. Longer holidays
+D. Fewer assignments
+
+[DOAN_VAN: Bài đọc 2 — Cloze Test | khoa_thu_tu]
+Learning a new language requires (1) ______ practice and (2) ______ curiosity.
+[/DOAN_VAN]
+Câu 4: Choose the best word for blank (1):
+*A. consistent
+B. rarely
+C. silent
+D. narrow
+Câu 5: Choose the best word for blank (2):
+A. boring
+*B. genuine
+C. frozen
+D. empty
+[/NHOM_CAU]
+
+Câu 6: Standalone question after passage group ended.
+*A. Correct standalone
+B. Distractor 1
+C. Distractor 2
+D. Distractor 3
+"#;
+
+        let parsed = parse_plain_text_smart(raw);
+        assert_eq!(parsed.questions.len(), 6);
+        assert_eq!(parsed.sections.len(), 2);
+        assert_eq!(parsed.sections[0].title, "Phần 1 — Ngữ pháp & Từ vựng");
+        assert_eq!(parsed.sections[0].question_ids.len(), 1);
+        assert_eq!(parsed.sections[1].title, "Phần 2 — Đọc hiểu & Cloze Test");
+        assert!(parsed.sections[1].shuffle_items);
+        assert_eq!(parsed.sections[1].question_ids.len(), 5);
+        assert_eq!(parsed.sections[1].passage_group_ids.len(), 2);
+
+        assert_eq!(parsed.passage_groups.len(), 2);
+        assert_eq!(parsed.passage_groups[0].title, "Bài đọc 1 — AI in Education");
+        assert!(parsed.passage_groups[0].shuffle_inner_questions);
+        assert_eq!(parsed.passage_groups[0].question_ids.len(), 2);
+        assert!(parsed.passage_groups[0]
+            .passage_content
+            .contains("Artificial intelligence"));
+
+        assert_eq!(parsed.passage_groups[1].title, "Bài đọc 2 — Cloze Test");
+        assert!(!parsed.passage_groups[1].shuffle_inner_questions);
+        assert_eq!(parsed.passage_groups[1].question_ids.len(), 2);
+        assert!(parsed.passage_groups[1].passage_content.contains("(1)"));
+
+        // Question 6 after [/NHOM_CAU] MUST be standalone (no passage_id!)
+        assert_eq!(parsed.questions[0].passage_id, None);
+        assert_eq!(parsed.questions[1].passage_id.as_deref(), Some("p1"));
+        assert_eq!(parsed.questions[2].passage_id.as_deref(), Some("p1"));
+        assert_eq!(parsed.questions[3].passage_id.as_deref(), Some("p2"));
+        assert_eq!(parsed.questions[4].passage_id.as_deref(), Some("p2"));
+        assert_eq!(parsed.questions[5].passage_id, None);
+
+        // Legacy passages array stays 100% synced
+        assert_eq!(parsed.passages.len(), 2);
+        assert_eq!(parsed.passages[0].question_indices, vec![1, 2]);
+        assert_eq!(parsed.passages[1].question_indices, vec![3, 4]);
     }
 }

@@ -527,3 +527,426 @@ export async function sendCoStudyInviteToFriend(
   });
   return { ok: true };
 }
+
+// =========================================================================
+// 5. ADMIN V8 SUITE: CACHE NAMESPACE FLUSH, GEMINI GATEWAY, CMS & ANTI-CHEAT
+// =========================================================================
+
+export type AdminCacheNamespaceV8 =
+  | 'auth'
+  | 'exams'
+  | 'shop'
+  | 'leaderboard'
+  | 'learning'
+  | 'lessons'
+  | 'system'
+  | 'all';
+
+export async function flushAdminCacheV8(namespace: AdminCacheNamespaceV8): Promise<{
+  ok: boolean;
+  namespace?: string;
+  flushed_at?: string;
+  message?: string;
+}> {
+  return api.post('/api/admin/cache/flush', namespace === 'all' ? {} : { namespace });
+}
+
+export interface GeminiPoolSummaryV8 {
+  total: number;
+  healthy: number;
+  cooldown: number;
+  dead: number;
+}
+
+export interface GeminiMaskedKeyV8 {
+  id: string;
+  label?: string;
+  masked_key: string;
+  status: 'HEALTHY' | 'COOLDOWN' | 'DEAD' | string;
+  success_count: number;
+  error_count: number;
+  total_calls?: number;
+  avg_latency_ms: number;
+  last_latency_ms?: number;
+  last_error?: string | null;
+  last_used_at?: string | null;
+  cooldown_until?: string | number | null;
+  cooldown_remaining_seconds?: number;
+}
+
+export interface GeminiKeyPoolResponseV8 {
+  keys: GeminiMaskedKeyV8[];
+  summary?: GeminiPoolSummaryV8;
+  model?: string;
+  primary_model?: string;
+  fast_model?: string;
+  deep_model?: string;
+  fallback_models?: string[];
+  active_model?: string | null;
+}
+
+export interface GeminiConfigV8 {
+  ok?: boolean;
+  model: string;
+  primary_model: string;
+  fast_model: string;
+  deep_model: string;
+  fallback_models: string[];
+  active_model?: string | null;
+  summary?: GeminiPoolSummaryV8;
+}
+
+export interface GeminiKeyDiagnosticV8 {
+  id: string;
+  label?: string;
+  masked?: string;
+  masked_key: string;
+  status: 'HEALTHY' | 'COOLDOWN' | 'DEAD' | string;
+  ok: boolean;
+  status_code?: number | null;
+  model_used?: string | null;
+  latency_ms: number;
+  error?: string | null;
+}
+
+export interface GeminiGatewayTestReportV8 {
+  ok: boolean;
+  model_used?: string | null;
+  primary_model?: string;
+  fallback_models?: string[];
+  latency_ms: number;
+  sample_reply?: string | null;
+  error?: string | null;
+  summary?: GeminiPoolSummaryV8;
+  keys: GeminiKeyDiagnosticV8[];
+}
+
+export interface GeminiSingleKeyTestResponseV8 {
+  ok: boolean;
+  status?: string;
+  status_code?: number | null;
+  model_used?: string | null;
+  fallback_models?: string[];
+  latency_ms: number;
+  sample_reply?: string | null;
+  error?: string | null;
+  key?: GeminiMaskedKeyV8;
+  keys?: GeminiKeyDiagnosticV8[];
+  summary?: GeminiPoolSummaryV8;
+}
+
+export async function getAdminGeminiKeysV8(): Promise<GeminiKeyPoolResponseV8> {
+  const res = await api.get<GeminiKeyPoolResponseV8 | GeminiMaskedKeyV8[]>('/api/admin/keys');
+  if (Array.isArray(res)) {
+    return { keys: res };
+  }
+  return {
+    ...res,
+    keys: Array.isArray(res?.keys) ? res.keys : [],
+  };
+}
+
+export async function addAdminGeminiKeyV8(payload: {
+  key: string;
+  label?: string;
+}): Promise<{ key?: GeminiMaskedKeyV8; summary?: GeminiPoolSummaryV8 }> {
+  return api.post('/api/admin/keys', {
+    key: payload.key.trim(),
+    api_key: payload.key.trim(),
+    label: payload.label?.trim() || undefined,
+  });
+}
+
+export async function deleteAdminGeminiKeyV8(
+  id: string
+): Promise<{ ok?: boolean; summary?: GeminiPoolSummaryV8 }> {
+  return api.delete(`/api/admin/keys/${encodeURIComponent(id)}`);
+}
+
+export async function testAdminGeminiKeyV8(id: string): Promise<GeminiSingleKeyTestResponseV8> {
+  return api.post<GeminiSingleKeyTestResponseV8>(
+    `/api/admin/keys/${encodeURIComponent(id)}/test`,
+    {}
+  );
+}
+
+export async function resetAdminGeminiKeyV8(
+  id: string
+): Promise<{ key?: GeminiMaskedKeyV8; summary?: GeminiPoolSummaryV8 }> {
+  return api.post(`/api/admin/keys/${encodeURIComponent(id)}/reset`, {});
+}
+
+export async function getAdminGeminiConfigV8(): Promise<GeminiConfigV8> {
+  return api.get<GeminiConfigV8>('/api/admin/gemini/config');
+}
+
+export async function updateAdminGeminiConfigV8(payload: {
+  primary_model?: string;
+  fast_model?: string;
+  deep_model?: string;
+  fallback_models?: string[];
+  reset_unavailable_cache?: boolean;
+}): Promise<GeminiConfigV8> {
+  return api.put<GeminiConfigV8>('/api/admin/gemini/config', payload);
+}
+
+export async function testAdminGeminiGatewayV8(payload?: {
+  prompt?: string;
+  key_id?: string;
+  reset_keys_before_test?: boolean;
+}): Promise<GeminiGatewayTestReportV8> {
+  return api.post<GeminiGatewayTestReportV8>('/api/admin/gemini/test', payload || {});
+}
+
+// --- Curriculum CMS Overrides & Custom Lessons ---
+
+export type CurriculumReviewStatus = 'draft' | 'pending' | 'reviewed' | 'approved' | 'flagged';
+
+export interface AdminCurriculumOverrideRecord {
+  id: string;
+  lesson_id: string;
+  title?: string;
+  is_hidden: boolean;
+  is_published: boolean;
+  is_verified: boolean;
+  review_status: CurriculumReviewStatus | string;
+  review_note: string;
+  updated_by?: string;
+  updated_by_name?: string;
+  updated_at?: string;
+}
+
+export interface AdminCustomLessonRecord {
+  id: string;
+  title: string;
+  description: string;
+  subject: string;
+  grade_level: string;
+  education_level: string;
+  chapter: string;
+  author_id: string;
+  author_name: string;
+  blocks_count: number;
+  blocks: Array<{
+    id?: string;
+    block_type?: string;
+    title?: string;
+    content?: string;
+    simulation_id?: string;
+    question?: string;
+    options?: string[];
+    correct_index?: number;
+  }>;
+  is_hidden: boolean;
+  is_published: boolean;
+  is_verified: boolean;
+  review_status: CurriculumReviewStatus | string;
+  review_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function buildAdminQuery(params: Record<string, string | number | undefined | null>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      sp.set(k, String(v).trim());
+    }
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export async function getAdminCurriculumOverrides(
+  q?: string
+): Promise<{ kind: string; items: AdminCurriculumOverrideRecord[] }> {
+  const res = await api.get<{ kind?: string; items?: AdminCurriculumOverrideRecord[] }>(
+    `/api/admin/content${buildAdminQuery({ kind: 'curriculum', q })}`
+  );
+  return {
+    kind: res?.kind || 'curriculum',
+    items: Array.isArray(res?.items) ? res.items : [],
+  };
+}
+
+export async function patchAdminCurriculumOverride(
+  lessonId: string,
+  payload: {
+    title?: string;
+    is_hidden?: boolean;
+    is_published?: boolean;
+    is_verified?: boolean;
+    review_status?: CurriculumReviewStatus;
+    review_note?: string;
+    reason?: string;
+  }
+): Promise<{ ok: boolean; kind?: string; id?: string }> {
+  return api.patch(`/api/admin/content/curriculum/${encodeURIComponent(lessonId)}`, payload);
+}
+
+export async function getAdminCustomLessons(params?: {
+  q?: string;
+  subject?: string;
+  grade?: string;
+  limit?: number;
+}): Promise<{ kind: string; items: AdminCustomLessonRecord[] }> {
+  const res = await api.get<{ kind?: string; items?: AdminCustomLessonRecord[] }>(
+    `/api/admin/content${buildAdminQuery({
+      kind: 'lesson',
+      q: params?.q,
+      subject: params?.subject,
+      grade: params?.grade,
+      limit: params?.limit ?? 100,
+    })}`
+  );
+  return {
+    kind: res?.kind || 'lesson',
+    items: Array.isArray(res?.items) ? res.items : [],
+  };
+}
+
+export async function patchAdminCustomLessonMeta(
+  lessonId: string,
+  payload: {
+    title?: string;
+    is_hidden?: boolean;
+    is_published?: boolean;
+    is_verified?: boolean;
+    review_status?: CurriculumReviewStatus;
+    review_note?: string;
+    reason?: string;
+  }
+): Promise<{ ok: boolean }> {
+  return api.patch(`/api/admin/content/lesson/${encodeURIComponent(lessonId)}`, payload);
+}
+
+// --- Exams Governance & Live Anti-Cheat Monitor ---
+
+export interface AdminExamAntiCheatSummary {
+  enabled: boolean;
+  track_tab_switch: boolean;
+  track_blur: boolean;
+  require_fullscreen: boolean;
+  block_copy_context: boolean;
+  detect_devtools_shortcuts: boolean;
+  show_watermark: boolean;
+  enforce_single_session: boolean;
+  strict_timer_reject_late: boolean;
+  auto_submit_on_max: boolean;
+  max_violations?: number | null;
+  grace_buffer_seconds?: number;
+}
+
+export interface AdminExamGovernanceItem {
+  id: string;
+  title: string;
+  subject: string;
+  grade: string;
+  share_code: string;
+  creator_name: string;
+  visibility: string;
+  is_published: boolean;
+  is_verified: boolean;
+  is_hidden: boolean;
+  duration_minutes: number;
+  attempts_count: number;
+  violation_count: number;
+  last_violation_at?: string | null;
+  anti_cheat?: AdminExamAntiCheatSummary;
+  created_at: string;
+}
+
+export type CheatLogSeverity = 'high' | 'medium' | 'low';
+
+export interface AdminCheatLogItem {
+  id: string;
+  attempt_id: string;
+  exam_id: string;
+  exam_title: string;
+  exam_share_code: string;
+  exam_subject?: string;
+  student_id?: string | null;
+  student_name: string;
+  event_type: string;
+  event_label_vi: string;
+  severity: CheatLogSeverity;
+  detail: string;
+  timestamp_ms: number;
+  timestamp_iso: string;
+}
+
+export interface AdminCheatLogsResponse {
+  kind: string;
+  items: AdminCheatLogItem[];
+  summary: {
+    total: number;
+    high_count: number;
+    medium_count: number;
+    low_count: number;
+    by_event_type: Record<string, number>;
+  };
+}
+
+export async function getAdminExamsGovernance(params?: {
+  q?: string;
+  subject?: string;
+  grade?: string;
+  limit?: number;
+}): Promise<{ kind: string; items: AdminExamGovernanceItem[] }> {
+  const res = await api.get<{ kind?: string; items?: AdminExamGovernanceItem[] }>(
+    `/api/admin/content${buildAdminQuery({
+      kind: 'exams',
+      q: params?.q,
+      subject: params?.subject,
+      grade: params?.grade,
+      limit: params?.limit ?? 80,
+    })}`
+  );
+  return {
+    kind: res?.kind || 'exams',
+    items: Array.isArray(res?.items) ? res.items : [],
+  };
+}
+
+export async function patchAdminExamGovernance(
+  examId: string,
+  payload: {
+    is_published?: boolean;
+    is_verified?: boolean;
+    is_hidden?: boolean;
+    visibility?: 'PUBLIC' | 'LINK_ONLY' | 'CLASS_ONLY' | 'PRIVATE';
+    title?: string;
+    reason?: string;
+  }
+): Promise<{ ok: boolean }> {
+  return api.patch(`/api/admin/content/exams/${encodeURIComponent(examId)}`, payload);
+}
+
+export async function getAdminCheatLogs(params?: {
+  q?: string;
+  severity?: 'all' | CheatLogSeverity;
+  exam_id?: string;
+  limit?: number;
+}): Promise<AdminCheatLogsResponse> {
+  const res = await api.get<Partial<AdminCheatLogsResponse>>(
+    `/api/admin/content${buildAdminQuery({
+      kind: 'cheat_logs',
+      q: params?.q,
+      severity: params?.severity && params.severity !== 'all' ? params.severity : undefined,
+      exam_id: params?.exam_id,
+      limit: params?.limit ?? 100,
+    })}`
+  );
+  const items = Array.isArray(res?.items) ? res.items : [];
+  return {
+    kind: res?.kind || 'cheat_logs',
+    items,
+    summary: res?.summary || {
+      total: items.length,
+      high_count: items.filter((i) => i.severity === 'high').length,
+      medium_count: items.filter((i) => i.severity === 'medium').length,
+      low_count: items.filter((i) => i.severity === 'low').length,
+      by_event_type: {},
+    },
+  };
+}

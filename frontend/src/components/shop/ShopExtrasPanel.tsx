@@ -20,6 +20,7 @@ import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
 import { dispatchTaskEffect } from '@/effects/canvasEngine';
 import { api } from '@/lib/api';
+import { formatNumber } from '@/lib/format';
 
 const PITY_STORAGE_KEY = 'metalearn_mystery_pity_v3';
 
@@ -168,7 +169,7 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
   const handleOpenMysteryBox = async (tier: MysteryBoxTier) => {
     if (openingTier) return;
     if (wallet.balance < tier.price) {
-      toast.error(`Cần ${tier.price.toLocaleString('vi-VN')} MLC để mở ${tier.name}.`);
+      toast.error(`Cần ${formatNumber(tier.price)} MLC để mở ${tier.name}.`);
       return;
     }
 
@@ -220,7 +221,7 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
   const handleBuyUtility = async (offer: UtilityOffer) => {
     if (buyingUtility) return;
     if (wallet.balance < offer.price) {
-      toast.error(`Cần ${offer.price.toLocaleString('vi-VN')} MLC để mua "${offer.name}".`);
+      toast.error(`Cần ${formatNumber(offer.price)} MLC để mua "${offer.name}".`);
       return;
     }
     setBuyingUtility(offer.id);
@@ -256,7 +257,7 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
 
       const parts: string[] = [];
       if (res.coins_awarded && res.coins_awarded > 0) {
-        parts.push(`+${res.coins_awarded.toLocaleString('vi-VN')} MLC`);
+        parts.push(`+${formatNumber(res.coins_awarded)} MLC`);
       }
       if (Array.isArray(res.items_awarded) && res.items_awarded.length > 0) {
         parts.push(`${res.items_awarded.length} vật phẩm`);
@@ -405,7 +406,7 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
                   ) : (
                     <>
                       <Coins className="h-4 w-4" />
-                      Mở Rương · {tier.price.toLocaleString('vi-VN')} MLC
+                      Mở Rương · {formatNumber(tier.price)} MLC
                     </>
                   )}
                 </button>
@@ -460,7 +461,7 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
                   ) : (
                     <>
                       <Coins className="h-3.5 w-3.5" />
-                      Kích hoạt · {offer.price.toLocaleString('vi-VN')} MLC
+                      Kích hoạt · {formatNumber(offer.price)} MLC
                     </>
                   )}
                 </button>

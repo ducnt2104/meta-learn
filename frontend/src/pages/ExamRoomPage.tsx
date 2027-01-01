@@ -100,6 +100,9 @@ import { formatDurationSeconds, formatScore, optionLetter } from '@/lib/format';
 import { compileExamThemeTokensWasm, examMonotonicTimerSyncWasm } from '@/lib/wasm';
 import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 import type {
+  AntiCheatConfigV8,
+  ExamPassageGroup,
+  ExamSectionDef,
   ExamSessionSnapshot,
   ExamStartResponse,
   ExplainQuestionPayload,
@@ -521,6 +524,9 @@ export function ExamRoomPage() {
 
   // Active attempt state
   const [attemptId, setAttemptId] = useState('');
+  const [attemptSessionToken, setAttemptSessionToken] = useState<string>('');
+  const attemptSessionTokenRef = useRef<string>('');
+  const [sessionConflictMsg, setSessionConflictMsg] = useState<string | null>(null);
   const [subExamCode, setSubExamCode] = useState<string | null>(null);
   const [sectionOrder, setSectionOrder] = useState<ExamSection[]>([
     'PART_I',
@@ -528,6 +534,8 @@ export function ExamRoomPage() {
     'PART_III',
     'PART_IV',
   ]);
+  const [customSections, setCustomSections] = useState<ExamSectionDef[]>([]);
+  const [passageGroups, setPassageGroups] = useState<ExamPassageGroup[]>([]);
   const [hideGroupTitles, setHideGroupTitles] = useState(false);
   const [restartNumberingPerPart, setRestartNumberingPerPart] = useState(false);
   const [totalScoreCenti, setTotalScoreCenti] = useState<number | null>(null);
@@ -900,6 +908,9 @@ export function ExamRoomPage() {
           try {
             const resumed = await api.get<
               ExamStartResponse & {
+                attempt_session_token?: string;
+                sections?: ExamSectionDef[];
+                passage_groups?: ExamPassageGroup[];
                 draft_answers?: Array<{
                   question_id: string;
                   selected_index?: number | null;
@@ -924,6 +935,15 @@ export function ExamRoomPage() {
 
             if (unlimited || deltaMs > 0) {
               setAttemptId(resumed.attempt_id);
+              if (resumed.attempt_session_token) {
+                setAttemptSessionToken(resumed.attempt_session_token);
+                attemptSessionTokenRef.current = resumed.attempt_session_token;
+                sessionStorage.setItem(
+                  `ml_attempt_session_tok_${examCode}`,
+                  resumed.attempt_session_token
+                );
+              }
+              setSessionConflictMsg(null);
               sessionStorage.setItem(`ml_active_attempt_${examCode}`, resumed.attempt_id);
               setSubExamCode(resumed.sub_exam_code || null);
               setSectionOrder(
@@ -931,6 +951,8 @@ export function ExamRoomPage() {
                   ? resumed.section_order
                   : ['PART_I', 'PART_II', 'PART_III', 'PART_IV']
               );
+              setCustomSections(Array.isArray(resumed.sections) ? resumed.sections : []);
+              setPassageGroups(Array.isArray(resumed.passage_groups) ? resumed.passage_groups : []);
               setHideGroupTitles(Boolean(resumed.hide_group_titles));
               setRestartNumberingPerPart(Boolean(resumed.restart_numbering_per_part));
               setTotalScoreCenti(resumed.total_score_centi ?? null);
@@ -1204,11 +1226,20 @@ export function ExamRoomPage() {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       const guestToken =
         loadGuestExamToken(examCode) || (s.exam?.id ? loadGuestExamToken(s.exam.id) : null);
+      const sessTok =
+        attemptSessionTokenRef.current ||
+        sessionStorage.getItem(`ml_attempt_session_tok_${examCode}`) ||
+        '';
+      const saveHeaders: Record<string, string> = {
+        ...buildExamGuestHeaders(guestToken),
+      };
+      if (sessTok) saveHeaders['X-Attempt-Session-Token'] = sessTok;
       lastServerAutosaveAtRef.current = Date.now();
       api
         .post(
           `/api/attempts/${s.attemptId}/autosave`,
           {
+            attempt_session_token: sessTok || undefined,
             answers: buildAnswerPayload(stateToSync, s.questions),
             question_timings: Object.entries(s.timingsMs).map(([question_id, time_ms]) => ({
               question_id,
@@ -1216,12 +1247,18 @@ export function ExamRoomPage() {
             })),
             tab_switch_count: switchesToSync,
           },
-          { headers: buildExamGuestHeaders(guestToken) }
+          { headers: saveHeaders }
         )
         .then(() => {
           persistSessionSnapshot({ answers: stateToSync, dirty_sync: false }, { silent: true });
         })
-        .catch(() => {
+        .catch((err) => {
+          if (err instanceof ApiError && (err.status === 409 || err.code === 'SESSION_CONFLICT')) {
+            const msg =
+              'Phát hiện bạn đang mở bài thi này ở tab hoặc thiết bị khác. Phiên hiện tại đã bị tạm khóa lưu tự động — hãy tải lại trang để tiếp tục ở phiên hợp lệ.';
+            setSessionConflictMsg(msg);
+            toast.error(msg, { id: 'exam-session-conflict', durationMs: 9000 });
+          }
           // Keep dirty_sync = true so next periodic sync or reconnect retries cleanly
         });
     },
@@ -1432,8 +1469,14 @@ export function ExamRoomPage() {
           compactAnswers.push([idx, a.essay_text]);
         }
       }
+      const activeSessionTok =
+        attemptSessionTokenRef.current ||
+        attemptSessionToken ||
+        sessionStorage.getItem(`ml_attempt_session_tok_${examCode}`) ||
+        '';
       const payload = {
         attempt_id: attemptId,
+        attempt_session_token: activeSessionTok || undefined,
         student_name: studentName.trim(),
         class_name: className.trim(),
         answers: fullAnswers,
@@ -1448,6 +1491,12 @@ export function ExamRoomPage() {
       try {
         const guestToken =
           loadGuestExamToken(examCode) || (exam?.id ? loadGuestExamToken(exam.id) : null);
+        const submitHeaders: Record<string, string> = {
+          ...buildExamGuestHeaders(guestToken),
+        };
+        if (activeSessionTok) {
+          submitHeaders['X-Attempt-Session-Token'] = activeSessionTok;
+        }
 
         // Automatic Exponential Backoff retry (up to 3 attempts) on transient network / 5xx errors
         const MAX_SUBMIT_ATTEMPTS = 3;
@@ -1458,7 +1507,7 @@ export function ExamRoomPage() {
             res = await api.post<SubmissionResult>(
               `/api/public/exams/${encodedCode}/submit`,
               payload,
-              { headers: buildExamGuestHeaders(guestToken), timeoutMs: 20_000 }
+              { headers: submitHeaders, timeoutMs: 20_000 }
             );
             lastErr = null;
             break;
@@ -1567,12 +1616,21 @@ export function ExamRoomPage() {
             { id: 'exam-submit-offline' }
           );
         } else {
-          const reason =
-            err instanceof Error && err.message.trim()
-              ? err.message.trim()
-              : 'Lỗi nộp bài — bản nháp vẫn được giữ an toàn.';
-          setSubmitError(reason);
-          toast.error(reason, { id: 'exam-submit-error', durationMs: 6500 });
+          if (err instanceof ApiError && (err.status === 409 || err.code === 'SESSION_CONFLICT')) {
+            const conflictMsg =
+              err.message ||
+              'Phiên làm bài này đã bị thay thế bởi tab hoặc thiết bị khác. Hãy tải lại trang để khôi phục phiên hợp lệ trước khi nộp bài.';
+            setSessionConflictMsg(conflictMsg);
+            setSubmitError(conflictMsg);
+            toast.error(conflictMsg, { id: 'exam-submit-session-conflict', durationMs: 9000 });
+          } else {
+            const reason =
+              err instanceof Error && err.message.trim()
+                ? err.message.trim()
+                : 'Lỗi nộp bài — bản nháp vẫn được giữ an toàn.';
+            setSubmitError(reason);
+            toast.error(reason, { id: 'exam-submit-error', durationMs: 6500 });
+          }
         }
       } finally {
         if (typeof window !== 'undefined') {
@@ -1641,10 +1699,10 @@ export function ExamRoomPage() {
     return () => document.removeEventListener('fullscreenchange', syncFs);
   }, []);
 
-  // Anti-cheat monitoring
+  // Anti-cheat monitoring (Configurable Environment Guard: Fullscreen, Tab/Blur, Copy/Paste/Drag, DevTools/Screenshot shortcuts)
   useEffect(() => {
     if (phase !== 'taking' || !attemptId || examMode === 'PRACTICE') return;
-    const cfg = exam?.anti_cheat_config;
+    const cfg = exam?.anti_cheat_config as AntiCheatConfigV8 | undefined;
     if (cfg && !cfg.enabled) return;
 
     const recordViolation = (event_type: string, detail: string) => {
@@ -1694,6 +1752,12 @@ export function ExamRoomPage() {
         });
     };
 
+    const isEditableTarget = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+    };
+
     const onVis = () => {
       if (document.hidden && (cfg?.track_tab_switch ?? true)) {
         recordViolation('visibility_hidden', 'Chuyển tab hoặc ẩn trình duyệt');
@@ -1710,9 +1774,27 @@ export function ExamRoomPage() {
       }
     };
     const onCopy = (e: ClipboardEvent) => {
-      if (cfg?.block_copy_context) {
+      if (cfg?.block_copy_context && !isEditableTarget(e.target)) {
         e.preventDefault();
         recordViolation('copy_attempt', 'Cố sao chép nội dung đề thi');
+      }
+    };
+    const onCut = (e: ClipboardEvent) => {
+      if (cfg?.block_copy_context && !isEditableTarget(e.target)) {
+        e.preventDefault();
+        recordViolation('copy_attempt', 'Cố cắt nội dung đề thi');
+      }
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (cfg?.block_copy_context) {
+        e.preventDefault();
+        recordViolation('paste_attempt', 'Cố dán nội dung từ bên ngoài vào phòng thi');
+      }
+    };
+    const onDragStart = (e: DragEvent) => {
+      if (cfg?.block_copy_context && !isEditableTarget(e.target)) {
+        e.preventDefault();
+        recordViolation('drag_attempt', 'Cố kéo chọn nội dung đề thi');
       }
     };
     const onCtx = (e: MouseEvent) => {
@@ -1720,18 +1802,44 @@ export function ExamRoomPage() {
         e.preventDefault();
       }
     };
+    const onGuardKeyDown = (e: KeyboardEvent) => {
+      if (cfg?.detect_devtools_shortcuts === false) return;
+      const key = e.key || '';
+      const upper = key.toUpperCase();
+      const isDevToolsCombo =
+        key === 'F12' ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && ['I', 'J', 'C'].includes(upper)) ||
+        ((e.ctrlKey || e.metaKey) && upper === 'U');
+      const isScreenshotKey =
+        key === 'PrintScreen' || (e.metaKey && e.shiftKey && ['S', '3', '4'].includes(upper));
+      if (isDevToolsCombo) {
+        e.preventDefault();
+        recordViolation('devtools_shortcut', 'Nhấn tổ hợp phím mở công cụ kiểm tra trình duyệt');
+      } else if (isScreenshotKey) {
+        e.preventDefault();
+        recordViolation('screenshot_attempt', 'Nhấn phím chụp ảnh màn hình trong giờ thi');
+      }
+    };
 
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('blur', onBlur);
     document.addEventListener('fullscreenchange', onFs);
     document.addEventListener('copy', onCopy);
+    document.addEventListener('cut', onCut);
+    document.addEventListener('paste', onPaste);
+    document.addEventListener('dragstart', onDragStart);
     document.addEventListener('contextmenu', onCtx);
+    window.addEventListener('keydown', onGuardKeyDown, true);
     return () => {
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('fullscreenchange', onFs);
       document.removeEventListener('copy', onCopy);
+      document.removeEventListener('cut', onCut);
+      document.removeEventListener('paste', onPaste);
+      document.removeEventListener('dragstart', onDragStart);
       document.removeEventListener('contextmenu', onCtx);
+      window.removeEventListener('keydown', onGuardKeyDown, true);
     };
   }, [phase, attemptId, exam, examMode, studentName, sendProctorEvent, handleSubmitExam]);
 
@@ -1770,7 +1878,13 @@ export function ExamRoomPage() {
       };
       if (token) headers['X-Exam-Room-Token'] = token;
 
-      const res = await api.post<ExamStartResponse>(
+      const res = await api.post<
+        ExamStartResponse & {
+          attempt_session_token?: string;
+          sections?: ExamSectionDef[];
+          passage_groups?: ExamPassageGroup[];
+        }
+      >(
         `/api/public/exams/${encodedCode}/start`,
         {
           student_name: studentName.trim(),
@@ -1791,6 +1905,15 @@ export function ExamRoomPage() {
       );
 
       setAttemptId(res.attempt_id);
+      if (res.attempt_session_token) {
+        setAttemptSessionToken(res.attempt_session_token);
+        attemptSessionTokenRef.current = res.attempt_session_token;
+        sessionStorage.setItem(
+          `ml_attempt_session_tok_${examCode}`,
+          res.attempt_session_token
+        );
+      }
+      setSessionConflictMsg(null);
       sessionStorage.setItem(`ml_active_attempt_${examCode}`, res.attempt_id);
       setSubExamCode(res.sub_exam_code || null);
       setSectionOrder(
@@ -1798,6 +1921,8 @@ export function ExamRoomPage() {
           ? res.section_order
           : ['PART_I', 'PART_II', 'PART_III', 'PART_IV']
       );
+      setCustomSections(Array.isArray(res.sections) ? res.sections : []);
+      setPassageGroups(Array.isArray(res.passage_groups) ? res.passage_groups : []);
       setHideGroupTitles(Boolean(res.hide_group_titles));
       setRestartNumberingPerPart(Boolean(res.restart_numbering_per_part));
       setTotalScoreCenti(res.total_score_centi ?? null);
@@ -3596,9 +3721,27 @@ export function ExamRoomPage() {
             </div>
           )}
 
+        {sessionConflictMsg && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-400 bg-rose-50 px-4 py-3 text-xs text-rose-900 dark:border-rose-700 dark:bg-rose-950/60 dark:text-rose-100">
+            <span className="font-semibold">{sessionConflictMsg}</span>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+            >
+              Tải lại để đồng bộ phiên
+            </button>
+          </div>
+        )}
+
         {antiCheatWarning && (
           <div className="flex items-start justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-            <span>{antiCheatWarning}</span>
+            <span>
+              {antiCheatWarning}
+              {exam.anti_cheat_config?.max_violations
+                ? ` (${tabSwitches}/${exam.anti_cheat_config.max_violations} lần)`
+                : ` (Đã ghi nhận ${tabSwitches} lần)`}
+            </span>
             <button
               type="button"
               onClick={() => setAntiCheatWarning(null)}
@@ -3609,9 +3752,29 @@ export function ExamRoomPage() {
           </div>
         )}
 
-        <div className="grid gap-6 lg:grid-cols-[1fr_270px]">
+        <div className="relative grid gap-6 lg:grid-cols-[1fr_270px]">
+          {/* Subtle diagonal identity watermark overlay (configurable per-exam, never blocks clicks) */}
+          {examMode !== 'PRACTICE' &&
+            exam.anti_cheat_config?.enabled !== false &&
+            (exam.anti_cheat_config as AntiCheatConfigV8 | undefined)?.show_watermark !== false && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none fixed inset-0 z-[15] grid grid-cols-2 gap-12 overflow-hidden opacity-[0.045] select-none sm:grid-cols-3"
+              >
+                {Array.from({ length: 12 }).map((_, wi) => (
+                  <div
+                    key={wi}
+                    className="flex items-center justify-center -rotate-24 font-mono text-xs font-bold whitespace-nowrap text-ink"
+                  >
+                    {studentName || user?.full_name || 'Thí sinh'} ·{' '}
+                    {(user?.id || attemptId || examCode).slice(0, 8).toUpperCase()}
+                  </div>
+                ))}
+              </div>
+            )}
+
           <div
-            className={`space-y-6 ${
+            className={`relative z-[16] space-y-6 ${
               examMode !== 'PRACTICE' &&
               exam.anti_cheat_config?.enabled !== false &&
               exam.anti_cheat_config?.block_copy_context !== false
@@ -3619,48 +3782,101 @@ export function ExamRoomPage() {
                 : ''
             }`}
           >
-            {sections.map((sec) => {
-              const allSectionItems = questions
-                .map((q, idx) => ({ q, idx }))
-                .filter(({ q }) => (q.section || 'PART_I') === sec);
-              if (allSectionItems.length === 0) return null;
-              const items =
-                questions.length >= 50
-                  ? allSectionItems.filter(
-                      ({ idx }) => idx < visibleQuestionWindow || Math.abs(idx - focusedIdx) <= 8
-                    )
-                  : allSectionItems;
-              if (items.length === 0) return null;
-              return (
-                <section key={sec} className="space-y-4">
-                  {!hideGroupTitles && (
-                    <div className="rounded-xl border border-accent-200 bg-accent-50/70 px-4 py-2.5 text-sm font-semibold text-accent-900 dark:border-accent-900/60 dark:bg-accent-950/35 dark:text-accent-200">
-                      {SECTION_LABELS[sec]} ({allSectionItems.length} câu)
-                    </div>
-                  )}
+            {(() => {
+              const hasRichSections =
+                customSections.length > 0 &&
+                customSections.some((s) =>
+                  s.question_ids.some((qid) => questions.some((q) => q.id === qid))
+                );
+              const renderGroups: Array<{
+                key: string;
+                title: string;
+                description?: string;
+                allItems: Array<{ q: Question; idx: number }>;
+              }> = hasRichSections
+                ? customSections
+                    .map((s) => ({
+                      key: s.id,
+                      title: s.title,
+                      description: s.description,
+                      allItems: questions
+                        .map((q, idx) => ({ q, idx }))
+                        .filter(
+                          ({ q }) =>
+                            s.question_ids.includes(q.id) ||
+                            (q as Question & { section_id?: string | null }).section_id === s.id
+                        ),
+                    }))
+                    .filter((g) => g.allItems.length > 0)
+                : sections
+                    .map((sec) => ({
+                      key: sec,
+                      title: SECTION_LABELS[sec],
+                      description: undefined,
+                      allItems: questions
+                        .map((q, idx) => ({ q, idx }))
+                        .filter(({ q }) => (q.section || 'PART_I') === sec),
+                    }))
+                    .filter((g) => g.allItems.length > 0);
 
-                  {items.map(({ q, idx }, localIdx) => {
-                    const qt = q.question_type || 'MCQ_SINGLE';
-                    const fb = practiceFeedback[q.id];
-                    const soc = socraticHints[q.id];
-                    const nextHintStep = (soc?.hints.length || 0) + 1;
-                    const prevPassageId = localIdx > 0 ? items[localIdx - 1]?.q.passage_id : null;
-                    const passageObj =
-                      q.passage_id && q.passage_id !== prevPassageId
-                        ? passages.find((p) => p.id === q.passage_id) || null
-                        : null;
-                    const passageRangeLabel = (() => {
-                      if (!passageObj) return '';
-                      const linkedNums = items
-                        .map((entry, li) =>
-                          entry.q.passage_id === passageObj.id
-                            ? getDisplayNum(li, entry.idx)
-                            : null
-                        )
-                        .filter((n): n is number => n !== null);
-                      if (linkedNums.length <= 1) return '';
-                      return `Câu ${linkedNums[0]} – ${linkedNums[linkedNums.length - 1]}`;
-                    })();
+              return renderGroups.map((group) => {
+                const allSectionItems = group.allItems;
+                const items =
+                  questions.length >= 50
+                    ? allSectionItems.filter(
+                        ({ idx }) => idx < visibleQuestionWindow || Math.abs(idx - focusedIdx) <= 8
+                      )
+                    : allSectionItems;
+                if (items.length === 0) return null;
+                return (
+                  <section key={group.key} className="space-y-4">
+                    {!hideGroupTitles && (
+                      <div className="rounded-xl border border-accent-200 bg-accent-50/70 px-4 py-2.5 text-sm font-semibold text-accent-900 dark:border-accent-900/60 dark:bg-accent-950/35 dark:text-accent-200">
+                        <div>
+                          {group.title} ({allSectionItems.length} câu)
+                        </div>
+                        {group.description && (
+                          <p className="mt-0.5 text-xs font-normal text-ink-muted">
+                            {group.description}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {items.map(({ q, idx }, localIdx) => {
+                      const qt = q.question_type || 'MCQ_SINGLE';
+                      const fb = practiceFeedback[q.id];
+                      const soc = socraticHints[q.id];
+                      const nextHintStep = (soc?.hints.length || 0) + 1;
+                      const prevPassageId = localIdx > 0 ? items[localIdx - 1]?.q.passage_id : null;
+                      const pgObj =
+                        q.passage_id && q.passage_id !== prevPassageId
+                          ? passageGroups.find((p) => p.id === q.passage_id) || null
+                          : null;
+                      const passageObj =
+                        q.passage_id && q.passage_id !== prevPassageId
+                          ? passages.find((p) => p.id === q.passage_id) ||
+                            (pgObj
+                              ? {
+                                  id: pgObj.id,
+                                  title: pgObj.title,
+                                  content: pgObj.passage_content,
+                                  media_urls: pgObj.media_urls,
+                                }
+                              : null)
+                          : null;
+                      const passageRangeLabel = (() => {
+                        if (!passageObj) return '';
+                        const linkedNums = items
+                          .map((entry, li) =>
+                            entry.q.passage_id === passageObj.id
+                              ? getDisplayNum(li, entry.idx)
+                              : null
+                          )
+                          .filter((n): n is number => n !== null);
+                        if (linkedNums.length <= 1) return '';
+                        return `Câu ${linkedNums[0]} – ${linkedNums[linkedNums.length - 1]}`;
+                      })();
 
                     return (
                       <React.Fragment key={q.id}>
@@ -4070,7 +4286,8 @@ export function ExamRoomPage() {
                   })}
                 </section>
               );
-            })}
+              });
+            })()}
             {questions.length >= 50 && visibleQuestionWindow < questions.length && (
               <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-line bg-surface-muted/40 p-4 text-xs">
                 <span className="text-ink-muted">

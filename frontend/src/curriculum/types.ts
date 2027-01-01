@@ -1,5 +1,5 @@
 /**
- * MetaLearn AI — Interactive GDPT 2018 Curriculum Schema (Frozen Contract Wave 2).
+ * MetaLearn AI — Interactive GDPT 2018 Curriculum Schema (Grades 6–12, 8 Subjects).
  *
  * Every lesson follows the 6-Step Pedagogical Architecture:
  *   1. Warmup (real-world hook & 30s intuition)
@@ -15,12 +15,17 @@ export type CurriculumSubjectId =
   | 'vat_li'
   | 'hoa_hoc'
   | 'sinh_hoc'
+  | 'cong_nghe'
   | 'tin_hoc'
   | 'tieng_anh'
   | 'ngu_van';
 
+export type CurriculumGrade = 6 | 7 | 8 | 9 | 10 | 11 | 12;
+export type EducationLevel = 'THCS' | 'THPT';
 export type LessonLevel = 'co_ban' | 'nang_cao' | 'luyen_thi';
 export type LessonCompletionStatus = 'not_started' | 'in_progress' | 'completed' | 'mastered';
+
+export type LearnWorkspaceMode = 'theory' | 'examples' | 'practice' | 'mistakes';
 
 export interface PedagogicalCallout {
   kind: 'formula' | 'intuition' | 'trap' | 'tip';
@@ -116,8 +121,8 @@ export interface CurriculumLesson {
   id: string; // e.g. "cur-toan-12-khao-sat-ham-so"
   subject: CurriculumSubjectId;
   subjectLabel: string;
-  grade: number; // 8, 9, 10, 11, 12
-  educationLevel: 'THCS' | 'THPT';
+  grade: CurriculumGrade; // 6, 7, 8, 9 (THCS) | 10, 11, 12 (THPT)
+  educationLevel: EducationLevel;
   chapter: string;
   chapterOrder: number;
   lessonOrder: number;
@@ -146,9 +151,10 @@ export interface CurriculumSubjectMeta {
   id: CurriculumSubjectId;
   label: string;
   shortLabel: string;
+  icon: string;
   description: string;
   accentColor: string;
-  grades: number[];
+  grades: CurriculumGrade[];
 }
 
 export interface CurriculumChapterNode {
@@ -158,8 +164,8 @@ export interface CurriculumChapterNode {
 }
 
 export interface CurriculumGradeNode {
-  grade: number;
-  educationLevel: 'THCS' | 'THPT';
+  grade: CurriculumGrade;
+  educationLevel: EducationLevel;
   chapters: CurriculumChapterNode[];
 }
 
@@ -167,4 +173,25 @@ export interface CurriculumSubjectTreeNode {
   subject: CurriculumSubjectMeta;
   totalLessons: number;
   grades: CurriculumGradeNode[];
+}
+
+export interface CurriculumGradeSubjectNode {
+  subject: CurriculumSubjectMeta;
+  totalLessons: number;
+  chapters: CurriculumChapterNode[];
+}
+
+export interface CurriculumLevelGradeNode {
+  grade: CurriculumGrade;
+  educationLevel: EducationLevel;
+  totalLessons: number;
+  subjects: CurriculumGradeSubjectNode[];
+}
+
+export interface CurriculumLevelTreeNode {
+  educationLevel: EducationLevel;
+  label: string;
+  shortLabel: string;
+  totalLessons: number;
+  grades: CurriculumLevelGradeNode[];
 }

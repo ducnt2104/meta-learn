@@ -51,7 +51,12 @@ import {
 } from '@/components/chat/ChatModals';
 import { RoomModerationModal } from '@/components/chat/RoomModerationModal';
 import { StickerPicker } from '@/components/chat/StickerPicker';
-import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
+import {
+  BadgeRenderer,
+  TitleRenderer,
+  UserAvatarWithFrame,
+  getCuratedChatFrameAppearance,
+} from '@/effects/AvatarRenderer';
 import { getChatBubbleById } from '@/catalog';
 import { V7_CHAT_ROOM_SKINS } from '@/catalog/v7CatalogData';
 import { isPhase2ItemId, resolvePhase2VisualMeta } from '@/catalog/phase2ExpansionLoader';
@@ -106,7 +111,7 @@ import {
 } from '@/lib/communityHelpers';
 import { generateUuidV7 } from '@/lib/uuidv7';
 import { realtimeWs } from '@/lib/ws';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber } from '@/lib/format';
 import type {
   ChatChannel,
   ChatMessageItem,
@@ -356,9 +361,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const frameId = msg.sender?.avatar_frame ?? msg.sender_avatar_frame ?? undefined;
   const titleId = msg.sender?.title ?? msg.sender_title ?? undefined;
   const bubbleId = msg.sender?.chat_bubble ?? msg.sender_chat_bubble ?? undefined;
-  const bubbleMeta = bubbleId ? getChatBubbleById(bubbleId) : undefined;
+  const curatedBubble = bubbleId ? getCuratedChatFrameAppearance(bubbleId) : null;
+  const bubbleMeta = !curatedBubble && bubbleId ? getChatBubbleById(bubbleId) : undefined;
   const p2Bubble =
-    !bubbleMeta && bubbleId && isPhase2ItemId(bubbleId)
+    !curatedBubble && !bubbleMeta && bubbleId && isPhase2ItemId(bubbleId)
       ? resolvePhase2VisualMeta(bubbleId)
       : undefined;
   const reactions = msg.reactions || {};
@@ -367,8 +373,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const canDelete = (isOwn || isGlobalMod || canManageActiveRoom) && delivery === 'sent';
   const canRestrictSender = !isOwn && (canManageActiveRoom || isGlobalMod);
 
-  const hasAnimatedBubble = Boolean(bubbleMeta || p2Bubble);
-  const bubbleStyle: React.CSSProperties | undefined = bubbleMeta
+  const hasAnimatedBubble = Boolean(curatedBubble || bubbleMeta || p2Bubble);
+  const bubbleExtraClass = curatedBubble ? curatedBubble.className : '';
+  const bubbleStyle: React.CSSProperties | undefined = curatedBubble
+    ? curatedBubble.style
+    : bubbleMeta
     ? {
         backgroundImage: `linear-gradient(135deg, ${bubbleMeta.config.bgGradient[0]}, ${bubbleMeta.config.bgGradient[1]})`,
         borderColor: bubbleMeta.config.borderColor,
@@ -398,12 +407,13 @@ const ChatMessageRow = memo(function ChatMessageRow({
         className={`shrink-0 rounded-full transition-transform hover:scale-105 ${rankFrameCls}`}
         title={`Xem hồ sơ nhanh ${senderName}`}
       >
-        <AvatarRenderer
+        <UserAvatarWithFrame
           size={36}
           avatarId={avatarId}
           frameId={frameId}
           customAvatarUrl={msg.sender?.custom_avatar_url}
           showFrame={showAvatarFrames}
+          name={senderName}
           alt={senderName}
         />
       </button>
@@ -432,7 +442,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             </span>
           )}
           {msg.sender?.badge && <BadgeRenderer badgeId={msg.sender.badge} size={15} />}
-          {titleId && <TitleRenderer titleId={titleId} size="xs" />}
+          {titleId && <TitleRenderer titleId={titleId} size="xs" showIcon={false} />}
           <span className="inline-flex items-center gap-1 text-[10px] text-ink-muted">
             {delivery === 'sending' ? (
               <>
@@ -444,7 +454,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           </span>
         </div>
 
-        {/* Animated Sticker Bubble vs Equipped Animated Chat Bubble */}
+        {/* Animated Sticker Bubble vs Equipped Curated Chat Frame */}
         {sticker ? (
           <div
             style={{
@@ -464,7 +474,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
         ) : (
           <div
             style={bubbleStyle}
-            className={`relative max-w-full overflow-x-auto break-words rounded-2xl border px-3.5 py-2.5 text-sm leading-relaxed shadow-sm transition-shadow ${
+            data-chat-frame={curatedBubble?.spec.id || ''}
+            className={`relative max-w-full overflow-x-auto break-words rounded-2xl border px-3.5 py-2.5 text-sm leading-relaxed shadow-sm transition-shadow ${bubbleExtraClass} ${
               hasAnimatedBubble
                 ? 'ring-1 ring-white/15'
                 : isOwn
@@ -516,7 +527,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
               <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-400/60 bg-amber-50/90 px-3 py-2 text-xs font-semibold text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
                 <Coins className="h-4 w-4 shrink-0 text-amber-500" />
                 <span>
-                  Lì xì +{msg.lucky_mlc.amount.toLocaleString('vi-VN')} MLC
+                  Lì xì +{formatNumber(msg.lucky_mlc.amount)} MLC
                   {msg.lucky_mlc.note ? ` — "${msg.lucky_mlc.note}"` : ''}
                 </span>
               </div>

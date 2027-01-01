@@ -24,6 +24,7 @@ import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
 import { resolveItemVisualStyle, type VisualShapeKind } from '@/effects/canvasEngine';
 import { playSfx, previewSoundPack } from '@/effects/soundEngine';
 import { focusBgmEngine } from '@/effects/bgmEngine';
+import { formatNumber } from '@/lib/format';
 
 export interface LivePreviewItemSpec {
   id: string;
@@ -471,11 +472,11 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
 
   const priceDisplay =
     item.priceMld && item.priceMld > 0 && item.priceMlc > 0
-      ? `${item.priceMlc.toLocaleString('vi-VN')} MLC + ${item.priceMld} MLD`
+      ? `${formatNumber(item.priceMlc)} MLC + ${formatNumber(item.priceMld)} MLD`
       : item.priceMld && item.priceMld > 0
-      ? `${item.priceMld} MLD`
+      ? `${formatNumber(item.priceMld)} MLD`
       : item.priceMlc > 0
-      ? `${item.priceMlc.toLocaleString('vi-VN')} MLC`
+      ? `${formatNumber(item.priceMlc)} MLC`
       : 'Miễn phí';
 
   return createPortal(
@@ -697,8 +698,8 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
               </span>
               {upgradeCostForSelected && (
                 <span className="font-mono text-[11px] font-bold text-fuchsia-600 dark:text-fuchsia-300">
-                  Chi phí nâng: {upgradeCostForSelected.mlc.toLocaleString('vi-VN')} MLC +{' '}
-                  {upgradeCostForSelected.mld} MLD
+                  Chi phí nâng: {formatNumber(upgradeCostForSelected.mlc)} MLC +{' '}
+                  {formatNumber(upgradeCostForSelected.mld)} MLD
                 </span>
               )}
             </div>

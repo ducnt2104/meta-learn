@@ -34,7 +34,7 @@ import {
   updateAdminUserResources,
 } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber } from '@/lib/format';
 import type {
   AdminAuditLogEntry,
   AdminGiftcodeItem,
@@ -60,8 +60,8 @@ function formatRewardSummary(r?: MailRewards | null): string {
   if (!r) return 'Không có quà';
   const parts: string[] = [];
   const mldVal = r.mld ?? r.mlg ?? 0;
-  if (r.mlc && r.mlc > 0) parts.push(`+${r.mlc.toLocaleString('vi-VN')} MLC`);
-  if (mldVal > 0) parts.push(`+${mldVal.toLocaleString('vi-VN')} MLD`);
+  if (r.mlc && r.mlc > 0) parts.push(`+${formatNumber(r.mlc)} MLC`);
+  if (mldVal > 0) parts.push(`+${formatNumber(mldVal)} MLD`);
   if (r.exp && r.exp > 0) parts.push(`+${r.exp} EXP`);
   if (r.ai_boost && r.ai_boost > 0) parts.push(`+${r.ai_boost} AI Boost`);
   if (r.title) parts.push(`Danh hiệu: ${r.title}`);
@@ -1357,7 +1357,13 @@ export function AdminAuditLogsPanel() {
             }}
           >
             <option value="">Tất cả hành động</option>
+            <option value="USER_UPDATE">Cập nhật người dùng / RBAC</option>
             <option value="user_resources">Điều chỉnh tài nguyên</option>
+            <option value="GEMINI_CONFIG_UPDATE">Cấu hình Gemini Gateway</option>
+            <option value="ADMIN_CONTENT_UPDATE">Kiểm duyệt CMS / Đề thi</option>
+            <option value="CACHE_FLUSH_L1">Làm mới L1 Cache</option>
+            <option value="SYSTEM_MAINTENANCE_TOGGLE">Bật/Tắt Bảo trì cứng</option>
+            <option value="SHOP_ITEM_UPDATE">Cập nhật Cửa hàng</option>
             <option value="giftcode_create">Tạo Giftcode</option>
             <option value="giftcode_update">Cập nhật Giftcode</option>
             <option value="giftcode_delete">Xóa Giftcode</option>

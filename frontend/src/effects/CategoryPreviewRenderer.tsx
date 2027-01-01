@@ -25,7 +25,20 @@ import {
 import { isPhase2ItemId } from '@/catalog/phase2ExpansionLoader';
 import { normalizeCanonicalShopCategory } from '@/catalog/shopTaxonomy';
 import { getRarityMeta, type Rarity } from '@/catalog/types';
-import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
+import {
+  AvatarRenderer,
+  BadgeRenderer,
+  CuratedBannerArtwork,
+  TitleRenderer,
+  UserAvatarWithFrame,
+  getCuratedChatFrameAppearance,
+} from '@/effects/AvatarRenderer';
+import {
+  getCuratedBadgeById,
+  getCuratedBannerById,
+  getCuratedFrameById,
+  getCuratedTitleById,
+} from '@/catalog/curatedV8Catalog';
 import {
   ProceduralAvatarFrameRing,
   ProceduralTierAura,
@@ -428,12 +441,10 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
     );
   }
 
-  // 2. AVATAR FRAMES — STRICT 1:1 CIRCULAR GLOWING FRAME AROUND REAL USER'S AVATAR
+  // 2. AVATAR FRAMES — STRICT 1:1 CIRCULAR HAND-CRAFTED v8 SVG FRAME AROUND REAL USER'S AVATAR
   if (effectiveCategory === 'avatar_frames') {
-    const useNativeFrame = Boolean(getAvatarFrameById(itemId) || isPhase2ItemId(itemId));
-    const frameSize = isModal ? 132 : 90;
-    const innerAvatarSize = Math.round(frameSize * 0.76);
-    const hasRealUserAvatar = Boolean(currentUserAvatarId || currentUserCustomAvatarUrl);
+    const curatedFrame = getCuratedFrameById(itemId);
+    const frameSize = isModal ? 112 : 76;
 
     return (
       <div
@@ -441,108 +452,52 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
           isModal ? 'h-52' : 'h-28'
         } ${className}`}
         style={{
-          background: `radial-gradient(circle at 50% 50%, ${c1}2b, #0b1120 82%)`,
+          background: `radial-gradient(circle at 50% 50%, ${c1}26, #0b1120 84%)`,
         }}
       >
-        <div
-          className="relative flex aspect-square items-center justify-center rounded-full"
-          style={{ width: frameSize, height: frameSize }}
-        >
-          {useNativeFrame ? (
-            <AvatarRenderer
-              avatarId={currentUserAvatarId || 'avatar_hoc_sinh_01'}
-              customAvatarUrl={currentUserCustomAvatarUrl}
-              frameId={itemId}
-              size={frameSize}
-              showFrame
-              alt={name}
-              className="aspect-square rounded-full"
-            />
-          ) : (
-            <>
-              <div
-                className="relative z-10 flex aspect-square items-center justify-center overflow-hidden rounded-full border-2 border-white/40 bg-slate-900 shadow-inner"
-                style={{ width: innerAvatarSize, height: innerAvatarSize }}
-              >
-                {hasRealUserAvatar ? (
-                  <AvatarRenderer
-                    avatarId={currentUserAvatarId}
-                    customAvatarUrl={currentUserCustomAvatarUrl}
-                    size={innerAvatarSize}
-                    showFrame={false}
-                    alt={currentUserDisplayName || 'Ảnh đại diện của bạn'}
-                    className="aspect-square rounded-full"
-                  />
-                ) : (
-                  <span
-                    className="flex h-full w-full items-center justify-center font-bold text-white"
-                    style={{
-                      fontSize: Math.round(innerAvatarSize * 0.34),
-                      background: `linear-gradient(135deg, ${c0}, ${c1})`,
-                    }}
-                  >
-                    {getInitials(currentUserDisplayName)}
-                  </span>
-                )}
-              </div>
-              <ProceduralAvatarFrameRing
-                itemId={itemId}
-                name={name}
-                colors={colors}
-                preset={resolvedPreset}
-                rarity={rarity}
-                tier={tier}
-                size={frameSize}
-                active={active}
-                reduceMotion={reduceMotion}
-                graphicsTier={graphicsTier}
-              />
-            </>
-          )}
-          {/* Extra Procedural Tier Halo on Tier 2-4 / SSS / Limited even on legacy frames */}
-          {(tier >= 2 || rarity === 'supreme' || rarity === 'limited') && (
-            <ProceduralAvatarFrameRing
-              itemId={itemId}
-              name={name}
-              colors={colors}
-              preset={resolvedPreset}
-              rarity={rarity}
-              tier={tier}
-              size={frameSize}
-              active={active}
-              reduceMotion={reduceMotion}
-              graphicsTier={graphicsTier}
-            />
-          )}
-        </div>
-        <span className="pointer-events-none absolute bottom-1.5 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[9px] font-semibold text-white/95">
-          Khung tròn 1:1
+        <UserAvatarWithFrame
+          avatarId={currentUserAvatarId}
+          customAvatarUrl={currentUserCustomAvatarUrl}
+          frameId={itemId}
+          frameTier={tier}
+          name={currentUserDisplayName || name}
+          alt={name}
+          size={frameSize}
+          showFrame
+        />
+        <span className="pointer-events-none absolute bottom-1.5 right-2 rounded-full bg-black/65 px-2 py-0.5 text-[9px] font-semibold text-white/95">
+          {curatedFrame ? curatedFrame.material : 'Khung tròn 1:1'}
         </span>
         {limitedOverlay}
       </div>
     );
   }
 
-  // 3. BANNERS — TRUE 16:9 PANORAMIC PROFILE COVER WITH MINI USER HEADER
+  // 3. BANNERS — TRUE 16:9 ARCHITECTURAL SVG PROFILE COVER WITH MINI USER HEADER
   if (effectiveCategory === 'banners') {
+    const curatedBanner = getCuratedBannerById(itemId);
     return (
       <div
         className={`relative w-full overflow-hidden rounded-xl border border-black/15 ${
           isModal ? 'aspect-[16/9] max-h-56' : 'aspect-[16/9] max-h-28'
         } ${className}`}
       >
-        <ProceduralVfxBackdrop
-          itemId={itemId}
-          name={name}
-          category="banners"
-          colors={colors}
-          preset={resolvedPreset}
-          rarity={rarity}
-          tier={tier}
-          active={active}
-          reduceMotion={reduceMotion}
-          graphicsTier={graphicsTier}
-        />
+        {curatedBanner ? (
+          <CuratedBannerArtwork bannerId={itemId} tier={tier} />
+        ) : (
+          <ProceduralVfxBackdrop
+            itemId={itemId}
+            name={name}
+            category="banners"
+            colors={colors}
+            preset={resolvedPreset}
+            rarity={rarity}
+            tier={tier}
+            active={active}
+            reduceMotion={reduceMotion}
+            graphicsTier={graphicsTier}
+          />
+        )}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-3 pb-2 pt-4">
           <div className="h-7 w-7 shrink-0 overflow-hidden rounded-full border-2 border-white/80 bg-slate-800 shadow">
             {currentUserAvatarId || currentUserCustomAvatarUrl ? (
@@ -573,9 +528,9 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
     );
   }
 
-  // 4. TITLES — LUMINOUS ANIMATED TITLE PILL
+  // 4. TITLES — REFINED TYPOGRAPHIC / METALLIC TITLE PILL (Unified v8 Engine)
   if (effectiveCategory === 'titles') {
-    const hasCoreTitle = Boolean(getTitleById(itemId));
+    const hasCuratedTitle = Boolean(getCuratedTitleById(itemId) || getTitleById(itemId));
     return (
       <div
         className={`relative flex w-full items-center justify-center overflow-hidden rounded-xl border border-line/80 px-3 ${
@@ -586,8 +541,8 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
         }}
       >
         <div className="relative z-10 flex flex-col items-center gap-1.5">
-          {hasCoreTitle ? (
-            <TitleRenderer titleId={itemId} size={isModal ? 'lg' : 'md'} />
+          {hasCuratedTitle ? (
+            <TitleRenderer titleId={itemId} tier={tier} size={isModal ? 'lg' : 'md'} />
           ) : (
             <span
               className={`ml-title-pill ml-title-neon inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-extrabold shadow-md ${
@@ -611,23 +566,15 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
             Hiển thị cạnh tên & bảng xếp hạng
           </span>
         </div>
-        <ProceduralTierAura
-          tier={tier}
-          rarity={rarity}
-          colors={colors}
-          active={active}
-          reduceMotion={reduceMotion}
-          graphicsTier={graphicsTier}
-        />
         {limitedOverlay}
       </div>
     );
   }
 
-  // 5. BADGES — ORNATE CIRCULAR / SHIELD CREST
+  // 5. BADGES — BESPOKE CUSTOM VECTOR EMBLEM (Unified v8 Engine)
   if (effectiveCategory === 'badges') {
-    const hasCoreBadge = Boolean(getBadgeById(itemId) || isPhase2ItemId(itemId));
-    const badgeSize = isModal ? 96 : 64;
+    const hasCuratedBadge = Boolean(getCuratedBadgeById(itemId) || getBadgeById(itemId) || isPhase2ItemId(itemId));
+    const badgeSize = isModal ? 92 : 64;
     return (
       <div
         className={`relative flex w-full items-center justify-center overflow-hidden rounded-xl border border-line/80 ${
@@ -643,8 +590,8 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
             boxShadow: `0 0 24px -4px ${rarityMeta.glowColor}`,
           }}
         >
-          {hasCoreBadge ? (
-            <BadgeRenderer badgeId={itemId} size={badgeSize} />
+          {hasCuratedBadge ? (
+            <BadgeRenderer badgeId={itemId} tier={tier} size={badgeSize} />
           ) : (
             <OrnateBadgeEmblem
               itemId={itemId}
@@ -655,14 +602,6 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
             />
           )}
         </div>
-        <ProceduralTierAura
-          tier={tier}
-          rarity={rarity}
-          colors={colors}
-          active={active}
-          reduceMotion={reduceMotion}
-          graphicsTier={graphicsTier}
-        />
         <span className="pointer-events-none absolute bottom-1.5 right-2 rounded-full bg-black/55 px-2 py-0.5 text-[9px] font-semibold text-white/90">
           Huy hiệu danh dự
         </span>
@@ -671,14 +610,26 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
     );
   }
 
-  // 6. CHAT BUBBLES — REALISTIC CHAT MESSAGE BUBBLE WITH SENDER STYLE
+  // 6. CHAT BUBBLES — REALISTIC CHAT MESSAGE BUBBLE WITH CURATED SURFACE PATTERN
   if (effectiveCategory === 'chat_bubbles') {
+    const curatedChat = getCuratedChatFrameAppearance(itemId, tier);
     const coreBubble = getChatBubbleById(itemId);
-    const bgGrad = coreBubble
-      ? `linear-gradient(135deg, ${coreBubble.config.bgGradient[0]}, ${coreBubble.config.bgGradient[1]})`
-      : `linear-gradient(135deg, ${c0}, ${c1})`;
-    const borderCol = coreBubble?.config.borderColor || c2;
-    const textCol = coreBubble?.config.textColor || '#FFFFFF';
+    const bubbleStyle: React.CSSProperties = curatedChat
+      ? curatedChat.style
+      : coreBubble
+      ? {
+          background: `linear-gradient(135deg, ${coreBubble.config.bgGradient[0]}, ${coreBubble.config.bgGradient[1]})`,
+          borderColor: coreBubble.config.borderColor,
+          color: coreBubble.config.textColor,
+          boxShadow: coreBubble.config.glowColor
+            ? `0 4px 16px -4px ${coreBubble.config.glowColor}`
+            : undefined,
+        }
+      : {
+          background: `linear-gradient(135deg, ${c0}, ${c1})`,
+          borderColor: c2,
+          color: '#FFFFFF',
+        };
 
     return (
       <div
@@ -699,16 +650,9 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
             </span>
             <div
               className={`rounded-2xl rounded-bl-sm border-2 px-3 py-1.5 text-[11px] font-semibold shadow-sm ${
-                animate && tier >= 3 ? 'ml-vip-shimmer-layer' : ''
+                curatedChat ? curatedChat.className : animate && tier >= 3 ? 'ml-vip-shimmer-layer' : ''
               }`}
-              style={{
-                background: bgGrad,
-                borderColor: borderCol,
-                color: textCol,
-                boxShadow: coreBubble?.config.glowColor
-                  ? `0 4px 16px -4px ${coreBubble.config.glowColor}`
-                  : undefined,
-              }}
+              style={bubbleStyle}
             >
               Cùng chinh phục điểm 10 hôm nay nhé! ✨
             </div>

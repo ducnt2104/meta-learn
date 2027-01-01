@@ -21,9 +21,12 @@ import {
 import type {
   DocxLocalMediaItem,
   ExamAstMetadata,
+  ExamPassageGroup,
+  ExamSectionDef,
   Question,
   ReadingPassage,
 } from '@/types';
+import { parseExplicitSectionsAndPassagesFromText, syncLegacyPassages } from './examDraftStore';
 
 export interface IngestSourceBlock {
   id: string;
@@ -38,6 +41,8 @@ export interface IngestSourceBlock {
 
 export interface AutoBuiltExamDraft {
   metadata: ExamAstMetadata;
+  sections?: ExamSectionDef[];
+  passage_groups?: ExamPassageGroup[];
   passages: ReadingPassage[];
   questions: Question[];
   /** Pending base64/data_url WebP media extracted locally, ready for upload on Publish */
@@ -649,7 +654,20 @@ export async function ingestExamFiles(
     )
   ) as Omit<AutoBuiltExamDraft, 'extractedMedia'>;
 
-  const questions = enrichQuestionsWithMediaTags(finalized.questions || []);
+  let questions = enrichQuestionsWithMediaTags(finalized.questions || []);
+  let sections: ExamSectionDef[] = [];
+  let passageGroups: ExamPassageGroup[] = [];
+  let passages = finalized.passages || [];
+
+  const explicitParsed = parseExplicitSectionsAndPassagesFromText(combinedPreview, questions);
+  if (explicitParsed.sections.length > 0 || explicitParsed.passageGroups.length > 0) {
+    sections = explicitParsed.sections;
+    passageGroups = explicitParsed.passageGroups;
+    questions = explicitParsed.questions;
+    if (passageGroups.length > 0) {
+      passages = syncLegacyPassages(passageGroups, questions);
+    }
+  }
 
   opts.onProgress?.({
     stage: 'done',
@@ -659,6 +677,9 @@ export async function ingestExamFiles(
 
   return {
     ...finalized,
+    sections,
+    passage_groups: passageGroups,
+    passages,
     questions,
     extractedMedia,
   };

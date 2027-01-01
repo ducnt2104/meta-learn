@@ -14,7 +14,7 @@ import { V7_CHAT_ROOM_SKINS, type ChatRoomSkinSpecV7 } from '@/catalog/v7Catalog
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
 import { playSfx } from '@/effects/soundEngine';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber } from '@/lib/format';
 import {
   activateFundBuffV7,
   contributeFundV7,
@@ -181,11 +181,11 @@ export const GroupFundAndSkinsDrawer: React.FC<GroupFundAndSkinsProps> = ({
                     <div className="mt-1 flex items-center gap-4 font-mono text-lg font-extrabold">
                       <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
                         <Coins className="h-4 w-4" />
-                        {(fund?.balance_mlc ?? 0).toLocaleString('vi-VN')} MLC
+                        {formatNumber(fund?.balance_mlc)} MLC
                       </span>
                       <span className="inline-flex items-center gap-1 text-sky-600 dark:text-cyan-400">
                         <Gem className="h-4 w-4" />
-                        {(fund?.balance_mld ?? 0).toLocaleString('vi-VN')} MLD
+                        {formatNumber(fund?.balance_mld)} MLD
                       </span>
                     </div>
                   </div>
@@ -313,8 +313,8 @@ export const GroupFundAndSkinsDrawer: React.FC<GroupFundAndSkinsProps> = ({
                           ) : (
                             <>
                               <Sparkles className="mr-1 inline h-3.5 w-3.5" />
-                              Mở ({skin.cost_mlc.toLocaleString('vi-VN')} MLC
-                              {skin.cost_mld > 0 ? ` + ${skin.cost_mld} MLD` : ''})
+                              Mở ({formatNumber(skin.cost_mlc)} MLC
+                              {skin.cost_mld > 0 ? ` + ${formatNumber(skin.cost_mld)} MLD` : ''})
                             </>
                           )}
                         </button>
@@ -352,7 +352,7 @@ export const GroupFundAndSkinsDrawer: React.FC<GroupFundAndSkinsProps> = ({
                           {entry.amount_mlc !== 0 && (
                             <p className={entry.amount_mlc > 0 ? 'text-emerald-600' : 'text-rose-600'}>
                               {entry.amount_mlc > 0 ? '+' : ''}
-                              {entry.amount_mlc.toLocaleString('vi-VN')} MLC
+                              {formatNumber(entry.amount_mlc)} MLC
                             </p>
                           )}
                           {entry.amount_mld !== 0 && (

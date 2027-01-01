@@ -34,6 +34,7 @@ import {
   type FriendAffinityEntryV7,
   type RelationshipTagV7,
 } from '@/lib/apiV7ShopSocial';
+import { formatNumber } from '@/lib/format';
 import { realtimeWs } from '@/lib/ws';
 
 export interface FriendCardItem {
@@ -915,7 +916,7 @@ export function FriendsAndWeeklyPanel({
 
                     <div className="shrink-0 text-right">
                       <p className="font-mono text-sm font-extrabold tabular-nums text-accent-600">
-                        {row.weekly_score.toLocaleString('vi-VN')} điểm
+                        {formatNumber(row?.weekly_score)} điểm
                       </p>
                       {row.reward_preview && (
                         <p className="text-[10px] font-semibold text-amber-600 dark:text-amber-300">

@@ -11,6 +11,7 @@ import type {
   PublicProfileResponse,
   SubmissionReviewResponse,
 } from '@/types';
+import { formatNumber } from '@/lib/format';
 import type { QuestionType, TrueFalseSubItem } from '@/types/v2';
 
 // =========================================================================
@@ -331,8 +332,8 @@ export function formatBountyPrizeSummary(
 
   const formatAmt = (mlc: number, mld: number) => {
     const parts: string[] = [];
-    if (mlc > 0) parts.push(`${mlc.toLocaleString('vi-VN')} MLC`);
-    if (mld > 0) parts.push(`${mld.toLocaleString('vi-VN')} MLD`);
+    if (mlc > 0) parts.push(`${formatNumber(mlc)} MLC`);
+    if (mld > 0) parts.push(`${formatNumber(mld)} MLD`);
     return parts.join(' + ');
   };
 

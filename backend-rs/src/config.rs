@@ -18,6 +18,7 @@ pub struct AppConfig {
     pub gemini_model: String,
     pub gemini_fast_model: String,
     pub gemini_deep_model: String,
+    pub gemini_fallback_models: Vec<String>,
     pub jwt_secret: String,
     pub jwt_ephemeral: bool,
     pub guest_session_secret: String,
@@ -95,18 +96,18 @@ impl AppConfig {
             .unwrap_or(300)
             .clamp(60, 600);
 
-        let gemini_api_keys = env::var("GEMINI_API_KEYS")
-            .unwrap_or_default()
-            .split(';')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>();
+        let gemini_api_keys = resolve_gemini_keys_from_raw(
+            env::var("GEMINI_API_KEYS").ok().as_deref(),
+            env::var("GEMINI_API_KEY").ok().as_deref(),
+        );
 
-        let gemini_model = opt_env("GEMINI_MODEL").unwrap_or_else(|| "gemini-2.5-flash".to_string());
-        let gemini_fast_model =
-            opt_env("GEMINI_FAST_MODEL").unwrap_or_else(|| gemini_model.clone());
-        let gemini_deep_model =
-            opt_env("GEMINI_DEEP_MODEL").unwrap_or_else(|| gemini_model.clone());
+        let (gemini_model, gemini_fast_model, gemini_deep_model, gemini_fallback_models) =
+            resolve_gemini_models_from_raw(
+                opt_env("GEMINI_MODEL").as_deref(),
+                opt_env("GEMINI_FAST_MODEL").as_deref(),
+                opt_env("GEMINI_DEEP_MODEL").as_deref(),
+                opt_env("GEMINI_FALLBACK_MODELS").as_deref(),
+            );
 
         let (jwt_secret, jwt_ephemeral) = match opt_env("JWT_SECRET").filter(|v| v.len() >= 16) {
             Some(secret) => (secret, false),
@@ -186,6 +187,7 @@ impl AppConfig {
             gemini_model,
             gemini_fast_model,
             gemini_deep_model,
+            gemini_fallback_models,
             jwt_secret,
             jwt_ephemeral,
             guest_session_secret,
@@ -267,6 +269,52 @@ fn extract_db_name_from_uri(uri: &str) -> Option<String> {
     }
 }
 
+pub fn resolve_gemini_keys_from_raw(
+    keys_env: Option<&str>,
+    single_key_env: Option<&str>,
+) -> Vec<String> {
+    let mut keys = keys_env
+        .map(crate::gemini::parse_gemini_api_keys)
+        .unwrap_or_default();
+    if keys.is_empty() {
+        if let Some(single) = single_key_env {
+            keys = crate::gemini::parse_gemini_api_keys(single);
+        }
+    }
+    keys
+}
+
+pub fn resolve_gemini_models_from_raw(
+    model_env: Option<&str>,
+    fast_env: Option<&str>,
+    deep_env: Option<&str>,
+    fallback_env: Option<&str>,
+) -> (String, String, String, Vec<String>) {
+    let resolve_one = |raw: Option<&str>, default_val: &str| -> String {
+        if let Some(candidate) = raw.and_then(crate::gemini::normalize_gemini_model_name) {
+            if !crate::gemini::is_deprecated_gemini_model(&candidate) {
+                return candidate;
+            }
+            tracing::warn!(
+                configured_model = %candidate,
+                fallback_model = %default_val,
+                "Ignoring deprecated Gemini model from environment; defaulting to modern model"
+            );
+        }
+        default_val.to_string()
+    };
+
+    let primary = resolve_one(model_env, crate::gemini::DEFAULT_PRIMARY_MODEL);
+    let fast = resolve_one(fast_env, &primary);
+    let deep = resolve_one(deep_env, &primary);
+    let fallbacks = fallback_env
+        .map(crate::gemini::parse_gemini_model_list)
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(crate::gemini::default_fallback_models);
+
+    (primary, fast, deep, fallbacks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +335,37 @@ mod tests {
             extract_db_name_from_uri("mongodb://localhost:27017/metalearn?authSource=admin"),
             Some("metalearn".to_string())
         );
+    }
+
+    #[test]
+    fn resolves_gemini_keys_with_fallback_to_single_env() {
+        let multi = resolve_gemini_keys_from_raw(
+            Some(" \"AIzaKeyOne\" ; 'AIzaKeyTwo',\r\nAIzaKeyOne ; "),
+            Some("AIzaFallbackShouldNotBeUsed"),
+        );
+        assert_eq!(multi, vec!["AIzaKeyOne", "AIzaKeyTwo"]);
+
+        let single = resolve_gemini_keys_from_raw(Some("  ; , \n "), Some(" \"AIzaSingleKey\" "));
+        assert_eq!(single, vec!["AIzaSingleKey"]);
+
+        let none = resolve_gemini_keys_from_raw(None, Some("   "));
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn resolves_gemini_models_and_rejects_deprecated_1_5_defaults() {
+        let (primary, fast, deep, fallbacks) = resolve_gemini_models_from_raw(
+            Some("gemini-1.5-flash"),
+            Some("gemini-1.5-pro"),
+            None,
+            None,
+        );
+        assert_eq!(primary, "gemini-2.5-flash");
+        assert_eq!(fast, "gemini-2.5-flash");
+        assert_eq!(deep, "gemini-2.5-flash");
+        assert!(fallbacks.iter().any(|m| m == "gemini-2.5-flash"));
+        assert!(fallbacks.iter().any(|m| m == "gemini-2.0-flash"));
+        assert!(fallbacks.iter().any(|m| m == "gemini-2.5-pro"));
+        assert!(!fallbacks.iter().any(|m| m.starts_with("gemini-1.5")));
     }
 }

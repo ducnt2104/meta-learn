@@ -91,8 +91,51 @@ export function cn(...classes: Array<string | false | null | undefined>): string
   return classes.filter(Boolean).join(' ');
 }
 
+const VI_NUMBER_FORMATTER = new Intl.NumberFormat('vi-VN');
+
+function toFiniteNumber(value: unknown, fallback = 0): number {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback) ? fallback : 0;
+  if (value === null || value === undefined || typeof value === 'boolean') {
+    return safeFallback;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : safeFallback;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return safeFallback;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : safeFallback;
+  }
+  return safeFallback;
+}
+
+/**
+ * Safely formats any numeric or unknown value using `vi-VN` locale grouping.
+ * Immune to `undefined`, `null`, `NaN`, `Infinity`, `-Infinity`, and non-numeric strings.
+ */
+export function formatNumber(value: unknown, fallback = 0): string {
+  const safe = toFiniteNumber(value, fallback);
+  return VI_NUMBER_FORMATTER.format(safe);
+}
+
+/**
+ * Safely formats a currency value (e.g. `"68.500 MLC"`, `"688 MLD"`).
+ * When `currency` is omitted or empty, returns the formatted number string alone.
+ */
+export function formatCurrency(
+  value: unknown,
+  currency?: string,
+  fallback = 0
+): string {
+  const formatted = formatNumber(value, fallback);
+  const unit = typeof currency === 'string' ? currency.trim() : '';
+  return unit ? `${formatted} ${unit}` : formatted;
+}
+
 export function formatExactNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined) return '0';
+  if (value === null || value === undefined || !Number.isFinite(value)) return '0';
   if (isWasmMainReady()) {
     try {
       return getWasmSync().format_exact_number_vi_wasm(value);
@@ -100,11 +143,11 @@ export function formatExactNumber(value: number | null | undefined): string {
       // fall through
     }
   }
-  return new Intl.NumberFormat('vi-VN').format(Math.round(Number(value) || 0));
+  return VI_NUMBER_FORMATTER.format(Math.round(toFiniteNumber(value, 0)));
 }
 
 export function formatCompactNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined) return '0';
+  if (value === null || value === undefined || !Number.isFinite(value)) return '0';
   if (isWasmMainReady()) {
     try {
       return getWasmSync().format_compact_number_wasm(value);
@@ -112,7 +155,7 @@ export function formatCompactNumber(value: number | null | undefined): string {
       // fall through
     }
   }
-  const n = Number(value) || 0;
+  const n = toFiniteNumber(value, 0);
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   if (Math.abs(n) >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
   return String(Math.round(n));

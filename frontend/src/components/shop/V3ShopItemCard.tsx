@@ -20,10 +20,12 @@ import {
 } from '@/catalog';
 import { getRarityMeta } from '@/catalog/types';
 import { computeUpgradeTierCost } from '@/catalog/shopTaxonomy';
+import { TIER_VISUAL_UNLOCKS_VI } from '@/catalog/curatedV8Catalog';
 import { getTierDisplayMetaV7 } from '@/lib/apiV7ShopSocial';
 import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
 import { playSfx } from '@/effects/soundEngine';
 import { useInViewport } from '@/hooks/useInViewport';
+import { formatNumber } from '@/lib/format';
 
 export interface V3ShopItemCardProps {
   item: AnyV3ExtensionItem;
@@ -95,6 +97,7 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
     onPreview,
     onUpgradeTier,
   }) => {
+    const [compareNextTier, setCompareNextTier] = React.useState(false);
     const { ref, inView } = useInViewport<HTMLElement>();
     const rarityMeta = getRarityMeta(item.rarity);
     const isAudioItem = item.category === 'bgm_packs';
@@ -109,6 +112,7 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
         item.category === 'chat_bubbles')
         ? computeUpgradeTierCost(cosmeticTier, item.rarity)
         : null;
+    const displayedTier = compareNextTier && upgradeCost ? upgradeCost.toTier : cosmeticTier;
 
     const tierMeta = getTierDisplayMetaV7(cosmeticTier);
     const tierCardClass = cosmeticTier >= 2 ? tierMeta.cardClass : '';
@@ -184,7 +188,7 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
               category={item.category}
               rarity={item.rarity}
               colors={colors}
-              tier={cosmeticTier}
+              tier={displayedTier}
               active={allowMotion}
               reduceMotion={reduceMotion}
               graphicsTier={graphicsTier}
@@ -195,6 +199,23 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
               isPlayingAudio={isPlayingBgm}
               stickers={stickers}
             />
+            {upgradeCost && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCompareNextTier((v) => !v);
+                }}
+                title={TIER_VISUAL_UNLOCKS_VI[upgradeCost.toTier]?.summary}
+                className={`absolute left-2 top-2 z-20 rounded-full px-2 py-0.5 text-[9.5px] font-bold shadow transition-colors ${
+                  compareNextTier
+                    ? 'bg-fuchsia-600 text-white'
+                    : 'bg-black/65 text-white/95 hover:bg-black/80'
+                }`}
+              >
+                {compareNextTier ? `Xem Bậc ${upgradeCost.toTier}` : `So sánh Bậc ${upgradeCost.toTier}`}
+              </button>
+            )}
             {!owned && item.price > 0 && (
               <span className="pointer-events-none absolute right-2 top-2 z-20 flex h-5 w-5 items-center justify-center rounded-full bg-black/65 text-white">
                 <Lock className="h-3 w-3" />
@@ -268,7 +289,7 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
                 className="btn-accent min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
               >
                 <Coins className="h-3.5 w-3.5" />
-                <span className="tabular-nums">{item.price.toLocaleString('vi-VN')} MLC</span>
+                <span className="tabular-nums">{formatNumber(item.price)} MLC</span>
               </button>
             )}
           </div>

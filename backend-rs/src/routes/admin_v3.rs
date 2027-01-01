@@ -2577,8 +2577,18 @@ pub struct FlushCacheRequest {
     pub namespace: Option<String>,
 }
 
+/// Normalizes admin cache flush namespace strings, supporting both `"learning"` and `"lessons"`.
+pub fn normalize_cache_namespace(raw: Option<&str>) -> crate::cache::CacheNamespace {
+    let cleaned = raw.unwrap_or("").trim().to_ascii_lowercase();
+    match cleaned.as_str() {
+        "learning" | "curriculum" => crate::cache::CacheNamespace::Lessons,
+        other => crate::cache::CacheNamespace::from_str_flex(other)
+            .unwrap_or(crate::cache::CacheNamespace::All),
+    }
+}
+
 /// `POST /api/admin/cache/flush` — Flushes either a specific L1 Cache namespace
-/// (`auth`, `exams`, `shop`, `leaderboard`, `lessons`, `system`) or `all` (default, 100% backward compatible).
+/// (`auth`, `exams`, `shop`, `leaderboard`, `learning`/`lessons`, `system`) or `all` (default, 100% backward compatible).
 pub async fn flush_l1_cache(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -2590,11 +2600,7 @@ pub async fn flush_l1_cache(
     } else {
         serde_json::from_slice(&body).unwrap_or_default()
     };
-    let ns = req
-        .namespace
-        .as_deref()
-        .and_then(crate::cache::CacheNamespace::from_str_flex)
-        .unwrap_or(crate::cache::CacheNamespace::All);
+    let ns = normalize_cache_namespace(req.namespace.as_deref());
 
     let before_stats = state.cache.stats();
     state.cache.invalidate_namespace(ns).await;
@@ -3083,14 +3089,105 @@ pub async fn delete_admin_shop_item(
     Ok(Json(json!({ "ok": true, "id": id })))
 }
 
-#[derive(Deserialize, Default)]
-pub struct AdminContentQuery {
-    pub kind: Option<String>, // "exams" | "library"
-    pub q: Option<String>,
-    pub limit: Option<u64>,
+/// Normalizes `GET /api/admin/content?kind=...` and `PATCH /api/admin/content/{kind}/{id}`.
+pub fn normalize_admin_content_kind(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("exams").trim().to_ascii_lowercase().as_str() {
+        "library" | "shared_library" | "labs" => "library",
+        "lesson" | "lessons" | "interactive_lesson" | "interactive_lessons" => "lesson",
+        "curriculum" | "curriculum_override" | "curriculum_overrides" => "curriculum",
+        "cheat_logs" | "cheat_log" | "proctor_logs" | "proctor" | "violations" => "cheat_logs",
+        _ => "exams",
+    }
 }
 
-/// `GET /api/admin/content` — Quick content governance overview for exams & simulations.
+/// Maps an anti-cheat / proctor violation event type to a 3-tier severity (`high`, `medium`, `low`).
+pub fn classify_cheat_event_severity(event_type: &str) -> &'static str {
+    match event_type.trim().to_ascii_lowercase().as_str() {
+        "devtools"
+        | "devtools_shortcut"
+        | "session_conflict"
+        | "multi_session"
+        | "screenshot_attempt" => "high",
+        "fullscreen_exit"
+        | "exit_fullscreen"
+        | "tab_switch"
+        | "visibility_hidden"
+        | "tab_hidden"
+        | "paste_attempt"
+        | "paste" => "medium",
+        _ => "low",
+    }
+}
+
+/// Human-friendly Vietnamese label for anti-cheat / proctor events.
+pub fn cheat_event_label_vi(event_type: &str) -> &'static str {
+    match event_type.trim().to_ascii_lowercase().as_str() {
+        "tab_switch" | "visibility_hidden" | "tab_hidden" => "Chuyển tab / rời màn hình",
+        "window_blur" | "blur" => "Mất tiêu điểm cửa sổ",
+        "fullscreen_exit" | "exit_fullscreen" => "Thoát chế độ toàn màn hình",
+        "devtools" | "devtools_shortcut" => "Mở DevTools / phím tắt kiểm tra",
+        "screenshot_attempt" => "Thao tác chụp ảnh màn hình",
+        "session_conflict" | "multi_session" => "Xung đột phiên làm bài (2 thiết bị/tab)",
+        "copy_attempt" | "copy" | "context_menu" | "right_click" => {
+            "Sao chép / mở menu chuột phải"
+        }
+        "paste_attempt" | "paste" => "Dán nội dung vào bài thi",
+        "drag_attempt" => "Kéo thả nội dung đề thi",
+        _ => "Cảnh báo giám sát khác",
+    }
+}
+
+/// Checks whether a violation severity satisfies an optional admin severity filter.
+pub fn filter_cheat_log_severity(event_severity: &str, filter_severity: Option<&str>) -> bool {
+    let Some(raw) = filter_severity.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let lower = raw.to_ascii_lowercase();
+    if matches!(lower.as_str(), "all" | "*") {
+        return true;
+    }
+    event_severity.eq_ignore_ascii_case(&lower)
+}
+
+/// Normalizes CMS review status values for built-in curriculum & custom lessons.
+pub fn normalize_curriculum_review_status(raw: Option<&str>) -> Option<&'static str> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "draft" => Some("draft"),
+        "pending" => Some("pending"),
+        "reviewed" => Some("reviewed"),
+        "approved" => Some("approved"),
+        "flagged" => Some("flagged"),
+        _ => None,
+    }
+}
+
+/// Normalizes exam visibility values accepted by Admin content governance.
+pub fn normalize_exam_visibility(raw: Option<&str>) -> Option<&'static str> {
+    match raw?.trim().to_ascii_uppercase().as_str() {
+        "PUBLIC" => Some("PUBLIC"),
+        "LINK_ONLY" => Some("LINK_ONLY"),
+        "CLASS_ONLY" => Some("CLASS_ONLY"),
+        "PRIVATE" => Some("PRIVATE"),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct AdminContentQuery {
+    pub kind: Option<String>, // "exams" | "library" | "lesson" | "curriculum" | "cheat_logs"
+    pub q: Option<String>,
+    pub limit: Option<u64>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub exam_id: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub grade: Option<String>,
+}
+
+/// `GET /api/admin/content` — Unified Admin CMS, Exams Governance, Shared Library & Anti-Cheat Monitor feed.
 pub async fn list_admin_content(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -3098,15 +3195,17 @@ pub async fn list_admin_content(
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_moderator()?;
     let db = state.db.get().await?;
-    let limit = q.limit.unwrap_or(40).clamp(1, 100) as i64;
-    let kind = q.kind.as_deref().unwrap_or("exams").trim().to_ascii_lowercase();
-
-    let mut filter = doc! {};
-    if let Some(search) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        filter.insert("title", doc! { "$regex": regex::escape(search), "$options": "i" });
-    }
+    let limit = q.limit.unwrap_or(50).clamp(1, 150) as i64;
+    let kind = normalize_admin_content_kind(q.kind.as_deref());
 
     if kind == "library" {
+        let mut filter = doc! {};
+        if let Some(search) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            filter.insert(
+                "title",
+                doc! { "$regex": regex::escape(search), "$options": "i" },
+            );
+        }
         let items = db
             .col::<SharedLabItem>("shared_library")
             .find(filter)
@@ -3132,26 +3231,380 @@ pub async fn list_admin_content(
         return Ok(Json(json!({ "kind": "library", "items": mapped })));
     }
 
+    if kind == "curriculum" {
+        let mut cur_filter = doc! { "doc_kind": "curriculum_override" };
+        if let Some(search) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let esc = regex::escape(search);
+            cur_filter.insert(
+                "$or",
+                vec![
+                    doc! { "id": { "$regex": &esc, "$options": "i" } },
+                    doc! { "lesson_id": { "$regex": &esc, "$options": "i" } },
+                    doc! { "title": { "$regex": &esc, "$options": "i" } },
+                    doc! { "review_note": { "$regex": &esc, "$options": "i" } },
+                ],
+            );
+        }
+        let raw_overrides = db
+            .collection::<Document>("shared_library")
+            .find(cur_filter)
+            .sort(doc! { "updated_at_ms": -1 })
+            .limit(200)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        let mapped: Vec<serde_json::Value> = raw_overrides
+            .into_iter()
+            .map(|d| {
+                let lid = d
+                    .get_str("lesson_id")
+                    .or_else(|_| d.get_str("id"))
+                    .unwrap_or_default()
+                    .to_string();
+                let is_hidden = d.get_bool("is_hidden").unwrap_or(false);
+                json!({
+                    "id": lid,
+                    "lesson_id": d.get_str("lesson_id").or_else(|_| d.get_str("id")).unwrap_or_default(),
+                    "title": d.get_str("title").unwrap_or_default(),
+                    "is_hidden": is_hidden,
+                    "is_published": d.get_bool("is_published").unwrap_or(!is_hidden),
+                    "is_verified": d.get_bool("is_verified").unwrap_or(false),
+                    "review_status": d.get_str("review_status").unwrap_or("reviewed"),
+                    "review_note": d.get_str("review_note").unwrap_or_default(),
+                    "updated_by": d.get_str("updated_by").unwrap_or_default(),
+                    "updated_by_name": d.get_str("updated_by_name").unwrap_or_default(),
+                    "updated_at": d.get_str("updated_at").unwrap_or_default(),
+                })
+            })
+            .collect();
+        return Ok(Json(json!({ "kind": "curriculum", "items": mapped })));
+    }
+
+    if kind == "lesson" {
+        let mut and_clauses: Vec<Document> = Vec::new();
+        if let Some(search) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let esc = regex::escape(search);
+            and_clauses.push(doc! {
+                "$or": [
+                    { "title": { "$regex": &esc, "$options": "i" } },
+                    { "chapter": { "$regex": &esc, "$options": "i" } },
+                    { "subject": { "$regex": &esc, "$options": "i" } },
+                    { "author_name": { "$regex": &esc, "$options": "i" } },
+                ]
+            });
+        }
+        if let Some(sub) = q.subject.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            and_clauses.push(doc! {
+                "subject": { "$regex": regex::escape(sub), "$options": "i" }
+            });
+        }
+        if let Some(gr) = q.grade.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            and_clauses.push(doc! {
+                "grade_level": { "$regex": regex::escape(gr), "$options": "i" }
+            });
+        }
+        let lesson_filter = if and_clauses.is_empty() {
+            doc! {}
+        } else {
+            doc! { "$and": and_clauses }
+        };
+        let raw_lessons = db
+            .col::<Document>("interactive_lessons")
+            .find(lesson_filter)
+            .sort(doc! { "updated_at": -1 })
+            .limit(limit)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+        let mapped: Vec<serde_json::Value> = raw_lessons
+            .into_iter()
+            .map(|d| {
+                let blocks_val: Vec<serde_json::Value> = d
+                    .get_array("blocks")
+                    .ok()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|b| serde_json::to_value(b).ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let is_hidden = d.get_bool("is_hidden").unwrap_or(false);
+                json!({
+                    "id": d.get_str("id").unwrap_or_default(),
+                    "title": d.get_str("title").unwrap_or_default(),
+                    "description": d.get_str("description").unwrap_or_default(),
+                    "subject": d.get_str("subject").unwrap_or_default(),
+                    "grade_level": d.get_str("grade_level").unwrap_or_default(),
+                    "education_level": d.get_str("education_level").unwrap_or_default(),
+                    "chapter": d.get_str("chapter").unwrap_or_default(),
+                    "author_id": d.get_str("author_id").unwrap_or_default(),
+                    "author_name": d.get_str("author_name").unwrap_or_default(),
+                    "blocks_count": blocks_val.len(),
+                    "blocks": blocks_val,
+                    "is_hidden": is_hidden,
+                    "is_published": d.get_bool("is_published").unwrap_or(!is_hidden),
+                    "is_verified": d.get_bool("is_verified").unwrap_or(false),
+                    "review_status": d.get_str("review_status").unwrap_or("pending"),
+                    "review_note": d.get_str("review_note").unwrap_or_default(),
+                    "created_at": d.get_str("created_at").unwrap_or_default(),
+                    "updated_at": d.get_str("updated_at").unwrap_or_default(),
+                })
+            })
+            .collect();
+        return Ok(Json(json!({ "kind": "lesson", "items": mapped })));
+    }
+
+    if kind == "cheat_logs" {
+        let mut log_filter = doc! {};
+        if let Some(eid) = q.exam_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            log_filter.insert("exam_id", eid);
+        }
+        let fetch_limit = (limit * 3).clamp(limit, 300);
+        let raw_logs: Vec<crate::models::CheatLogEntry> = db
+            .col::<crate::models::CheatLogEntry>("cheat_logs")
+            .find(log_filter)
+            .sort(doc! { "timestamp_ms": -1 })
+            .limit(fetch_limit)
+            .await?
+            .try_collect()
+            .await?;
+
+        let mut unique_exam_ids: Vec<String> = raw_logs
+            .iter()
+            .map(|l| l.exam_id.clone())
+            .filter(|id| !id.is_empty())
+            .collect();
+        unique_exam_ids.sort();
+        unique_exam_ids.dedup();
+
+        let mut exam_meta_map: HashMap<String, (String, String, String)> = HashMap::new();
+        if !unique_exam_ids.is_empty() {
+            if let Ok(cur) = db
+                .col::<Document>("exams")
+                .find(doc! { "id": { "$in": &unique_exam_ids } })
+                .projection(doc! { "_id": 0, "id": 1, "title": 1, "share_code": 1, "subject": 1 })
+                .await
+            {
+                if let Ok(docs) = cur.try_collect::<Vec<Document>>().await {
+                    for ed in docs {
+                        if let Ok(eid) = ed.get_str("id") {
+                            exam_meta_map.insert(
+                                eid.to_string(),
+                                (
+                                    ed.get_str("title").unwrap_or("Đề thi").to_string(),
+                                    ed.get_str("share_code").unwrap_or_default().to_string(),
+                                    ed.get_str("subject").unwrap_or_default().to_string(),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let search_lower = q
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+
+        let mut high_count = 0usize;
+        let mut medium_count = 0usize;
+        let mut low_count = 0usize;
+        let mut by_event_type: BTreeMap<String, usize> = BTreeMap::new();
+        let mut mapped: Vec<serde_json::Value> = Vec::new();
+
+        for entry in raw_logs {
+            let severity = classify_cheat_event_severity(&entry.event_type);
+            let event_label_vi = cheat_event_label_vi(&entry.event_type);
+            let (exam_title, exam_share_code, exam_subject) = exam_meta_map
+                .get(&entry.exam_id)
+                .cloned()
+                .unwrap_or_else(|| ("Đề thi không xác định".to_string(), String::new(), String::new()));
+
+            if let Some(ref ql) = search_lower {
+                let matches_q = entry.student_name.to_lowercase().contains(ql)
+                    || entry.event_type.to_lowercase().contains(ql)
+                    || event_label_vi.to_lowercase().contains(ql)
+                    || entry.detail.to_lowercase().contains(ql)
+                    || exam_title.to_lowercase().contains(ql)
+                    || exam_share_code.to_lowercase().contains(ql)
+                    || entry.attempt_id.to_lowercase().contains(ql);
+                if !matches_q {
+                    continue;
+                }
+            }
+
+            if !filter_cheat_log_severity(severity, q.severity.as_deref()) {
+                continue;
+            }
+
+            match severity {
+                "high" => high_count += 1,
+                "medium" => medium_count += 1,
+                _ => low_count += 1,
+            }
+            *by_event_type
+                .entry(entry.event_type.trim().to_ascii_lowercase())
+                .or_insert(0) += 1;
+
+            if mapped.len() < (limit as usize) {
+                mapped.push(json!({
+                    "id": entry.id,
+                    "attempt_id": entry.attempt_id,
+                    "exam_id": entry.exam_id,
+                    "exam_title": exam_title,
+                    "exam_share_code": exam_share_code,
+                    "exam_subject": exam_subject,
+                    "student_id": entry.student_id,
+                    "student_name": if entry.student_name.trim().is_empty() {
+                        "Thí sinh ẩn danh"
+                    } else {
+                        entry.student_name.as_str()
+                    },
+                    "event_type": entry.event_type,
+                    "event_label_vi": event_label_vi,
+                    "severity": severity,
+                    "detail": entry.detail,
+                    "timestamp_ms": entry.timestamp_ms,
+                    "timestamp_iso": entry.timestamp_iso,
+                }));
+            }
+        }
+
+        let total_matched = high_count + medium_count + low_count;
+        return Ok(Json(json!({
+            "kind": "cheat_logs",
+            "items": mapped,
+            "summary": {
+                "total": total_matched,
+                "high_count": high_count,
+                "medium_count": medium_count,
+                "low_count": low_count,
+                "by_event_type": by_event_type,
+            }
+        })));
+    }
+
+    // Default: kind == "exams" (with anti_cheat_config & real violation counts from cheat_logs)
+    let mut and_clauses: Vec<Document> = vec![doc! { "deleted_at": null }];
+    if let Some(search) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let esc = regex::escape(search);
+        and_clauses.push(doc! {
+            "$or": [
+                { "title": { "$regex": &esc, "$options": "i" } },
+                { "share_code": { "$regex": &esc, "$options": "i" } },
+                { "creator_name": { "$regex": &esc, "$options": "i" } },
+            ]
+        });
+    }
+    if let Some(sub) = q.subject.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        and_clauses.push(doc! {
+            "subject": { "$regex": regex::escape(sub), "$options": "i" }
+        });
+    }
+    if let Some(gr) = q.grade.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let esc = regex::escape(gr);
+        and_clauses.push(doc! {
+            "$or": [
+                { "grade": { "$regex": &esc, "$options": "i" } },
+                { "grade_level": { "$regex": &esc, "$options": "i" } },
+            ]
+        });
+    }
+
     let raw_exams = db
         .col::<Document>("exams")
-        .find(filter)
+        .find(doc! { "$and": and_clauses })
         .projection(doc! { "questions": 0, "access_password_hash": 0 })
         .sort(doc! { "created_at": -1 })
         .limit(limit)
         .await?
         .try_collect::<Vec<_>>()
         .await?;
+
+    let exam_ids: Vec<String> = raw_exams
+        .iter()
+        .filter_map(|d| d.get_str("id").ok().map(str::to_string))
+        .collect();
+
+    let mut violation_map: HashMap<String, (i64, String)> = HashMap::new();
+    if !exam_ids.is_empty() {
+        let agg_pipeline = vec![
+            doc! { "$match": { "exam_id": { "$in": &exam_ids } } },
+            doc! {
+                "$group": {
+                    "_id": "$exam_id",
+                    "violation_count": { "$sum": 1_i64 },
+                    "last_violation_at": { "$max": "$timestamp_iso" },
+                }
+            },
+        ];
+        if let Ok(cur) = db.col::<Document>("cheat_logs").aggregate(agg_pipeline).await {
+            if let Ok(rows) = cur.try_collect::<Vec<Document>>().await {
+                for r in rows {
+                    if let Ok(eid) = r.get_str("_id") {
+                        let cnt = read_bson_i64_safe(&r, "violation_count").max(0);
+                        let last_at = r.get_str("last_violation_at").unwrap_or("").to_string();
+                        violation_map.insert(eid.to_string(), (cnt, last_at));
+                    }
+                }
+            }
+        }
+    }
+
     let mapped: Vec<serde_json::Value> = raw_exams
         .into_iter()
         .map(|d| {
+            let id = d.get_str("id").unwrap_or_default().to_string();
+            let (violation_count, last_violation_at) = violation_map
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| (0, String::new()));
+            let ac = d.get_document("anti_cheat_config").ok();
+            let anti_cheat = json!({
+                "enabled": ac.and_then(|c| c.get_bool("enabled").ok()).unwrap_or(true),
+                "track_tab_switch": ac.and_then(|c| c.get_bool("track_tab_switch").ok()).unwrap_or(true),
+                "track_blur": ac.and_then(|c| c.get_bool("track_blur").ok()).unwrap_or(true),
+                "require_fullscreen": ac.and_then(|c| c.get_bool("require_fullscreen").ok()).unwrap_or(false),
+                "block_copy_context": ac.and_then(|c| c.get_bool("block_copy_context").ok()).unwrap_or(false),
+                "detect_devtools_shortcuts": ac.and_then(|c| c.get_bool("detect_devtools_shortcuts").ok()).unwrap_or(true),
+                "show_watermark": ac.and_then(|c| c.get_bool("show_watermark").ok()).unwrap_or(true),
+                "enforce_single_session": ac.and_then(|c| c.get_bool("enforce_single_session").ok()).unwrap_or(true),
+                "strict_timer_reject_late": ac.and_then(|c| c.get_bool("strict_timer_reject_late").ok()).unwrap_or(false),
+                "auto_submit_on_max": ac.and_then(|c| c.get_bool("auto_submit_on_max").ok()).unwrap_or(false),
+                "max_violations": ac.and_then(|c| {
+                    let v = read_bson_i64_safe(c, "max_violations");
+                    if v > 0 { Some(v) } else { None }
+                }),
+                "grace_buffer_seconds": ac.map(|c| {
+                    let v = read_bson_i64_safe(c, "grace_buffer_seconds");
+                    if v > 0 { v } else { 15 }
+                }).unwrap_or(15),
+            });
+            let grade = d
+                .get_str("grade")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| d.get_str("grade_level").ok())
+                .unwrap_or_default();
             json!({
-                "id": d.get_str("id").unwrap_or_default(),
+                "id": id,
                 "title": d.get_str("title").unwrap_or_default(),
                 "subject": d.get_str("subject").unwrap_or_default(),
+                "grade": grade,
                 "share_code": d.get_str("share_code").unwrap_or_default(),
                 "creator_name": d.get_str("creator_name").unwrap_or_default(),
                 "visibility": d.get_str("visibility").unwrap_or("LINK_ONLY"),
                 "is_published": d.get_bool("is_published").unwrap_or(true),
+                "is_verified": d.get_bool("is_verified").unwrap_or(false),
+                "is_hidden": d.get_bool("is_hidden").unwrap_or(false),
+                "duration_minutes": read_bson_i64_safe(&d, "duration_minutes").max(0),
+                "attempts_count": read_bson_i64_safe(&d, "attempts_count").max(0),
+                "violation_count": violation_count,
+                "last_violation_at": if last_violation_at.is_empty() { serde_json::Value::Null } else { json!(last_violation_at) },
+                "anti_cheat": anti_cheat,
                 "created_at": d.get_str("created_at").unwrap_or_default(),
             })
         })
@@ -3168,12 +3621,18 @@ pub struct AdminContentPatchRequest {
     #[serde(default)]
     pub is_hidden: Option<bool>,
     #[serde(default)]
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub review_status: Option<String>,
+    #[serde(default)]
+    pub review_note: Option<String>,
+    #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub reason: String,
 }
 
-/// `PATCH /api/admin/content/{kind}/{id}`
+/// `PATCH /api/admin/content/{kind}/{id}` — Approves, hides, unpublishes or records CMS review state with Audit Log.
 pub async fn patch_admin_content(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -3181,48 +3640,169 @@ pub async fn patch_admin_content(
     Json(req): Json<AdminContentPatchRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_moderator()?;
+    let clean_id = id.trim().to_string();
+    if clean_id.is_empty() || clean_id.len() > 160 {
+        return Err(AppError::validation(
+            "INVALID_CONTENT_ID",
+            "Mã nội dung không hợp lệ.",
+        ));
+    }
+    let norm_kind = normalize_admin_content_kind(Some(&kind));
     let db = state.db.get().await?;
-    let mut set_doc = doc! { "updated_at": now_iso() };
+    let now = now_iso();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let mut set_doc = doc! { "updated_at": &now };
     if let Some(t) = req.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         set_doc.insert("title", t.chars().take(180).collect::<String>());
     }
-    if kind.eq_ignore_ascii_case("library") {
-        if let Some(v) = req.is_verified {
-            set_doc.insert("is_verified", v);
+
+    match norm_kind {
+        "library" => {
+            if let Some(v) = req.is_verified {
+                set_doc.insert("is_verified", v);
+            }
+            if let Some(h) = req.is_hidden {
+                set_doc.insert("is_hidden", h);
+            }
+            db.col::<SharedLabItem>("shared_library")
+                .update_one(doc! { "id": &clean_id }, doc! { "$set": set_doc })
+                .await?;
+            state.cache.invalidate_library().await;
         }
-        if let Some(h) = req.is_hidden {
-            set_doc.insert("is_hidden", h);
+        "lesson" => {
+            if let Some(v) = req.is_verified {
+                set_doc.insert("is_verified", v);
+            }
+            if let Some(h) = req.is_hidden {
+                set_doc.insert("is_hidden", h);
+                if req.is_published.is_none() {
+                    set_doc.insert("is_published", !h);
+                }
+            }
+            if let Some(p) = req.is_published {
+                set_doc.insert("is_published", p);
+                if req.is_hidden.is_none() {
+                    set_doc.insert("is_hidden", !p);
+                }
+            }
+            if let Some(st) = normalize_curriculum_review_status(req.review_status.as_deref()) {
+                set_doc.insert("review_status", st);
+            }
+            if let Some(ref note) = req.review_note {
+                set_doc.insert("review_note", note.trim().chars().take(500).collect::<String>());
+            }
+            set_doc.insert("reviewed_by", &auth.user.id);
+            set_doc.insert("reviewed_by_name", &auth.user.full_name);
+            db.col::<Document>("interactive_lessons")
+                .update_one(doc! { "id": &clean_id }, doc! { "$set": set_doc })
+                .await?;
+            state
+                .cache
+                .invalidate_namespace(crate::cache::CacheNamespace::Lessons)
+                .await;
         }
-        db.col::<SharedLabItem>("shared_library")
-            .update_one(doc! { "id": id.trim() }, doc! { "$set": set_doc })
-            .await?;
-        state.cache.invalidate_library().await;
-    } else {
-        if let Some(pub_flag) = req.is_published {
-            set_doc.insert("is_published", pub_flag);
+        "curriculum" => {
+            set_doc.insert("doc_kind", "curriculum_override");
+            set_doc.insert("id", &clean_id);
+            set_doc.insert("lesson_id", &clean_id);
+            set_doc.insert("updated_by", &auth.user.id);
+            set_doc.insert("updated_by_name", &auth.user.full_name);
+            set_doc.insert("updated_at_ms", now_ms);
+            if let Some(h) = req.is_hidden {
+                set_doc.insert("is_hidden", h);
+                if req.is_published.is_none() {
+                    set_doc.insert("is_published", !h);
+                }
+            }
+            if let Some(p) = req.is_published {
+                set_doc.insert("is_published", p);
+                if req.is_hidden.is_none() {
+                    set_doc.insert("is_hidden", !p);
+                }
+            }
+            if let Some(v) = req.is_verified {
+                set_doc.insert("is_verified", v);
+            }
+            if let Some(st) = normalize_curriculum_review_status(req.review_status.as_deref()) {
+                set_doc.insert("review_status", st);
+            }
+            if let Some(ref note) = req.review_note {
+                set_doc.insert("review_note", note.trim().chars().take(500).collect::<String>());
+            }
+            let det_id = format!("curriculum_override:{clean_id}");
+            db.collection::<Document>("shared_library")
+                .update_one(
+                    doc! { "_id": &det_id },
+                    doc! {
+                        "$set": set_doc,
+                        "$setOnInsert": {
+                            "created_at": &now,
+                        }
+                    },
+                )
+                .upsert(true)
+                .await?;
+            state
+                .cache
+                .invalidate_namespace(crate::cache::CacheNamespace::Lessons)
+                .await;
         }
-        db.col::<Exam>("exams")
-            .update_one(doc! { "id": id.trim() }, doc! { "$set": set_doc })
-            .await?;
-        state.cache.invalidate_public_exams().await;
+        _ => {
+            if let Some(pub_flag) = req.is_published {
+                set_doc.insert("is_published", pub_flag);
+            }
+            if let Some(v) = req.is_verified {
+                set_doc.insert("is_verified", v);
+            }
+            if let Some(h) = req.is_hidden {
+                set_doc.insert("is_hidden", h);
+                if h && req.is_published.is_none() {
+                    set_doc.insert("is_published", false);
+                }
+            }
+            if let Some(vis) = normalize_exam_visibility(req.visibility.as_deref()) {
+                set_doc.insert("visibility", vis);
+            }
+            db.col::<Exam>("exams")
+                .update_one(doc! { "id": &clean_id }, doc! { "$set": set_doc })
+                .await?;
+            state.cache.invalidate_public_exams().await;
+        }
     }
 
+    let audit_reason = if req.reason.trim().is_empty() {
+        format!("Cập nhật kiểm duyệt nội dung ({norm_kind})")
+    } else {
+        req.reason.trim().chars().take(300).collect()
+    };
+
+    push_live_audit_to_telemetry(
+        &state,
+        &auth.user,
+        "ADMIN_CONTENT_UPDATE",
+        norm_kind,
+        Some(clean_id.clone()),
+        &audit_reason,
+    );
     record_admin_audit(
         &db,
         &auth.user,
         "ADMIN_CONTENT_UPDATE",
-        &kind,
-        Some(id.clone()),
-        if req.reason.trim().is_empty() {
-            "Cập nhật kiểm duyệt nội dung"
-        } else {
-            req.reason.trim()
-        },
-        json!({ "is_published": req.is_published, "is_verified": req.is_verified, "is_hidden": req.is_hidden }),
+        norm_kind,
+        Some(clean_id.clone()),
+        &audit_reason,
+        json!({
+            "is_published": req.is_published,
+            "is_verified": req.is_verified,
+            "is_hidden": req.is_hidden,
+            "visibility": req.visibility,
+            "review_status": req.review_status,
+        }),
     )
     .await;
 
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "kind": norm_kind, "id": clean_id })))
 }
 
 #[cfg(test)]
@@ -3271,5 +3851,54 @@ mod tests {
         let rebased = compute_rebased_balance(9_918_109, 50_000, 0.005, 50_000, Some(100_000));
         assert_eq!(rebased, 99_341);
         assert!(rebased <= 100_000 && rebased >= 50_000);
+    }
+
+    #[test]
+    fn admin_content_kind_and_anti_cheat_helpers_normalize_cleanly() {
+        // Content kinds including curriculum overrides, custom lessons & cheat logs
+        assert_eq!(normalize_admin_content_kind(Some("curriculum")), "curriculum");
+        assert_eq!(
+            normalize_admin_content_kind(Some("CURRICULUM_OVERRIDES")),
+            "curriculum"
+        );
+        assert_eq!(normalize_admin_content_kind(Some("lesson")), "lesson");
+        assert_eq!(normalize_admin_content_kind(Some("lessons")), "lesson");
+        assert_eq!(normalize_admin_content_kind(Some("cheat_logs")), "cheat_logs");
+        assert_eq!(normalize_admin_content_kind(Some("proctor_logs")), "cheat_logs");
+        assert_eq!(normalize_admin_content_kind(Some("library")), "library");
+        assert_eq!(normalize_admin_content_kind(Some("exams")), "exams");
+        assert_eq!(normalize_admin_content_kind(None), "exams");
+
+        // Anti-cheat severity classification & filtering
+        assert_eq!(classify_cheat_event_severity("devtools_shortcut"), "high");
+        assert_eq!(classify_cheat_event_severity("session_conflict"), "high");
+        assert_eq!(classify_cheat_event_severity("tab_switch"), "medium");
+        assert_eq!(classify_cheat_event_severity("fullscreen_exit"), "medium");
+        assert_eq!(classify_cheat_event_severity("window_blur"), "low");
+        assert_eq!(classify_cheat_event_severity("copy_attempt"), "low");
+
+        assert!(filter_cheat_log_severity("high", None));
+        assert!(filter_cheat_log_severity("medium", Some("all")));
+        assert!(filter_cheat_log_severity("high", Some("HIGH")));
+        assert!(!filter_cheat_log_severity("low", Some("high")));
+
+        // Review status, exam visibility & learning cache namespace alias
+        assert_eq!(normalize_curriculum_review_status(Some("Approved")), Some("approved"));
+        assert_eq!(normalize_curriculum_review_status(Some("flagged")), Some("flagged"));
+        assert_eq!(normalize_curriculum_review_status(Some("unknown")), None);
+        assert_eq!(normalize_exam_visibility(Some("public")), Some("PUBLIC"));
+        assert_eq!(normalize_exam_visibility(Some("invalid")), None);
+        assert_eq!(
+            normalize_cache_namespace(Some("learning")),
+            crate::cache::CacheNamespace::Lessons
+        );
+        assert_eq!(
+            normalize_cache_namespace(Some("auth")),
+            crate::cache::CacheNamespace::Auth
+        );
+        assert_eq!(
+            normalize_cache_namespace(Some("all")),
+            crate::cache::CacheNamespace::All
+        );
     }
 }

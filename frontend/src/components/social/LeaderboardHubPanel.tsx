@@ -12,10 +12,11 @@ import {
   Sparkles,
   Trophy,
 } from 'lucide-react';
-import { AvatarRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
+import { UserAvatarWithFrame, UserBadgeTitle } from '@/effects/AvatarRenderer';
 import { QuickProfileDrawer } from '@/components/social/QuickProfileDrawer';
 import { useAuth } from '@/contexts/AuthContext';
 import { api } from '@/lib/api';
+import { formatNumber } from '@/lib/format';
 import {
   fetchLeaderboardHubV7,
   resolveRankEffectTier,
@@ -102,16 +103,16 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
             }>;
             my_rank?: number | null;
           }>('/api/leaderboard/weekly');
-          const mapped: LeaderboardHubEntryV7[] = (w.entries || []).map((e) => ({
-            rank: e.rank,
-            user_id: e.user_id,
-            username: e.username,
-            display_name: e.full_name || e.username,
-            score: e.weekly_score,
-            daily_streak: e.daily_streak,
-            equipped: e.equipped,
-            rank_effect_tier: resolveRankEffectTier(e.rank),
-            is_me: user?.id === e.user_id,
+          const mapped: LeaderboardHubEntryV7[] = (Array.isArray(w?.entries) ? w.entries : []).map((e, idx) => ({
+            rank: typeof e?.rank === 'number' && Number.isFinite(e.rank) ? e.rank : idx + 1,
+            user_id: e?.user_id || `weekly-${idx + 1}`,
+            username: e?.username || '',
+            display_name: e?.full_name || e?.username || 'Thành viên MetaLearn',
+            score: typeof e?.weekly_score === 'number' && Number.isFinite(e.weekly_score) ? e.weekly_score : 0,
+            daily_streak: typeof e?.daily_streak === 'number' && Number.isFinite(e.daily_streak) ? e.daily_streak : 0,
+            equipped: e?.equipped ?? null,
+            rank_effect_tier: resolveRankEffectTier(e?.rank ?? idx + 1),
+            is_me: Boolean(user?.id && e?.user_id === user.id),
           }));
           setData({
             category: 'study',
@@ -135,7 +136,7 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
     void loadLeaderboard();
   }, [loadLeaderboard]);
 
-  const entries = data?.entries || [];
+  const entries = Array.isArray(data?.entries) ? data.entries : [];
   const top3 = entries.slice(0, 3);
   const currentTabMeta = HUB_TABS.find((t) => t.id === category) || HUB_TABS[0];
 
@@ -271,11 +272,12 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
                     </div>
 
                     <div className={`rounded-full p-0.5 border-2 ${frameCls}`}>
-                      <AvatarRenderer
+                      <UserAvatarWithFrame
                         size={56}
                         avatarId={row.equipped?.avatar}
                         frameId={row.equipped?.avatar_frame}
                         customAvatarUrl={row.equipped?.custom_avatar_url}
+                        name={row.display_name}
                         alt={row.display_name}
                       />
                     </div>
@@ -285,17 +287,21 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
                         {row.display_name}
                         {category === 'affinity' && row.partner_name ? ` ♥ ${row.partner_name}` : ''}
                       </p>
-                      {row.equipped?.title && (
+                      {((row.equipped as { badge?: string | null } | null)?.badge || row.equipped?.title) && (
                         <div className="mt-0.5 flex justify-center">
-                          <TitleRenderer titleId={row.equipped.title} size="xs" />
+                          <UserBadgeTitle
+                            badgeId={(row.equipped as { badge?: string | null } | null)?.badge}
+                            titleId={row.equipped?.title}
+                            size="xs"
+                          />
                         </div>
                       )}
                     </div>
 
                     <p className="font-mono text-base font-extrabold text-accent-600">
-                      {row.score.toLocaleString('vi-VN')}{' '}
+                      {formatNumber(row?.score)}{' '}
                       <span className="text-[11px] font-semibold text-ink-muted">
-                        {row.metric_label || currentTabMeta.metricUnit}
+                        {row?.metric_label || currentTabMeta.metricUnit}
                       </span>
                     </p>
                   </button>
@@ -359,11 +365,12 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
                           : ''
                       }`}
                     >
-                      <AvatarRenderer
+                      <UserAvatarWithFrame
                         size={38}
                         avatarId={row.equipped?.avatar}
                         frameId={row.equipped?.avatar_frame}
                         customAvatarUrl={row.equipped?.custom_avatar_url}
+                        name={row.display_name}
                         alt={row.display_name}
                       />
                     </div>
@@ -390,10 +397,10 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
 
                   <div className="shrink-0 text-right">
                     <p className="font-mono text-sm font-extrabold tabular-nums text-accent-600">
-                      {row.score.toLocaleString('vi-VN')}
+                      {formatNumber(row?.score)}
                     </p>
                     <p className="text-[10px] text-ink-muted">
-                      {row.metric_label || currentTabMeta.metricUnit}
+                      {row?.metric_label || currentTabMeta.metricUnit}
                     </p>
                   </div>
                 </button>
@@ -425,7 +432,7 @@ export const LeaderboardHubPanel: React.FC<{ initialCategory?: LeaderboardCatego
           </div>
           {myEntry && (
             <p className="font-mono text-sm font-extrabold text-accent-600">
-              {myEntry.score.toLocaleString('vi-VN')} {myEntry.metric_label || currentTabMeta.metricUnit}
+              {formatNumber(myEntry?.score)} {myEntry?.metric_label || currentTabMeta.metricUnit}
             </p>
           )}
         </div>

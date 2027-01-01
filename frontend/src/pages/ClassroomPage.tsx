@@ -52,7 +52,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useToast } from '@/contexts/ToastContext';
-import { AvatarRenderer, BadgeRenderer } from '@/effects/AvatarRenderer';
+import { UserAvatarWithFrame, UserBadgeTitle } from '@/effects/AvatarRenderer';
 import {
   activateGroupFundBuff,
   contributeGroupFund,
@@ -78,7 +78,7 @@ import {
 import { joinModeLabel, matchesExactDisbandName } from '@/lib/communityHelpers';
 import { exportGradebookToXlsx } from '@/lib/export';
 import { realtimeWs } from '@/lib/ws';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber } from '@/lib/format';
 import type {
   CodeAvailabilityResponse,
   Exam,
@@ -968,7 +968,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
       await syncNow();
       setContributeNote('');
       toast.success(
-        `Đã đóng góp ${mlc > 0 ? `${mlc.toLocaleString('vi-VN')} MLC` : ''}${mlc > 0 && mld > 0 ? ' + ' : ''}${mld > 0 ? `${mld.toLocaleString('vi-VN')} MLD` : ''} vào Quỹ lớp!`
+        `Đã đóng góp ${mlc > 0 ? `${formatNumber(mlc)} MLC` : ''}${mlc > 0 && mld > 0 ? ' + ' : ''}${mld > 0 ? `${formatNumber(mld)} MLD` : ''} vào Quỹ lớp!`
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Không thể đóng góp Quỹ lớp lúc này.');
@@ -2343,10 +2343,11 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                 }`}
                               >
                                 <div className="relative shrink-0">
-                                  <AvatarRenderer
+                                  <UserAvatarWithFrame
                                     size={42}
                                     avatarId={entry.avatar || undefined}
                                     frameId={entry.avatar_frame || undefined}
+                                    name={entry.full_name}
                                     alt={entry.full_name}
                                   />
                                   <span
@@ -2365,7 +2366,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                   <div className="flex items-center gap-1">
                                     {isTop1 && <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" />}
                                     <p className="truncate text-sm font-bold text-ink">{entry.full_name}</p>
-                                    {entry.badge && <BadgeRenderer badgeId={entry.badge} size={16} />}
+                                    <UserBadgeTitle badgeId={entry.badge} size="xs" compact />
                                   </div>
                                   <p className="truncate text-[11px] text-ink-muted">
                                     {entry.completed}/{entry.total_assignments || classLb?.total_assignments || 0} bài ·{' '}
@@ -2422,7 +2423,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                         </span>
                                       )}
                                     </p>
-                                    {entry.badge && <BadgeRenderer badgeId={entry.badge} size={15} />}
+                                    <UserBadgeTitle badgeId={entry.badge} size="xs" compact />
                                   </div>
                                   <p className="text-[11px] text-ink-muted">
                                     @{entry.username} · {entry.completed}/{entry.total_assignments} bài
@@ -2481,10 +2482,11 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                 </td>
                                 <td className="py-3 pr-3">
                                   <div className="flex items-center gap-2.5">
-                                    <AvatarRenderer
+                                    <UserAvatarWithFrame
                                       size={32}
                                       avatarId={entry.avatar || undefined}
                                       frameId={entry.avatar_frame || undefined}
+                                      name={entry.full_name}
                                       alt={entry.full_name}
                                     />
                                     <div className="min-w-0">
@@ -2492,7 +2494,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                         <p className="truncate font-semibold text-ink">
                                           {entry.full_name}
                                         </p>
-                                        {entry.badge && <BadgeRenderer badgeId={entry.badge} size={16} />}
+                                        <UserBadgeTitle badgeId={entry.badge} size="xs" compact />
                                         {entry.is_me && (
                                           <span className="rounded-full bg-accent-600 px-2 py-0.5 text-[10px] font-bold text-white">
                                             Bạn
@@ -2576,13 +2578,13 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                         <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3">
                           <p className="text-[11px] font-medium text-ink-muted">Số dư Xu (MLC)</p>
                           <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-amber-600 dark:text-amber-400">
-                            {(classFund?.balance_mlc ?? 0).toLocaleString('vi-VN')}
+                            {formatNumber(classFund?.balance_mlc)}
                           </p>
                         </div>
                         <div className="rounded-xl border border-sky-400/40 bg-sky-500/10 p-3">
                           <p className="text-[11px] font-medium text-ink-muted">Kim cương (MLD)</p>
                           <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-sky-600 dark:text-sky-400">
-                            {(classFund?.balance_mld ?? 0).toLocaleString('vi-VN')}
+                            {formatNumber(classFund?.balance_mld)}
                           </p>
                         </div>
                       </div>
@@ -2606,9 +2608,10 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                   ? ` đến ${formatDateTime(classFund.active_buff.expires_at)}`
                                   : ''
                               }.`
-                            : `Kích hoạt tăng tốc +20% phần thưởng học tập trong 24 giờ cho toàn thể thành viên lớp (chi phí quỹ: ${(
-                                classFund?.buff_cost_mlc ?? 800
-                              ).toLocaleString('vi-VN')} MLC · ${classFund?.buff_cost_mld ?? 4} MLD).`}
+                            : `Kích hoạt tăng tốc +20% phần thưởng học tập trong 24 giờ cho toàn thể thành viên lớp (chi phí quỹ: ${formatNumber(
+                                classFund?.buff_cost_mlc,
+                                800
+                              )} MLC · ${formatNumber(classFund?.buff_cost_mld, 4)} MLD).`}
                         </p>
                         <button
                           type="button"
@@ -2628,8 +2631,8 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                         <div className="flex items-center justify-between">
                           <p className="font-semibold text-ink">Đóng góp vào Quỹ lớp</p>
                           <span className="font-mono text-[11px] text-ink-muted">
-                            Ví bạn: {Number(wallet.balance || 0).toLocaleString('vi-VN')} MLC ·{' '}
-                            {Number(wallet.mld_balance || 0).toLocaleString('vi-VN')} MLD
+                            Ví bạn: {formatNumber(wallet.balance)} MLC ·{' '}
+                            {formatNumber(wallet.mld_balance)} MLD
                           </span>
                         </div>
                         <div className="grid grid-cols-2 gap-2">
@@ -2715,8 +2718,8 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                     <span className="font-mono text-[11px] font-semibold text-ink-secondary">
                                       {unlocked
                                         ? 'Đã mở khóa'
-                                        : `${skin.cost_mlc.toLocaleString('vi-VN')} MLC${
-                                            skin.cost_mld > 0 ? ` + ${skin.cost_mld} MLD` : ''
+                                        : `${formatNumber(skin.cost_mlc)} MLC${
+                                            skin.cost_mld > 0 ? ` + ${formatNumber(skin.cost_mld)} MLD` : ''
                                           }`}
                                     </span>
                                     <button
@@ -2773,11 +2776,11 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                                     >
                                       {isIncome ? '+' : '-'}
                                       {entry.amount_mlc > 0
-                                        ? `${entry.amount_mlc.toLocaleString('vi-VN')} MLC`
+                                        ? `${formatNumber(entry.amount_mlc)} MLC`
                                         : ''}
                                       {entry.amount_mlc > 0 && entry.amount_mld > 0 ? ' · ' : ''}
                                       {entry.amount_mld > 0
-                                        ? `${entry.amount_mld.toLocaleString('vi-VN')} MLD`
+                                        ? `${formatNumber(entry.amount_mld)} MLD`
                                         : ''}
                                     </p>
                                     <p className="text-[10px] text-ink-muted">

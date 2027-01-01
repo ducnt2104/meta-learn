@@ -4,7 +4,7 @@ import type { LabEngineProps } from '@/labs-catalog/types';
 import { evalLabExpr, formatLabNumber } from '@/labs-catalog/expr';
 import { useCanvasViewport, type CanvasFrameInfo } from '@/hooks/useCanvasViewport';
 import { getWasmSync } from '@/lib/wasmRuntime';
-import { safeDiv } from '../labMath';
+import { cleanZero, safeDiv, snapWorldX } from '../labMath';
 import { analyzeQuadratic, quadraticCoeffsFromVertex } from '../pureMathPhysicsEngine';
 import { renderWasmScene2D } from '../wasmCanvasPresenter';
 
@@ -18,6 +18,7 @@ interface MathFnHud {
   padR?: number;
   padT?: number;
   padB?: number;
+  x0?: number;
   y0?: number | null;
   slope?: number;
   roots?: number[];
@@ -185,10 +186,10 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
 
   const mapPointerToWorld2D = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const padL = hudRef.current.padL ?? 46;
-    const padR = hudRef.current.padR ?? 20;
-    const padT = hudRef.current.padT ?? 22;
-    const padB = hudRef.current.padB ?? 34;
+    const padL = hudRef.current.padL ?? 42;
+    const padR = hudRef.current.padR ?? 18;
+    const padT = hudRef.current.padT ?? 18;
+    const padB = hudRef.current.padB ?? 30;
     const yMin = hudRef.current.yMin ?? -5;
     const yMax = hudRef.current.yMax ?? 5;
     const fracX = Math.max(0, Math.min(1, safeDiv(e.clientX - rect.left - padL, rect.width - padL - padR, 0.5)));
@@ -201,11 +202,44 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
     };
   };
 
-  const applyVertexDrag = (wx: number, wy: number) => {
+  const getSpecialXs = (): number[] => {
+    const out: number[] = [];
+    if (hudRef.current.roots) {
+      for (const r of hudRef.current.roots) {
+        if (Number.isFinite(r)) out.push(r);
+      }
+    }
+    if (hudRef.current.extrema) {
+      for (const ex of hudRef.current.extrema) {
+        if (Number.isFinite(ex.x)) out.push(ex.x);
+      }
+    }
+    return out;
+  };
+
+  const applyProbeDrag = (rawX: number, freeDrag: boolean) => {
+    const spanX = domain2D.xMax - domain2D.xMin;
+    const snapped = snapWorldX(rawX, spanX, getSpecialXs(), freeDrag);
+    const clamped = cleanZero(Math.max(domain2D.xMin, Math.min(domain2D.xMax, snapped)));
+    setLocalX0(clamped);
+    if (x0ParamKey) {
+      const spec = item.preset_params.find((p) => p.key === x0ParamKey);
+      const bounded = spec ? Math.max(spec.min, Math.min(spec.max, clamped)) : clamped;
+      setParam(x0ParamKey, cleanZero(Number(bounded.toFixed(2))));
+    }
+  };
+
+  const applyVertexDrag = (wx: number, wy: number, freeDrag = false) => {
+    const spanX = domain2D.xMax - domain2D.xMin;
+    const yMin = hudRef.current.yMin ?? -5;
+    const yMax = hudRef.current.yMax ?? 5;
+    const spanY = Math.max(1e-3, yMax - yMin);
+    const sx = snapWorldX(wx, spanX, [0], freeDrag);
+    const sy = snapWorldX(wy, spanY, [0], freeDrag);
     const aVal = Math.abs(params.a ?? 1) < 0.2 ? 1 : (params.a ?? 1);
-    const { b, c } = quadraticCoeffsFromVertex(aVal, wx, wy);
-    setParam('b', Number(b.toFixed(2)));
-    setParam('c', Number(c.toFixed(2)));
+    const { b, c } = quadraticCoeffsFromVertex(aVal, sx, sy);
+    setParam('b', cleanZero(Number(b.toFixed(2))));
+    setParam('c', cleanZero(Number(c.toFixed(2))));
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -220,11 +254,8 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
     const target: 'probe' | 'vertex' =
       quadInfo?.valid && vs && Math.hypot(px - vs[0], py - vs[1]) <= 28 ? 'vertex' : 'probe';
     draggingRef.current = { active: true, target, lastX: e.clientX, lastY: e.clientY };
-    if (target === 'vertex') applyVertexDrag(wx, wy);
-    else {
-      setLocalX0(wx);
-      if (x0ParamKey) setParam(x0ParamKey, Number(wx.toFixed(2)));
-    }
+    if (target === 'vertex') applyVertexDrag(wx, wy, e.shiftKey);
+    else applyProbeDrag(wx, e.shiftKey);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -237,11 +268,10 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
       setOrbit((prev) => ({ yaw: prev.yaw + dx * 0.01, pitch: Math.max(-1.25, Math.min(1.25, prev.pitch + dy * 0.01)) }));
     } else if (draggingRef.current.target === 'vertex') {
       const { wx, wy } = mapPointerToWorld2D(e);
-      applyVertexDrag(wx, wy);
+      applyVertexDrag(wx, wy, e.shiftKey);
     } else {
       const { wx } = mapPointerToWorld2D(e);
-      setLocalX0(wx);
-      if (x0ParamKey) setParam(x0ParamKey, Number(wx.toFixed(2)));
+      applyProbeDrag(wx, e.shiftKey);
     }
   };
 
@@ -311,8 +341,8 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
         <div className="pointer-events-none absolute bottom-2 left-2 rounded-lg bg-slate-900/85 px-2.5 py-1 text-[11px] text-slate-200">
           {viewMode === '2d'
             ? quadInfo?.valid
-              ? 'Kéo đỉnh màu cam để dời Parabol · Kéo chỗ khác để dời tiếp điểm x₀'
-              : 'Kéo trên đồ thị để dời tiếp điểm x₀'
+              ? 'Kéo đỉnh màu cam để dời Parabol · Kéo chỗ khác để dời tiếp điểm x₀ (giữ Shift: tự do)'
+              : 'Kéo trên đồ thị để dời tiếp điểm x₀ (tự hút lưới · giữ Shift: kéo tự do)'
             : 'Kéo chuột / chạm để xoay mặt cong z = f(x, y)'}
         </div>
       </div>
@@ -320,14 +350,17 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
       <div className="flex flex-wrap items-center gap-2 text-xs">
         {viewMode === '2d' ? (
           <>
+            <span className={`rounded-lg px-2.5 py-1 font-mono font-semibold ${isDark ? 'bg-slate-900 text-sky-300 ring-1 ring-sky-500/30' : 'bg-sky-50 text-sky-700 ring-1 ring-sky-200'}`}>
+              x₀ = {formatLabNumber(cleanZero(hud.x0 ?? activeX0), 2)}
+            </span>
             <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-indigo-300' : 'bg-indigo-50 text-indigo-700'}`}>
-              f(x₀) = {typeof hud.y0 === 'number' ? formatLabNumber(hud.y0, 3) : '—'}
+              f(x₀) = {typeof hud.y0 === 'number' ? formatLabNumber(cleanZero(hud.y0), 3) : '—'}
             </span>
             <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-amber-300' : 'bg-amber-50 text-amber-700'}`}>
-              f&apos;(x₀) = {formatLabNumber(hud.slope ?? 0, 3)}
+              f&apos;(x₀) = {formatLabNumber(cleanZero(hud.slope ?? 0), 3)}
             </span>
             <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-emerald-300' : 'bg-emerald-50 text-emerald-700'}`}>
-              Nghiệm: {roots.length > 0 ? roots.map((r) => formatLabNumber(r, 2)).join(', ') : '—'}
+              Nghiệm: {roots.length > 0 ? roots.map((r) => formatLabNumber(cleanZero(r), 2)).join(', ') : '—'}
             </span>
             <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-rose-300' : 'bg-rose-50 text-rose-700'}`}>
               Cực trị: {extremaCount} điểm
@@ -336,7 +369,7 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
                     .slice(0, 2)
                     .map(
                       (e) =>
-                        `${e.kind === 'min' ? 'CT' : 'CĐ'}(${formatLabNumber(e.x, 2)}; ${formatLabNumber(e.y, 2)})`
+                        `${e.kind === 'min' ? 'CT' : 'CĐ'}(${formatLabNumber(cleanZero(e.x), 2)}; ${formatLabNumber(cleanZero(e.y), 2)})`
                     )
                     .join(', ')})`
                 : ''}
@@ -344,8 +377,8 @@ export const MathFunction2D3DEngine: React.FC<LabEngineProps> = ({
           </>
         ) : (
           <>
-            <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-sky-300' : 'bg-sky-50 text-sky-700'}`}>z_min = {formatLabNumber(hud.zMin ?? -1, 2)}</span>
-            <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-rose-300' : 'bg-rose-50 text-rose-700'}`}>z_max = {formatLabNumber(hud.zMax ?? 1, 2)}</span>
+            <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-sky-300' : 'bg-sky-50 text-sky-700'}`}>z_min = {formatLabNumber(cleanZero(hud.zMin ?? -1), 2)}</span>
+            <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-rose-300' : 'bg-rose-50 text-rose-700'}`}>z_max = {formatLabNumber(cleanZero(hud.zMax ?? 1), 2)}</span>
             <span className={`rounded-lg px-2.5 py-1 font-mono ${isDark ? 'bg-slate-900 text-slate-300' : 'bg-slate-100 text-slate-700'}`}>Lưới {hud.grid ?? '26×26'}</span>
           </>
         )}

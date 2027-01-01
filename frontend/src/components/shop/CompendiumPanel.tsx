@@ -31,6 +31,7 @@ import {
   type CompendiumMilestone,
   type CompendiumResponseV7,
 } from '@/lib/apiV7ShopSocial';
+import { formatNumber } from '@/lib/format';
 import { EXAM_THEME_PRESETS } from '@/types';
 
 interface CompendiumEntryView {
@@ -276,7 +277,7 @@ export const CompendiumPanel: React.FC = () => {
                 </div>
                 <p className="mt-0.5 text-xs font-bold text-white">{m.title}</p>
                 <p className="mt-1 font-mono text-[11px] text-slate-200">
-                  +{m.reward_mlc.toLocaleString('vi-VN')} MLC{m.reward_mld > 0 ? ` · +${m.reward_mld} MLD` : ''}
+                  +{formatNumber(m.reward_mlc)} MLC{m.reward_mld > 0 ? ` · +${formatNumber(m.reward_mld)} MLD` : ''}
                 </p>
                 {m.reward_item_name && (
                   <p className="mt-0.5 text-[10px] text-fuchsia-200">✦ {m.reward_item_name}</p>
@@ -463,7 +464,7 @@ export const CompendiumPanel: React.FC = () => {
                       {item.priceMlc > 0 && (
                         <span className="inline-flex items-center gap-0.5 text-amber-600">
                           <Coins className="h-3 w-3" />
-                          {item.priceMlc.toLocaleString('vi-VN')}
+                          {formatNumber(item.priceMlc)}
                         </span>
                       )}
                       {item.priceMld > 0 && (

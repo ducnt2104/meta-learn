@@ -37,6 +37,7 @@ import {
   type StudyPassTierV7,
 } from '@/lib/apiV7ShopSocial';
 import { resolveMonthlyPassTheme } from '@/catalog/v7CatalogData';
+import { formatNumber } from '@/lib/format';
 import { realtimeWs } from '@/lib/ws';
 import type { QuestItem, QuestMilestoneChest, QuestsResponse } from '@/types';
 
@@ -228,7 +229,7 @@ export function QuestsPage() {
       triggerTaskCelebration();
       playSfx('gift_open' as SfxEventName);
       toast.success(
-        `Đã nhận toàn bộ thưởng (+${(res.total_mlc ?? 0).toLocaleString('vi-VN')} MLC)!`
+        `Đã nhận toàn bộ thưởng (+${formatNumber(res.total_mlc)} MLC)!`
       );
       await loadAll(true);
     } catch (err) {
@@ -572,7 +573,7 @@ export function QuestsPage() {
                   <div className="rounded-2xl border border-white/15 bg-white/10 px-4 py-2 text-right backdrop-blur-sm">
                     <p className="text-[11px] text-amber-200">Tổng điểm Study Pass</p>
                     <p className="font-mono text-lg font-extrabold tabular-nums">
-                      {(studyPass?.total_xp ?? 0).toLocaleString('vi-VN')} / {(studyPass?.max_xp ?? 3500).toLocaleString('vi-VN')} XP
+                      {formatNumber(studyPass?.total_xp)} / {formatNumber(studyPass?.max_xp, 3500)} XP
                     </p>
                   </div>
 
@@ -644,7 +645,7 @@ export function QuestsPage() {
                       <div className="min-w-0">
                         <p className="truncate text-sm font-bold text-ink">{t.title}</p>
                         <p className="font-mono text-[11px] text-ink-muted">
-                          {t.xp_required.toLocaleString('vi-VN')} XP
+                          {formatNumber(t.xp_required)} XP
                         </p>
                       </div>
                     </div>
@@ -688,7 +689,7 @@ export function QuestsPage() {
                         ) : (
                           <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
                             <Lock className="h-3 w-3" /> Thiếu{' '}
-                            {Math.max(0, t.xp_required - (studyPass?.total_xp ?? 0)).toLocaleString('vi-VN')} XP
+                            {formatNumber(Math.max(0, (t.xp_required ?? 0) - (studyPass?.total_xp ?? 0)))} XP
                           </span>
                         )}
                       </div>
@@ -776,7 +777,7 @@ export function QuestsPage() {
                 <div className="card p-3.5">
                   <p className="text-[11px] text-ink-muted">MLC đã thưởng</p>
                   <p className="mt-1 font-mono text-lg font-extrabold text-amber-600">
-                    +{achSummary.total_mlc_earned.toLocaleString('vi-VN')}
+                    +{formatNumber(achSummary.total_mlc_earned)}
                   </p>
                 </div>
                 <div className="card p-3.5">

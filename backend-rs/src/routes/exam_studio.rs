@@ -11,9 +11,10 @@ use crate::error::{AppError, AppResult};
 use crate::http_cache::{bytes_response_with_etag, json_response_with_etag, CachePolicy};
 use crate::models::{
     hydrate_mistake_entry, now_iso, resolve_effective_exam_theme_id, sanitize_exam_theme_id,
-    AttemptSnapshot, ClassAssignment, Classroom, Exam, MistakeNotebookEntry,
-    PublicTrueFalseSubItem, Question, QuestionSnapshot, QuestionType, ReadingPassage, ReviewPolicy,
-    Role, ScoringRule, Sm2ReviewItem, Submission, SubmissionDetail, Visibility,
+    AttemptSnapshot, ClassAssignment, Classroom, Exam, ExamPassageGroup, ExamSectionDef,
+    MistakeNotebookEntry, PublicTrueFalseSubItem, Question, QuestionSnapshot, QuestionType,
+    ReadingPassage, ReviewPolicy, Role, ScoringRule, Sm2ReviewItem, Submission, SubmissionDetail,
+    Visibility,
 };
 use crate::pagination::{compute_total_pages, PageResponse};
 use crate::routes::classroom::can_manage_class;
@@ -137,6 +138,10 @@ pub struct PublicExamPreview {
     pub theme_locked_by_teacher: bool,
     pub part_counts: ExamPartCounts,
     pub passages: Vec<ReadingPassage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<ExamSectionDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passage_groups: Vec<ExamPassageGroup>,
     pub sample_questions: Vec<SamplePreviewQuestion>,
 }
 
@@ -302,6 +307,16 @@ pub fn build_safe_exam_preview(
             Vec::new()
         } else {
             exam.passages.clone()
+        },
+        sections: if hide_samples {
+            Vec::new()
+        } else {
+            exam.effective_sections()
+        },
+        passage_groups: if hide_samples {
+            Vec::new()
+        } else {
+            exam.effective_passage_groups()
         },
         sample_questions,
     }

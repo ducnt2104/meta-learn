@@ -435,6 +435,10 @@ pub struct PublicQuestion {
     pub media_urls: Vec<String>,
     #[serde(default)]
     pub passage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage_group_id: Option<String>,
     #[serde(default)]
     pub question_type: QuestionType,
     #[serde(default)]
@@ -693,6 +697,51 @@ impl Exam {
     pub fn effective_sub_exam_config(&self) -> SubExamConfig {
         self.sub_exam_config.clone().unwrap_or_default()
     }
+
+    /// Returns structured multi-section definitions (if configured on this exam).
+    pub fn effective_sections(&self) -> Vec<ExamSectionDef> {
+        self.sub_exam_config
+            .as_ref()
+            .map(|cfg| cfg.sections.clone())
+            .unwrap_or_default()
+    }
+
+    /// Returns structured reading/cloze passage groups, merging `sub_exam_config.passage_groups`
+    /// with legacy `self.passages` so both legacy flat exams and v8 grouped exams work seamlessly.
+    pub fn effective_passage_groups(&self) -> Vec<ExamPassageGroup> {
+        if let Some(ref cfg) = self.sub_exam_config {
+            if !cfg.passage_groups.is_empty() {
+                return cfg.passage_groups.clone();
+            }
+        }
+        self.passages
+            .iter()
+            .map(|p| {
+                let mut q_ids: Vec<String> = self
+                    .questions
+                    .iter()
+                    .filter(|q| q.passage_id.as_deref() == Some(p.id.as_str()))
+                    .map(|q| q.id.clone())
+                    .collect();
+                if q_ids.is_empty() {
+                    for &qi in &p.question_indices {
+                        if let Some(q) = self.questions.get(qi) {
+                            q_ids.push(q.id.clone());
+                        }
+                    }
+                }
+                ExamPassageGroup {
+                    id: p.id.clone(),
+                    section_id: None,
+                    title: p.title.clone(),
+                    passage_content: p.content.clone(),
+                    media_urls: p.media_urls.clone(),
+                    shuffle_inner_questions: false,
+                    question_ids: q_ids,
+                }
+            })
+            .collect()
+    }
 }
 
 fn default_bson_now() -> mongodb::bson::DateTime {
@@ -758,6 +807,9 @@ pub struct ExamAttempt {
     pub draft_updated_at_ms: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cheat_violation_count: u32,
+    /// v8.0 Unique single-session lock token issued on start/resume to reject concurrent tabs/devices.
+    #[serde(default)]
+    pub session_token: Option<String>,
     /// Embedded exam snapshot stored inline inside `exam_attempts` during active taking
     /// and pruned (`$unset`) right after submission grading completes (Zero separate collection!).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -38,6 +38,7 @@ import {
 } from '@/components/exams/TeacherBadgeStudioModal';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
+import { formatNumber } from '@/lib/format';
 
 interface ExamBountyPoolPanelProps {
   examId?: string;
@@ -393,11 +394,11 @@ export function ExamBountyPoolPanel({
         toast.info('Quỹ thưởng đề thi này đã được quyết toán trước đó.');
       } else if (res.refunded_to_creator_mlc > 0) {
         toast.success(
-          `Đã đóng đề và hoàn trả ${res.refunded_to_creator_mlc.toLocaleString('vi-VN')} MLC về ví của bạn.`
+          `Đã đóng đề và hoàn trả ${formatNumber(res.refunded_to_creator_mlc)} MLC về ví của bạn.`
         );
       } else {
         toast.success(
-          `Đã đóng đề & giải ngân ${res.total_disbursed_mlc.toLocaleString('vi-VN')} MLC cho thí sinh xuất sắc!`
+          `Đã đóng đề & giải ngân ${formatNumber(res.total_disbursed_mlc)} MLC cho thí sinh xuất sắc!`
         );
       }
       onChange({
@@ -422,8 +423,8 @@ export function ExamBountyPoolPanel({
       const res = await refundExamBounty(examId);
       await syncNow();
       const parts: string[] = [];
-      if (res.refunded_mlc > 0) parts.push(`${res.refunded_mlc.toLocaleString('vi-VN')} MLC`);
-      if (res.refunded_mld > 0) parts.push(`${res.refunded_mld.toLocaleString('vi-VN')} MLD`);
+      if (res.refunded_mlc > 0) parts.push(`${formatNumber(res.refunded_mlc)} MLC`);
+      if (res.refunded_mld > 0) parts.push(`${formatNumber(res.refunded_mld)} MLD`);
       toast.success(
         parts.length > 0
           ? `Đã thu hồi quỹ dư thành công: +${parts.join(' và ')} đã hoàn về ví của bạn!`
@@ -452,8 +453,8 @@ export function ExamBountyPoolPanel({
           <span>Quỹ thưởng MLC, Kim cương MLD & Phù hiệu Giáo viên</span>
           {value.status === 'ACTIVE' && (
             <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-              Đang hoạt động · Còn {remMlc.toLocaleString('vi-VN')} MLC
-              {remMld > 0 ? ` + ${remMld.toLocaleString('vi-VN')} MLD` : ''}
+              Đang hoạt động · Còn {formatNumber(remMlc)} MLC
+              {remMld > 0 ? ` + ${formatNumber(remMld)} MLD` : ''}
             </span>
           )}
           {value.status === 'SETTLED' && (
@@ -512,10 +513,10 @@ export function ExamBountyPoolPanel({
       <div className="mt-2 flex flex-wrap items-center gap-3 rounded-lg border border-amber-300/40 bg-surface/80 px-3 py-2 text-[11px] dark:border-amber-800/40">
         <span className="text-ink-muted">Số dư ví hiện tại của bạn:</span>
         <span className="inline-flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
-          <Coins className="h-3.5 w-3.5" /> {walletMlc.toLocaleString('vi-VN')} MLC
+          <Coins className="h-3.5 w-3.5" /> {formatNumber(walletMlc)} MLC
         </span>
         <span className="inline-flex items-center gap-1 font-mono font-bold text-sky-600 dark:text-sky-400">
-          <Gem className="h-3.5 w-3.5" /> {walletMld.toLocaleString('vi-VN')} MLD
+          <Gem className="h-3.5 w-3.5" /> {formatNumber(walletMld)} MLD
         </span>
       </div>
 
@@ -752,8 +753,8 @@ export function ExamBountyPoolPanel({
 
                           <div className="flex items-center gap-2">
                             <span className="rounded-md bg-amber-500/15 px-2 py-1 font-mono text-[10px] font-bold text-amber-700 dark:text-amber-300">
-                              {slots} suất · {subMlc.toLocaleString('vi-VN')} MLC
-                              {subMld > 0 ? ` + ${subMld.toLocaleString('vi-VN')} MLD` : ''}
+                              {slots} suất · {formatNumber(subMlc)} MLC
+                              {subMld > 0 ? ` + ${formatNumber(subMld)} MLD` : ''}
                             </span>
                             {!isSettled && (
                               <button
@@ -1109,16 +1110,16 @@ export function ExamBountyPoolPanel({
                 <div>
                   <span className="text-ink-muted">Tổng quỹ đề thi: </span>
                   <strong className="font-mono text-ink">
-                    {totalMlc.toLocaleString('vi-VN')} MLC
-                    {totalMld > 0 ? ` + ${totalMld.toLocaleString('vi-VN')} MLD` : ''}
+                    {formatNumber(totalMlc)} MLC
+                    {totalMld > 0 ? ` + ${formatNumber(totalMld)} MLD` : ''}
                   </strong>
                 </div>
                 <div>
                   <span className="text-ink-muted">Sẽ trừ thêm từ ví: </span>
                   <strong className="font-mono text-amber-700 dark:text-amber-300">
-                    -{additionalMlcNeeded.toLocaleString('vi-VN')} MLC
+                    -{formatNumber(additionalMlcNeeded)} MLC
                     {additionalMldNeeded > 0
-                      ? ` · -${additionalMldNeeded.toLocaleString('vi-VN')} MLD`
+                      ? ` · -${formatNumber(additionalMldNeeded)} MLD`
                       : ''}
                   </strong>
                 </div>
@@ -1131,15 +1132,15 @@ export function ExamBountyPoolPanel({
                         : 'text-emerald-700 dark:text-emerald-300'
                     }`}
                   >
-                    {(walletMlc - additionalMlcNeeded).toLocaleString('vi-VN')} MLC ·{' '}
-                    {(walletMld - additionalMldNeeded).toLocaleString('vi-VN')} MLD
+                    {formatNumber(walletMlc - additionalMlcNeeded)} MLC ·{' '}
+                    {formatNumber(walletMld - additionalMldNeeded)} MLD
                   </strong>
                 </div>
               </div>
               {hasLockedEscrow && (
                 <p className="flex items-center gap-1 text-[10px] text-ink-muted">
-                  <Lock className="h-3 w-3" /> Đã ký quỹ sẵn {lockedFunded.toLocaleString('vi-VN')} MLC
-                  {lockedFundedMld > 0 ? ` + ${lockedFundedMld.toLocaleString('vi-VN')} MLD` : ''} (bạn chỉ có thể nạp thêm hoặc bấm &ldquo;Thu hồi quỹ dư&rdquo;).
+                  <Lock className="h-3 w-3" /> Đã ký quỹ sẵn {formatNumber(lockedFunded)} MLC
+                  {lockedFundedMld > 0 ? ` + ${formatNumber(lockedFundedMld)} MLD` : ''} (bạn chỉ có thể nạp thêm hoặc bấm &ldquo;Thu hồi quỹ dư&rdquo;).
                 </p>
               )}
               {(insufficientMlc || insufficientMld) && (
@@ -1158,8 +1159,8 @@ export function ExamBountyPoolPanel({
                 <p className="text-[11px] text-ink-muted">
                   Quỹ còn dư{' '}
                   <strong className="font-mono text-ink">
-                    {remMlc.toLocaleString('vi-VN')} MLC
-                    {remMld > 0 ? ` + ${remMld.toLocaleString('vi-VN')} MLD` : ''}
+                    {formatNumber(remMlc)} MLC
+                    {remMld > 0 ? ` + ${formatNumber(remMld)} MLD` : ''}
                   </strong>
                   . Bạn có thể thu hồi toàn bộ phần chưa trao về ví hoặc đóng đề chốt thưởng ngay.
                 </p>
@@ -1212,9 +1213,9 @@ export function ExamBountyPoolPanel({
                     <strong className="text-ink">{rec.display_name}</strong>
                   </span>
                   <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
-                    {rec.amount_mlc > 0 ? `+${rec.amount_mlc.toLocaleString('vi-VN')} MLC` : ''}
+                    {rec.amount_mlc > 0 ? `+${formatNumber(rec.amount_mlc)} MLC` : ''}
                     {rec.amount_mld && rec.amount_mld > 0
-                      ? `${rec.amount_mlc > 0 ? ' · ' : ''}+${rec.amount_mld.toLocaleString('vi-VN')} MLD`
+                      ? `${rec.amount_mlc > 0 ? ' · ' : ''}+${formatNumber(rec.amount_mld)} MLD`
                       : ''}
                   </span>
                 </div>

@@ -270,7 +270,7 @@ export function PreExamThemePicker({
           onClick={selectTeacherMode}
           className={`flex min-h-[82px] flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
             value.mode === 'teacher'
-              ? 'border-accent-600 bg-accent-50/60 ring-1 ring-accent-500/40 dark:bg-accent-950/35'
+              ? 'border-accent-600 bg-accent-500/15 ring-1 ring-accent-500/40'
               : 'border-line bg-surface hover:bg-surface-muted/60'
           }`}
         >
@@ -313,7 +313,7 @@ export function PreExamThemePicker({
           }}
           className={`relative flex min-h-[82px] cursor-pointer flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
             value.mode === 'personal'
-              ? 'border-accent-600 bg-accent-50/60 ring-1 ring-accent-500/40 dark:bg-accent-950/35'
+              ? 'border-accent-600 bg-accent-500/15 ring-1 ring-accent-500/40'
               : 'border-line bg-surface hover:bg-surface-muted/60'
           }`}
         >
@@ -362,7 +362,7 @@ export function PreExamThemePicker({
                 e.stopPropagation();
                 setQuickOpen((v) => !v);
               }}
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-accent-600 hover:border-accent-500 hover:bg-accent-50 dark:hover:bg-accent-950/50"
+              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-accent-600 hover:border-accent-500 hover:bg-accent-500/15"
             >
               <RefreshCw className="h-3 w-3" />
               Đổi nhanh
@@ -374,7 +374,7 @@ export function PreExamThemePicker({
       {/* Quick Theme Switcher Modal / Bottom Sheet */}
       {quickOpen && (
         <div
-          className="fixed inset-0 z-[90] flex items-end justify-center bg-zinc-950/50 md:items-center md:p-4"
+          className="fixed inset-0 z-[90] flex items-end justify-center bg-black/50 md:items-center md:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Đổi nhanh giao diện phòng thi đã sở hữu"
@@ -415,7 +415,7 @@ export function PreExamThemePicker({
                     onClick={() => void handleQuickSwitchTheme(preset)}
                     className={`flex min-h-[52px] w-full items-center justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
                       selected
-                        ? 'border-accent-600 bg-accent-50/70 dark:bg-accent-950/40'
+                        ? 'border-accent-600 bg-accent-500/15'
                         : 'border-line bg-surface hover:bg-surface-muted'
                     }`}
                   >

@@ -31,6 +31,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
+import { formatNumber } from '@/lib/format';
 
 const LOCAL_BLITZ_QUESTIONS: SpeedBlitzQuestionItem[] = [
   {
@@ -218,8 +219,8 @@ export const EventMinigamesHub: React.FC = () => {
         });
         await syncNow();
         toast.success(
-          `Hoàn thành Đấu Trường Tốc Độ! Nhận +${res.awarded_mlc.toLocaleString('vi-VN')} MLC${
-            res.awarded_mld > 0 ? ` và +${res.awarded_mld} MLD` : ''
+          `Hoàn thành Đấu Trường Tốc Độ! Nhận +${formatNumber(res.awarded_mlc)} MLC${
+            res.awarded_mld > 0 ? ` và +${formatNumber(res.awarded_mld)} MLD` : ''
           }!`
         );
         void loadHub();
@@ -325,8 +326,8 @@ export const EventMinigamesHub: React.FC = () => {
       });
       await syncNow();
       toast.success(
-        `${res.critical ? 'CHÍ MẠNG! ' : ''}Gây ${res.damage_dealt.toLocaleString('vi-VN')} sát thương lên Boss · Nhận +${res.awarded_mlc} MLC${
-          res.awarded_mld > 0 ? ` + ${res.awarded_mld} MLD` : ''
+        `${res.critical ? 'CHÍ MẠNG! ' : ''}Gây ${formatNumber(res.damage_dealt)} sát thương lên Boss · Nhận +${formatNumber(res.awarded_mlc)} MLC${
+          res.awarded_mld > 0 ? ` + ${formatNumber(res.awarded_mld)} MLD` : ''
         }!`
       );
     } catch (err) {
@@ -351,8 +352,8 @@ export const EventMinigamesHub: React.FC = () => {
       }
       await syncNow();
       toast.success(
-        `Điểm danh Chuỗi Bất Bại ngày ${res.current_day}! Nhận +${res.awarded_mlc.toLocaleString('vi-VN')} MLC${
-          res.awarded_mld > 0 ? ` + ${res.awarded_mld} MLD` : ''
+        `Điểm danh Chuỗi Bất Bại ngày ${res.current_day}! Nhận +${formatNumber(res.awarded_mlc)} MLC${
+          res.awarded_mld > 0 ? ` + ${formatNumber(res.awarded_mld)} MLD` : ''
         }${res.awarded_item_label ? ` + ${res.awarded_item_label}` : ''}!`
       );
     } catch (err) {
@@ -538,7 +539,7 @@ export const EventMinigamesHub: React.FC = () => {
                     Điểm: {blitzClaimedResult.score} (×{blitzClaimedResult.combo_multiplier.toFixed(2)})
                   </span>
                   <span className="inline-flex items-center gap-1 font-mono font-extrabold text-amber-600 dark:text-amber-400">
-                    <Coins className="h-3.5 w-3.5" /> +{blitzClaimedResult.awarded_mlc.toLocaleString('vi-VN')} MLC
+                    <Coins className="h-3.5 w-3.5" /> +{formatNumber(blitzClaimedResult.awarded_mlc)} MLC
                   </span>
                   {blitzClaimedResult.awarded_mld > 0 && (
                     <span className="inline-flex items-center gap-1 font-mono font-extrabold text-sky-600 dark:text-sky-400">
@@ -580,13 +581,13 @@ export const EventMinigamesHub: React.FC = () => {
               <div className="rounded-xl border border-line bg-surface-muted/40 px-3 py-1.5 text-center">
                 <p className="text-[10px] text-ink-muted">Chiến binh tham gia</p>
                 <p className="font-mono font-bold text-ink">
-                  {(boss?.total_participants ?? 0).toLocaleString('vi-VN')}
+                  {formatNumber(boss?.total_participants)}
                 </p>
               </div>
               <div className="rounded-xl border border-line bg-surface-muted/40 px-3 py-1.5 text-center">
                 <p className="text-[10px] text-ink-muted">Sát thương của bạn</p>
                 <p className="font-mono font-bold text-rose-600 dark:text-rose-400">
-                  {(boss?.my_damage ?? 0).toLocaleString('vi-VN')}
+                  {formatNumber(boss?.my_damage)}
                 </p>
               </div>
             </div>
@@ -599,8 +600,8 @@ export const EventMinigamesHub: React.FC = () => {
                 <Shield className="h-4 w-4" /> Sinh lực Boss (HP)
               </span>
               <span className="font-mono font-extrabold tabular-nums text-ink">
-                {(boss?.hp_current ?? 0).toLocaleString('vi-VN')} /{' '}
-                {(boss?.hp_max ?? 100000).toLocaleString('vi-VN')} ({bossHpPct.toFixed(1)}%)
+                {formatNumber(boss?.hp_current)} /{' '}
+                {formatNumber(boss?.hp_max, 100000)} ({bossHpPct.toFixed(1)}%)
               </span>
             </div>
             <div className="h-4 w-full overflow-hidden rounded-full bg-surface-muted p-0.5">
@@ -615,7 +616,7 @@ export const EventMinigamesHub: React.FC = () => {
                 Phần thưởng hạ Boss:{' '}
                 <strong>
                   {boss?.reward_chest_name || 'Rương Chiến Lợi Phẩm Boss'} +{' '}
-                  {(boss?.reward_mlc ?? 500).toLocaleString('vi-VN')} MLC · {boss?.reward_mld ?? 5} MLD
+                  {formatNumber(boss?.reward_mlc, 500)} MLC · {formatNumber(boss?.reward_mld, 5)} MLD
                 </strong>
               </span>
               <span className="font-mono text-ink-muted">
@@ -628,7 +629,7 @@ export const EventMinigamesHub: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-amber-500/10 px-3.5 py-2.5 text-xs">
               <span className="font-bold text-ink">
                 {lastBossHit.critical ? '⚡ Đòn Chí Mạng! ' : '⚔️ Trúng đích! '}
-                Gây -{lastBossHit.damage.toLocaleString('vi-VN')} HP cho Boss
+                Gây -{formatNumber(lastBossHit.damage)} HP cho Boss
               </span>
               <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
                 +{lastBossHit.mlc} MLC{lastBossHit.mld > 0 ? ` · +${lastBossHit.mld} MLD` : ''}
@@ -711,7 +712,7 @@ export const EventMinigamesHub: React.FC = () => {
                       </div>
                     </div>
                     <span className="shrink-0 font-mono font-bold text-rose-600 dark:text-rose-400">
-                      {row.damage.toLocaleString('vi-VN')} DMG
+                      {formatNumber(row.damage)} DMG
                     </span>
                   </div>
                 ))}

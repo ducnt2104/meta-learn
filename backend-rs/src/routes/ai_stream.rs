@@ -435,7 +435,7 @@ pub async fn stream_explain_wrong_inner(
     let (base_prompt, fallback) = build_explain_wrong_prompt_and_fallback(&req);
     let subject = req.subject.clone();
 
-    let (tx, rx) = mpsc::channel::<Result<SseEvent, Infallible>>(128);
+    let (tx, rx) = mpsc::channel::<Result<SseEvent, Infallible>>(512);
 
     tokio::spawn(async move {
         let started = Instant::now();
@@ -521,7 +521,10 @@ pub async fn stream_explain_wrong_inner(
                             return false;
                         }
                         let ev = sse_json_event("chunk", &json!({ "delta": delta }));
-                        tx_chunk.try_send(Ok(ev)).is_ok()
+                        !matches!(
+                            tx_chunk.try_send(Ok(ev)),
+                            Err(mpsc::error::TrySendError::Closed(_))
+                        )
                     },
                 )
                 .await;
@@ -546,7 +549,13 @@ pub async fn stream_explain_wrong_inner(
                     }
                     break;
                 }
-                Err(_) => {
+                Err(err) => {
+                    tracing::warn!(
+                        attempt = attempt_idx,
+                        is_follow_up,
+                        error = %err,
+                        "explain_wrong_answer_stream Gemini SSE failed; using fallback"
+                    );
                     had_error = accumulated.trim().is_empty();
                     break;
                 }
@@ -716,7 +725,7 @@ pub async fn ai_enrich_exam_stream(
         ));
     }
 
-    let (tx, rx) = mpsc::channel::<Result<SseEvent, Infallible>>(128);
+    let (tx, rx) = mpsc::channel::<Result<SseEvent, Infallible>>(512);
     let subject = req.metadata.subject.clone().unwrap_or_default();
     let grade = req.metadata.grade_level.clone().unwrap_or_default();
     let force = req.force;
@@ -810,7 +819,8 @@ pub async fn ai_enrich_exam_stream(
         }
 
         // Phase 2: Stream remaining misses in small batches of 4 via ModelTier::Fast
-        if !uncached.is_empty() && state.gemini.summary().await.healthy > 0 {
+        let pool_summary = state.gemini.summary().await;
+        if !uncached.is_empty() && pool_summary.healthy > 0 {
             let sys_prompt = "Bạn là chuyên gia sư phạm đề thi GDPT 2018 của MetaLearn AI. \
                 QUY TẮC: Không sửa đề bài gốc. Sinh lời giải chi tiết rõ ràng bằng tiếng Việt (dùng LaTeX $...$ nếu có công thức), \
                 gợi ý Socratic ngắn (`hint`), `topic_tag`, `cognitive_level` (`REMEMBER|UNDERSTAND|APPLY|HIGH_APPLY`), \
@@ -961,10 +971,21 @@ pub async fn ai_enrich_exam_stream(
                 }
             }
         } else if !uncached.is_empty() {
+            tracing::warn!(
+                total = pool_summary.total,
+                cooldown = pool_summary.cooldown,
+                dead = pool_summary.dead,
+                "ai_enrich_exam_stream skipped uncached items: no healthy Gemini key"
+            );
+            let warn_msg = if pool_summary.total == 0 {
+                "Chưa cấu hình GEMINI_API_KEYS trên máy chủ. Vui lòng thêm khóa Gemini trong trang Quản trị."
+            } else {
+                "Các khóa Gemini AI hiện đang tạm nghỉ hoặc lỗi xác thực. Vui lòng kiểm tra trong trang Quản trị."
+            };
             let _ = tx
                 .send(Ok(sse_json_event(
                     "warning",
-                    &json!({ "message": "Hệ thống AI đang tạm bận. Vui lòng thử lại sau ít phút." }),
+                    &json!({ "message": warn_msg }),
                 )))
                 .await;
         }
@@ -1087,7 +1108,8 @@ pub async fn socratic_hint_stream(
                     )))
                     .await;
             }
-            Err(_) => {
+            Err(err) => {
+                tracing::warn!(step, error = %err, "socratic_hint_stream Gemini SSE failed; using fallback");
                 let fallback = match step {
                     1 => "Hãy đọc lại đề và gạch chân 2-3 dữ kiện quan trọng nhất. Theo bạn, bài toán này đang kiểm tra khái niệm hoặc định luật cốt lõi nào?",
                     2 => "Hãy viết ra công thức hoặc quy tắc liên hệ giữa đại lượng đã cho và đại lượng cần tìm, sau đó kiểm tra đơn vị và điều kiện áp dụng nhé.",
@@ -1255,7 +1277,8 @@ pub async fn ocr_fix_stream(
                     )))
                     .await;
             }
-            Err(_) => {
+            Err(err) => {
+                tracing::warn!(tier = tier_label, error = %err, "ocr_fix_stream Gemini SSE failed; using passthrough fallback");
                 // Safe non-destructive fallback: return original OCR text cleanly
                 let _ = tx
                     .send(Ok(sse_json_event(
@@ -1576,8 +1599,21 @@ pub async fn parse_exam_file_v2_stream(
                     )))
                     .await;
 
-                if state.gemini.summary().await.healthy == 0 {
-                    ai_warnings.push("AI chưa sẵn sàng — giữ nguyên kết quả trích xuất cục bộ.".to_string());
+                let pool_summary = state.gemini.summary().await;
+                if pool_summary.healthy == 0 {
+                    tracing::warn!(
+                        chunk = idx + 1,
+                        total = pool_summary.total,
+                        cooldown = pool_summary.cooldown,
+                        dead = pool_summary.dead,
+                        "parse_exam_file_v2_stream AI chunk skipped: no healthy Gemini key"
+                    );
+                    let msg = if pool_summary.total == 0 {
+                        "Chưa cấu hình GEMINI_API_KEYS — giữ nguyên kết quả trích xuất cục bộ."
+                    } else {
+                        "Các khóa Gemini AI hiện chưa sẵn sàng (tạm nghỉ hoặc lỗi xác thực) — giữ nguyên kết quả trích xuất cục bộ."
+                    };
+                    ai_warnings.push(msg.to_string());
                     break;
                 }
 

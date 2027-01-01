@@ -1,6 +1,8 @@
 import type { CurriculumLesson } from './types';
+import { TIN_HOC_IMPORT_LESSONS } from './tinHocImport';
 
 export const TIN_HOC_LESSONS: CurriculumLesson[] = [
+  ...TIN_HOC_IMPORT_LESSONS,
   {
     id: 'cur-tinhoc-10-nhi-phan-cong-logic-kien-truc',
     subject: 'tin_hoc',

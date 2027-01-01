@@ -424,9 +424,22 @@ export function SubmissionReviewModal({
                   compact
                 />
               )}
-              {orderedAndFiltered.map((q) => {
+              {orderedAndFiltered.map((q, listIdx) => {
                 const qt = q.question_type || 'MCQ_SINGLE';
                 const opts = q.options || [];
+                const qPassages =
+                  ((data as unknown as { passages?: Array<{ id: string; title?: string; content: string }> })
+                    ?.passages) || [];
+                const qPassageId = (q as unknown as { passage_id?: string | null }).passage_id || null;
+                const prevPassageId =
+                  listIdx > 0
+                    ? (orderedAndFiltered[listIdx - 1] as unknown as { passage_id?: string | null })
+                        .passage_id || null
+                    : null;
+                const reviewPassageObj =
+                  qPassageId && qPassageId !== prevPassageId
+                    ? qPassages.find((p) => p.id === qPassageId) || null
+                    : null;
                 const displayNum = q.display_question_number ?? q.question_index + 1;
                 const origNum = q.orig_question_number ?? displayNum;
                 const primaryNum = viewMode === 'original' && isShuffled ? origNum : displayNum;
@@ -494,14 +507,26 @@ export function SubmissionReviewModal({
                   : formatReviewAnswer(q.correct_answer, q.options);
 
                 return (
-                  <div
-                    key={`${q.question_id}-${q.question_index}`}
-                    className={`rounded-xl border p-4 ${
-                      q.is_correct
-                        ? 'border-emerald-500/35 bg-emerald-500/5'
-                        : 'border-rose-500/35 bg-rose-500/5'
-                    }`}
-                  >
+                  <div key={`${q.question_id}-${q.question_index}`} className="space-y-2">
+                    {reviewPassageObj && (
+                      <div className="rounded-xl border border-indigo-300/60 bg-indigo-50/40 p-3.5 text-xs dark:border-indigo-800/50 dark:bg-indigo-950/25">
+                        <p className="mb-1.5 font-semibold text-indigo-800 dark:text-indigo-200">
+                          {reviewPassageObj.title || 'Ngữ liệu đọc hiểu'}
+                        </p>
+                        <MathText
+                          text={reviewPassageObj.content}
+                          block
+                          className="text-xs leading-relaxed text-ink"
+                        />
+                      </div>
+                    )}
+                    <div
+                      className={`rounded-xl border p-4 ${
+                        q.is_correct
+                          ? 'border-emerald-500/35 bg-emerald-500/5'
+                          : 'border-rose-500/35 bg-rose-500/5'
+                      }`}
+                    >
                     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded bg-ink px-2 py-0.5 font-mono text-[11px] font-bold text-ink-inverse">
@@ -645,6 +670,7 @@ export function SubmissionReviewModal({
                         compact
                       />
                     )}
+                    </div>
                   </div>
                 );
               })}

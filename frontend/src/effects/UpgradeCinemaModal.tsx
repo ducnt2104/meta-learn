@@ -5,6 +5,7 @@ import {
   getV7TierLabel,
   type WasmParticleBurstEngineLike,
 } from '@/lib/wasm';
+import { formatNumber } from '@/lib/format';
 import { playSfx, type SfxEventName } from './soundEngine';
 
 export interface UpgradeCinemaProps {
@@ -572,12 +573,12 @@ export const UpgradeCinemaModal: React.FC<UpgradeCinemaProps> = ({
             <div className="flex items-center justify-center gap-3 pt-1 text-xs font-semibold text-white/80">
               {costMlc > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-1 text-amber-200">
-                  <Coins className="h-3.5 w-3.5" />-{costMlc.toLocaleString('vi-VN')} MLC
+                  <Coins className="h-3.5 w-3.5" />-{formatNumber(costMlc)} MLC
                 </span>
               )}
               {costMld > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-1 text-sky-200">
-                  <Gem className="h-3.5 w-3.5" />-{costMld.toLocaleString('vi-VN')} MLD
+                  <Gem className="h-3.5 w-3.5" />-{formatNumber(costMld)} MLD
                 </span>
               )}
             </div>
@@ -601,12 +602,12 @@ export const UpgradeCinemaModal: React.FC<UpgradeCinemaProps> = ({
               </span>
               {costMlc > 0 && (
                 <span className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-2.5 py-1 text-amber-200">
-                  {costMlc.toLocaleString('vi-VN')} MLC
+                  {formatNumber(costMlc)} MLC
                 </span>
               )}
               {costMld > 0 && (
                 <span className="rounded-lg border border-sky-400/25 bg-sky-500/10 px-2.5 py-1 text-sky-200">
-                  {costMld.toLocaleString('vi-VN')} MLD
+                  {formatNumber(costMld)} MLD
                 </span>
               )}
             </div>

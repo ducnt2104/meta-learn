@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Award,
+  BookmarkPlus,
   CheckCircle2,
   Coins,
   Layers,
@@ -11,14 +12,161 @@ import {
   XCircle,
 } from 'lucide-react';
 import { MathText } from '@/components/MathText';
+import { useAuth } from '@/contexts/AuthContext';
+import { useEconomy } from '@/contexts/EconomyContext';
+import { useToast } from '@/contexts/ToastContext';
+import { saveManualMistake } from '@/lib/api';
 import {
   completeCurriculumLesson,
   type CompleteCurriculumLessonResponse,
   type CurriculumLessonProgressRecord,
 } from '@/lib/apiV7Learning';
-import { useEconomy } from '@/contexts/EconomyContext';
-import { useToast } from '@/contexts/ToastContext';
 import type { ActiveRecallCard, CheckpointQuestion } from '@/curriculum/types';
+
+export interface ShuffledSingleChoice {
+  options: string[];
+  optionExplanations: string[];
+  answerIndex: number;
+  /** Maps displayed option index -> original option index */
+  displayToOriginal: number[];
+}
+
+export interface LessonCheckpointMistake {
+  key: string;
+  lessonId: string;
+  lessonTitle: string;
+  subjectLabel: string;
+  grade: number;
+  checkpointId: string;
+  kind: CheckpointQuestion['kind'];
+  question: string;
+  correctSummary: string;
+  explanation: string;
+  recordedAt: string;
+}
+
+const LESSON_MISTAKES_STORAGE_KEY = 'metalearn_lesson_mistakes_v1';
+
+function hashSeed(seed: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function createSeededRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Deterministically shuffle `single_choice` options & aligned `optionExplanations`
+ * using a stable seed from `lessonId + checkpoint.id` to eliminate option-A position bias.
+ */
+export function shuffleSingleChoiceDeterministic(
+  lessonId: string,
+  checkpoint: Extract<CheckpointQuestion, { kind: 'single_choice' }>
+): ShuffledSingleChoice {
+  const count = checkpoint.options.length;
+  const indices = Array.from({ length: count }, (_, idx) => idx);
+  if (count > 1) {
+    const rng = createSeededRng(hashSeed(`${lessonId}::${checkpoint.id}`));
+    for (let i = count - 1; i > 0; i -= 1) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = indices[i];
+      indices[i] = indices[j];
+      indices[j] = tmp;
+    }
+  }
+
+  const options = indices.map((origIdx) => checkpoint.options[origIdx]);
+  const optionExplanations = indices.map(
+    (origIdx) => checkpoint.optionExplanations[origIdx] ?? ''
+  );
+  const mappedAnswer = indices.indexOf(checkpoint.answerIndex);
+
+  return {
+    options,
+    optionExplanations,
+    answerIndex: mappedAnswer >= 0 ? mappedAnswer : 0,
+    displayToOriginal: indices,
+  };
+}
+
+function shuffleMatchingRightDeterministic(
+  lessonId: string,
+  checkpoint: Extract<CheckpointQuestion, { kind: 'matching' }>
+): Array<{ idx: number; text: string }> {
+  const arr = checkpoint.pairs.map((p, idx) => ({ idx, text: p.right }));
+  if (arr.length <= 1) return arr;
+
+  const rng = createSeededRng(hashSeed(`${lessonId}::${checkpoint.id}::matching`));
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+
+  // Ensure matching column is never presented in identical unshuffled order
+  if (arr.every((item, i) => item.idx === i)) {
+    const first = arr.shift()!;
+    arr.push(first);
+  }
+  return arr;
+}
+
+export function getSavedLessonMistakes(lessonId?: string): LessonCheckpointMistake[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LESSON_MISTAKES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const items = parsed.filter(
+      (x): x is LessonCheckpointMistake =>
+        Boolean(x && typeof x === 'object' && typeof (x as LessonCheckpointMistake).lessonId === 'string')
+    );
+    return lessonId ? items.filter((item) => item.lessonId === lessonId) : items;
+  } catch {
+    return [];
+  }
+}
+
+export function saveLessonCheckpointMistakes(
+  lessonId: string,
+  mistakesForLesson: LessonCheckpointMistake[]
+): LessonCheckpointMistake[] {
+  if (typeof window === 'undefined') return mistakesForLesson;
+  try {
+    const existing = getSavedLessonMistakes().filter((item) => item.lessonId !== lessonId);
+    const next = [...mistakesForLesson, ...existing].slice(0, 120);
+    window.localStorage.setItem(LESSON_MISTAKES_STORAGE_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return mistakesForLesson;
+  }
+}
+
+export function removeSavedLessonMistake(lessonId: string, checkpointId: string): LessonCheckpointMistake[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const next = getSavedLessonMistakes().filter(
+      (item) => !(item.lessonId === lessonId && item.checkpointId === checkpointId)
+    );
+    window.localStorage.setItem(LESSON_MISTAKES_STORAGE_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return [];
+  }
+}
 
 function normalizeShortAnswer(s: string): string {
   return s
@@ -30,13 +178,15 @@ function normalizeShortAnswer(s: string): string {
 
 function evaluateCheckpointQuestion(
   q: CheckpointQuestion,
+  shuffledSingle: ShuffledSingleChoice | undefined,
   singleAns: number | undefined,
   tfAns: Record<number, boolean> | undefined,
   shortAns: string | undefined,
   matchAns: Record<number, number> | undefined
 ): boolean {
   if (q.kind === 'single_choice') {
-    return singleAns === q.answerIndex;
+    const expectedIdx = shuffledSingle ? shuffledSingle.answerIndex : q.answerIndex;
+    return singleAns === expectedIdx;
   }
   if (q.kind === 'true_false_4') {
     if (!tfAns) return false;
@@ -54,19 +204,61 @@ function evaluateCheckpointQuestion(
   return false;
 }
 
+function summarizeCheckpointCorrection(
+  q: CheckpointQuestion,
+  shuffledSingle: ShuffledSingleChoice | undefined
+): { correctSummary: string; explanation: string } {
+  if (q.kind === 'single_choice') {
+    const opts = shuffledSingle ? shuffledSingle.options : q.options;
+    const exps = shuffledSingle ? shuffledSingle.optionExplanations : q.optionExplanations;
+    const ansIdx = shuffledSingle ? shuffledSingle.answerIndex : q.answerIndex;
+    return {
+      correctSummary: opts[ansIdx] || '',
+      explanation: exps[ansIdx] || '',
+    };
+  }
+  if (q.kind === 'true_false_4') {
+    return {
+      correctSummary: q.statements
+        .map((st) => `${st.label}) ${st.isTrue ? 'Đúng' : 'Sai'}`)
+        .join(' · '),
+      explanation: q.statements.map((st) => `${st.label}) ${st.explanation}`).join(' '),
+    };
+  }
+  if (q.kind === 'short_answer') {
+    return {
+      correctSummary: `${q.acceptedAnswers.join(' / ')}${q.unit ? ` ${q.unit}` : ''}`,
+      explanation: q.explanation,
+    };
+  }
+  return {
+    correctSummary: q.pairs.map((p) => `${p.left} → ${p.right}`).join('; '),
+    explanation: q.explanation,
+  };
+}
+
 interface InteractiveCheckpointDeckProps {
   lessonId: string;
+  lessonTitle?: string;
+  subjectLabel?: string;
+  grade?: number;
   checkpoints: CheckpointQuestion[];
   flashcards: ActiveRecallCard[];
   onProgressUpdated?: (rec: CurriculumLessonProgressRecord) => void;
+  onMistakesUpdated?: (mistakes: LessonCheckpointMistake[]) => void;
 }
 
 export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps> = ({
   lessonId,
+  lessonTitle = '',
+  subjectLabel = 'Tự học',
+  grade = 10,
   checkpoints,
   flashcards,
   onProgressUpdated,
+  onMistakesUpdated,
 }) => {
+  const { isAuthenticated } = useAuth();
   const { syncNow } = useEconomy();
   const toast = useToast();
 
@@ -78,6 +270,8 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
   const [matchPickLeft, setMatchPickLeft] = useState<Record<string, number | null>>({});
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [savingMistakeId, setSavingMistakeId] = useState<string | null>(null);
+  const [savedToCloudIds, setSavedToCloudIds] = useState<Record<string, boolean>>({});
   const [result, setResult] = useState<CompleteCurriculumLessonResponse | null>(null);
 
   // Active Recall Flashcards state
@@ -86,33 +280,64 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
   const [rememberedIds, setRememberedIds] = useState<string[]>([]);
   const [reviewIds, setReviewIds] = useState<string[]>([]);
 
+  // Deterministically shuffle single_choice options & aligned explanations per lessonId + checkpoint.id
+  const shuffledSingleMap = useMemo(() => {
+    const map: Record<string, ShuffledSingleChoice> = {};
+    for (const q of checkpoints) {
+      if (q.kind === 'single_choice') {
+        map[q.id] = shuffleSingleChoiceDeterministic(lessonId, q);
+      }
+    }
+    return map;
+  }, [lessonId, checkpoints]);
+
   const matchingShuffledRight = useMemo(() => {
     const map: Record<string, Array<{ idx: number; text: string }>> = {};
     for (const q of checkpoints) {
       if (q.kind === 'matching') {
-        const arr = q.pairs.map((p, idx) => ({ idx, text: p.right }));
-        map[q.id] = arr.length > 1 ? [...arr.slice(1), arr[0]] : arr;
+        map[q.id] = shuffleMatchingRightDeterministic(lessonId, q);
       }
     }
     return map;
-  }, [checkpoints]);
+  }, [lessonId, checkpoints]);
 
   const handleSubmitCheckpoints = async () => {
     const total = Math.max(1, checkpoints.length);
     let correct = 0;
+    const missedItems: LessonCheckpointMistake[] = [];
+
     for (const q of checkpoints) {
-      if (
-        evaluateCheckpointQuestion(
-          q,
-          singleAnswers[q.id],
-          tfAnswers[q.id],
-          shortAnswers[q.id],
-          matchAnswers[q.id]
-        )
-      ) {
+      const ok = evaluateCheckpointQuestion(
+        q,
+        shuffledSingleMap[q.id],
+        singleAnswers[q.id],
+        tfAnswers[q.id],
+        shortAnswers[q.id],
+        matchAnswers[q.id]
+      );
+      if (ok) {
         correct += 1;
+      } else {
+        const summary = summarizeCheckpointCorrection(q, shuffledSingleMap[q.id]);
+        missedItems.push({
+          key: `${lessonId}::${q.id}`,
+          lessonId,
+          lessonTitle: lessonTitle || lessonId,
+          subjectLabel,
+          grade,
+          checkpointId: q.id,
+          kind: q.kind,
+          question: q.question,
+          correctSummary: summary.correctSummary,
+          explanation: summary.explanation,
+          recordedAt: new Date().toISOString(),
+        });
       }
     }
+
+    saveLessonCheckpointMistakes(lessonId, missedItems);
+    onMistakesUpdated?.(missedItems);
+
     const scorePct = Math.round((correct / total) * 100);
     setSubmitted(true);
     setSubmitting(true);
@@ -152,6 +377,31 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
     }
   };
 
+  const handleSyncSingleMistakeToNotebook = async (q: CheckpointQuestion) => {
+    if (!isAuthenticated) {
+      toast.info('Câu sai đã được lưu trong mục Ôn lỗi sai của bài học. Đăng nhập để đồng bộ lên Sổ tay chung.');
+      return;
+    }
+    setSavingMistakeId(q.id);
+    try {
+      const summary = summarizeCheckpointCorrection(q, shuffledSingleMap[q.id]);
+      await saveManualMistake({
+        subject: subjectLabel,
+        topic: lessonTitle || 'Bài học Góc Học Tập',
+        topic_tag: `Lớp ${grade}`,
+        question_content: q.question,
+        correct_answer_display: summary.correctSummary,
+        explanation_snapshot: summary.explanation,
+      });
+      setSavedToCloudIds((prev) => ({ ...prev, [q.id]: true }));
+      toast.success('Đã lưu câu này vào Sổ tay Lỗi sai để nhắc ôn định kỳ!');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Chưa thể lưu vào Sổ tay Lỗi sai lúc này.');
+    } finally {
+      setSavingMistakeId(null);
+    }
+  };
+
   const resetCheckpoints = () => {
     setSingleAnswers({});
     setTfAnswers({});
@@ -182,13 +432,13 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
       {/* PART A: INTERACTIVE CHECKPOINTS */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h2 className="flex items-center gap-2 text-lg font-extrabold text-ink">
-              <Trophy className="h-5 w-5 text-amber-500" />
-              Trạm Kiểm Tra Nhanh ({checkpoints.length} câu)
+              <Trophy className="h-5 w-5 shrink-0 text-amber-500" />
+              <span>Trạm Kiểm Tra Nhanh ({checkpoints.length} câu)</span>
             </h2>
             <p className="text-xs text-ink-muted">
-              Đạt từ <strong>70% trở lên</strong> để đánh dấu Hoàn thành bài học và nhận thưởng lần đầu (+45 MLC · +60 XP).
+              Đạt từ <strong>70% trở lên</strong> để hoàn thành bài học và nhận thưởng lần đầu (+45 MLC · +60 XP). Các câu làm nhầm sẽ tự động hiện trong mục Ôn lỗi sai.
             </p>
           </div>
           {submitted && (
@@ -204,10 +454,12 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
 
         <div className="space-y-4">
           {checkpoints.map((q, qIdx) => {
+            const shuffledSingle = q.kind === 'single_choice' ? shuffledSingleMap[q.id] : undefined;
             const isCorrect =
               submitted &&
               evaluateCheckpointQuestion(
                 q,
+                shuffledSingle,
                 singleAnswers[q.id],
                 tfAnswers[q.id],
                 shortAnswers[q.id],
@@ -217,7 +469,7 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
             return (
               <div
                 key={q.id}
-                className={`card space-y-3 p-4 sm:p-5 ${
+                className={`card min-w-0 space-y-3 p-4 sm:p-5 ${
                   submitted
                     ? isCorrect
                       ? 'border-emerald-500/50 bg-emerald-500/5'
@@ -237,21 +489,38 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
                       : 'Ghép cặp'}
                   </span>
                   {submitted && (
-                    <span
-                      className={`inline-flex items-center gap-1 text-xs font-bold ${
-                        isCorrect ? 'text-emerald-600' : 'text-rose-600'
-                      }`}
-                    >
-                      {isCorrect ? (
-                        <>
-                          <CheckCircle2 className="h-4 w-4" /> Chính xác
-                        </>
-                      ) : (
-                        <>
-                          <XCircle className="h-4 w-4" /> Chưa chính xác
-                        </>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 text-xs font-bold ${
+                          isCorrect ? 'text-emerald-600' : 'text-rose-600'
+                        }`}
+                      >
+                        {isCorrect ? (
+                          <>
+                            <CheckCircle2 className="h-4 w-4" /> Chính xác
+                          </>
+                        ) : (
+                          <>
+                            <XCircle className="h-4 w-4" /> Chưa chính xác
+                          </>
+                        )}
+                      </span>
+                      {!isCorrect && (
+                        <button
+                          type="button"
+                          disabled={savingMistakeId === q.id || savedToCloudIds[q.id]}
+                          onClick={() => void handleSyncSingleMistakeToNotebook(q)}
+                          className="btn-secondary min-h-[32px] px-2.5 text-[11px]"
+                        >
+                          <BookmarkPlus className="h-3.5 w-3.5 text-accent-600" />
+                          {savedToCloudIds[q.id]
+                            ? 'Đã lưu Sổ tay'
+                            : savingMistakeId === q.id
+                            ? 'Đang lưu...'
+                            : 'Lưu Sổ tay lỗi sai'}
+                        </button>
                       )}
-                    </span>
+                    </div>
                   )}
                 </div>
 
@@ -259,13 +528,13 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
                   <MathText text={q.question} block />
                 </div>
 
-                {/* 1. Single Choice */}
-                {q.kind === 'single_choice' && (
+                {/* 1. Single Choice (Deterministically Shuffled) */}
+                {q.kind === 'single_choice' && shuffledSingle && (
                   <div className="space-y-2">
-                    {q.options.map((opt, optIdx) => {
+                    {shuffledSingle.options.map((opt, optIdx) => {
                       const picked = singleAnswers[q.id] === optIdx;
-                      const isRightOpt = optIdx === q.answerIndex;
-                      const explanation = q.optionExplanations[optIdx];
+                      const isRightOpt = optIdx === shuffledSingle.answerIndex;
+                      const explanation = shuffledSingle.optionExplanations[optIdx];
                       return (
                         <div key={optIdx} className="space-y-1">
                           <button
@@ -410,8 +679,8 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
                     <p className="text-[11px] text-ink-muted">
                       Chọn 1 mục cột trái rồi bấm mục tương ứng ở cột phải để ghép đôi.
                     </p>
-                    <div className="grid gap-2.5 sm:grid-cols-2">
-                      <div className="space-y-1.5">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div className="min-w-0 space-y-1.5">
                         {q.pairs.map((p, idx) => {
                           const assigned = matchAnswers[q.id]?.[idx];
                           const isPick = matchPickLeft[q.id] === idx;
@@ -429,11 +698,11 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
                                   : 'border-line bg-surface'
                               }`}
                             >
-                              <span className="font-semibold text-ink">
+                              <span className="min-w-0 flex-1 font-semibold text-ink">
                                 <MathText text={p.left} />
                               </span>
                               {assigned !== undefined && (
-                                <span className="rounded-full bg-accent-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                                <span className="shrink-0 rounded-full bg-accent-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
                                   #{assigned + 1}
                                 </span>
                               )}
@@ -441,7 +710,7 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
                           );
                         })}
                       </div>
-                      <div className="space-y-1.5">
+                      <div className="min-w-0 space-y-1.5">
                         {(matchingShuffledRight[q.id] || []).map((r) => (
                           <button
                             key={r.idx}
@@ -458,10 +727,10 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
                             }}
                             className="flex min-h-[44px] w-full items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-left text-xs hover:border-accent-500"
                           >
-                            <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink-muted">
+                            <span className="shrink-0 rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink-muted">
                               #{r.idx + 1}
                             </span>
-                            <span className="text-ink-secondary">
+                            <span className="min-w-0 flex-1 text-ink-secondary">
                               <MathText text={r.text} />
                             </span>
                           </button>
@@ -492,7 +761,13 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
                 }`}
               >
                 <Award className="h-4 w-4" />
-                Kết quả: {result.score_pct}% ({result.status === 'mastered' ? 'Đạt Xuất sắc' : result.passed ? 'Hoàn thành' : 'Chưa đạt 70%'})
+                Kết quả: {result.score_pct}% (
+                {result.status === 'mastered'
+                  ? 'Đạt Xuất sắc'
+                  : result.passed
+                  ? 'Hoàn thành'
+                  : 'Chưa đạt 70%'}
+                )
               </span>
               {(result.mlc_awarded > 0 || result.xp_awarded > 0) && (
                 <span className="inline-flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
@@ -567,7 +842,7 @@ export const InteractiveCheckpointDeck: React.FC<InteractiveCheckpointDeckProps>
           </button>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => markFlashcard('review')}

@@ -27,7 +27,7 @@ import {
   getInbox,
   markMailRead,
 } from '@/lib/api';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber } from '@/lib/format';
 import type { MailRewards, UserMailView } from '@/types';
 
 type InboxFilter = 'all' | 'unclaimed' | 'unread';
@@ -401,7 +401,7 @@ export function InboxPage() {
                         {Boolean(selectedMail.rewards?.mlc && selectedMail.rewards.mlc > 0) && (
                           <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-surface px-3 py-1.5 font-mono font-bold text-amber-700 dark:text-amber-300">
                             <Coins className="h-4 w-4 text-amber-500" />
-                            +{selectedMail.rewards!.mlc!.toLocaleString('vi-VN')} MLC
+                            +{formatNumber(selectedMail.rewards?.mlc)} MLC
                           </span>
                         )}
                         {Boolean(selectedMail.rewards?.exp && selectedMail.rewards.exp > 0) && (

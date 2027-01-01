@@ -7,7 +7,8 @@ use crate::catalog_registry;
 use crate::catalog_v7_data;
 use crate::db_collections::ConsolidatedDbExt;
 use crate::economy_tx::{
-    build_wallet_ws_patch, get_wallet_hot, run_mlc_transaction_cached, MlcTxSpec,
+    build_wallet_ws_patch, get_wallet_hot, refresh_wallet_hot, run_mlc_transaction_cached,
+    run_mlc_transaction_with_wallet_cached, MlcTxSpec,
 };
 use crate::error::{AppError, AppResult};
 use crate::matching::normalize_vn;
@@ -20,7 +21,8 @@ use crate::realtime::RealtimeEvent;
 use crate::routes::chat::sanitize_chat_xss;
 use crate::routes::economy::{
     cosmetic_upgrade_cost, cosmetic_upgrade_direct_cost, current_cosmetic_tier,
-    upgrade_cosmetic_tier, UpgradeCosmeticRequest, V7_MAX_COSMETIC_TIER,
+    resolve_canonical_item_id, upgrade_cosmetic_tier, wallet_owns_item, UpgradeCosmeticRequest,
+    V7_MAX_COSMETIC_TIER,
 };
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
@@ -179,7 +181,7 @@ pub async fn shop_batch_buy(
 
         let cid = canonicalize_inventory_id(cat.id);
         if !is_stackable
-            && (catalog_registry::has_ownership(&wallet, cat.id, &overrides)
+            && (wallet_owns_item(&wallet, cat.id, &overrides)
                 || !seen_non_stackable.insert(cid))
         {
             continue;
@@ -262,9 +264,10 @@ pub async fn shop_batch_buy(
         .map(|s| format!("batch_buy:{}:{s}", auth.user.id))
         .unwrap_or_else(|| format!("batch_buy:{}:{}", auth.user.id, Uuid::new_v4()));
 
-    let outcome = run_mlc_transaction_cached(
+    let outcome = run_mlc_transaction_with_wallet_cached(
         &state,
         &db,
+        wallet,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
             idempotency_key: idemp,
@@ -341,41 +344,66 @@ pub async fn shop_batch_upgrade(
 
     let _guard = state.lock_user(&auth.user.id).await;
     let db = state.db.get().await?;
-    let wallet = get_wallet_hot(&state, &db, &auth.user.id).await?;
+    let mut wallet = get_wallet_hot(&state, &db, &auth.user.id).await?;
     let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
+
+    // Self-heal stale L1 wallet cache before ever rejecting an owned item in batch upgrade
+    let missing_in_hot = req.item_ids.iter().any(|raw| {
+        let trimmed = raw.trim();
+        !trimmed.is_empty() && !wallet_owns_item(&wallet, trimmed, &overrides)
+    });
+    if missing_in_hot {
+        wallet = refresh_wallet_hot(&state, &db, &auth.user.id).await?;
+    }
 
     let mut total_mlc = 0_i64;
     let mut total_mld = 0_i64;
     let mut upgrades: Vec<(String, u8)> = Vec::new();
+    let mut backfill_keys: Vec<String> = Vec::new();
     let mut upgraded_rows: Vec<serde_json::Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for raw in &req.item_ids {
         let trimmed = raw.trim();
-        let cid = canonicalize_inventory_id(trimmed);
+        let canonical = resolve_canonical_item_id(trimmed);
+        let eff_id = if canonical.is_empty() {
+            trimmed
+        } else {
+            canonical.as_str()
+        };
+        let cid = canonicalize_inventory_id(eff_id);
         if cid.is_empty() || !seen.insert(cid) {
             continue;
         }
-        if !catalog_registry::has_ownership(&wallet, trimmed, &overrides) {
+        if !wallet_owns_item(&wallet, eff_id, &overrides) {
             return Err(AppError::item_not_owned(
-                trimmed.to_string(),
-                format!("Bạn chưa sở hữu vật phẩm '{trimmed}' nên không thể tiến hóa."),
+                eff_id.to_string(),
+                format!("Bạn chưa sở hữu vật phẩm '{eff_id}' nên không thể tiến hóa."),
             ));
         }
-        let cur = current_cosmetic_tier(&wallet, trimmed);
+        if !catalog_registry::wallet_explicitly_lists_item(&wallet.owned_items, eff_id) {
+            for k in catalog_registry::canonical_keys_for_raw_id(eff_id) {
+                if !backfill_keys.contains(&k) {
+                    backfill_keys.push(k);
+                }
+            }
+        }
+        let cur = current_cosmetic_tier(&wallet, eff_id);
         if cur >= V7_MAX_COSMETIC_TIER {
             continue;
         }
         let (next_tier, step_mlc, step_mld, _) = match req.target_tier {
-            Some(target) if target > cur => cosmetic_upgrade_direct_cost(cur, target.min(V7_MAX_COSMETIC_TIER))?,
+            Some(target) if target > cur => {
+                cosmetic_upgrade_direct_cost(cur, target.min(V7_MAX_COSMETIC_TIER))?
+            }
             Some(_) => continue,
             None => cosmetic_upgrade_cost(cur)?,
         };
         total_mlc = total_mlc.saturating_add(step_mlc);
         total_mld = total_mld.saturating_add(step_mld);
-        upgrades.push((trimmed.to_string(), next_tier));
+        upgrades.push((eff_id.to_string(), next_tier));
         upgraded_rows.push(json!({
-            "item_id": trimmed,
+            "item_id": eff_id,
             "from_tier": cur,
             "to_tier": next_tier,
             "mlc": step_mlc,
@@ -388,6 +416,9 @@ pub async fn shop_batch_upgrade(
             "MAX_TIER_REACHED",
             "Tất cả vật phẩm đã chọn đều đạt bậc mục tiêu hoặc tối đa (Bậc 7).",
         ));
+    }
+    if wallet.balance < total_mlc || wallet.mld_balance < total_mld {
+        wallet = refresh_wallet_hot(&state, &db, &auth.user.id).await?;
     }
     if wallet.balance < total_mlc {
         return Err(AppError::payment_required(
@@ -416,9 +447,10 @@ pub async fn shop_batch_upgrade(
         .map(|s| format!("batch_upg:{}:{s}", auth.user.id))
         .unwrap_or_else(|| format!("batch_upg:{}:{}", auth.user.id, Uuid::new_v4()));
 
-    let outcome = run_mlc_transaction_cached(
+    let outcome = run_mlc_transaction_with_wallet_cached(
         &state,
         &db,
+        wallet,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
             idempotency_key: idemp,
@@ -426,6 +458,7 @@ pub async fn shop_batch_upgrade(
             delta_mlc: -total_mlc,
             delta_mld: -total_mld,
             cosmetic_tier_upgrades: upgrades,
+            grant_items: backfill_keys,
             flow_type: Some("sink".to_string()),
             metadata: json!({
                 "items_count": upgraded_rows.len(),
@@ -516,7 +549,7 @@ fn evaluate_bundle_for_wallet(
             (iid.to_string(), "cosmetic".to_string(), 500, 0)
         };
         let owned = wallet
-            .map(|w| catalog_registry::has_ownership(w, iid, overrides))
+            .map(|w| wallet_owns_item(w, iid, overrides))
             .unwrap_or(false);
         orig_mlc += ind_mlc;
         orig_mld += ind_mld;
@@ -698,9 +731,10 @@ pub async fn buy_shop_bundle_v7(
         .map(|s| format!("bundle_buy:{}:{s}", auth.user.id))
         .unwrap_or_else(|| format!("bundle_buy:{}:{}:{}", auth.user.id, bundle.id, unowned_ids.len()));
 
-    let outcome = run_mlc_transaction_cached(
+    let outcome = run_mlc_transaction_with_wallet_cached(
         &state,
         &db,
+        wallet,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
             idempotency_key: idemp,
@@ -836,7 +870,7 @@ pub async fn get_shop_compendium(
     for it in all_static {
         let owned = wallet
             .as_ref()
-            .map(|w| catalog_registry::has_ownership(w, it.id, &overrides))
+            .map(|w| wallet_owns_item(w, it.id, &overrides))
             .unwrap_or(it.free);
         if owned {
             owned_count += 1;

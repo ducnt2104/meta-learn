@@ -22,6 +22,7 @@ import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
 import { playSfx } from '@/effects/soundEngine';
 import { api } from '@/lib/api';
+import { formatNumber } from '@/lib/format';
 import {
   acceptTradeOfferV7,
   buyMarketListingV7,
@@ -160,7 +161,7 @@ export const MarketplacePanel: React.FC = () => {
     if (selectedSellMeta) {
       if (sellPriceMlc > 0 && (sellPriceMlc < selectedSellMeta.floorMlc || sellPriceMlc > selectedSellMeta.ceilingMlc)) {
         toast.warning(
-          `Giá niêm yết phải nằm trong khung an toàn ${selectedSellMeta.floorMlc.toLocaleString('vi-VN')} – ${selectedSellMeta.ceilingMlc.toLocaleString('vi-VN')} MLC.`
+          `Giá niêm yết phải nằm trong khung an toàn ${formatNumber(selectedSellMeta.floorMlc)} – ${formatNumber(selectedSellMeta.ceilingMlc)} MLC.`
         );
         return;
       }
@@ -463,7 +464,7 @@ export const MarketplacePanel: React.FC = () => {
                         {l.price_mlc > 0 && (
                           <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
                             <Coins className="h-3.5 w-3.5" />
-                            {l.price_mlc.toLocaleString('vi-VN')} MLC
+                            {formatNumber(l.price_mlc)} MLC
                           </span>
                         )}
                         {l.price_mld > 0 && (
@@ -529,8 +530,8 @@ export const MarketplacePanel: React.FC = () => {
                           • {it.item_name || resolveCatalogDisplay(it.item_id).name} x{it.quantity}
                         </p>
                       ))}
-                      {t.offer_mlc > 0 && <p className="font-mono text-amber-600">+{t.offer_mlc.toLocaleString('vi-VN')} MLC</p>}
-                      {t.offer_mld > 0 && <p className="font-mono text-sky-600">+{t.offer_mld} MLD</p>}
+                      {t.offer_mlc > 0 && <p className="font-mono text-amber-600">+{formatNumber(t.offer_mlc)} MLC</p>}
+                      {t.offer_mld > 0 && <p className="font-mono text-sky-600">+{formatNumber(t.offer_mld)} MLD</p>}
                     </div>
                     <div className="rounded-lg bg-surface p-2">
                       <p className="text-[10px] font-bold text-rose-600">Bạn trao đổi</p>
@@ -539,8 +540,8 @@ export const MarketplacePanel: React.FC = () => {
                           • {it.item_name || resolveCatalogDisplay(it.item_id).name} x{it.quantity}
                         </p>
                       ))}
-                      {t.request_mlc > 0 && <p className="font-mono text-amber-600">{t.request_mlc.toLocaleString('vi-VN')} MLC</p>}
-                      {t.request_mld > 0 && <p className="font-mono text-sky-600">{t.request_mld} MLD</p>}
+                      {t.request_mlc > 0 && <p className="font-mono text-amber-600">{formatNumber(t.request_mlc)} MLC</p>}
+                      {t.request_mld > 0 && <p className="font-mono text-sky-600">{formatNumber(t.request_mld)} MLD</p>}
                       {t.request_items.length === 0 && t.request_mlc === 0 && t.request_mld === 0 && (
                         <p className="text-ink-muted">Quà tặng trực tiếp</p>
                       )}
@@ -593,8 +594,8 @@ export const MarketplacePanel: React.FC = () => {
                   </div>
                   <p className="text-ink-secondary">
                     Gửi: {t.offer_items.map((x) => x.item_name || x.item_id).join(', ') || 'Không có vật phẩm'}
-                    {t.offer_mlc > 0 ? ` · ${t.offer_mlc.toLocaleString('vi-VN')} MLC` : ''}
-                    {t.offer_mld > 0 ? ` · ${t.offer_mld} MLD` : ''}
+                    {t.offer_mlc > 0 ? ` · ${formatNumber(t.offer_mlc)} MLC` : ''}
+                    {t.offer_mld > 0 ? ` · ${formatNumber(t.offer_mld)} MLD` : ''}
                   </p>
                   <div className="flex justify-end">
                     <button
@@ -661,8 +662,8 @@ export const MarketplacePanel: React.FC = () => {
 
               {selectedSellMeta && (
                 <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11px] text-sky-800 dark:text-sky-200">
-                  Khung giá hợp lệ: <strong>{selectedSellMeta.floorMlc.toLocaleString('vi-VN')}</strong> –{' '}
-                  <strong>{selectedSellMeta.ceilingMlc.toLocaleString('vi-VN')} MLC</strong>
+                  Khung giá hợp lệ: <strong>{formatNumber(selectedSellMeta.floorMlc)}</strong> –{' '}
+                  <strong>{formatNumber(selectedSellMeta.ceilingMlc)} MLC</strong>
                 </div>
               )}
 
@@ -704,11 +705,11 @@ export const MarketplacePanel: React.FC = () => {
               <div className="rounded-xl border border-line bg-surface-muted/40 p-3 space-y-1">
                 <div className="flex justify-between">
                   <span className="text-ink-muted">Phí sàn ({feePercent}%):</span>
-                  <span className="font-mono font-bold text-rose-600">-{feePreviewMlc.toLocaleString('vi-VN')} MLC</span>
+                  <span className="font-mono font-bold text-rose-600">-{formatNumber(feePreviewMlc)} MLC</span>
                 </div>
                 <div className="flex justify-between font-bold text-ink">
                   <span>Thực nhận khi bán thành công:</span>
-                  <span className="font-mono text-emerald-600">{netReceiveMlc.toLocaleString('vi-VN')} MLC</span>
+                  <span className="font-mono text-emerald-600">{formatNumber(netReceiveMlc)} MLC</span>
                 </div>
               </div>
             </div>
@@ -876,14 +877,14 @@ export const MarketplacePanel: React.FC = () => {
               <p>
                 <strong>Bạn nhận:</strong>{' '}
                 {confirmAcceptTrade.offer_items.map((x) => `${x.item_name || x.item_id} x${x.quantity}`).join(', ') || 'Không có vật phẩm'}
-                {confirmAcceptTrade.offer_mlc > 0 ? ` + ${confirmAcceptTrade.offer_mlc.toLocaleString('vi-VN')} MLC` : ''}
-                {confirmAcceptTrade.offer_mld > 0 ? ` + ${confirmAcceptTrade.offer_mld} MLD` : ''}
+                {confirmAcceptTrade.offer_mlc > 0 ? ` + ${formatNumber(confirmAcceptTrade.offer_mlc)} MLC` : ''}
+                {confirmAcceptTrade.offer_mld > 0 ? ` + ${formatNumber(confirmAcceptTrade.offer_mld)} MLD` : ''}
               </p>
               <p>
                 <strong>Bạn gửi:</strong>{' '}
                 {confirmAcceptTrade.request_items.map((x) => `${x.item_name || x.item_id} x${x.quantity}`).join(', ') || 'Không có vật phẩm'}
-                {confirmAcceptTrade.request_mlc > 0 ? ` + ${confirmAcceptTrade.request_mlc.toLocaleString('vi-VN')} MLC` : ''}
-                {confirmAcceptTrade.request_mld > 0 ? ` + ${confirmAcceptTrade.request_mld} MLD` : ''}
+                {confirmAcceptTrade.request_mlc > 0 ? ` + ${formatNumber(confirmAcceptTrade.request_mlc)} MLC` : ''}
+                {confirmAcceptTrade.request_mld > 0 ? ` + ${formatNumber(confirmAcceptTrade.request_mld)} MLD` : ''}
               </p>
             </div>
 

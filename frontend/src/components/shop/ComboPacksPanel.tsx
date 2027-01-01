@@ -38,6 +38,7 @@ import {
   fetchShopCombosV6,
   purchaseShopComboV6,
 } from '@/lib/apiV6Shop';
+import { formatNumber } from '@/lib/format';
 
 const ComboFullScreenPreviewModal: React.FC<{
   combo: ThemeComboPack | null;
@@ -250,12 +251,12 @@ const ComboFullScreenPreviewModal: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface-muted/35 px-5 py-3.5">
           <div className="flex items-baseline gap-2">
             <span className="text-base font-extrabold text-ink tabular-nums">
-              {combo.price_mlc.toLocaleString('vi-VN')} MLC
-              {combo.price_mld > 0 ? ` + ${combo.price_mld} MLD` : ''}
+              {formatNumber(combo.price_mlc)} MLC
+              {combo.price_mld > 0 ? ` + ${formatNumber(combo.price_mld)} MLD` : ''}
             </span>
             {combo.original_price_mlc > combo.price_mlc && (
               <span className="text-xs text-ink-muted line-through tabular-nums">
-                {combo.original_price_mlc.toLocaleString('vi-VN')} MLC
+                {formatNumber(combo.original_price_mlc)} MLC
               </span>
             )}
           </div>
@@ -386,7 +387,7 @@ export const ComboPacksPanel: React.FC = () => {
     const userMld = wallet.mld_balance ?? wallet.mlg_balance ?? 0;
     if (wallet.balance < pricing.finalMlc) {
       toast.warning(
-        `Cần thêm ${(pricing.finalMlc - wallet.balance).toLocaleString('vi-VN')} MLC để sở hữu "${bundle.name}".`
+        `Cần thêm ${formatNumber(pricing.finalMlc - wallet.balance)} MLC để sở hữu "${bundle.name}".`
       );
       return;
     }
@@ -464,7 +465,7 @@ export const ComboPacksPanel: React.FC = () => {
     const userMld = wallet.mld_balance ?? wallet.mlg_balance ?? 0;
     if (wallet.balance < combo.price_mlc) {
       toast.warning(
-        `Bạn cần thêm ${(combo.price_mlc - wallet.balance).toLocaleString('vi-VN')} MLC để sở hữu gói "${combo.name}".`
+        `Bạn cần thêm ${formatNumber(combo.price_mlc - wallet.balance)} MLC để sở hữu gói "${combo.name}".`
       );
       return;
     }
@@ -629,7 +630,7 @@ export const ComboPacksPanel: React.FC = () => {
                     {pricing.ownedCount > 0 && !pricing.allOwned && (
                       <p className="rounded-lg bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                         Đã sở hữu {pricing.ownedCount}/{bundle.pieces.length} món · Giảm trừ thêm{' '}
-                        {pricing.deductedMlc.toLocaleString('vi-VN')} MLC!
+                        {formatNumber(pricing.deductedMlc)} MLC!
                       </p>
                     )}
                   </div>
@@ -646,13 +647,13 @@ export const ComboPacksPanel: React.FC = () => {
                             {pricing.finalMlc > 0 && (
                               <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
                                 <Coins className="h-4 w-4" />
-                                {pricing.finalMlc.toLocaleString('vi-VN')} MLC
+                                {formatNumber(pricing.finalMlc)} MLC
                               </span>
                             )}
                             {pricing.finalMld > 0 && (
                               <span className="inline-flex items-center gap-1 text-sky-600 dark:text-cyan-400">
                                 <Gem className="h-4 w-4" />
-                                {pricing.finalMld} MLD
+                                {formatNumber(pricing.finalMld)} MLD
                               </span>
                             )}
                           </>
@@ -660,7 +661,7 @@ export const ComboPacksPanel: React.FC = () => {
                       </div>
                       {!pricing.allOwned && bundle.original_price_mlc > pricing.finalMlc && (
                         <span className="font-mono text-xs text-ink-muted line-through">
-                          {bundle.original_price_mlc.toLocaleString('vi-VN')} MLC
+                          {formatNumber(bundle.original_price_mlc)} MLC
                         </span>
                       )}
                     </div>
@@ -824,12 +825,12 @@ export const ComboPacksPanel: React.FC = () => {
                     <div className="flex items-baseline gap-1.5">
                       {combo.original_price_mlc > combo.price_mlc && (
                         <span className="text-[11px] text-ink-muted line-through tabular-nums">
-                          {combo.original_price_mlc.toLocaleString('vi-VN')}
+                          {formatNumber(combo.original_price_mlc)}
                         </span>
                       )}
                       <span className="font-mono font-extrabold text-ink tabular-nums">
-                        {combo.price_mlc.toLocaleString('vi-VN')} MLC
-                        {combo.price_mld > 0 ? ` + ${combo.price_mld} MLD` : ''}
+                        {formatNumber(combo.price_mlc)} MLC
+                        {combo.price_mld > 0 ? ` + ${formatNumber(combo.price_mld)} MLD` : ''}
                       </span>
                     </div>
                   </div>

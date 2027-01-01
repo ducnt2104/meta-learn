@@ -3,9 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   BookMarked,
   Check,
+  ChevronDown,
   Cpu,
   Lock,
-  Moon,
   Music2,
   Palette,
   PlayCircle,
@@ -13,7 +13,6 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Square,
-  Sun,
   Type,
   Volume2,
   VolumeX,
@@ -24,9 +23,11 @@ import { useEconomy } from '@/contexts/EconomyContext';
 import { useGraphics } from '@/contexts/GraphicsContext';
 import {
   BORDER_RADIUS_OPTIONS,
+  CURATED_LEARNING_THEMES,
   FONT_SCALE_OPTIONS,
   PERFORMANCE_MODE_OPTIONS,
   THEME_CATALOG,
+  isCuratedThemeActive,
   useTheme,
   type FontFamilyOption,
 } from '@/contexts/ThemeContext';
@@ -85,8 +86,9 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
   const navigate = useNavigate();
   const {
     settings,
+    activeTheme,
     persistedTheme,
-    isDark,
+    setThemeId,
     updateSettings,
     setBorderRadius,
     resetSettings,
@@ -104,6 +106,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
   const { ultraSmoothMode, setUltraSmoothMode, autoThrottled } = useGraphics();
 
   const [mixer, setMixer] = useState<LocalAudioMixerPrefs>(() => readAudioMixerPrefs());
+  const [showShopThemes, setShowShopThemes] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -117,8 +120,10 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
 
   if (!open) return null;
 
-  const ownedThemes = THEME_CATALOG.filter((t) => t.free || isThemeOwned(t.id));
-  const lockedCount = THEME_CATALOG.length - ownedThemes.length;
+  const extraShopThemes = THEME_CATALOG.filter(
+    (t) => t.id !== 'light' && t.id !== 'dark' && (t.free || isThemeOwned(t.id))
+  );
+  const lockedCount = THEME_CATALOG.filter((t) => !t.free && !isThemeOwned(t.id)).length;
 
   const handleMixerChange = (partial: Partial<LocalAudioMixerPrefs>) => {
     const next = { ...mixer, ...partial };
@@ -128,7 +133,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
 
   return (
     <div
-      className="no-print fixed inset-0 z-[90] flex justify-end bg-zinc-950/50"
+      className="no-print fixed inset-0 z-[90] flex justify-end bg-black/50"
       data-no-print="true"
       onClick={onClose}
       role="dialog"
@@ -157,22 +162,158 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
 
         {/* Body */}
         <div className="flex-1 space-y-6 p-5">
-          {/* Ultra-Smooth Battery Saver Toggle (Top of Appearance Drawer) */}
-          <section className="space-y-2">
-            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-accent-500/35 bg-accent-50/50 p-3.5 dark:bg-accent-950/30">
+          {/* 5 Curated Learning Themes — Front and Center */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                <Palette className="h-3.5 w-3.5 text-accent-600" />
+                Chủ đề học tập
+              </h3>
+              <span className="text-[11px] text-ink-muted">Đổi màu tức thì</span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              {CURATED_LEARNING_THEMES.map((item) => {
+                const active = isCuratedThemeActive(activeTheme, item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-theme-choice={item.id}
+                    onClick={() => setThemeId(item.id)}
+                    aria-pressed={active}
+                    className={`flex items-center gap-3 rounded-xl border p-2.5 text-left transition-colors ${
+                      active
+                        ? 'border-accent-600 bg-accent-500/15 ring-1 ring-accent-500/30'
+                        : 'border-line bg-surface hover:border-line-strong hover:bg-surface-muted'
+                    }`}
+                  >
+                    {/* Live Mini-Surface Preview */}
+                    <div
+                      className="flex h-11 w-14 shrink-0 flex-col justify-between rounded-lg border border-line-strong p-1.5"
+                      style={{ backgroundColor: item.swatches[0] }}
+                      aria-hidden="true"
+                    >
+                      <div
+                        className="h-2.5 w-full rounded-sm"
+                        style={{ backgroundColor: item.swatches[1] }}
+                      />
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className="h-1.5 w-5 rounded-full opacity-75"
+                          style={{ backgroundColor: item.isDark ? '#F8FAFC' : '#1E2430' }}
+                        />
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: item.swatches[2] }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-xs font-semibold text-ink">{item.label}</p>
+                        {active && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                            <Check className="h-3 w-3" /> Đang dùng
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 line-clamp-1 text-[11px] text-ink-muted">
+                        {item.description}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Collapsible Extra Shop Themes */}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowShopThemes((v) => !v)}
+                className="flex w-full items-center justify-between rounded-xl border border-line bg-surface-muted/40 px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-muted hover:text-ink"
+              >
+                <span>Chủ đề bổ sung & Cửa hàng ({extraShopThemes.length})</span>
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform duration-150 ${
+                    showShopThemes ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {showShopThemes && (
+                <div className="mt-2 space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    {extraShopThemes.map((item) => {
+                      const active = persistedTheme === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => equipItem('themes', item.id)}
+                          className={`flex flex-col items-start gap-1.5 rounded-xl border p-2.5 text-left transition-colors ${
+                            active
+                              ? 'border-accent-600 bg-accent-500/15'
+                              : 'border-line bg-surface hover:bg-surface-muted'
+                          }`}
+                        >
+                          <div className="flex w-full items-center justify-between gap-1">
+                            <span className="flex items-center gap-1">
+                              {item.swatches.map((hex, idx) => (
+                                <span
+                                  key={idx}
+                                  className="h-3 w-3 rounded-full border border-line-strong"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </span>
+                            {active && <Check className="h-3.5 w-3.5 text-accent-600" />}
+                          </div>
+                          <p className="line-clamp-1 text-xs font-semibold text-ink">
+                            {item.label}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {lockedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        navigate('/shop?tab=themes');
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-line bg-surface-muted/40 px-3 py-2 text-left text-xs text-ink-secondary transition-colors hover:border-accent-500 hover:text-ink"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Lock className="h-3.5 w-3.5 text-status-warning" />
+                        <span>Còn {lockedCount} chủ đề đặc biệt trong Cửa hàng</span>
+                      </span>
+                      <span className="font-semibold text-accent-600">Mở khóa →</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Ultra-Smooth Battery Saver Toggle */}
+          <section className="space-y-2 border-t border-line pt-5">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-accent-500/35 bg-accent-500/10 p-3.5">
               <div className="flex items-start gap-2.5">
                 <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-600/15 text-accent-600">
                   <Zap className="h-4 w-4" />
                 </span>
                 <div>
-                  <p className="text-xs font-bold text-ink">
-                    Chế độ Siêu mượt (Tiết kiệm pin)
-                  </p>
+                  <p className="text-xs font-bold text-ink">Chế độ Siêu mượt (Tiết kiệm pin)</p>
                   <p className="mt-0.5 text-[11px] leading-snug text-ink-muted">
-                    Giảm tối đa hiệu ứng nặng, giữ đủ màu sắc và độ tương phản để cuộn & làm bài luôn tức thì.
+                    Giảm hiệu ứng nặng, giữ đủ màu sắc và độ tương phản để cuộn & làm bài luôn tức thì.
                   </p>
                   {autoThrottled && !ultraSmoothMode && (
-                    <p className="mt-1 text-[10px] font-semibold text-accent-700 dark:text-accent-300">
+                    <p className="mt-1 text-[10px] font-semibold text-accent-600">
                       Hệ thống đang tự tối ưu nhẹ hiệu ứng nền để giữ trải nghiệm mượt.
                     </p>
                   )}
@@ -188,118 +329,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
             </label>
           </section>
 
-          {/* Quick Light / Dark Mode Switch */}
-          <section className="space-y-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-              Chế độ hiển thị
-            </h3>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => equipItem('themes', 'light')}
-                className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
-                  !isDark && persistedTheme === 'light'
-                    ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
-                    : 'border-line text-ink-secondary hover:bg-surface-muted'
-                }`}
-              >
-                <Sun className="h-4 w-4" />
-                Chế độ Sáng
-              </button>
-              <button
-                type="button"
-                onClick={() => equipItem('themes', 'dark')}
-                className={`flex min-h-[42px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
-                  persistedTheme === 'dark'
-                    ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
-                    : 'border-line text-ink-secondary hover:bg-surface-muted'
-                }`}
-              >
-                <Moon className="h-4 w-4" />
-                Chế độ Tối
-              </button>
-            </div>
-          </section>
-
-          {/* Owned Themes Only + Shop Link for Locked Themes */}
-          <section className="space-y-3 border-t border-line pt-5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
-                <Palette className="h-3.5 w-3.5" /> Giao diện đã sở hữu ({ownedThemes.length})
-              </h3>
-              <Link
-                to="/shop?tab=themes"
-                onClick={onClose}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-600 hover:underline"
-              >
-                <ShoppingBag className="h-3 w-3" />
-                Khám phá thêm
-              </Link>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {ownedThemes.map((item) => {
-                const active = persistedTheme === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => equipItem('themes', item.id)}
-                    className={`flex flex-col items-start gap-1.5 rounded-xl border p-2.5 text-left transition-colors ${
-                      active
-                        ? 'border-accent-600 bg-accent-50/70 dark:bg-accent-950/40'
-                        : 'border-line bg-surface hover:bg-surface-muted'
-                    }`}
-                  >
-                    <div className="flex w-full items-center justify-between gap-1">
-                      <span className="flex items-center gap-1">
-                        {item.swatches.map((hex, idx) => (
-                          <span
-                            key={idx}
-                            className="h-3 w-3 rounded-full border border-black/15"
-                            style={{ backgroundColor: hex }}
-                          />
-                        ))}
-                      </span>
-                      {active && <Check className="h-3.5 w-3.5 text-accent-600" />}
-                    </div>
-                    <p className="line-clamp-1 text-xs font-semibold text-ink">{item.label}</p>
-                  </button>
-                );
-              })}
-            </div>
-
-            {lockedCount > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  navigate('/shop?tab=themes');
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-line bg-surface-muted/40 px-3 py-2.5 text-left text-xs text-ink-secondary transition-colors hover:border-accent-500 hover:text-ink"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Lock className="h-3.5 w-3.5 text-amber-500" />
-                  <span>Còn {lockedCount} chủ đề đặc biệt trong Cửa hàng</span>
-                </span>
-                <span className="font-semibold text-accent-600">Mở khóa →</span>
-              </button>
-            )}
-
-            {persistedTheme === 'high-contrast' && (
-              <label className="flex cursor-pointer items-center justify-between rounded-lg border border-line px-3 py-2 text-xs">
-                <span>Nền đen chữ trắng tương phản cao</span>
-                <input
-                  type="checkbox"
-                  checked={settings.highContrastDark}
-                  onChange={(e) => updateSettings({ highContrastDark: e.target.checked })}
-                  className="h-4 w-4 accent-accent-600"
-                />
-              </label>
-            )}
-          </section>
-
-          {/* 3-Channel Audio Controls (SFX / BGM / Voice) */}
+          {/* 3-Channel Audio Controls */}
           <section className="space-y-3 border-t border-line pt-5">
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
@@ -326,7 +356,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
             <div className="space-y-2.5 rounded-xl border border-line bg-surface-muted/35 p-3 text-xs">
               <div>
                 <div className="mb-1 flex justify-between">
-                  <span className="font-medium text-ink">Hiệu ứng (SFX)</span>
+                  <span className="font-medium text-ink">Âm thanh hiệu ứng</span>
                   <span className="font-mono text-ink-muted">
                     {soundMuted ? 0 : Math.round(masterVolume * 100)}%
                   </span>
@@ -342,14 +372,14 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                     if (soundMuted && v > 0) setSoundMuted(false);
                     setMasterVolume(v);
                   }}
-                  aria-label="Âm lượng hiệu ứng SFX"
+                  aria-label="Âm lượng hiệu ứng tương tác"
                   className="w-full accent-accent-600"
                 />
               </div>
 
               <div>
                 <div className="mb-1 flex justify-between">
-                  <span className="font-medium text-ink">Nhạc nền (BGM)</span>
+                  <span className="font-medium text-ink">Nhạc nền tập trung</span>
                   <span className="font-mono text-ink-muted">
                     {soundMuted ? 0 : Math.round(mixer.bgmVolume * 100)}%
                   </span>
@@ -361,7 +391,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                   step={0.05}
                   value={soundMuted ? 0 : mixer.bgmVolume}
                   onChange={(e) => handleMixerChange({ bgmVolume: Number(e.target.value) })}
-                  aria-label="Âm lượng nhạc nền BGM"
+                  aria-label="Âm lượng nhạc nền tập trung"
                   className="w-full accent-accent-600"
                 />
               </div>
@@ -402,12 +432,12 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                     onClick={() => updateSettings({ fontScale: opt.id })}
                     className={`rounded-xl border px-3 py-2 text-left transition-colors ${
                       active
-                        ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
+                        ? 'border-accent-600 bg-accent-500/15 text-ink'
                         : 'border-line text-ink-secondary hover:bg-surface-muted'
                     }`}
                   >
                     <p className="text-xs font-semibold">{opt.label}</p>
-                    <p className="font-mono text-[10px] opacity-80">{opt.hint}</p>
+                    <p className="font-mono text-[10px] text-ink-muted">{opt.hint}</p>
                   </button>
                 );
               })}
@@ -423,7 +453,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                     onClick={() => updateSettings({ fontFamily: f.id })}
                     className={`rounded-xl border p-2.5 text-left transition-colors ${
                       active
-                        ? 'border-accent-600 bg-accent-50/70 dark:bg-accent-950/40'
+                        ? 'border-accent-600 bg-accent-500/15'
                         : 'border-line hover:bg-surface-muted'
                     }`}
                   >
@@ -448,7 +478,7 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                       onClick={() => setBorderRadius(opt.id)}
                       className={`rounded-xl border px-2.5 py-2 text-left transition-colors ${
                         active
-                          ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
+                          ? 'border-accent-600 bg-accent-500/15 text-ink'
                           : 'border-line text-ink-secondary hover:bg-surface-muted'
                       }`}
                     >
@@ -468,7 +498,11 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
 
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold text-ink-secondary">Chế độ hiệu năng</p>
-              <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Chế độ hiệu năng">
+              <div
+                className="grid grid-cols-3 gap-2"
+                role="radiogroup"
+                aria-label="Chế độ hiệu năng"
+              >
                 {PERFORMANCE_MODE_OPTIONS.map((opt) => {
                   const active = performanceMode === opt.id;
                   return (
@@ -480,12 +514,12 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
                       onClick={() => setPerformanceMode(opt.id)}
                       className={`rounded-xl border px-2.5 py-2 text-left transition-colors ${
                         active
-                          ? 'border-accent-600 bg-accent-50 text-accent-700 dark:bg-accent-950/50 dark:text-accent-300'
+                          ? 'border-accent-600 bg-accent-500/15 text-ink'
                           : 'border-line text-ink-secondary hover:bg-surface-muted'
                       }`}
                     >
                       <p className="text-xs font-semibold">{opt.label}</p>
-                      <p className="mt-0.5 text-[10px] leading-snug opacity-80">{opt.hint}</p>
+                      <p className="mt-0.5 text-[10px] leading-snug text-ink-muted">{opt.hint}</p>
                     </button>
                   );
                 })}

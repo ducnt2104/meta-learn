@@ -297,17 +297,40 @@ pub async fn load_user_exam_loadout_cached(
     }
 }
 
+/// Forces a direct MongoDB read of the user's wallet (bypassing L1 `wallet_hot_cache`),
+/// triggering auto-migrate-on-read and refreshing `wallet_hot_cache` immediately.
+pub async fn refresh_wallet_hot(
+    state: &AppState,
+    db: &Database,
+    user_id: &str,
+) -> AppResult<UserWalletDoc> {
+    let uid = user_id.trim();
+    let fresh = measure_db(get_or_init_wallet(db, uid)).await?;
+    state.cache.put_wallet_hot(&fresh).await;
+    Ok(fresh)
+}
+
+/// Immediately writes the mutated wallet into L1 `wallet_hot_cache` and invalidates
+/// user-scoped bootstrap, profile, and shop caches so subsequent reads never observe stale state.
+pub async fn sync_wallet_caches_after_mutation(state: &AppState, wallet: &UserWalletDoc) {
+    let uid = wallet.user_id.trim();
+    state.cache.put_wallet_hot(wallet).await;
+    state.cache.invalidate_bootstrap(uid).await;
+    state.cache.user_mini_profiles.invalidate(uid).await;
+    state.cache.public_profiles.invalidate(uid).await;
+    state.cache.public_profiles.invalidate(&format!("id:{uid}")).await;
+    state.cache.compendium_cache.invalidate(uid).await;
+    state.cache.bundles_cache.invalidate(uid).await;
+}
+
 /// Executes `run_mlc_transaction` and immediately writes the updated wallet through into `wallet_hot_cache`.
 pub async fn run_mlc_transaction_cached(
     state: &AppState,
     db: &Database,
     spec: MlcTxSpec,
 ) -> AppResult<MlcTxOutcome> {
-    let uid = spec.user_id.clone();
     let outcome = run_mlc_transaction(db, spec).await?;
-    state.cache.put_wallet_hot(&outcome.wallet).await;
-    state.cache.bootstrap_cache.invalidate(&uid).await;
-    state.cache.user_mini_profiles.invalidate(&uid).await;
+    sync_wallet_caches_after_mutation(state, &outcome.wallet).await;
     Ok(outcome)
 }
 
@@ -319,11 +342,8 @@ pub async fn run_mlc_transaction_with_wallet_cached(
     current_wallet: UserWalletDoc,
     spec: MlcTxSpec,
 ) -> AppResult<MlcTxOutcome> {
-    let uid = spec.user_id.clone();
     let outcome = run_mlc_transaction_with_wallet(db, current_wallet, spec).await?;
-    state.cache.put_wallet_hot(&outcome.wallet).await;
-    state.cache.bootstrap_cache.invalidate(&uid).await;
-    state.cache.user_mini_profiles.invalidate(&uid).await;
+    sync_wallet_caches_after_mutation(state, &outcome.wallet).await;
     Ok(outcome)
 }
 
@@ -354,20 +374,6 @@ pub async fn run_mlc_transaction_with_wallet(
             "INVALID_IDEMPOTENCY_KEY",
             "Thiếu idempotency_key cho giao dịch MLC.",
         ));
-    }
-
-    let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
-
-    // Fast idempotent replay check
-    if let Some(existing) = measure_db(tx_col.find_one(doc! { "idempotency_key": &idemp }))
-        .await
-        .map_err(|e| AppError::db_op_full("economy_tx", "mlc_transactions", "find_one_idemp", e))?
-    {
-        return Ok(MlcTxOutcome {
-            wallet: current_wallet,
-            tx_doc: existing,
-            duplicate: true,
-        });
     }
 
     let mut effective_grant_items = spec.grant_items.clone();
@@ -407,14 +413,12 @@ async fn execute_standalone_atomic(
 ) -> AppResult<MlcTxOutcome> {
     let wallets_col = db.col::<UserWalletDoc>("user_wallets");
     let tx_col = db.col::<MlcTransactionDoc>("mlc_transactions");
-    let ledger_col = db.col::<CoinLedgerEntry>("coin_ledger");
-    let reward_ledger_col = db.col::<RewardLedgerDoc>("reward_ledger");
-    let mlc_ledger_col = db.col::<MlcLedgerDoc>("mlc_ledger");
 
-    let (effective_delta, next_balance) = compute_balance_transition(wallet_before, spec)?;
-    let (effective_mld_delta, next_mld_balance) = compute_mld_transition(wallet_before, spec)?;
+    let (mut effective_delta, mut next_balance) = compute_balance_transition(wallet_before, spec)?;
+    let (mut effective_mld_delta, mut next_mld_balance) =
+        compute_mld_transition(wallet_before, spec)?;
 
-    // 1. Reserve unique idempotency_key first
+    // 1. Reserve unique idempotency_key directly (unique index catches duplicates without an extra find_one RTT!)
     let mut tx_doc = MlcTransactionDoc {
         id: Uuid::new_v4().to_string(),
         user_id: spec.user_id.clone(),
@@ -429,16 +433,15 @@ async fn execute_standalone_atomic(
         created_at_ms: now_ms,
     };
 
-    if let Err(err) = tx_col.insert_one(&tx_doc).await {
+    if let Err(err) = measure_db(tx_col.insert_one(&tx_doc)).await {
         if is_duplicate_key_error(&err) {
-            let existing = tx_col
-                .find_one(doc! { "idempotency_key": idemp })
+            let existing = measure_db(tx_col.find_one(doc! { "idempotency_key": idemp }))
                 .await
                 .map_err(|e| {
                     AppError::db_op_full("economy_tx", "mlc_transactions", "find_dup_tx", e)
                 })?
                 .ok_or_else(|| AppError::conflict("Giao dịch trùng lặp."))?;
-            let cur = get_or_init_wallet(db, &spec.user_id).await?;
+            let cur = measure_db(get_or_init_wallet(db, &spec.user_id)).await?;
             return Ok(MlcTxOutcome {
                 wallet: cur,
                 tx_doc: existing,
@@ -453,19 +456,7 @@ async fn execute_standalone_atomic(
         ));
     }
 
-    // 2. Atomic conditional single-document wallet update (balance/MLD $gte + $nin ownership + optional cosmetic_tiers OCC version guard)
-    let (mut filter, mut update_doc) = build_wallet_update(
-        &spec.user_id,
-        spec,
-        effective_delta,
-        next_balance,
-        effective_mld_delta,
-        next_mld_balance,
-        grant_keys,
-        now,
-        now_ms,
-    );
-    // Compute v7 canonical inventory + cosmetic_tiers snapshot atomically (OCC version guard when modifying maps)
+    // 2. Atomic conditional single-document wallet update with automatic 1-time retry on stale L1 OCC version drift
     let mut tier_updates: Vec<(String, u8)> = Vec::new();
     if let Some((ref iid, next_tier)) = spec.cosmetic_tier_upgrade {
         tier_updates.push((iid.clone(), next_tier.clamp(1, 7)));
@@ -480,185 +471,253 @@ async fn execute_standalone_atomic(
         || !grant_keys.is_empty()
         || !revoke_keys.is_empty();
 
-    let mut next_wallet_copy = wallet_before.clone();
-    normalize_v7_wallet_inventory(&mut next_wallet_copy);
+    let mut active_wallet = wallet_before.clone();
+    let mut updated_wallet: Option<UserWalletDoc> = None;
 
-    if touches_inventory_or_tiers {
-        // Optimistic concurrency precondition: prevents concurrent writes from clobbering `inventory`/`cosmetic_tiers`
-        filter.insert("version", wallet_before.version as i64);
-
-        // Validate & apply inventory consumes FIRST (atomic stock check!)
-        for (raw_id, qty) in &spec.inventory_consumes {
-            if *qty == 0 {
-                continue;
-            }
-            let cid = canonicalize_inventory_id(raw_id);
-            let available = next_wallet_copy
-                .inventory
-                .get(&cid)
-                .map(|e| e.quantity)
-                .unwrap_or(0);
-            if available < *qty {
-                let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
-                return Err(AppError::validation(
-                    "INSUFFICIENT_ITEM_QUANTITY",
-                    format!(
-                        "Số lượng vật phẩm '{cid}' trong kho không đủ (cần {qty}, hiện có {available})."
-                    ),
-                ));
-            }
-            if available == *qty {
-                next_wallet_copy.inventory.remove(&cid);
-                next_wallet_copy.owned_items.retain(|o| canonicalize_inventory_id(o) != cid);
-            } else if let Some(entry) = next_wallet_copy.inventory.get_mut(&cid) {
-                entry.quantity -= *qty;
-            }
+    for attempt in 0..2_u8 {
+        if attempt > 0 {
+            let (d_mlc, n_mlc) = match compute_balance_transition(&active_wallet, spec) {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
+                    return Err(err);
+                }
+            };
+            let (d_mld, n_mld) = match compute_mld_transition(&active_wallet, spec) {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
+                    return Err(err);
+                }
+            };
+            effective_delta = d_mlc;
+            next_balance = n_mlc;
+            effective_mld_delta = d_mld;
+            next_mld_balance = n_mld;
         }
 
-        // Apply explicit inventory grants (stackable quantity increment!)
-        for (raw_id, qty, source) in &spec.inventory_grants {
-            if *qty == 0 {
-                continue;
-            }
-            let cid = canonicalize_inventory_id(raw_id);
-            if cid.is_empty() {
-                continue;
-            }
-            next_wallet_copy
-                .inventory
-                .entry(cid.clone())
-                .and_modify(|e| {
-                    e.quantity = e.quantity.saturating_add(*qty);
-                })
-                .or_insert_with(|| InventoryItemEntry {
-                    item_id: cid.clone(),
-                    quantity: *qty,
-                    tier: 1,
-                    acquired_at: now.to_string(),
-                    source: if source.trim().is_empty() {
-                        spec.kind.clone()
-                    } else {
-                        source.clone()
-                    },
-                    trade_locked_until: None,
-                    serial_number: None,
-                });
-        }
+        let (mut filter, mut update_doc) = build_wallet_update(
+            &spec.user_id,
+            spec,
+            effective_delta,
+            next_balance,
+            effective_mld_delta,
+            next_mld_balance,
+            grant_keys,
+            now,
+            now_ms,
+        );
 
-        // Sync any regular grant_keys into `inventory` (non-stacking ensure >= 1)
-        for raw_k in grant_keys {
-            let cid = canonicalize_inventory_id(raw_k);
-            if cid.is_empty() {
-                continue;
+        let mut next_wallet_copy = active_wallet.clone();
+        normalize_v7_wallet_inventory(&mut next_wallet_copy);
+
+        if touches_inventory_or_tiers {
+            // Optimistic concurrency precondition: prevents concurrent writes from clobbering `inventory`/`cosmetic_tiers`
+            filter.insert("version", active_wallet.version as i64);
+
+            // Validate & apply inventory consumes FIRST (atomic stock check!)
+            for (raw_id, qty) in &spec.inventory_consumes {
+                if *qty == 0 {
+                    continue;
+                }
+                let cid = canonicalize_inventory_id(raw_id);
+                let available = next_wallet_copy
+                    .inventory
+                    .get(&cid)
+                    .map(|e| e.quantity)
+                    .unwrap_or(0);
+                if available < *qty {
+                    let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
+                    return Err(AppError::validation(
+                        "INSUFFICIENT_ITEM_QUANTITY",
+                        format!(
+                            "Số lượng vật phẩm '{cid}' trong kho không đủ (cần {qty}, hiện có {available})."
+                        ),
+                    ));
+                }
+                if available == *qty {
+                    next_wallet_copy.inventory.remove(&cid);
+                    next_wallet_copy
+                        .owned_items
+                        .retain(|o| canonicalize_inventory_id(o) != cid);
+                } else if let Some(entry) = next_wallet_copy.inventory.get_mut(&cid) {
+                    entry.quantity -= *qty;
+                }
             }
-            next_wallet_copy
-                .inventory
-                .entry(cid.clone())
-                .and_modify(|e| {
-                    e.quantity = e.quantity.max(1);
-                })
-                .or_insert_with(|| InventoryItemEntry {
-                    item_id: cid.clone(),
-                    quantity: 1,
-                    tier: 1,
-                    acquired_at: now.to_string(),
-                    source: spec.kind.clone(),
-                    trade_locked_until: None,
-                    serial_number: None,
-                });
-        }
 
-        // Remove revoked items from inventory
-        for raw_k in revoke_keys {
-            let cid = canonicalize_inventory_id(raw_k);
-            next_wallet_copy.inventory.remove(&cid);
-        }
+            // Apply explicit inventory grants (stackable quantity increment!)
+            for (raw_id, qty, source) in &spec.inventory_grants {
+                if *qty == 0 {
+                    continue;
+                }
+                let cid = canonicalize_inventory_id(raw_id);
+                if cid.is_empty() {
+                    continue;
+                }
+                next_wallet_copy
+                    .inventory
+                    .entry(cid.clone())
+                    .and_modify(|e| {
+                        e.quantity = e.quantity.saturating_add(*qty);
+                    })
+                    .or_insert_with(|| InventoryItemEntry {
+                        item_id: cid.clone(),
+                        quantity: *qty,
+                        tier: 1,
+                        acquired_at: now.to_string(),
+                        source: if source.trim().is_empty() {
+                            spec.kind.clone()
+                        } else {
+                            source.clone()
+                        },
+                        trade_locked_until: None,
+                        serial_number: None,
+                    });
+            }
 
-        // Apply cosmetic tier upgrades (Tier 1..=7) — NEVER clears `equipped` or `exam_equipped`!
-        for (raw_item_id, next_tier) in &tier_updates {
-            let cid = canonicalize_inventory_id(raw_item_id);
-            let clamped = (*next_tier).clamp(1, 7);
-            if !cid.is_empty() {
+            // Sync any regular grant_keys into `inventory` (non-stacking ensure >= 1)
+            for raw_k in grant_keys {
+                let cid = canonicalize_inventory_id(raw_k);
+                if cid.is_empty() {
+                    continue;
+                }
                 next_wallet_copy
                     .inventory
                     .entry(cid.clone())
                     .and_modify(|e| {
                         e.quantity = e.quantity.max(1);
-                        e.tier = e.tier.max(clamped);
                     })
                     .or_insert_with(|| InventoryItemEntry {
                         item_id: cid.clone(),
                         quantity: 1,
-                        tier: clamped,
+                        tier: 1,
                         acquired_at: now.to_string(),
-                        source: "upgrade".to_string(),
+                        source: spec.kind.clone(),
                         trade_locked_until: None,
                         serial_number: None,
                     });
-                next_wallet_copy.cosmetic_tiers.insert(cid.clone(), clamped);
             }
-            // Keep exact raw key synced as well for 100% backward compatibility
-            let trimmed_raw = raw_item_id.trim();
-            if !trimmed_raw.is_empty() {
-                next_wallet_copy
-                    .cosmetic_tiers
-                    .insert(trimmed_raw.to_string(), clamped);
-            }
-        }
 
-        if let Some((ref tier_item_id, next_tier)) = spec.cosmetic_tier_upgrade {
-            if !tier_item_id.contains('.') && !tier_item_id.contains('$') {
-                let tier_field = format!("cosmetic_tiers.{tier_item_id}");
-                filter.insert(
-                    "$or",
-                    vec![
-                        doc! { &tier_field: { "$exists": false } },
-                        doc! { &tier_field: { "$lt": next_tier as i32 } },
-                    ],
-                );
+            // Remove revoked items from inventory
+            for raw_k in revoke_keys {
+                let cid = canonicalize_inventory_id(raw_k);
+                next_wallet_copy.inventory.remove(&cid);
             }
-        }
 
-        // If inventory_consumes removed items down to quantity 0, remove `$addToSet` BEFORE borrowing `$set`
-        if !spec.inventory_consumes.is_empty() {
-            update_doc.remove("$addToSet");
-            for g in grant_keys {
-                if !next_wallet_copy.owned_items.iter().any(|o| o == g) {
-                    next_wallet_copy.owned_items.push(g.clone());
+            // Apply cosmetic tier upgrades (Tier 1..=7) — NEVER clears `equipped` or `exam_equipped`!
+            for (raw_item_id, next_tier) in &tier_updates {
+                let cid = canonicalize_inventory_id(raw_item_id);
+                let clamped = (*next_tier).clamp(1, 7);
+                if !cid.is_empty() {
+                    next_wallet_copy
+                        .inventory
+                        .entry(cid.clone())
+                        .and_modify(|e| {
+                            e.quantity = e.quantity.max(1);
+                            e.tier = e.tier.max(clamped);
+                        })
+                        .or_insert_with(|| InventoryItemEntry {
+                            item_id: cid.clone(),
+                            quantity: 1,
+                            tier: clamped,
+                            acquired_at: now.to_string(),
+                            source: "upgrade".to_string(),
+                            trade_locked_until: None,
+                            serial_number: None,
+                        });
+                    next_wallet_copy.cosmetic_tiers.insert(cid.clone(), clamped);
+                }
+                // Keep exact raw key synced as well for 100% backward compatibility
+                let trimmed_raw = raw_item_id.trim();
+                if !trimmed_raw.is_empty() {
+                    next_wallet_copy
+                        .cosmetic_tiers
+                        .insert(trimmed_raw.to_string(), clamped);
                 }
             }
-        }
 
-        if let Ok(set_doc) = update_doc.get_document_mut("$set") {
-            if let Ok(bson_inv) = to_bson(&next_wallet_copy.inventory) {
-                set_doc.insert("inventory", bson_inv);
-            }
-            if !tier_updates.is_empty() {
-                if let Ok(bson_tiers) = to_bson(&next_wallet_copy.cosmetic_tiers) {
-                    set_doc.insert("cosmetic_tiers", bson_tiers);
+            if let Some((ref tier_item_id, next_tier)) = spec.cosmetic_tier_upgrade {
+                if !tier_item_id.contains('.') && !tier_item_id.contains('$') {
+                    let tier_field = format!("cosmetic_tiers.{tier_item_id}");
+                    filter.insert(
+                        "$or",
+                        vec![
+                            doc! { &tier_field: { "$exists": false } },
+                            doc! { &tier_field: { "$lt": next_tier as i32 } },
+                        ],
+                    );
                 }
             }
+
+            // If inventory_consumes removed items down to quantity 0, remove `$addToSet` BEFORE borrowing `$set`
             if !spec.inventory_consumes.is_empty() {
-                if let Ok(bson_owned) = to_bson(&next_wallet_copy.owned_items) {
-                    set_doc.insert("owned_items", bson_owned);
+                update_doc.remove("$addToSet");
+                for g in grant_keys {
+                    if !next_wallet_copy.owned_items.iter().any(|o| o == g) {
+                        next_wallet_copy.owned_items.push(g.clone());
+                    }
+                }
+            }
+
+            if let Ok(set_doc) = update_doc.get_document_mut("$set") {
+                if let Ok(bson_inv) = to_bson(&next_wallet_copy.inventory) {
+                    set_doc.insert("inventory", bson_inv);
+                }
+                if !tier_updates.is_empty() {
+                    if let Ok(bson_tiers) = to_bson(&next_wallet_copy.cosmetic_tiers) {
+                        set_doc.insert("cosmetic_tiers", bson_tiers);
+                    }
+                }
+                if !spec.inventory_consumes.is_empty() {
+                    if let Ok(bson_owned) = to_bson(&next_wallet_copy.owned_items) {
+                        set_doc.insert("owned_items", bson_owned);
+                    }
                 }
             }
         }
-    }
 
-    let updated_opt = wallets_col
-        .find_one_and_update(filter, update_doc)
-        .return_document(ReturnDocument::After)
+        let updated_opt = measure_db(
+            wallets_col
+                .find_one_and_update(filter, update_doc)
+                .return_document(ReturnDocument::After),
+        )
         .await;
 
-    let mut updated_wallet = match updated_opt {
-        Ok(Some(w)) => w,
-        Ok(None) => {
-            let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
-            let cur = get_or_init_wallet(db, &spec.user_id).await?;
-            if let Some((ref tier_item_id, next_tier)) = spec.cosmetic_tier_upgrade {
-                let current_tier = cur.cosmetic_tiers.get(tier_item_id).copied().unwrap_or(1);
-                if current_tier >= next_tier {
+        match updated_opt {
+            Ok(Some(w)) => {
+                updated_wallet = Some(w);
+                break;
+            }
+            Ok(None) => {
+                let cur = measure_db(get_or_init_wallet(db, &spec.user_id)).await?;
+                if let Some((ref tier_item_id, next_tier)) = spec.cosmetic_tier_upgrade {
+                    let canon_tid = canonicalize_inventory_id(tier_item_id);
+                    let current_tier = cur
+                        .cosmetic_tiers
+                        .get(tier_item_id)
+                        .or_else(|| cur.cosmetic_tiers.get(&canon_tid))
+                        .copied()
+                        .unwrap_or(1)
+                        .max(cur.inventory.get(&canon_tid).map(|e| e.tier).unwrap_or(1));
+                    if current_tier >= next_tier {
+                        let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
+                        tx_doc.amount = 0;
+                        tx_doc.balance_after = cur.balance;
+                        tx_doc.items_granted.clear();
+                        return Ok(MlcTxOutcome {
+                            wallet: cur,
+                            tx_doc,
+                            duplicate: true,
+                        });
+                    }
+                }
+                if spec.require_unowned_grant_items
+                    && !grant_keys.is_empty()
+                    && grant_keys
+                        .iter()
+                        .any(|k| cur.owned_items.iter().any(|owned| owned == k))
+                {
+                    let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
                     tx_doc.amount = 0;
                     tx_doc.balance_after = cur.balance;
                     tx_doc.items_granted.clear();
@@ -668,42 +727,40 @@ async fn execute_standalone_atomic(
                         duplicate: true,
                     });
                 }
-                if cur.balance >= spec.delta_mlc.abs() && cur.mld_balance >= spec.delta_mld.abs() {
+                // Automatic 1-time retry when L1 cached wallet version drifted behind MongoDB!
+                if attempt == 0 && touches_inventory_or_tiers && cur.version != active_wallet.version {
+                    active_wallet = cur;
+                    continue;
+                }
+                let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
+                if spec.cosmetic_tier_upgrade.is_some()
+                    && cur.balance >= spec.delta_mlc.abs()
+                    && cur.mld_balance >= spec.delta_mld.abs()
+                {
                     return Err(AppError::conflict(
                         "Ví đang có thao tác đồng thời. Vui lòng thử lại sau giây lát.",
                     ));
                 }
+                return Err(AppError::validation(
+                    "INSUFFICIENT_COINS",
+                    "Số dư Xu (MLC) hoặc Kim Cương Tri Thức (MLD) không đủ để thực hiện giao dịch.",
+                ));
             }
-            if spec.require_unowned_grant_items && !grant_keys.is_empty() {
-                if grant_keys
-                    .iter()
-                    .any(|k| cur.owned_items.iter().any(|owned| owned == k))
-                {
-                    tx_doc.amount = 0;
-                    tx_doc.balance_after = cur.balance;
-                    tx_doc.items_granted.clear();
-                    return Ok(MlcTxOutcome {
-                        wallet: cur,
-                        tx_doc,
-                        duplicate: true,
-                    });
-                }
+            Err(e) => {
+                let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
+                return Err(AppError::db_op_full(
+                    "economy_tx",
+                    "user_wallets",
+                    "find_one_and_update",
+                    e,
+                ));
             }
-            return Err(AppError::validation(
-                "INSUFFICIENT_COINS",
-                "Số dư Xu (MLC) hoặc Kim Cương Tri Thức (MLD) không đủ để thực hiện giao dịch.",
-            ));
         }
-        Err(e) => {
-            let _ = tx_col.delete_one(doc! { "id": &tx_doc.id }).await;
-            return Err(AppError::db_op_full(
-                "economy_tx",
-                "user_wallets",
-                "find_one_and_update",
-                e,
-            ));
-        }
-    };
+    }
+
+    let mut updated_wallet = updated_wallet.ok_or_else(|| {
+        AppError::conflict("Ví đang có thao tác đồng thời. Vui lòng thử lại sau giây lát.")
+    })?;
 
     if !revoke_keys.is_empty() {
         match wallets_col
@@ -726,17 +783,14 @@ async fn execute_standalone_atomic(
         }
     }
 
-    if updated_wallet.balance != tx_doc.balance_after {
-        tx_doc.balance_after = updated_wallet.balance;
-        let _ = tx_col
-            .update_one(
-                doc! { "id": &tx_doc.id },
-                doc! { "$set": { "balance_after": updated_wallet.balance } },
-            )
-            .await;
+    let balance_changed = updated_wallet.balance != tx_doc.balance_after;
+    let final_balance_after = updated_wallet.balance;
+    if balance_changed {
+        tx_doc.balance_after = final_balance_after;
     }
 
-    // 3. Independent idempotent ledger writes executed IN PARALLEL (cuts 3 sequential RTTs -> 1 RTT!)
+    // 3. Independent idempotent secondary ledger writes dispatched non-blocking AFTER atomic wallet commit
+    // (cuts an entire MongoDB Atlas RTT off Shop Buy & Direct Upgrade latency!)
     let reward_entry = RewardLedgerDoc {
         id: Uuid::new_v4().to_string(),
         user_id: spec.user_id.clone(),
@@ -776,41 +830,62 @@ async fn execute_standalone_atomic(
         now_ms,
     );
 
-    let (rew_res, coin_res, mlc_res) = tokio::join!(
-        measure_db(reward_ledger_col.insert_one(&reward_entry)),
-        measure_db(ledger_col.insert_one(&ledger_entry)),
-        measure_db(mlc_ledger_col.insert_one(&unified_ledger)),
-    );
-    if let Err(e) = rew_res {
-        if !is_duplicate_key_error(&e) {
-            tracing::warn!(
-                collection = "reward_ledger",
-                idempotency_key = idemp,
-                error = %e,
-                "Secondary reward_ledger insert failed (primary atomic update succeeded)"
-            );
+    let bg_db = db.clone();
+    let bg_idemp = idemp.to_string();
+    let bg_tx_id = tx_doc.id.clone();
+    tokio::spawn(async move {
+        let tx_c = bg_db.col::<MlcTransactionDoc>("mlc_transactions");
+        let ledger_c = bg_db.col::<CoinLedgerEntry>("coin_ledger");
+        let reward_ledger_c = bg_db.col::<RewardLedgerDoc>("reward_ledger");
+        let mlc_ledger_c = bg_db.col::<MlcLedgerDoc>("mlc_ledger");
+
+        let fix_tx = async {
+            if balance_changed {
+                let _ = measure_db(tx_c.update_one(
+                    doc! { "id": &bg_tx_id },
+                    doc! { "$set": { "balance_after": final_balance_after } },
+                ))
+                .await;
+            }
+        };
+
+        let (_, rew_res, coin_res, mlc_res) = tokio::join!(
+            fix_tx,
+            measure_db(reward_ledger_c.insert_one(&reward_entry)),
+            measure_db(ledger_c.insert_one(&ledger_entry)),
+            measure_db(mlc_ledger_c.insert_one(&unified_ledger)),
+        );
+        if let Err(e) = rew_res {
+            if !is_duplicate_key_error(&e) {
+                tracing::warn!(
+                    collection = "reward_ledger",
+                    idempotency_key = %bg_idemp,
+                    error = %e,
+                    "Secondary reward_ledger insert failed (primary atomic update succeeded)"
+                );
+            }
         }
-    }
-    if let Err(e) = coin_res {
-        if !is_duplicate_key_error(&e) {
-            tracing::warn!(
-                collection = "coin_ledger",
-                idempotency_key = idemp,
-                error = %e,
-                "Secondary coin_ledger insert failed (primary atomic update succeeded)"
-            );
+        if let Err(e) = coin_res {
+            if !is_duplicate_key_error(&e) {
+                tracing::warn!(
+                    collection = "coin_ledger",
+                    idempotency_key = %bg_idemp,
+                    error = %e,
+                    "Secondary coin_ledger insert failed (primary atomic update succeeded)"
+                );
+            }
         }
-    }
-    if let Err(e) = mlc_res {
-        if !is_duplicate_key_error(&e) {
-            tracing::warn!(
-                collection = "mlc_ledger",
-                idempotency_key = idemp,
-                error = %e,
-                "Secondary mlc_ledger insert failed (primary atomic update succeeded)"
-            );
+        if let Err(e) = mlc_res {
+            if !is_duplicate_key_error(&e) {
+                tracing::warn!(
+                    collection = "mlc_ledger",
+                    idempotency_key = %bg_idemp,
+                    error = %e,
+                    "Secondary mlc_ledger insert failed (primary atomic update succeeded)"
+                );
+            }
         }
-    }
+    });
 
     Ok(MlcTxOutcome {
         wallet: updated_wallet,
