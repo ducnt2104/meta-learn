@@ -41,25 +41,27 @@ function precompressStaticPlugin(): Plugin {
             continue;
           }
           scanned += 1;
-          const raw = fs.readFileSync(fullPath);
+          let raw: Buffer | null = fs.readFileSync(fullPath);
+          const rawLen = raw.length;
+          const brQuality = rawLen >= 512 * 1024 ? 4 : 6;
 
-          const brQuality = raw.length >= 512 * 1024 ? 4 : 6;
           const br = zlib.brotliCompressSync(raw, {
             params: {
               [zlib.constants.BROTLI_PARAM_QUALITY]: brQuality,
-              [zlib.constants.BROTLI_PARAM_LGWIN]: 20,
+              [zlib.constants.BROTLI_PARAM_LGWIN]: 19,
             },
           });
-          if (br.length < raw.length) {
+          if (br.length < rawLen) {
             fs.writeFileSync(`${fullPath}.br`, br);
             brCount += 1;
           }
 
           const gz = zlib.gzipSync(raw, { level: 6 });
-          if (gz.length < raw.length) {
+          if (gz.length < rawLen) {
             fs.writeFileSync(`${fullPath}.gz`, gz);
             gzCount += 1;
           }
+          raw = null;
         }
       };
 
@@ -133,8 +135,10 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    reportCompressedSize: false,
     assetsInlineLimit: 4096,
     rollupOptions: {
+      maxParallelFileOps: 2,
       output: {
         manualChunks(id) {
           const normalized = id.replace(/\\/g, '/');
