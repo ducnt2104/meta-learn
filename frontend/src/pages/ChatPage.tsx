@@ -106,7 +106,7 @@ import {
 } from '@/lib/communityHelpers';
 import { generateUuidV7 } from '@/lib/uuidv7';
 import { realtimeWs } from '@/lib/ws';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber } from '@/lib/format';
 import type {
   ChatChannel,
   ChatMessageItem,
@@ -516,7 +516,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
               <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-400/60 bg-amber-50/90 px-3 py-2 text-xs font-semibold text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
                 <Coins className="h-4 w-4 shrink-0 text-amber-500" />
                 <span>
-                  Lì xì +{msg.lucky_mlc.amount.toLocaleString('vi-VN')} MLC
+                  Lì xì +{formatNumber(msg.lucky_mlc.amount)} MLC
                   {msg.lucky_mlc.note ? ` — "${msg.lucky_mlc.note}"` : ''}
                 </span>
               </div>

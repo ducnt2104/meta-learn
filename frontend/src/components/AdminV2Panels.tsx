@@ -34,7 +34,7 @@ import {
   updateAdminUserResources,
 } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber } from '@/lib/format';
 import type {
   AdminAuditLogEntry,
   AdminGiftcodeItem,
@@ -60,8 +60,8 @@ function formatRewardSummary(r?: MailRewards | null): string {
   if (!r) return 'Không có quà';
   const parts: string[] = [];
   const mldVal = r.mld ?? r.mlg ?? 0;
-  if (r.mlc && r.mlc > 0) parts.push(`+${r.mlc.toLocaleString('vi-VN')} MLC`);
-  if (mldVal > 0) parts.push(`+${mldVal.toLocaleString('vi-VN')} MLD`);
+  if (r.mlc && r.mlc > 0) parts.push(`+${formatNumber(r.mlc)} MLC`);
+  if (mldVal > 0) parts.push(`+${formatNumber(mldVal)} MLD`);
   if (r.exp && r.exp > 0) parts.push(`+${r.exp} EXP`);
   if (r.ai_boost && r.ai_boost > 0) parts.push(`+${r.ai_boost} AI Boost`);
   if (r.title) parts.push(`Danh hiệu: ${r.title}`);

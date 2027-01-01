@@ -20,6 +20,7 @@ import {
   examDifficultyLabel,
   sanitizePreviewSampleQuestion,
 } from '@/lib/examStudioHelpers';
+import { formatNumber } from '@/lib/format';
 import type { PublicExamPreview } from '@/types';
 
 const QTYPE_LABEL: Record<string, string> = {
@@ -242,7 +243,7 @@ export function ExamPreviewModal({
                       <Users className="h-3.5 w-3.5 text-sky-600" /> Lượt làm
                     </p>
                     <p className="mt-1 font-mono text-sm font-bold text-ink">
-                      {preview.attempts_count.toLocaleString('vi-VN')}
+                      {formatNumber(preview.attempts_count)}
                     </p>
                   </div>
                   <div className="rounded-xl border border-line bg-surface-muted/40 p-3">

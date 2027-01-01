@@ -49,7 +49,7 @@ import { useToast } from '@/contexts/ToastContext';
 import { AvatarRenderer, BadgeRenderer, TitleRenderer } from '@/effects/AvatarRenderer';
 import { api, getExamsSummary, getQuests, saveDashboardLayout } from '@/lib/api';
 import { fetchWithSwr } from '@/lib/swrCache';
-import { formatDateShort, formatDateTime, formatDurationSeconds, formatScore } from '@/lib/format';
+import { formatDateShort, formatDateTime, formatDurationSeconds, formatNumber, formatScore } from '@/lib/format';
 import {
   isTeacherOrAboveRole,
   type ClassItem,
@@ -333,7 +333,7 @@ export function StudentDashboardPage() {
               <Coins className="h-4 w-4 text-amber-500" />
               <div className="leading-tight">
                 <p className="font-mono text-sm font-bold tabular-nums text-ink">
-                  {displayBalance.toLocaleString('vi-VN')}{' '}
+                  {formatNumber(displayBalance)}{' '}
                   <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">MLC</span>
                 </p>
                 <p className="text-[10px] text-ink-muted">

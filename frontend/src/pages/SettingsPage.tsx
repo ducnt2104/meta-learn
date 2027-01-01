@@ -76,6 +76,7 @@ import {
   type PackDownloadProgress,
 } from '@/lib/localAssetCache';
 import { toFriendlyErrorMessage } from '@/lib/api';
+import { formatNumber } from '@/lib/format';
 import {
   EDUCATION_LEVEL_LABELS,
   GRADE_OPTIONS_BY_LEVEL,
@@ -449,7 +450,7 @@ export function SettingsPage() {
                   </div>
                   <TitleRenderer titleId={wallet.equipped.title} size="sm" />
                   <p className="text-xs text-ink-muted">
-                    Số dư: <strong className="font-mono text-ink">{wallet.balance.toLocaleString('vi-VN')} MLC</strong>
+                    Số dư: <strong className="font-mono text-ink">{formatNumber(wallet.balance)} MLC</strong>
                   </p>
                 </div>
               </div>

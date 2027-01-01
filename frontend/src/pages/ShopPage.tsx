@@ -109,7 +109,7 @@ import {
 } from '@/effects/soundEngine';
 import { dispatchTaskEffect } from '@/effects/canvasEngine';
 import { useInViewport } from '@/hooks/useInViewport';
-import { formatExactNumber } from '@/lib/format';
+import { formatDateTime, formatExactNumber, formatNumber } from '@/lib/format';
 import { shopBatchCostWasm, shopFilterIndicesWorker } from '@/lib/wasm';
 import {
   batchBuyShopV7,
@@ -701,9 +701,9 @@ function extractCoreColors(item: AnyShopItem): [string, string, string] {
 function formatPriceLabel(priceMlc: number, priceMld?: number): string {
   const mlc = Math.max(0, Math.round(priceMlc || 0));
   const mld = Math.max(0, Math.round(priceMld || 0));
-  if (mlc > 0 && mld > 0) return `${mlc.toLocaleString('vi-VN')} MLC + ${mld} MLD`;
-  if (mld > 0) return `${mld.toLocaleString('vi-VN')} MLD`;
-  if (mlc > 0) return `${mlc.toLocaleString('vi-VN')} MLC`;
+  if (mlc > 0 && mld > 0) return `${formatNumber(mlc)} MLC + ${formatNumber(mld)} MLD`;
+  if (mld > 0) return `${formatNumber(mld)} MLD`;
+  if (mlc > 0) return `${formatNumber(mlc)} MLC`;
   return 'Miễn phí';
 }
 
@@ -892,7 +892,7 @@ const ExamRoomShopCard: React.FC<{
             ) : (
               <>
                 <Coins className="h-3.5 w-3.5" />
-                <span className="tabular-nums">{item.price_mlc.toLocaleString('vi-VN')} MLC</span>
+                <span className="tabular-nums">{formatNumber(item.price_mlc)} MLC</span>
               </>
             )}
           </button>
@@ -1063,7 +1063,7 @@ const CoreShopCard: React.FC<{
               className="btn-accent min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
             >
               <Coins className="h-3.5 w-3.5" />
-              <span className="tabular-nums">{item.price.toLocaleString('vi-VN')} MLC</span>
+              <span className="tabular-nums">{formatNumber(item.price)} MLC</span>
             </button>
           )}
         </div>
@@ -1998,7 +1998,7 @@ export function ShopPage() {
       if (entry.kind === 'server_v6') {
         return Boolean(entry.item.free || entry.item.owned || (entry.price === 0 && !entry.priceMld)) || isOwned(entry.id);
       }
-      return entry.price === 0 || isOwned(entry.id);
+      return (entry.price === 0 && !entry.priceMld) || isOwned(entry.id);
     },
     [checkExamOwned, isThemeOwned, isOwned]
   );
@@ -2166,7 +2166,7 @@ export function ShopPage() {
     }
     if (wallet.balance < 180) {
       toast.warning(
-        `Bạn cần thêm ${(180 - wallet.balance).toLocaleString('vi-VN')} MLC để mua Khiên Bảo Vệ Streak.`
+        `Bạn cần thêm ${formatNumber(180 - wallet.balance)} MLC để mua Khiên Bảo Vệ Streak.`
       );
       return;
     }
@@ -2258,7 +2258,7 @@ export function ShopPage() {
         return;
       }
       if (item.price_mlc > wallet.balance) {
-        toast.error(`Cần ${item.price_mlc.toLocaleString('vi-VN')} MLC để đổi "${item.name}".`);
+        toast.error(`Cần ${formatNumber(item.price_mlc)} MLC để đổi "${item.name}".`);
         return;
       }
       setBuyingVaultId(item.id);
@@ -2507,12 +2507,13 @@ export function ShopPage() {
   const handleUpgradeCosmetic = useCallback(
     async (itemId: string, itemName: string, colors?: [string, string, string]) => {
       if (upgradingItemId) return;
-      const curTier = getItemTier(itemId);
+      const cleanId = itemId.trim();
+      const curTier = getItemTier(cleanId);
       if (curTier >= 7) {
         toast.info(`"${itemName}" đã đạt bậc tối đa Bậc 7 · Siêu Việt (SSS)!`);
         return;
       }
-      setDirectUpgradeTarget({ id: itemId, name: itemName, tier: curTier, colors });
+      setDirectUpgradeTarget({ id: cleanId, name: itemName, tier: curTier, colors });
     },
     [upgradingItemId, getItemTier, toast]
   );
@@ -2566,7 +2567,6 @@ export function ShopPage() {
       dispatchTaskEffect();
       toast.success(`Đã mua thành công ${batchUnowned.length} vật phẩm trong giỏ hàng loạt!`);
       setBatchSelectedIds([]);
-      void refreshWallet();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Chưa thể hoàn tất mua hàng loạt.');
     } finally {
@@ -2588,7 +2588,6 @@ export function ShopPage() {
       dispatchTaskEffect();
       toast.success(`Đã nâng cấp hàng loạt ${batchOwnedUpgradeable.length} vật phẩm lên bậc kế tiếp!`);
       setBatchSelectedIds([]);
-      void refreshWallet();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Chưa thể nâng cấp hàng loạt.');
     } finally {
@@ -2982,7 +2981,7 @@ export function ShopPage() {
                 className="btn-accent min-h-[38px] flex-1 text-xs font-semibold"
               >
                 <Coins className="h-3.5 w-3.5" />
-                <span className="tabular-nums">{b.price.toLocaleString('vi-VN')} MLC</span>
+                <span className="tabular-nums">{formatNumber(b.price)} MLC</span>
               </button>
             )}
           </div>
@@ -3067,7 +3066,7 @@ export function ShopPage() {
                 className="btn-accent min-h-[38px] flex-1 text-xs font-semibold"
               >
                 <Coins className="h-3.5 w-3.5" />
-                <span className="tabular-nums">{s.price.toLocaleString('vi-VN')} MLC</span>
+                <span className="tabular-nums">{formatNumber(s.price)} MLC</span>
               </button>
             )}
           </div>
@@ -3303,7 +3302,7 @@ export function ShopPage() {
                 className="btn-accent min-h-[38px] flex-1 text-xs font-semibold"
               >
                 <Coins className="h-3.5 w-3.5" />
-                <span className="tabular-nums">{t.coinPrice.toLocaleString('vi-VN')} MLC</span>
+                <span className="tabular-nums">{formatNumber(t.coinPrice)} MLC</span>
               </button>
             )}
           </div>
@@ -3485,7 +3484,7 @@ export function ShopPage() {
                           }}
                           className="btn-accent min-h-[32px] shrink-0 px-2.5 py-1 text-[11px]"
                         >
-                          Mua · {rotItem.rotation_price_mlc.toLocaleString('vi-VN')} MLC
+                          Mua · {formatNumber(rotItem.rotation_price_mlc)} MLC
                         </button>
                       )}
                     </div>
@@ -4081,7 +4080,7 @@ export function ShopPage() {
               Đã chọn {batchSelectedIds.length} vật phẩm
             </p>
             <p className="font-mono text-[11px] text-ink-muted">
-              Tổng dự kiến: {batchCostSummary.total_mlc.toLocaleString('vi-VN')} MLC
+              Tổng dự kiến: {formatNumber(batchCostSummary.total_mlc)} MLC
               {batchCostSummary.total_mld > 0 ? ` + ${batchCostSummary.total_mld} MLD` : ''}
             </p>
           </div>
@@ -4303,8 +4302,11 @@ export function ShopPage() {
                               <div className="min-w-0">
                                 <p className="truncate font-semibold text-ink">{entry.title_vi}</p>
                                 <p className="text-[10px] text-ink-muted">
-                                  {new Date(entry.created_at_ms || entry.created_at).toLocaleString(
-                                    'vi-VN'
+                                  {formatDateTime(
+                                    entry.created_at ||
+                                      (entry.created_at_ms
+                                        ? new Date(entry.created_at_ms).toISOString()
+                                        : null)
                                   )}
                                 </p>
                               </div>
@@ -4318,10 +4320,10 @@ export function ShopPage() {
                                 }`}
                               >
                                 {positive ? '+' : ''}
-                                {entry.delta_mlc.toLocaleString('vi-VN')} MLC
+                                {formatNumber(entry.delta_mlc)} MLC
                               </p>
                               <p className="text-[10px] text-ink-muted">
-                                Còn: {entry.balance_after.toLocaleString('vi-VN')} MLC
+                                Còn: {formatNumber(entry.balance_after)} MLC
                               </p>
                             </div>
                           </div>

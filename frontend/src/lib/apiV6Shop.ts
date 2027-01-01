@@ -242,16 +242,20 @@ export async function purchaseEconomyItemV6(payload: {
   price: number;
   price_mld?: number;
 }): Promise<AtomicEconomyMutationResponse> {
+  const cleanPayload = {
+    ...payload,
+    item_id: payload.item_id.trim(),
+  };
   const isMldOrSpecial =
-    (payload.price_mld ?? 0) > 0 ||
-    payload.category === 'mld_exclusive' ||
-    payload.category === 'upgrade_stones' ||
-    payload.category === 'vip_privileges' ||
-    payload.category === 'limited';
+    (cleanPayload.price_mld ?? 0) > 0 ||
+    cleanPayload.category === 'mld_exclusive' ||
+    cleanPayload.category === 'upgrade_stones' ||
+    cleanPayload.category === 'vip_privileges' ||
+    cleanPayload.category === 'limited';
 
   const endpoint = isMldOrSpecial ? '/api/shop/purchase' : '/api/economy/purchase';
   try {
-    const res = await api.post<AtomicEconomyMutationResponse>(endpoint, payload);
+    const res = await api.post<AtomicEconomyMutationResponse>(endpoint, cleanPayload);
     invalidateSwrCache('shop:v6:catalog:');
     invalidateSwrCache('shop:unified:catalog');
     return res;
@@ -263,9 +267,9 @@ export async function purchaseEconomyItemV6(payload: {
       endpoint === '/api/economy/purchase'
     ) {
       const fallback = await api.post<AtomicEconomyMutationResponse>('/api/shop/purchase', {
-        idempotency_key: payload.idempotency_key,
-        item_id: payload.item_id,
-        category: payload.category,
+        idempotency_key: cleanPayload.idempotency_key,
+        item_id: cleanPayload.item_id,
+        category: cleanPayload.category,
       });
       invalidateSwrCache('shop:v6:catalog:');
       invalidateSwrCache('shop:unified:catalog');
@@ -279,10 +283,11 @@ export async function upgradeCosmeticTierV6(
   itemId: string,
   targetTier?: number
 ): Promise<AtomicEconomyMutationResponse> {
+  const cleanId = itemId.trim();
   const payload = {
-    item_id: itemId,
+    item_id: cleanId,
     ...(targetTier ? { target_tier: Math.max(2, Math.min(7, Math.round(targetTier))) } : {}),
-    idempotency_key: `upg_${itemId}_${targetTier || 'next'}_${Date.now()}`,
+    idempotency_key: `upg_${cleanId}_${targetTier || 'next'}_${Date.now()}`,
   };
   try {
     const res = await api.post<AtomicEconomyMutationResponse>('/api/shop/upgrade-direct', payload);

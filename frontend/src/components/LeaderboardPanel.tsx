@@ -25,7 +25,7 @@ import {
   loadGuestExamToken,
   patchExamRankingConfig,
 } from '@/lib/api';
-import { formatDurationSeconds, formatScore } from '@/lib/format';
+import { formatDurationSeconds, formatNumber, formatScore } from '@/lib/format';
 import type { ExamBountyPool } from '@/types';
 import type {
   ExamLeaderboardEntry,
@@ -197,8 +197,9 @@ export function LeaderboardPanel({
           `/api/public/exams/${encodeURIComponent(shareCode)}/leaderboard?${qs.toString()}`,
           { headers: buildExamGuestHeaders(guestToken) }
         );
-        setData(res);
-        setEntries((prev) => (cursor ? [...prev, ...(res.entries || [])] : res.entries || []));
+        const safeEntries = Array.isArray(res?.entries) ? res.entries : [];
+        setData(res ? { ...res, entries: safeEntries, available_classes: Array.isArray(res.available_classes) ? res.available_classes : [] } : null);
+        setEntries((prev) => (cursor ? [...prev, ...safeEntries] : safeEntries));
         if (!cursor && res.ranking_criteria?.length) {
           setDraftCriteria(normalizeRankingCriteria(res.ranking_criteria));
         }
@@ -489,22 +490,22 @@ export function LeaderboardPanel({
   return (
     <div className="card space-y-4 p-5">
       {/* Bounty Pool Banner */}
-      {bountyPool && (bountyPool.enabled || bountyPool.total_funded > 0) && (
+      {bountyPool && (bountyPool.enabled || (bountyPool.total_funded ?? 0) > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/50 bg-amber-50/75 px-3.5 py-2.5 text-xs dark:border-amber-700/60 dark:bg-amber-950/35">
           <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
             <Coins className="h-4 w-4 shrink-0 text-amber-500" />
             <span>
               <strong>Quỹ thưởng đề thi:</strong>{' '}
               <span className="font-mono font-bold">
-                {bountyPool.remaining_balance.toLocaleString('vi-VN')} /{' '}
-                {bountyPool.total_funded.toLocaleString('vi-VN')} MLC
+                {formatNumber(bountyPool.remaining_balance)} /{' '}
+                {formatNumber(bountyPool.total_funded)} MLC
               </span>
-              {bountyPool.top1_milestone_reward > 0 && bountyPool.status === 'ACTIVE' && (
+              {(bountyPool.top1_milestone_reward ?? 0) > 0 && bountyPool.status === 'ACTIVE' && (
                 <>
                   {' '}
                   · Chạm Top 1 nhận ngay{' '}
                   <strong className="font-mono">
-                    +{bountyPool.top1_milestone_reward.toLocaleString('vi-VN')} MLC
+                    +{formatNumber(bountyPool.top1_milestone_reward)} MLC
                   </strong>
                 </>
               )}

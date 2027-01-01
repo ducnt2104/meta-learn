@@ -1,5 +1,6 @@
 import type { Rarity, ShopCategoryId } from './types';
 import type { V3ExtensionCategoryId } from './index';
+import { formatNumber } from '@/lib/format';
 import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 
 export type MegaGroupId =
@@ -183,7 +184,7 @@ export function computeUpgradeTierCost(currentTier: number, _rarity: Rarity = 'e
     mlc: step.mlc,
     mld: step.mld,
     badgeLabel: step.badgeLabel,
-    label: `Nâng ${step.badgeLabel} · ${step.mlc.toLocaleString('vi-VN')} MLC + ${step.mld} MLD`,
+    label: `Nâng ${step.badgeLabel} · ${formatNumber(step.mlc)} MLC + ${formatNumber(step.mld)} MLD`,
   };
 }
 

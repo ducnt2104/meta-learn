@@ -3,7 +3,10 @@ use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::bounty;
 use crate::catalog_registry::{self, CatalogFilterOptions};
 use crate::catalog_v6_data::{self, ThemeComboPack, COMBO_PACKS};
-use crate::economy_tx::{build_wallet_ws_patch, capture_profile_snapshot, run_mlc_transaction, MlcTxSpec};
+use crate::economy_tx::{
+    build_wallet_ws_patch, capture_profile_snapshot, refresh_wallet_hot,
+    run_mlc_transaction_with_wallet_cached, sync_wallet_caches_after_mutation, MlcTxSpec,
+};
 use crate::error::{AppError, AppResult};
 use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::models::now_iso;
@@ -417,6 +420,290 @@ pub fn starter_owned_items() -> Vec<String> {
     catalog_registry::starter_free_item_ids()
 }
 
+/// Normalizes any item identifier for canonical ownership comparison:
+/// trims whitespace, lowercases, strips `theme:` prefix, maps Exam Room `skin_key` aliases,
+/// and normalizes `-` to `_` so legacy/slug/case variants always match identically.
+pub fn canonical_item_norm_key(raw: &str) -> String {
+    let cid = crate::models_v3::canonicalize_inventory_id(raw);
+    if cid.is_empty() {
+        return String::new();
+    }
+    cid.replace('-', "_")
+}
+
+/// Resolves any raw item ID (trimmed, case/prefix/alias-insensitive) to its authoritative
+/// catalog or Exam Room canonical ID when known, otherwise returns the trimmed raw ID.
+pub fn resolve_canonical_item_id(raw_id: &str) -> String {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let cid = crate::models_v3::canonicalize_inventory_id(trimmed);
+    let norm = canonical_item_norm_key(trimmed);
+    if let Some(ex) = bounty::lookup_exam_shop_item(trimmed)
+        .or_else(|| bounty::lookup_exam_shop_item(&cid))
+        .or_else(|| bounty::lookup_exam_shop_item(&norm))
+    {
+        return ex.id.clone();
+    }
+    if let Some(it) = catalog_registry::lookup_item(trimmed)
+        .or_else(|| catalog_registry::lookup_item(&cid))
+        .or_else(|| catalog_registry::lookup_item(&norm))
+    {
+        return it.id.to_string();
+    }
+    trimmed.to_string()
+}
+
+fn loadout_contains_norm_key(eq: &EquippedLoadout, target_keys: &[String]) -> bool {
+    let slots = [
+        eq.title.as_str(),
+        eq.badge.as_str(),
+        eq.ui_effect.as_str(),
+        eq.sound_pack.as_str(),
+        eq.background.as_str(),
+        eq.task_effect.as_str(),
+        eq.cursor_trail.as_str(),
+        eq.click_effect.as_str(),
+        eq.avatar.as_str(),
+        eq.avatar_frame.as_str(),
+        eq.theme.as_str(),
+        eq.animated_theme.as_str(),
+        eq.banner.as_str(),
+        eq.chat_bubble.as_str(),
+        eq.pet_id.as_str(),
+        eq.bgm_pack.as_str(),
+        eq.voice_pack.as_str(),
+    ];
+    for s in slots {
+        let k = canonical_item_norm_key(s);
+        if !k.is_empty() && target_keys.iter().any(|tk| tk == &k) {
+            return true;
+        }
+    }
+    for st in &eq.stickers {
+        let k = canonical_item_norm_key(st);
+        if !k.is_empty() && target_keys.iter().any(|tk| tk == &k) {
+            return true;
+        }
+    }
+    false
+}
+
+/// ONE authoritative canonical normalized ownership check across the entire Shop/Upgrade/Equip stack:
+/// checks `inventory` (quantity >= 1), legacy `owned_items`, `cosmetic_tiers` (tier >= 1),
+/// currently equipped slots (`equipped`, `exam_equipped`, `pet_state`, saved `presets`),
+/// free starter catalog items, free Exam Room items, and active 0-price Admin overrides —
+/// immune to whitespace, case, `theme:` prefix, `-` vs `_`, and Exam Room `skin_key` mismatches.
+pub fn wallet_owns_item(
+    wallet: &UserWalletDoc,
+    raw_id: &str,
+    active_overrides: &[ShopItemOverrideDoc],
+) -> bool {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if catalog_registry::has_ownership(wallet, trimmed, active_overrides) {
+        return true;
+    }
+
+    let cid = crate::models_v3::canonicalize_inventory_id(trimmed);
+    let target_norm = canonical_item_norm_key(trimmed);
+    if target_norm.is_empty() {
+        return true;
+    }
+
+    let mut target_keys: Vec<String> = vec![target_norm.clone()];
+    let mut push_key = |raw: &str| {
+        let nk = canonical_item_norm_key(raw);
+        if !nk.is_empty() && !target_keys.iter().any(|x| x == &nk) {
+            target_keys.push(nk);
+        }
+    };
+
+    if let Some(ex) = bounty::lookup_exam_shop_item(trimmed)
+        .or_else(|| bounty::lookup_exam_shop_item(&cid))
+        .or_else(|| bounty::lookup_exam_shop_item(&target_norm))
+    {
+        if bounty::is_exam_shop_item_owned_wallet(wallet, ex, active_overrides) {
+            return true;
+        }
+        push_key(&ex.id);
+        push_key(&ex.skin_key);
+    }
+
+    if let Some(it) = catalog_registry::lookup_item(trimmed)
+        .or_else(|| catalog_registry::lookup_item(&cid))
+        .or_else(|| catalog_registry::lookup_item(&target_norm))
+    {
+        if it.free && catalog_registry::price_mld_for_item(it.id) == 0 {
+            return true;
+        }
+        for k in catalog_registry::canonical_ownership_keys(it) {
+            push_key(&k);
+        }
+    }
+
+    // Active 0-price Admin override check (normalized)
+    if active_overrides.iter().any(|ov| {
+        ov.is_active
+            && !ov.is_deleted
+            && ov.price_mlc <= 0
+            && ov.price_mld <= 0
+            && target_keys
+                .iter()
+                .any(|tk| tk == &canonical_item_norm_key(&ov.id))
+    }) {
+        return true;
+    }
+
+    // 1. Canonical `wallet.inventory` (quantity >= 1)
+    if wallet.inventory.iter().any(|(k, e)| {
+        e.quantity >= 1
+            && (target_keys.iter().any(|tk| tk == &canonical_item_norm_key(k))
+                || target_keys
+                    .iter()
+                    .any(|tk| tk == &canonical_item_norm_key(&e.item_id)))
+    }) {
+        return true;
+    }
+
+    // 2. Legacy `wallet.owned_items`
+    if wallet
+        .owned_items
+        .iter()
+        .any(|o| target_keys.iter().any(|tk| tk == &canonical_item_norm_key(o)))
+    {
+        return true;
+    }
+
+    // 3. Previously evolved items tracked in `wallet.cosmetic_tiers` (tier >= 1)
+    if wallet
+        .cosmetic_tiers
+        .iter()
+        .any(|(k, &tier)| tier >= 1 && target_keys.iter().any(|tk| tk == &canonical_item_norm_key(k)))
+    {
+        return true;
+    }
+
+    // 4. Currently equipped slots (`equipped`, `exam_equipped`, `pet_state`, saved `presets`)
+    if loadout_contains_norm_key(&wallet.equipped, &target_keys) {
+        return true;
+    }
+    for ex_slot in [
+        wallet.exam_equipped.exam_theme.as_str(),
+        wallet.exam_equipped.answer_effect.as_str(),
+        wallet.exam_equipped.transition_effect.as_str(),
+        wallet.exam_equipped.timer_skin.as_str(),
+        wallet.exam_equipped.celebration_effect.as_str(),
+    ] {
+        let k = canonical_item_norm_key(ex_slot);
+        if !k.is_empty() && target_keys.iter().any(|tk| tk == &k) {
+            return true;
+        }
+    }
+    if let Some(ref pet) = wallet.pet_state {
+        let pk = canonical_item_norm_key(&pet.pet_id);
+        if !pk.is_empty() && target_keys.iter().any(|tk| tk == &pk) {
+            return true;
+        }
+    }
+    if wallet
+        .presets
+        .iter()
+        .any(|p| loadout_contains_norm_key(&p.equipped, &target_keys))
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Auto-migrates legacy `owned_items`, `cosmetic_tiers`, `equipped`, `exam_equipped`,
+/// and `inventory` into a synchronized v7 canonical representation on read (never losing user items).
+/// Returns `true` if any drift was detected and repaired in memory.
+pub fn sync_wallet_ownership_on_read(wallet: &mut UserWalletDoc) -> bool {
+    let mut needs_sync = wallet.schema_version < 7;
+
+    if !needs_sync {
+        for raw in &wallet.owned_items {
+            let cid = crate::models_v3::canonicalize_inventory_id(raw);
+            if !cid.is_empty()
+                && !wallet
+                    .inventory
+                    .get(&cid)
+                    .map(|e| e.quantity >= 1)
+                    .unwrap_or(false)
+            {
+                needs_sync = true;
+                break;
+            }
+        }
+    }
+    if !needs_sync {
+        for (k, entry) in &wallet.inventory {
+            if entry.quantity == 0 {
+                continue;
+            }
+            let cid = crate::models_v3::canonicalize_inventory_id(if entry.item_id.trim().is_empty() {
+                k
+            } else {
+                &entry.item_id
+            });
+            if !cid.is_empty()
+                && (!wallet.inventory.contains_key(&cid)
+                    || !wallet
+                        .owned_items
+                        .iter()
+                        .any(|o| crate::models_v3::canonicalize_inventory_id(o) == cid))
+            {
+                needs_sync = true;
+                break;
+            }
+        }
+    }
+    if !needs_sync {
+        for (raw, &tier) in &wallet.cosmetic_tiers {
+            let cid = crate::models_v3::canonicalize_inventory_id(raw);
+            let clamped = tier.clamp(1, V7_MAX_COSMETIC_TIER);
+            if !cid.is_empty()
+                && wallet
+                    .inventory
+                    .get(&cid)
+                    .map(|e| e.quantity < 1 || e.tier < clamped)
+                    .unwrap_or(true)
+            {
+                needs_sync = true;
+                break;
+            }
+        }
+    }
+    if !needs_sync {
+        for eq_id in catalog_registry::wallet_equipped_ids_all(wallet) {
+            let cid = crate::models_v3::canonicalize_inventory_id(eq_id);
+            if !cid.is_empty()
+                && !wallet
+                    .inventory
+                    .get(&cid)
+                    .map(|e| e.quantity >= 1)
+                    .unwrap_or(false)
+            {
+                needs_sync = true;
+                break;
+            }
+        }
+    }
+
+    if needs_sync {
+        crate::models_v3::normalize_v7_wallet_inventory(wallet);
+        wallet.schema_version = 7;
+        true
+    } else {
+        false
+    }
+}
+
 pub fn validate_idempotency_key(raw: &str) -> AppResult<String> {
     let key = raw.trim();
     if key.is_empty()
@@ -553,7 +840,7 @@ pub fn validate_loadout_ownership(
 
     for slot_id in single_slots {
         let trimmed = slot_id.trim();
-        if !trimmed.is_empty() && !catalog_registry::has_ownership(wallet, trimmed, &[]) {
+        if !trimmed.is_empty() && !wallet_owns_item(wallet, trimmed, &[]) {
             return Err(AppError::item_not_owned(
                 trimmed.to_string(),
                 format!("Bạn chưa sở hữu vật phẩm '{trimmed}' nên không thể trang bị."),
@@ -563,7 +850,7 @@ pub fn validate_loadout_ownership(
 
     for sticker_id in &loadout.stickers {
         let trimmed = sticker_id.trim();
-        if !trimmed.is_empty() && !catalog_registry::has_ownership(wallet, trimmed, &[]) {
+        if !trimmed.is_empty() && !wallet_owns_item(wallet, trimmed, &[]) {
             return Err(AppError::item_not_owned(
                 trimmed.to_string(),
                 format!("Bạn chưa sở hữu bộ nhãn dán '{trimmed}' nên không thể trang bị."),
@@ -1070,10 +1357,9 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
         }
     };
 
-    // Lazy-safe v6 -> v7 wallet inventory migration on load
-    if wallet.schema_version < 7 || (wallet.inventory.is_empty() && !wallet.owned_items.is_empty()) {
-        crate::models_v3::normalize_v7_wallet_inventory(&mut wallet);
-        wallet.schema_version = 7;
+    // Auto-migrate-on-read: reconcile any drift between `owned_items`, `inventory`, `cosmetic_tiers`, & `equipped`
+    // (never losing any previously purchased or equipped user items!)
+    if sync_wallet_ownership_on_read(&mut wallet) {
         if let (Ok(inv_b), Ok(own_b), Ok(tier_b)) = (
             to_bson(&wallet.inventory),
             to_bson(&wallet.owned_items),
@@ -2489,6 +2775,10 @@ pub async fn earn_coins(
 ) -> AppResult<Json<EarnResponse>> {
     let db = state.db.get().await?;
     let resp = process_earn(&db, &auth.user.id, &req, None).await?;
+    if !resp.duplicate && resp.awarded > 0 {
+        state.cache.wallet_hot_cache.invalidate(&auth.user.id).await;
+        state.cache.invalidate_bootstrap(&auth.user.id).await;
+    }
     Ok(Json(resp))
 }
 
@@ -2506,6 +2796,8 @@ pub async fn daily_checkin(
     let db = state.db.get().await?;
     let resp = process_checkin(&db, &auth.user.id).await?;
     if !resp.already_checked_in {
+        state.cache.wallet_hot_cache.invalidate(&auth.user.id).await;
+        state.cache.invalidate_bootstrap(&auth.user.id).await;
         let _ = crate::routes::quests::record_quest_action(
             &db,
             &state.realtime,
@@ -2767,6 +3059,7 @@ pub async fn sync_outbox(
     }
 
     let wallet = get_or_init_wallet(&db, user_id).await?;
+    sync_wallet_caches_after_mutation(&state, &wallet).await;
     Ok(Json(SyncOutboxResponse {
         applied_ids,
         skipped_ids,
@@ -3616,7 +3909,7 @@ pub fn validate_unified_shop_purchase_with_overrides(
 
         if !is_consumable
             && ((catalog_item.free && base_price_mld == 0 && live_override.is_none())
-                || catalog_registry::is_item_owned(&wallet.owned_items, catalog_item.id))
+                || wallet_owns_item(wallet, catalog_item.id, overrides))
         {
             return Ok(UnifiedPurchaseValidation::AlreadyOwned {
                 item_id: catalog_item.id.to_string(),
@@ -3674,7 +3967,7 @@ pub fn validate_unified_shop_purchase_with_overrides(
 
     // 3. Check custom live Admin-created item in `shop_item_overrides`
     if let Some(ov) = live_override {
-        if wallet.owned_items.iter().any(|o| o == &ov.id) {
+        if wallet_owns_item(wallet, &ov.id, overrides) {
             return Ok(UnifiedPurchaseValidation::AlreadyOwned {
                 item_id: ov.id.clone(),
                 item_kind: "custom",
@@ -3720,7 +4013,7 @@ pub async fn unified_shop_purchase(
 ) -> AppResult<Json<serde_json::Value>> {
     let _guard = state.lock_user(&auth.user.id).await;
     let db = state.db.get().await?;
-    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
+    let mut wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
     let pay_direct_mld = req
@@ -3728,6 +4021,30 @@ pub async fn unified_shop_purchase(
         .as_deref()
         .map(|c| c.trim().eq_ignore_ascii_case("mld"))
         .unwrap_or(false);
+
+    let mut validation = validate_unified_shop_purchase_with_overrides(
+        &wallet,
+        &req.item_id,
+        req.category.as_deref(),
+        req.use_weekly_rotation,
+        now_ms,
+        &overrides,
+    )?;
+    if matches!(
+        validation,
+        UnifiedPurchaseValidation::InsufficientCoins { .. }
+            | UnifiedPurchaseValidation::InsufficientMld { .. }
+    ) {
+        wallet = refresh_wallet_hot(&state, &db, &auth.user.id).await?;
+        validation = validate_unified_shop_purchase_with_overrides(
+            &wallet,
+            &req.item_id,
+            req.category.as_deref(),
+            req.use_weekly_rotation,
+            now_ms,
+            &overrides,
+        )?;
+    }
 
     let (
         item_id,
@@ -3738,14 +4055,7 @@ pub async fn unified_shop_purchase(
         mut authoritative_price,
         mut authoritative_price_mld,
         is_consumable,
-    ) = match validate_unified_shop_purchase_with_overrides(
-        &wallet,
-        &req.item_id,
-        req.category.as_deref(),
-        req.use_weekly_rotation,
-        now_ms,
-        &overrides,
-    )? {
+    ) = match validation {
         UnifiedPurchaseValidation::AlreadyOwned { item_id, item_kind } => {
             let canonical = wallet.exam_equipped.to_canonical();
             return Ok(Json(json!({
@@ -3958,8 +4268,10 @@ pub async fn unified_shop_purchase(
         }
     }
 
-    let tx_res = run_mlc_transaction(
+    let tx_res = run_mlc_transaction_with_wallet_cached(
+        &state,
         &db,
+        wallet,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
             idempotency_key: idemp,
@@ -4031,8 +4343,6 @@ pub async fn unified_shop_purchase(
     };
 
     if !outcome.duplicate {
-        state.cache.invalidate_user(&auth.user.id).await;
-        state.cache.put_wallet_hot(&outcome.wallet).await;
         if is_limited {
             state.cache.invalidate_shop_limited_stocks().await;
         }
@@ -4098,7 +4408,7 @@ pub fn validate_exam_loadout_ownership_with_overrides(
             return Ok(String::new());
         }
         if let Some(it) = bounty::lookup_exam_shop_item_for_slot(category, trimmed) {
-            if !bounty::is_exam_shop_item_owned_wallet(wallet, it, overrides) {
+            if !wallet_owns_item(wallet, &it.id, overrides) {
                 return Err(AppError::item_not_owned(
                     it.id.clone(),
                     format!(
@@ -4170,7 +4480,7 @@ pub fn validate_single_item_equip_with_overrides(
     if let Some(exam_item) = bounty::lookup_exam_shop_item(trimmed)
         .or_else(|| bounty::lookup_exam_shop_item(&canon_exam))
     {
-        if !bounty::is_exam_shop_item_owned_wallet(wallet, exam_item, overrides) {
+        if !wallet_owns_item(wallet, &exam_item.id, overrides) {
             return Err(AppError::item_not_owned(
                 exam_item.id.clone(),
                 format!(
@@ -4198,7 +4508,7 @@ pub fn validate_single_item_equip_with_overrides(
 
     // 2. Main Shop Catalog item (or Teacher Custom Badge `teacher_badge:*`)?
     if trimmed.starts_with("teacher_badge:") {
-        if !catalog_registry::has_ownership(wallet, trimmed, overrides) {
+        if !wallet_owns_item(wallet, trimmed, overrides) {
             return Err(AppError::item_not_owned(
                 trimmed.to_string(),
                 "Bạn chưa nhận được phù hiệu này từ giáo viên.",
@@ -4210,7 +4520,7 @@ pub fn validate_single_item_equip_with_overrides(
     }
 
     if let Some(cat_item) = catalog_registry::lookup_item(trimmed) {
-        if !catalog_registry::has_ownership(wallet, cat_item.id, overrides) {
+        if !wallet_owns_item(wallet, cat_item.id, overrides) {
             return Err(AppError::item_not_owned(
                 cat_item.id.to_string(),
                 format!(
@@ -4297,7 +4607,7 @@ pub async fn unified_shop_equip(
 ) -> AppResult<Json<serde_json::Value>> {
     let _guard = state.lock_user(&auth.user.id).await;
     let db = state.db.get().await?;
-    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
+    let mut wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
     let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
 
     let mut effective_equipped = req.equipped;
@@ -4305,8 +4615,15 @@ pub async fn unified_shop_equip(
 
     if let Some(ref single_id) = req.item_id {
         if !single_id.trim().is_empty() {
-            let (eq_opt, ex_opt) =
-                validate_single_item_equip_with_overrides(&wallet, single_id, &overrides)?;
+            let (eq_opt, ex_opt) = match validate_single_item_equip_with_overrides(
+                &wallet, single_id, &overrides,
+            ) {
+                Ok(pair) => pair,
+                Err(_) => {
+                    wallet = refresh_wallet_hot(&state, &db, &auth.user.id).await?;
+                    validate_single_item_equip_with_overrides(&wallet, single_id, &overrides)?
+                }
+            };
             if let Some(eq) = eq_opt {
                 if effective_equipped.is_none() {
                     effective_equipped = Some(eq);
@@ -4437,23 +4754,27 @@ pub fn cosmetic_upgrade_direct_cost(
     Ok((target_tier, total_mlc, total_mld, final_label))
 }
 
-/// Resolves current cosmetic tier (1..=7) across `wallet.inventory` and `wallet.cosmetic_tiers`.
+/// Resolves current cosmetic tier (1..=7) across `wallet.inventory` and `wallet.cosmetic_tiers`
+/// using canonical normalized key matching (immune to case/trim/prefix/hyphen drift).
 pub fn current_cosmetic_tier(wallet: &UserWalletDoc, raw_id: &str) -> u8 {
     let trimmed = raw_id.trim();
     let canon = crate::models_v3::canonicalize_inventory_id(trimmed);
-    let from_inv = wallet.inventory.get(&canon).map(|e| e.tier).unwrap_or(1);
-    let from_map = wallet
-        .cosmetic_tiers
-        .get(trimmed)
-        .or_else(|| wallet.cosmetic_tiers.get(&canon))
-        .or_else(|| {
-            trimmed
-                .strip_prefix("theme:")
-                .and_then(|b| wallet.cosmetic_tiers.get(b))
-        })
-        .copied()
-        .unwrap_or(1);
-    from_inv.max(from_map).clamp(1, V7_MAX_COSMETIC_TIER)
+    let norm = canonical_item_norm_key(trimmed);
+    let mut best = wallet.inventory.get(&canon).map(|e| e.tier).unwrap_or(1);
+    if !norm.is_empty() {
+        for (k, entry) in &wallet.inventory {
+            if canonical_item_norm_key(k) == norm || canonical_item_norm_key(&entry.item_id) == norm
+            {
+                best = best.max(entry.tier);
+            }
+        }
+        for (k, &tier) in &wallet.cosmetic_tiers {
+            if k == trimmed || k == &canon || canonical_item_norm_key(k) == norm {
+                best = best.max(tier);
+            }
+        }
+    }
+    best.clamp(1, V7_MAX_COSMETIC_TIER)
 }
 
 /// Validates ownership (`has_ownership`), current tier (< 7), and dual-currency balance (`balance >= cost_mlc && mld_balance >= cost_mld`).
@@ -4496,7 +4817,7 @@ pub fn validate_cosmetic_upgrade_target(
     if trimmed.is_empty() || trimmed.len() > MAX_ITEM_ID_LEN {
         return Err(AppError::validation("INVALID_ITEM_ID", "Mã vật phẩm không hợp lệ."));
     }
-    if !catalog_registry::has_ownership(wallet, trimmed, overrides) {
+    if !wallet_owns_item(wallet, trimmed, overrides) {
         return Err(AppError::validation(
             "ITEM_NOT_OWNED",
             "Bạn cần sở hữu vật phẩm này trước khi tiến hóa bậc hiệu ứng.",
@@ -4531,34 +4852,53 @@ pub fn validate_cosmetic_upgrade_target(
 }
 
 /// `POST /api/economy/upgrade-cosmetic` & `POST /api/shop/upgrade-direct` —
-/// Hard Sink: evolves an owned/free/equipped cosmetic Tier 1 -> 2..=7 in a single atomic transaction.
-/// Uses Per-User Async Mutex, preserves `equipped`/`exam_equipped` intact, and writes through to L1 cache!
+/// Hard Sink: evolves an owned/free/equipped cosmetic Tier 1 -> 2..=7 in 1 single atomic DB update.
+/// Auto-heals stale L1 cache by refreshing from MongoDB before rejecting, preserves `equipped`/`exam_equipped`,
+/// and writes through immediately to all L1 caches!
 pub async fn upgrade_cosmetic_tier(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(req): Json<UpgradeCosmeticRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let _guard = state.lock_user(&auth.user.id).await;
-    let item_id = req.item_id.trim();
-    let db = state.db.get().await?;
-    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
-    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
-    let (current_tier, next_tier, cost_mlc, cost_mld, tier_label) =
-        validate_cosmetic_upgrade_target(&wallet, item_id, req.target_tier, &overrides)?;
-
-    // P0.1: If item is free or already equipped and missing from `owned_items`, atomically `$addToSet` it!
-    let backfill_keys = if !catalog_registry::wallet_explicitly_lists_item(&wallet.owned_items, item_id) {
-        catalog_registry::canonical_keys_for_raw_id(item_id)
+    let raw_item_id = req.item_id.trim();
+    let canonical_id = resolve_canonical_item_id(raw_item_id);
+    let item_id = if canonical_id.is_empty() {
+        raw_item_id
     } else {
-        Vec::new()
+        canonical_id.as_str()
     };
+
+    let db = state.db.get().await?;
+    let mut wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
+    let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
+
+    // Self-heal stale L1 wallet cache (e.g. items granted via giftcode/admin/exam-shop/inbox/outbox):
+    // bypass L1 cache and re-read MongoDB once (with auto-migrate-on-read) before ever rejecting!
+    let (current_tier, next_tier, cost_mlc, cost_mld, tier_label) =
+        match validate_cosmetic_upgrade_target(&wallet, item_id, req.target_tier, &overrides) {
+            Ok(valid) => valid,
+            Err(_) => {
+                wallet = refresh_wallet_hot(&state, &db, &auth.user.id).await?;
+                validate_cosmetic_upgrade_target(&wallet, item_id, req.target_tier, &overrides)?
+            }
+        };
+
+    // P0.1: If item is owned via free/equipped/legacy/preset and missing from `owned_items`, atomically `$addToSet` it!
+    let backfill_keys =
+        if !catalog_registry::wallet_explicitly_lists_item(&wallet.owned_items, item_id) {
+            catalog_registry::canonical_keys_for_raw_id(item_id)
+        } else {
+            Vec::new()
+        };
 
     // ALWAYS use server-derived deterministic idempotency key (prevents concurrent race with distinct client keys!)
     let idemp = canonical_upgrade_idempotency_key(&auth.user.id, item_id, next_tier);
 
-    let outcome = crate::economy_tx::run_mlc_transaction_cached(
+    let outcome = run_mlc_transaction_with_wallet_cached(
         &state,
         &db,
+        wallet,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
             idempotency_key: idemp,
@@ -4649,7 +4989,7 @@ pub fn compute_combo_pricing(
             .unwrap_or(0);
         original_mlc += item_mlc;
         let owned = wallet
-            .map(|w| catalog_registry::has_ownership(w, id, overrides))
+            .map(|w| wallet_owns_item(w, id, overrides))
             .unwrap_or(false);
         if owned {
             owned_count += 1;
@@ -4858,8 +5198,10 @@ pub async fn purchase_shop_combo(
         .map(str::to_string)
         .unwrap_or_else(|| format!("combo_buy:{}:{}:{}", auth.user.id, combo.id, unowned_ids.len()));
 
-    let outcome = run_mlc_transaction(
+    let outcome = run_mlc_transaction_with_wallet_cached(
+        &state,
         &db,
+        wallet,
         MlcTxSpec {
             user_id: auth.user.id.clone(),
             idempotency_key: idemp,
@@ -4884,7 +5226,6 @@ pub async fn purchase_shop_combo(
 
     let updated = outcome.wallet;
     if !outcome.duplicate {
-        state.cache.invalidate_user(&auth.user.id).await;
         let ws_patch = build_wallet_ws_patch(&updated, "combo_purchase", &grant_keys);
         state.realtime.push_user(
             &auth.user.id,
@@ -4927,7 +5268,7 @@ pub fn apply_combo_to_loadout(
         if item_id.is_empty() {
             return;
         }
-        if catalog_registry::has_ownership(wallet, item_id, overrides) {
+        if wallet_owns_item(wallet, item_id, overrides) {
             *target = item_id.strip_prefix("theme:").unwrap_or(item_id).to_string();
             applied_slots.push(slot_name.to_string());
         } else {
@@ -4997,7 +5338,7 @@ pub async fn apply_shop_combo(
         .await?
         .ok_or_else(|| AppError::not_found("Không tìm thấy ví người dùng."))?;
 
-    state.cache.invalidate_user(&auth.user.id).await;
+    sync_wallet_caches_after_mutation(&state, &updated).await;
     state.realtime.push_user(
         &auth.user.id,
         crate::realtime::RealtimeEvent::new(
@@ -5765,6 +6106,164 @@ mod tests {
         assert_eq!(
             canonical_upgrade_idempotency_key("u-1", "avatar_hoc_gia_lam", 2),
             "upgrade:u-1:avatar_hoc_gia_lam:t2"
+        );
+    }
+
+    #[test]
+    fn v8_canonical_ownership_and_auto_migrate_on_read() {
+        let mut wallet = sample_wallet(
+            100_000,
+            vec![
+                "  Theme:Cyberpunk ",
+                "FRAME_VONG_NANG_LUONG_NEON",
+                "exam-theme-galaxy",
+            ],
+        );
+        wallet.mld_balance = 1_000;
+        wallet.schema_version = 6;
+        // Item tracked only via cosmetic_tiers
+        wallet
+            .cosmetic_tiers
+            .insert("bg_tinh_van_ngan_ha".to_string(), 2);
+        // Item tracked only via equipped
+        wallet.equipped.title = "title_hoc_gia_hoang_gia".to_string();
+        // Item tracked only via saved preset
+        wallet.presets.push(LoadoutPreset {
+            id: "preset-1".to_string(),
+            name: "Preset 1".to_string(),
+            equipped: EquippedLoadout {
+                banner: "banner_cuc_quang_phuong_bac".to_string(),
+                ..Default::default()
+            },
+            created_at: "2026-12-01T00:00:00Z".to_string(),
+        });
+
+        // Normalized ownership passes across legacy/case/trim/hyphen/prefix/tier/equipped/preset/free items
+        assert!(wallet_owns_item(&wallet, "cyberpunk", &[]));
+        assert!(wallet_owns_item(&wallet, "theme:cyberpunk", &[]));
+        assert!(wallet_owns_item(&wallet, "frame_vong_nang_luong_neon", &[]));
+        assert!(wallet_owns_item(&wallet, "  Frame_Vong_Nang_Luong_Neon  ", &[]));
+        assert!(wallet_owns_item(&wallet, "exam_theme_galaxy", &[]));
+        assert!(wallet_owns_item(&wallet, "galaxy", &[]));
+        assert!(wallet_owns_item(&wallet, "bg_tinh_van_ngan_ha", &[]));
+        assert!(wallet_owns_item(&wallet, "title_hoc_gia_hoang_gia", &[]));
+        assert!(wallet_owns_item(&wallet, "banner_cuc_quang_phuong_bac", &[]));
+        assert!(wallet_owns_item(&wallet, "title_hoc_gia_tre", &[])); // free starter
+
+        // Genuinely unowned paid item is strictly rejected
+        assert!(!wallet_owns_item(&wallet, "v6_pet_hac_long_chi_ton", &[]));
+
+        // Auto-migrate-on-read syncs inventory + owned_items + cosmetic_tiers without losing any item
+        assert!(sync_wallet_ownership_on_read(&mut wallet));
+        assert_eq!(wallet.schema_version, 7);
+        assert!(wallet.inventory.contains_key("cyberpunk"));
+        assert!(wallet.inventory.contains_key("frame_vong_nang_luong_neon"));
+        assert!(wallet.inventory.contains_key("exam_theme_galaxy"));
+        assert_eq!(
+            wallet.inventory.get("bg_tinh_van_ngan_ha").map(|e| e.tier),
+            Some(2)
+        );
+        assert!(wallet.inventory.contains_key("title_hoc_gia_hoang_gia"));
+        // Calling a second time is idempotent
+        assert!(!sync_wallet_ownership_on_read(&mut wallet));
+    }
+
+    #[test]
+    fn v8_direct_multi_tier_upgrade_cost_validation_and_rejections() {
+        // 1. Exact cumulative Tier 1 -> Tier 7 cost matches UI (68.500 MLC + 688 MLD)
+        let (target_t, cost_mlc, cost_mld, label) =
+            cosmetic_upgrade_direct_cost(1, 7).expect("1->7 direct cost");
+        assert_eq!(target_t, 7);
+        assert_eq!(cost_mlc, 600 + 1600 + 3800 + 8500 + 18000 + 36000);
+        assert_eq!(cost_mlc, 68_500);
+        assert_eq!(cost_mld, 8 + 20 + 45 + 95 + 180 + 340);
+        assert_eq!(cost_mld, 688);
+        assert!(label.contains("Bậc 7"));
+
+        // 2. Owned item (mixed case / whitespace) validates straight to Tier 7 cleanly
+        let mut rich_wallet = sample_wallet(71_154_738, vec!["  FRAME_HOANG_KIM_DE_VUONG "]);
+        rich_wallet.mld_balance = 714_831;
+        let (cur, next, mlc, mld, _) = validate_cosmetic_upgrade_target(
+            &rich_wallet,
+            "frame_hoang_kim_de_vuong",
+            Some(7),
+            &[],
+        )
+        .expect("owned item with ample balance must pass 1->7 direct upgrade");
+        assert_eq!((cur, next, mlc, mld), (1, 7, 68_500, 688));
+
+        // 3. Partial jump Tier 2 -> Tier 5
+        rich_wallet
+            .cosmetic_tiers
+            .insert("frame_hoang_kim_de_vuong".to_string(), 2);
+        let (cur2, next2, mlc2, mld2, _) = validate_cosmetic_upgrade_target(
+            &rich_wallet,
+            "frame_hoang_kim_de_vuong",
+            Some(5),
+            &[],
+        )
+        .expect("2->5 direct upgrade");
+        assert_eq!((cur2, next2, mlc2, mld2), (2, 5, 1600 + 3800 + 8500, 20 + 45 + 95));
+
+        // 4. Rejects genuinely unowned item with ITEM_NOT_OWNED
+        let err_unowned = validate_cosmetic_upgrade_target(
+            &rich_wallet,
+            "frame_canh_vo_cuc",
+            Some(7),
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err_unowned.code_str(), "ITEM_NOT_OWNED");
+
+        // 5. Rejects insufficient MLC with INSUFFICIENT_COINS
+        let mut low_mlc = sample_wallet(1_000, vec!["frame_hoang_kim_de_vuong"]);
+        low_mlc.mld_balance = 1_000;
+        let err_mlc = validate_cosmetic_upgrade_target(
+            &low_mlc,
+            "frame_hoang_kim_de_vuong",
+            Some(7),
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err_mlc.code_str(), "INSUFFICIENT_COINS");
+
+        // 6. Rejects insufficient MLD with INSUFFICIENT_MLD
+        let mut low_mld = sample_wallet(100_000, vec!["frame_hoang_kim_de_vuong"]);
+        low_mld.mld_balance = 10;
+        let err_mld = validate_cosmetic_upgrade_target(
+            &low_mld,
+            "frame_hoang_kim_de_vuong",
+            Some(7),
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err_mld.code_str(), "INSUFFICIENT_MLD");
+
+        // 7. Rejects invalid target tier (<= current or > 7) and already-maxed item
+        assert_eq!(
+            validate_cosmetic_upgrade_target(
+                &rich_wallet,
+                "frame_hoang_kim_de_vuong",
+                Some(2),
+                &[]
+            )
+            .unwrap_err()
+            .code_str(),
+            "INVALID_TARGET_TIER"
+        );
+        rich_wallet
+            .cosmetic_tiers
+            .insert("frame_hoang_kim_de_vuong".to_string(), 7);
+        assert_eq!(
+            validate_cosmetic_upgrade_target(
+                &rich_wallet,
+                "frame_hoang_kim_de_vuong",
+                Some(7),
+                &[]
+            )
+            .unwrap_err()
+            .code_str(),
+            "MAX_TIER_REACHED"
         );
     }
 }

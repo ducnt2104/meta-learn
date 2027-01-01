@@ -119,6 +119,10 @@ impl<'a> ParticipantMetrics<'a> {
     }
 }
 
+fn finite_or_zero(v: f64) -> f64 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
 fn compare_attempts_best_first(a: &Submission, b: &Submission) -> Ordering {
     // 1. total_score_centi DESC
     b.effective_score_centi()
@@ -422,7 +426,7 @@ pub fn build_azota_leaderboard_v3(
             class_name: primary.class_name.clone(),
             total_score_centi: score_centi,
             max_score_centi: max_centi,
-            score: centi_to_points(score_centi),
+            score: finite_or_zero(centi_to_points(score_centi)),
             correct_count: primary.correct_count,
             total_questions: primary.total_questions,
             duration_ms,
@@ -435,15 +439,15 @@ pub fn build_azota_leaderboard_v3(
             sub_exam_code: primary.sub_exam_code.clone(),
             is_viewer,
             is_guest,
-            highest_score: centi_to_points(highest_centi),
+            highest_score: finite_or_zero(centi_to_points(highest_centi)),
             highest_score_centi: highest_centi,
             highest_duration_seconds: pm.highest.effective_duration_ms() / 1000,
             highest_submitted_at: pm.highest.submitted_at.clone(),
-            first_score: centi_to_points(first_centi),
+            first_score: finite_or_zero(centi_to_points(first_centi)),
             first_score_centi: first_centi,
             first_duration_seconds: pm.first.effective_duration_ms() / 1000,
             first_submitted_at: pm.first.submitted_at.clone(),
-            latest_score: centi_to_points(latest_centi),
+            latest_score: finite_or_zero(centi_to_points(latest_centi)),
             latest_score_centi: latest_centi,
             latest_duration_seconds: pm.latest.effective_duration_ms() / 1000,
             latest_submitted_at: pm.latest.submitted_at.clone(),

@@ -23,6 +23,7 @@ import {
 } from '@/lib/api';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
+import { formatNumber } from '@/lib/format';
 import type {
   CanonicalJoinMode,
   ChatChannel,
@@ -70,7 +71,7 @@ export function ChatGiftMlcModal({
       });
       void refreshWallet();
       triggerTaskCelebration();
-      toast.success(`Đã gửi lì xì ${cleanAmt.toLocaleString('vi-VN')} MLC tới ${recipientName}!`);
+      toast.success(`Đã gửi lì xì ${formatNumber(cleanAmt)} MLC tới ${recipientName}!`);
       onSent?.(cleanAmt, note.trim());
       onClose();
     } catch (err) {
@@ -116,7 +117,7 @@ export function ChatGiftMlcModal({
           <div className="flex items-center justify-between">
             <span className="text-ink-muted">Số dư hiện có:</span>
             <strong className="font-mono text-sm text-amber-600 dark:text-amber-400">
-              {wallet.balance.toLocaleString('vi-VN')} MLC
+              {formatNumber(wallet.balance)} MLC
             </strong>
           </div>
         </div>
@@ -171,7 +172,7 @@ export function ChatGiftMlcModal({
             ) : (
               <Coins className="h-3.5 w-3.5" />
             )}
-            {sending ? 'Đang gửi...' : `Tặng ${amount.toLocaleString('vi-VN')} MLC`}
+            {sending ? 'Đang gửi...' : `Tặng ${formatNumber(amount)} MLC`}
           </button>
         </div>
       </form>

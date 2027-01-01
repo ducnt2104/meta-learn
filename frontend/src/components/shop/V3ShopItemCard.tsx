@@ -24,6 +24,7 @@ import { getTierDisplayMetaV7 } from '@/lib/apiV7ShopSocial';
 import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
 import { playSfx } from '@/effects/soundEngine';
 import { useInViewport } from '@/hooks/useInViewport';
+import { formatNumber } from '@/lib/format';
 
 export interface V3ShopItemCardProps {
   item: AnyV3ExtensionItem;
@@ -268,7 +269,7 @@ export const V3ShopItemCard: React.FC<V3ShopItemCardProps> = React.memo(
                 className="btn-accent min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
               >
                 <Coins className="h-3.5 w-3.5" />
-                <span className="tabular-nums">{item.price.toLocaleString('vi-VN')} MLC</span>
+                <span className="tabular-nums">{formatNumber(item.price)} MLC</span>
               </button>
             )}
           </div>

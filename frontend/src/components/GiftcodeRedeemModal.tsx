@@ -17,6 +17,7 @@ import { useEconomy } from '@/contexts/EconomyContext';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useToast } from '@/contexts/ToastContext';
 import { playSfx, type SfxEventName } from '@/effects/soundEngine';
+import { formatNumber } from '@/lib/format';
 import type { MailRewards } from '@/types';
 
 export interface GiftcodeRedeemModalProps {
@@ -201,13 +202,13 @@ export function GiftcodeRedeemModal({ open, onClose, onRedeemed }: GiftcodeRedee
                 {Boolean(claimedRewards.mlc && claimedRewards.mlc > 0) && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-3 py-1 font-mono font-bold text-amber-800 dark:text-amber-300">
                     <Coins className="h-3.5 w-3.5" />+
-                    {claimedRewards.mlc!.toLocaleString('vi-VN')} MLC
+                    {formatNumber(claimedRewards.mlc)} MLC
                   </span>
                 )}
                 {mldAmount > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/50 bg-sky-500/15 px-3 py-1 font-mono font-bold text-sky-700 dark:text-cyan-300">
                     <Gem className="h-3.5 w-3.5" />+
-                    {mldAmount.toLocaleString('vi-VN')} MLD
+                    {formatNumber(mldAmount)} MLD
                   </span>
                 )}
                 {Boolean(claimedRewards.exp && claimedRewards.exp > 0) && (

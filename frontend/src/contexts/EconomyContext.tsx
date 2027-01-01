@@ -61,11 +61,13 @@ import {
 } from '@/lib/apiV6Shop';
 import {
   canonicalizeItemId,
+  computeCumulativeUpgradeCostV7,
   equipDirectV7,
   upgradeDirectV7,
   type InventoryItemEntry,
 } from '@/lib/apiV7ShopSocial';
 import { fetchAppBootstrap } from '@/lib/bootstrap';
+import { formatNumber } from '@/lib/format';
 import { realtimeWs } from '@/lib/ws';
 import {
   getLocalCoinLedger,
@@ -494,6 +496,7 @@ export function mergeWalletPatch(
   prev: UserWalletWithInventory,
   incoming: Partial<UserWalletWithInventory> & {
     patch_only?: boolean;
+    authoritative?: boolean;
     items_granted?: string[];
     inventoryDelta?: string[];
   }
@@ -503,9 +506,12 @@ export function mergeWalletPatch(
     !Array.isArray(incoming.owned_items) ||
     !incoming.equipped;
 
-  const combineWithInventory = (baseWallet: UserWalletWithInventory): UserWalletWithInventory => {
+  const combineWithInventory = (
+    baseWallet: UserWalletWithInventory,
+    replaceInventory = false
+  ): UserWalletWithInventory => {
     const nextInv = mergeInventoryMaps(
-      prev.inventory,
+      replaceInventory ? undefined : prev.inventory,
       incoming.inventory ?? baseWallet.inventory,
       baseWallet.owned_items,
       baseWallet.cosmetic_tiers
@@ -527,6 +533,7 @@ export function mergeWalletPatch(
 
   if (!isPartialPatch) {
     const norm = normalizeWallet(incoming);
+    const trustServerInventory = Boolean(incoming.authoritative);
     return combineWithInventory(
       syncMldFields(
         {
@@ -534,16 +541,18 @@ export function mergeWalletPatch(
           equipped: mergeEquippedWithoutClobber(prev.equipped, norm.equipped),
           owned_items: Array.from(
             new Set([
-              ...(prev.owned_items || []),
+              ...(trustServerInventory ? [] : prev.owned_items || []),
               ...(norm.owned_items || []),
               ...(incoming.items_granted || []),
               ...(incoming.inventoryDelta || []),
             ])
           ),
-          cosmetic_tiers: {
-            ...(prev.cosmetic_tiers || {}),
-            ...(norm.cosmetic_tiers || {}),
-          },
+          cosmetic_tiers: trustServerInventory
+            ? { ...(norm.cosmetic_tiers || {}) }
+            : {
+                ...(prev.cosmetic_tiers || {}),
+                ...(norm.cosmetic_tiers || {}),
+              },
           presets:
             Array.isArray(norm.presets) && norm.presets.length > 0
               ? norm.presets
@@ -554,7 +563,8 @@ export function mergeWalletPatch(
               : undefined,
         },
         incoming
-      )
+      ),
+      trustServerInventory
     );
   }
   if (isWasmMainReady()) {
@@ -1027,7 +1037,12 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
         getEconomyWallet(),
         getEconomyLedger({ page: 1, limit: 50 }).catch(() => null),
       ]);
-      const merged = mergeWalletPatch(walletRef.current, remoteWallet);
+      const isCleanSync =
+        getOutboxSnapshot().pendingCount === 0 && pendingPurchasesRef.current.size === 0;
+      const merged = mergeWalletPatch(walletRef.current, {
+        ...remoteWallet,
+        authoritative: isCleanSync,
+      });
       walletRef.current = merged;
       setWallet(merged);
       setServerHydrated(true);
@@ -1094,7 +1109,12 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
         walletRef.current = merged;
         setWallet(merged);
         void saveLocalWalletState(merged, 'current');
-        if (Array.isArray(payload.items_granted) && payload.items_granted.length > 0) {
+        // Only refetch full wallet if WS grant notification did NOT already carry updated `owned_items`
+        if (
+          Array.isArray(payload.items_granted) &&
+          payload.items_granted.length > 0 &&
+          !Array.isArray(payload.owned_items)
+        ) {
           void refreshWallet();
         }
       } else {
@@ -1682,8 +1702,11 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       const safePrice = Math.max(0, Math.round(price));
       const safePriceMld = Math.max(0, Math.round(opts?.priceMld || 0));
       const currentMld = current.mld_balance ?? current.mlg_balance ?? 0;
+      const cleanItemId = itemId.trim();
       const normalizedItemId =
-        category === 'themes' && !itemId.startsWith('theme:') ? `theme:${itemId}` : itemId;
+        category === 'themes' && !cleanItemId.startsWith('theme:')
+          ? `theme:${cleanItemId}`
+          : cleanItemId;
 
       if (isOwned(normalizedItemId)) {
         return {
@@ -1698,7 +1721,7 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       if (current.balance < safePrice) {
         playSound('error');
         toast.warning(
-          `Bạn cần thêm ${(safePrice - current.balance).toLocaleString('vi-VN')} MLC để mở khóa vật phẩm này.`
+          `Bạn cần thêm ${formatNumber(safePrice - current.balance)} MLC để mở khóa vật phẩm này.`
         );
         return {
           purchased: false,
@@ -1789,12 +1812,15 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
                 price: safePrice,
               });
             } else {
-              // Authoritative server rejection (e.g. out of stock / insufficient server balance) -> reconcile cleanly
+              // Authoritative server rejection -> immediately roll back optimistic purchase cleanly!
+              walletRef.current = current;
+              setWallet(current);
+              void saveLocalWalletState(current, 'current');
               playSound('error');
               toast.error(
                 err instanceof Error && err.message
                   ? err.message
-                  : 'Giao dịch chưa được xác nhận — đang đồng bộ lại ví.'
+                  : 'Giao dịch chưa được xác nhận — đã khôi phục số dư ví.'
               );
               void refreshWallet();
             }
@@ -1836,8 +1862,13 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
 
   const upgradeCosmeticItem = useCallback(
     async (itemId: string, targetTier?: number): Promise<AtomicEconomyMutationResponse> => {
+      const cleanItemId = itemId.trim();
+      const canonId = canonicalizeItemId(cleanItemId);
       // Step 1: Await any in-flight purchase for this item (or others) so backend has the purchase
-      const inflightForItem = pendingPurchasesRef.current.get(itemId);
+      const inflightForItem =
+        pendingPurchasesRef.current.get(cleanItemId) ||
+        pendingPurchasesRef.current.get(canonId) ||
+        pendingPurchasesRef.current.get(`theme:${canonId}`);
       if (inflightForItem) {
         await inflightForItem.catch(() => {});
       }
@@ -1848,24 +1879,73 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
       if (getOutboxSnapshot().pendingCount > 0) {
         await flushOutbox({ force: true }).catch(() => {});
       }
-      const currentTier = getItemTier(itemId);
+
+      const preUpgradeWallet = walletRef.current as UserWalletWithInventory;
+      const currentTier = getItemTier(cleanItemId);
       const resolvedTarget = Math.max(
         2,
         Math.min(7, Math.round(targetTier ?? currentTier + 1))
       );
-      // Step 3: Execute authoritative 7-tier upgrade and reconcile atomically WITHOUT clobbering equipped!
-      const res = await upgradeDirectV7(itemId, resolvedTarget);
-      const achievedTier = res.to_tier ?? res.tier ?? resolvedTarget;
-      applyWalletReconciliation({
-        ...res,
-        item_id: res.item_id || itemId,
-        tier: achievedTier,
-        to_tier: achievedTier,
-        equipped: res.equipped ?? walletRef.current.equipped,
-      });
-      return { ...res, tier: achievedTier, to_tier: achievedTier };
+
+      // Step 3: Instant Optimistic UI update (<16ms) with exact pre-upgrade snapshot for clean rollback
+      const costPreview = computeCumulativeUpgradeCostV7(currentTier, resolvedTarget);
+      const nowMs = Date.now();
+      const prevMld = preUpgradeWallet.mld_balance ?? preUpgradeWallet.mlg_balance ?? 0;
+      const nextMlc = Math.max(0, (preUpgradeWallet.balance ?? 0) - costPreview.totalMlc);
+      const nextMld = Math.max(0, prevMld - costPreview.totalMld);
+      const nextTiers: Record<string, number> = {
+        ...(preUpgradeWallet.cosmetic_tiers || {}),
+        [cleanItemId]: resolvedTarget,
+        ...(canonId ? { [canonId]: resolvedTarget } : {}),
+      };
+      const prevInv = preUpgradeWallet.inventory || {};
+      const existingInv = canonId ? prevInv[canonId] : undefined;
+      const nextInventory: Record<string, InventoryItemEntry> = canonId
+        ? {
+            ...prevInv,
+            [canonId]: {
+              item_id: canonId,
+              quantity: Math.max(1, existingInv?.quantity ?? 1),
+              tier: resolvedTarget,
+              acquired_at: existingInv?.acquired_at || new Date(nowMs).toISOString(),
+              source: existingInv?.source || 'upgrade',
+              trade_locked_until: existingInv?.trade_locked_until ?? null,
+              serial_number: existingInv?.serial_number ?? null,
+            },
+          }
+        : prevInv;
+      const optimisticWallet: UserWalletWithInventory = {
+        ...preUpgradeWallet,
+        balance: nextMlc,
+        mld_balance: nextMld,
+        mlg_balance: nextMld,
+        cosmetic_tiers: nextTiers,
+        inventory: nextInventory,
+        updated_at_ms: nowMs,
+      };
+      commitWalletOptimistically(optimisticWallet);
+
+      try {
+        // Step 4: Execute authoritative single-atomic 7-tier upgrade and reconcile without redundant refetch!
+        const res = await upgradeDirectV7(cleanItemId, resolvedTarget);
+        const achievedTier = res.to_tier ?? res.tier ?? resolvedTarget;
+        applyWalletReconciliation({
+          ...res,
+          item_id: res.item_id || cleanItemId,
+          tier: achievedTier,
+          to_tier: achievedTier,
+          equipped: res.equipped ?? preUpgradeWallet.equipped,
+        });
+        return { ...res, tier: achievedTier, to_tier: achievedTier };
+      } catch (err) {
+        // Clean rollback on authoritative server error
+        walletRef.current = preUpgradeWallet;
+        setWallet(preUpgradeWallet);
+        void saveLocalWalletState(preUpgradeWallet, 'current');
+        throw err;
+      }
     },
-    [applyWalletReconciliation, getItemTier]
+    [applyWalletReconciliation, commitWalletOptimistically, getItemTier]
   );
 
   const upgradeCosmeticDirect = useCallback(

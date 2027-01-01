@@ -17,6 +17,7 @@ import {
   getTierDisplayMetaV7,
   V7_MAX_TIER,
 } from '@/lib/apiV7ShopSocial';
+import { formatNumber } from '@/lib/format';
 import { shopBatchCostWasm } from '@/lib/wasm';
 
 export interface DirectUpgradeModalProps {
@@ -93,23 +94,24 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
   const tgtMeta = getTierDisplayMetaV7(targetTier);
 
   const handleConfirm = async () => {
-    if (busy || safeCurTier >= V7_MAX_TIER || targetTier <= safeCurTier) return;
+    const cleanItemId = (itemId || '').trim();
+    if (busy || !cleanItemId || safeCurTier >= V7_MAX_TIER || targetTier <= safeCurTier) return;
     if (!costSummary.canAfford) {
       toast.warning(
         `Chưa đủ tài nguyên (thiếu ${
-          costSummary.shortfallMlc > 0 ? `${costSummary.shortfallMlc.toLocaleString('vi-VN')} MLC` : ''
+          costSummary.shortfallMlc > 0 ? `${formatNumber(costSummary.shortfallMlc)} MLC` : ''
         }${costSummary.shortfallMlc > 0 && costSummary.shortfallMld > 0 ? ' và ' : ''}${
-          costSummary.shortfallMld > 0 ? `${costSummary.shortfallMld} MLD` : ''
+          costSummary.shortfallMld > 0 ? `${formatNumber(costSummary.shortfallMld)} MLD` : ''
         }).`
       );
       return;
     }
     setBusy(true);
     try {
-      const res = await upgradeCosmeticDirect(itemId, targetTier);
+      const res = await upgradeCosmeticDirect(cleanItemId, targetTier);
       const achieved = res.to_tier ?? res.tier ?? targetTier;
       onSuccess({
-        itemId,
+        itemId: res.item_id || cleanItemId,
         itemName,
         fromTier: safeCurTier,
         toTier: achieved,
@@ -229,7 +231,7 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                         Bậc {step.fromTier} → <strong>{step.label}</strong>
                       </span>
                       <span className="font-mono font-semibold tabular-nums">
-                        {step.mlc.toLocaleString('vi-VN')} MLC + {step.mld} MLD
+                        {formatNumber(step.mlc)} MLC + {formatNumber(step.mld)} MLD
                       </span>
                     </div>
                   ))}
@@ -239,11 +241,11 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                   <div className="flex items-center gap-3 font-mono tabular-nums">
                     <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
                       <Coins className="h-4 w-4" />
-                      {costSummary.totalMlc.toLocaleString('vi-VN')} MLC
+                      {formatNumber(costSummary.totalMlc)} MLC
                     </span>
                     <span className="inline-flex items-center gap-1 text-sky-600 dark:text-cyan-400">
                       <Gem className="h-4 w-4" />
-                      {costSummary.totalMld.toLocaleString('vi-VN')} MLD
+                      {formatNumber(costSummary.totalMld)} MLD
                     </span>
                   </div>
                 </div>
@@ -254,10 +256,10 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                 <span className="text-ink-muted">Số dư ví của bạn:</span>
                 <div className="flex items-center gap-3 font-mono font-bold tabular-nums">
                   <span className={costSummary.shortfallMlc > 0 ? 'text-rose-600' : 'text-emerald-600'}>
-                    {userMlc.toLocaleString('vi-VN')} MLC
+                    {formatNumber(userMlc)} MLC
                   </span>
                   <span className={costSummary.shortfallMld > 0 ? 'text-rose-600' : 'text-emerald-600'}>
-                    {userMld.toLocaleString('vi-VN')} MLD
+                    {formatNumber(userMld)} MLD
                   </span>
                 </div>
               </div>

@@ -27,6 +27,7 @@ import {
   resolveDurationBucketBounds,
   type DurationBucketId,
 } from '@/lib/examStudioHelpers';
+import { formatNumber } from '@/lib/format';
 import type { PublicExamCard } from '@/types';
 
 const SUBJECT_OPTIONS = [
@@ -253,7 +254,7 @@ export function PublicExamsTab() {
             {exam.bounty_pool?.enabled && exam.bounty_pool.remaining_balance > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-700 dark:text-amber-300">
                 <Coins className="h-3 w-3" />
-                {exam.bounty_pool.remaining_balance.toLocaleString('vi-VN')} MLC
+                {formatNumber(exam.bounty_pool.remaining_balance)} MLC
               </span>
             )}
           </div>

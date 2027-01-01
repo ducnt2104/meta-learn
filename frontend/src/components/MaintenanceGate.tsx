@@ -14,6 +14,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { getPublicSystemStatus, setMaintenanceMode } from '@/lib/api';
 import { fetchAppBootstrap } from '@/lib/bootstrap';
+import { formatDateTime } from '@/lib/format';
 import { realtimeWs } from '@/lib/ws';
 import { isAdminRole, type MaintenanceStatusState } from '@/types';
 
@@ -434,8 +435,7 @@ export const MaintenanceGate: React.FC = () => {
             </p>
             {state.estimated_end_at && (
               <p className="mt-1 text-[11px] text-ink-muted">
-                Dự kiến mở lại lúc{' '}
-                {new Date(state.estimated_end_at).toLocaleString('vi-VN')}
+                Dự kiến mở lại lúc {formatDateTime(state.estimated_end_at)}
               </p>
             )}
           </div>

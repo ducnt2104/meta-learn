@@ -168,10 +168,12 @@ export async function upgradeDirectV7(
   targetTier: number,
   idempotencyKey?: string
 ): Promise<DirectUpgradeResponse> {
+  const cleanId = itemId.trim();
+  const safeTarget = Math.max(2, Math.min(V7_MAX_TIER, Math.round(targetTier)));
   const body = {
-    item_id: itemId,
-    target_tier: Math.max(2, Math.min(V7_MAX_TIER, Math.round(targetTier))),
-    idempotency_key: idempotencyKey || `upg_${itemId}_${targetTier}_${Date.now()}`,
+    item_id: cleanId,
+    target_tier: safeTarget,
+    idempotency_key: idempotencyKey || `upg_${cleanId}_${safeTarget}_${Date.now()}`,
   };
   try {
     const res = await api.post<DirectUpgradeResponse>('/api/shop/upgrade-direct', body);
@@ -665,6 +667,96 @@ export function resolveRankEffectTier(rank?: number | null, explicit?: RankEffec
   return null;
 }
 
+function toSafeFiniteNumber(v: unknown, fallback = 0): number {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return fallback;
+}
+
+export function normalizeLeaderboardEntryV7(
+  raw: Record<string, unknown>,
+  idx: number,
+  category: LeaderboardCategoryV7
+): LeaderboardHubEntryV7 {
+  const rank = Math.max(1, Math.round(toSafeFiniteNumber(raw.rank, idx + 1)));
+  const userId = String(raw.user_id ?? raw.id ?? `row-${rank}`);
+  const username = typeof raw.username === 'string' ? raw.username : undefined;
+  const fullName = typeof raw.full_name === 'string' ? raw.full_name : undefined;
+  const displayName =
+    (typeof raw.display_name === 'string' && raw.display_name.trim()) ||
+    (fullName && fullName.trim()) ||
+    (username && username.trim()) ||
+    'Thành viên MetaLearn';
+
+  // Class leaderboard returns `avg_score` / `total_score` / `exp` rather than `score`;
+  // weekly fallback returns `weekly_score`. Coerce cleanly to a concrete finite number.
+  const rawScore =
+    raw.score !== undefined && raw.score !== null
+      ? raw.score
+      : category === 'class'
+      ? raw.total_score ?? raw.avg_score ?? raw.exp ?? 0
+      : raw.weekly_score ?? raw.xp ?? raw.exp ?? raw.daily_streak ?? 0;
+  const score = toSafeFiniteNumber(rawScore, 0);
+
+  const rawEquipped =
+    raw.equipped && typeof raw.equipped === 'object'
+      ? (raw.equipped as LeaderboardHubEntryV7['equipped'])
+      : raw.avatar || raw.avatar_frame || raw.title
+      ? {
+          avatar: typeof raw.avatar === 'string' ? raw.avatar : null,
+          avatar_frame: typeof raw.avatar_frame === 'string' ? raw.avatar_frame : null,
+          title: typeof raw.title === 'string' ? raw.title : null,
+          custom_avatar_url:
+            typeof raw.custom_avatar_url === 'string' ? raw.custom_avatar_url : null,
+        }
+      : null;
+
+  const secondaryMetric =
+    typeof raw.secondary_metric === 'string' && raw.secondary_metric.trim()
+      ? raw.secondary_metric
+      : category === 'class' && raw.completed !== undefined
+      ? `Hoàn thành ${toSafeFiniteNumber(raw.completed, 0)}/${toSafeFiniteNumber(
+          raw.total_assignments,
+          0
+        )} bài · TB ${toSafeFiniteNumber(raw.avg_score, 0)}`
+      : undefined;
+
+  const explicitTier =
+    raw.rank_effect_tier === 'top1' ||
+    raw.rank_effect_tier === 'top2' ||
+    raw.rank_effect_tier === 'top3' ||
+    raw.rank_effect_tier === 'top10'
+      ? raw.rank_effect_tier
+      : null;
+
+  return {
+    rank,
+    user_id: userId,
+    username,
+    display_name: displayName,
+    full_name: fullName || displayName,
+    partner_user_id: typeof raw.partner_user_id === 'string' ? raw.partner_user_id : undefined,
+    partner_name: typeof raw.partner_name === 'string' ? raw.partner_name : undefined,
+    class_name: typeof raw.class_name === 'string' ? raw.class_name : null,
+    score,
+    metric_label:
+      typeof raw.metric_label === 'string' && raw.metric_label.trim()
+        ? raw.metric_label
+        : category === 'class'
+        ? 'điểm lớp'
+        : undefined,
+    secondary_metric: secondaryMetric,
+    daily_streak: toSafeFiniteNumber(raw.daily_streak, 0),
+    collection_percent: toSafeFiniteNumber(raw.collection_percent, 0),
+    rank_effect_tier: resolveRankEffectTier(rank, explicitTier),
+    equipped: rawEquipped,
+    is_me: Boolean(raw.is_me),
+  };
+}
+
 export async function fetchLeaderboardHubV7(params: {
   category: LeaderboardCategoryV7;
   scope?: 'public' | 'class';
@@ -678,25 +770,62 @@ export async function fetchLeaderboardHubV7(params: {
   if (params.category === 'class' && params.classId) {
     try {
       const clsRes = await api.get<{
-        entries?: LeaderboardHubEntryV7[];
+        entries?: Array<Record<string, unknown>>;
         my_rank?: number | null;
-        my_entry?: LeaderboardHubEntryV7 | null;
+        my_entry?: Record<string, unknown> | null;
         total_participants?: number;
       }>(`/api/classes/${encodeURIComponent(params.classId)}/leaderboard`);
+      const entries = Array.isArray(clsRes?.entries)
+        ? clsRes.entries
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .map((item, idx) => normalizeLeaderboardEntryV7(item, idx, 'class'))
+        : [];
+      const myEntry =
+        clsRes?.my_entry && typeof clsRes.my_entry === 'object'
+          ? normalizeLeaderboardEntryV7(clsRes.my_entry, 0, 'class')
+          : entries.find((e) => e.is_me) ?? null;
       return {
         category: 'class',
         scope: 'class',
-        entries: Array.isArray(clsRes?.entries) ? clsRes.entries : [],
-        my_rank: clsRes?.my_rank ?? null,
-        my_entry: clsRes?.my_entry ?? null,
-        total_participants: clsRes?.total_participants,
+        entries,
+        my_rank: typeof clsRes?.my_rank === 'number' ? clsRes.my_rank : myEntry?.rank ?? null,
+        my_entry: myEntry,
+        total_participants: toSafeFiniteNumber(clsRes?.total_participants, entries.length),
       };
     } catch {
       // fall through to hub endpoint
     }
   }
 
-  return api.get<LeaderboardHubResponseV7>(`/api/leaderboards/hub?${qs.toString()}`);
+  const raw = await api.get<{
+    category?: LeaderboardCategoryV7;
+    scope?: 'public' | 'class';
+    period_label?: string;
+    entries?: Array<Record<string, unknown>>;
+    my_rank?: number | null;
+    my_entry?: Record<string, unknown> | null;
+    total_participants?: number;
+  }>(`/api/leaderboards/hub?${qs.toString()}`);
+
+  const entries = Array.isArray(raw?.entries)
+    ? raw.entries
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => normalizeLeaderboardEntryV7(item, idx, params.category))
+    : [];
+  const myEntry =
+    raw?.my_entry && typeof raw.my_entry === 'object'
+      ? normalizeLeaderboardEntryV7(raw.my_entry, 0, params.category)
+      : entries.find((e) => e.is_me) ?? null;
+
+  return {
+    category: raw?.category ?? params.category,
+    scope: raw?.scope ?? (params.category === 'class' ? 'class' : params.scope || 'public'),
+    period_label: typeof raw?.period_label === 'string' ? raw.period_label : undefined,
+    entries,
+    my_rank: typeof raw?.my_rank === 'number' ? raw.my_rank : myEntry?.rank ?? null,
+    my_entry: myEntry,
+    total_participants: toSafeFiniteNumber(raw?.total_participants, entries.length),
+  };
 }
 
 // =========================================================================

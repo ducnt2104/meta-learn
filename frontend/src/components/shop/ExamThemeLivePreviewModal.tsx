@@ -9,6 +9,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { formatNumber } from '@/lib/format';
 import {
   normalizeAnswerFxKey,
   normalizeCelebrationFxKey,
@@ -303,7 +304,7 @@ export function ExamThemeLivePreviewModal({
               ) : (
                 <>
                   <Coins className="h-4 w-4" />
-                  {item.price_mlc.toLocaleString('vi-VN')} MLC
+                  {formatNumber(item.price_mlc)} MLC
                 </>
               )}
             </p>
@@ -340,7 +341,7 @@ export function ExamThemeLivePreviewModal({
                 className="btn-accent min-h-[42px] px-5 text-xs font-semibold"
               >
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Coins className="h-4 w-4" />}
-                Mua ngay · {item.price_mlc.toLocaleString('vi-VN')} MLC
+                Mua ngay · {formatNumber(item.price_mlc)} MLC
               </button>
             )}
           </div>

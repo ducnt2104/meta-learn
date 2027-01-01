@@ -19,6 +19,7 @@ import {
 import { useEconomy, useRollingNumber } from '@/contexts/EconomyContext';
 import { EconomyInfoModal, type EconomyInfoTab } from '@/components/EconomyInfoModal';
 import { playSound } from '@/effects/soundEngine';
+import { formatNumber } from '@/lib/format';
 
 export interface CoinWalletBadgeProps {
   className?: string;
@@ -148,7 +149,7 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
     }
   };
 
-  const formattedBalance = displayBalance.toLocaleString('vi-VN');
+  const formattedBalance = formatNumber(displayBalance);
 
   return (
     <div ref={rootRef} className={`relative inline-flex items-center gap-1.5 ${className}`}>
@@ -201,7 +202,7 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
               key={deltaFlash}
               className="pointer-events-none absolute -top-5 right-2 rounded-full bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-sm animate-fade-in"
             >
-              +{deltaFlash.toLocaleString('vi-VN')}
+              +{formatNumber(deltaFlash)}
             </span>
           )}
         </button>
@@ -221,7 +222,7 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
           >
             <Gem className="h-3.5 w-3.5 text-sky-500 dark:text-cyan-400" aria-hidden="true" />
             <span className="tabular-nums text-xs font-bold text-sky-600 dark:text-cyan-300">
-              {displayMld.toLocaleString('vi-VN')}
+              {formatNumber(displayMld)}
             </span>
             <span className="text-[10px] font-bold uppercase text-sky-600/80 dark:text-cyan-400/90">
               MLD
@@ -256,13 +257,13 @@ export const CoinWalletBadge: React.FC<CoinWalletBadgeProps> = ({
                 className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-sky-500/10 px-2 py-0.5 text-xs font-bold text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-cyan-300"
               >
                 <Gem className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="tabular-nums">{displayMld.toLocaleString('vi-VN')} MLD</span>
+                <span className="tabular-nums">{formatNumber(displayMld)} MLD</span>
                 <span className="text-[10px] font-medium opacity-80">Kim Cương Tri Thức →</span>
               </button>
               <p className="mt-1 text-[11px] text-ink-muted">
                 Tổng tích lũy:{' '}
                 <span className="tabular-nums font-semibold text-ink-secondary">
-                  {wallet.total_earned.toLocaleString('vi-VN')} MLC
+                  {formatNumber(wallet.total_earned)} MLC
                 </span>
               </p>
             </div>

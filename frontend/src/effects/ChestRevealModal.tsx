@@ -4,6 +4,7 @@ import {
   createParticleBurstEngineWasm,
   type WasmParticleBurstEngineLike,
 } from '@/lib/wasm';
+import { formatNumber } from '@/lib/format';
 import { playSfx } from './soundEngine';
 import { drawPackedBurstFrame } from './UpgradeCinemaModal';
 
@@ -468,12 +469,12 @@ export const ChestRevealModal: React.FC<ChestRevealProps> = ({
                         )}
                         {reward.mlc && reward.mlc > 0 && (
                           <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-200">
-                            +{reward.mlc.toLocaleString('vi-VN')} MLC
+                            +{formatNumber(reward.mlc)} MLC
                           </span>
                         )}
                         {reward.mld && reward.mld > 0 && (
                           <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-sky-200">
-                            +{reward.mld.toLocaleString('vi-VN')} MLD
+                            +{formatNumber(reward.mld)} MLD
                           </span>
                         )}
                       </div>

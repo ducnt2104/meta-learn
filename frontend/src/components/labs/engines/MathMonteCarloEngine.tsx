@@ -3,6 +3,7 @@ import { BarChart3, Dices, Pause, Play, Plus, RotateCcw } from 'lucide-react';
 import type { LabEngineProps } from '@/labs-catalog/types';
 import { formatLabNumber } from '@/labs-catalog/expr';
 import { useCanvasViewport, type CanvasFrameInfo } from '@/hooks/useCanvasViewport';
+import { formatNumber } from '@/lib/format';
 import { getWasmSync } from '@/lib/wasmRuntime';
 import { clamp } from '../labMath';
 import { renderWasmScene2D } from '../wasmCanvasPresenter';
@@ -180,7 +181,7 @@ export const MathMonteCarloEngine: React.FC<LabEngineProps> = ({
       </div>
 
       <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
-        <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-slate-900 text-slate-200' : 'bg-slate-50 text-slate-800'}`}><div className="text-[10px] opacity-70">Số phép thử N</div><div className="font-mono font-bold">{stats.total.toLocaleString('vi-VN')}</div></div>
+        <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-slate-900 text-slate-200' : 'bg-slate-50 text-slate-800'}`}><div className="text-[10px] opacity-70">Số phép thử N</div><div className="font-mono font-bold">{formatNumber(stats.total)}</div></div>
         <div className={`rounded-xl px-3 py-2 ${isDark ? 'bg-emerald-500/10 text-emerald-300' : 'bg-emerald-50 text-emerald-800'}`}><div className="text-[10px] opacity-75">{mode === 'pi_circle' || mode === 'buffon' ? 'Ước lượng π̂' : 'Kỳ vọng / Trung bình'}</div><div className="font-mono font-bold">{formatLabNumber(stats.estimate, 5)}</div></div>
         <div className={`col-span-2 rounded-xl px-3 py-2 sm:col-span-1 ${isDark ? 'bg-amber-500/10 text-amber-300' : 'bg-amber-50 text-amber-800'}`}><div className="text-[10px] opacity-75">Thống kê</div><div className="font-mono font-bold">{stats.extra}</div></div>
       </div>

@@ -25,6 +25,7 @@ import {
   rollGachaV7,
   type GachaInfoV7,
 } from '@/lib/apiV7ShopSocial';
+import { formatNumber } from '@/lib/format';
 
 const DEFAULT_GACHA_INFO: GachaInfoV7 = {
   banner_id: 'banner_celestial_v7',
@@ -125,7 +126,7 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
       return;
     }
     if (gachaCurrency === 'mlc' && userMlc < cost) {
-      toast.warning(`Bạn cần ${cost.toLocaleString('vi-VN')} MLC để triệu hồi.`);
+      toast.warning(`Bạn cần ${formatNumber(cost)} MLC để triệu hồi.`);
       return;
     }
 
@@ -358,8 +359,8 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
                   <span>
                     Quay x1 ·{' '}
                     {gachaCurrency === 'mld'
-                      ? `${gachaInfo.cost_single_mld} MLD`
-                      : `${gachaInfo.cost_single_mlc.toLocaleString('vi-VN')} MLC`}
+                      ? `${formatNumber(gachaInfo.cost_single_mld)} MLD`
+                      : `${formatNumber(gachaInfo.cost_single_mlc)} MLC`}
                   </span>
                 </button>
                 <button
@@ -372,8 +373,8 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
                   <span>
                     Quay x10 (Giảm 10%) ·{' '}
                     {gachaCurrency === 'mld'
-                      ? `${gachaInfo.cost_ten_mld} MLD`
-                      : `${gachaInfo.cost_ten_mlc.toLocaleString('vi-VN')} MLC`}
+                      ? `${formatNumber(gachaInfo.cost_ten_mld)} MLD`
+                      : `${formatNumber(gachaInfo.cost_ten_mlc)} MLC`}
                   </span>
                 </button>
               </div>
@@ -493,9 +494,9 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
                       )}
                       <span>
                         Mua x{selectedQty} ·{' '}
-                        {chest.price_mlc > 0 ? `${(chest.price_mlc * selectedQty).toLocaleString('vi-VN')} MLC` : ''}
+                        {chest.price_mlc > 0 ? `${formatNumber(chest.price_mlc * selectedQty)} MLC` : ''}
                         {chest.price_mlc > 0 && chest.price_mld > 0 ? ' + ' : ''}
-                        {chest.price_mld > 0 ? `${chest.price_mld * selectedQty} MLD` : ''}
+                        {chest.price_mld > 0 ? `${formatNumber(chest.price_mld * selectedQty)} MLD` : ''}
                       </span>
                     </button>
                   </div>

@@ -239,15 +239,32 @@ pub async fn build_leaderboards_hub_payload(
                     continue;
                 };
                 let wa = w_map.get(&a.user_a);
+                let display_a = if ua.full_name.trim().is_empty() {
+                    ua.username.clone()
+                } else {
+                    ua.full_name.clone()
+                };
+                let display_b = if ub.full_name.trim().is_empty() {
+                    ub.username.clone()
+                } else {
+                    ub.full_name.clone()
+                };
                 entries.push(json!({
                     "rank": rank,
                     "user_id": ua.id,
                     "username": ua.username,
-                    "display_name": ua.full_name,
-                    "full_name": ua.full_name,
+                    "display_name": display_a,
+                    "full_name": display_a,
                     "partner_user_id": ub.id,
-                    "partner_name": ub.full_name,
+                    "partner_name": display_b,
                     "score": a.affinity_points,
+                    "xp": wa.map(|w| w.exp).unwrap_or(0),
+                    "exp": wa.map(|w| w.exp).unwrap_or(0),
+                    "mlc": wa.map(|w| w.balance.max(0)).unwrap_or(0),
+                    "daily_streak": wa.map(|w| w.daily_streak).unwrap_or(0),
+                    "collection_percent": 0.0_f64,
+                    "count": a.affinity_points,
+                    "is_me": false,
                     "metric_label": "điểm gắn kết",
                     "secondary_metric": a.relationship.as_deref().unwrap_or("Tri kỷ học tập"),
                     "rank_effect_tier": rank_effect_tier_for_rank(rank),
@@ -273,16 +290,29 @@ pub async fn build_leaderboards_hub_payload(
             attackers.sort_by(|a, b| b.damage.cmp(&a.damage));
             for (idx, atk) in attackers.into_iter().take(30).enumerate() {
                 let rank = idx + 1;
+                let display = if atk.display_name.trim().is_empty() {
+                    atk.username.clone()
+                } else {
+                    atk.display_name.clone()
+                };
                 entries.push(json!({
                     "rank": rank,
                     "user_id": atk.user_id,
                     "username": atk.username,
-                    "display_name": atk.display_name,
-                    "full_name": atk.display_name,
+                    "display_name": display,
+                    "full_name": display,
                     "score": atk.damage,
+                    "xp": 0_u64,
+                    "exp": 0_u64,
+                    "mlc": 0_i64,
+                    "daily_streak": 0_u32,
+                    "collection_percent": 0.0_f64,
+                    "count": atk.attacks,
+                    "is_me": false,
                     "metric_label": "sát thương Boss",
                     "secondary_metric": format!("{} đòn tấn công", atk.attacks),
                     "rank_effect_tier": rank_effect_tier_for_rank(rank),
+                    "equipped": null,
                 }));
             }
         } else {
@@ -360,18 +390,30 @@ pub async fn build_leaderboards_hub_payload(
                         format!("Chuỗi {} ngày", w.daily_streak),
                     ),
                 };
+                let display = if u.full_name.trim().is_empty() {
+                    u.username.clone()
+                } else {
+                    u.full_name.clone()
+                };
                 entries.push(json!({
                     "rank": rank,
                     "user_id": u.id,
                     "username": u.username,
-                    "display_name": u.full_name,
-                    "full_name": u.full_name,
+                    "display_name": display,
+                    "full_name": display,
                     "class_name": u.school_name,
                     "score": score,
+                    "xp": w.exp,
+                    "exp": w.exp,
+                    "mlc": w.balance.max(0),
+                    "elo_rating": w.elo_rating,
+                    "duel_wins": w.duel_wins,
+                    "count": owned_cnt,
+                    "is_me": false,
                     "metric_label": metric_label,
                     "secondary_metric": secondary,
                     "daily_streak": w.daily_streak,
-                    "collection_percent": coll_pct,
+                    "collection_percent": if coll_pct.is_finite() { coll_pct } else { 0.0_f64 },
                     "rank_effect_tier": rank_effect_tier_for_rank(rank),
                     "equipped": {
                         "avatar": w.equipped.avatar,

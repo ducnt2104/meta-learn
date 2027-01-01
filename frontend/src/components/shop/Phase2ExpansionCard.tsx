@@ -21,6 +21,7 @@ import { getTierDisplayMetaV7 } from '@/lib/apiV7ShopSocial';
 import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
 import { playSfx } from '@/effects/soundEngine';
 import { useInViewport } from '@/hooks/useInViewport';
+import { formatNumber } from '@/lib/format';
 
 export interface Phase2ExpansionCardProps {
   item: Phase2ExpansionItem;
@@ -292,8 +293,8 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = React.mem
                     <Gem className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate tabular-nums">
                       {item.price > 0
-                        ? `${item.price.toLocaleString('vi-VN')} MLC + ${item.price_mld} MLD`
-                        : `${item.price_mld} MLD`}
+                        ? `${formatNumber(item.price)} MLC + ${formatNumber(item.price_mld)} MLD`
+                        : `${formatNumber(item.price_mld)} MLD`}
                     </span>
                   </>
                 ) : item.price === 0 ? (
@@ -301,7 +302,7 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = React.mem
                 ) : (
                   <>
                     <Coins className="h-3.5 w-3.5 shrink-0" />
-                    <span className="tabular-nums">{item.price.toLocaleString('vi-VN')} MLC</span>
+                    <span className="tabular-nums">{formatNumber(item.price)} MLC</span>
                   </>
                 )}
               </button>

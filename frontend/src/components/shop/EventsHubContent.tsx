@@ -25,6 +25,7 @@ import {
   fetchServerEventsV6,
   type ServerEventItem,
 } from '@/lib/apiV6Shop';
+import { formatNumber } from '@/lib/format';
 
 const EVENT_THEME_GRADIENTS: Record<string, [string, string, string]> = {
   multiplier: ['#1E1B4B', '#4F46E5', '#22D3EE'],
@@ -212,9 +213,9 @@ export const EventsHubContent: React.FC<EventsHubContentProps> = ({
       toast.success(
         res.already_claimed
           ? 'Bạn đã nhận thưởng sự kiện này trước đó.'
-          : `Nhận thưởng thành công: ${gainedMlc > 0 ? `+${gainedMlc.toLocaleString('vi-VN')} MLC` : ''}${
+          : `Nhận thưởng thành công: ${gainedMlc > 0 ? `+${formatNumber(gainedMlc)} MLC` : ''}${
               gainedMlc > 0 && gainedMld > 0 ? ' · ' : ''
-            }${gainedMld > 0 ? `+${gainedMld} MLD` : ''}!`
+            }${gainedMld > 0 ? `+${formatNumber(gainedMld)} MLD` : ''}!`
       );
       void refreshWallet();
     } catch (err) {
@@ -366,7 +367,7 @@ export const EventsHubContent: React.FC<EventsHubContentProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     {rewardMlc > 0 && (
                       <span className="inline-flex items-center gap-1 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 font-mono text-xs font-bold text-amber-700 dark:text-amber-300">
-                        <Coins className="h-3.5 w-3.5" />+{rewardMlc.toLocaleString('vi-VN')} MLC
+                        <Coins className="h-3.5 w-3.5" />+{formatNumber(rewardMlc)} MLC
                       </span>
                     )}
                     {rewardMld > 0 && (
