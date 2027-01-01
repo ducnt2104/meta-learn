@@ -105,6 +105,14 @@ const EXTRA_QUICK_NAV: PaletteNavDestination[] = [
     keywords: 'bang xep hang bxh leaderboard top dau bang vinh danh',
     iconKey: 'community',
   },
+  {
+    id: 'nav_career',
+    label: 'Định hướng nghề nghiệp',
+    to: '/career',
+    keywords: 'dinh huong nghe nghiep career compass holland riasec khoi thi to hop lo trinh hoc',
+    authOnly: true,
+    iconKey: 'discover',
+  },
 ];
 
 function loadQuickNavDestinationsSafe(): PaletteNavDestination[] {

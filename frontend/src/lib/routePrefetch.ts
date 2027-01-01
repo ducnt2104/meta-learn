@@ -32,6 +32,7 @@ const ROUTE_LOADERS: Record<string, RouteLoader> = {
   '/mistakes': () => import('@/pages/MistakeNotebookPage'),
   '/banks': () => import('@/pages/QuestionBankPage'),
   '/quests': () => import('@/pages/QuestsPage'),
+  '/career': () => import('@/pages/CareerCompassPage'),
   '/settings': () => import('@/pages/SettingsPage'),
   '/lessons/studio': () => import('@/components/InteractiveLessonStudio'),
   '/guide': () => import('@/pages/GuidePage'),
@@ -147,6 +148,15 @@ export function prefetchRouteData(to: string): boolean {
         'exams:featured',
         () => api.get('/api/public/featured-exams'),
         SWR_STALE_TIMES.exams
+      );
+      return true;
+    case '/career':
+      if (!hasAuth) return false;
+      dataPrefetchTimestamps.set(normalized, Date.now());
+      prefetchSwr(
+        'career:profile',
+        () => api.get('/api/career/profile'),
+        SWR_STALE_TIMES.quests
       );
       return true;
     case '/groups':

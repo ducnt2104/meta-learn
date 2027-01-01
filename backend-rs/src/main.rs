@@ -872,6 +872,19 @@ async fn async_main() {
             "/api/analytics/knowledge-radar",
             get(routes::profile_radar::get_knowledge_radar),
         )
+        // Wave 4 Track 4A: Personalized Competency Graph + Career Compass (RIASEC + Cached Gemini Advisor)
+        .route(
+            "/api/career/profile",
+            get(routes::career::get_career_profile),
+        )
+        .route(
+            "/api/career/riasec",
+            post(routes::career::save_career_riasec),
+        )
+        .route(
+            "/api/career/advisor",
+            post(routes::career::generate_career_advisor),
+        )
         .route(
             "/api/analytics/sm2/{id}/review",
             post(routes::speed_focus::review_sm2_item),

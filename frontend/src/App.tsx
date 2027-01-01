@@ -131,6 +131,9 @@ const LazyShopPage = lazy(() =>
 const EventsPage = lazy(() =>
   import('@/pages/EventsPage').then((m) => ({ default: m.EventsPage }))
 );
+const CareerCompassPage = lazy(() =>
+  import('@/pages/CareerCompassPage').then((m) => ({ default: m.CareerCompassPage }))
+);
 
 const AUTH_HIDDEN_HANDBOOK_PATHS = new Set(['/login', '/register', '/forgot-password']);
 
@@ -390,6 +393,14 @@ export function App() {
                           element={
                             <ProtectedRoute>
                               <QuestsPage />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/career"
+                          element={
+                            <ProtectedRoute>
+                              <CareerCompassPage />
                             </ProtectedRoute>
                           }
                         />

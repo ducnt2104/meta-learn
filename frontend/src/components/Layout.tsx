@@ -5,6 +5,7 @@ import {
   Check,
   ChevronUp,
   ClipboardCheck,
+  Compass,
   Flame,
   HelpCircle,
   LayoutDashboard,
@@ -170,6 +171,12 @@ function describeRouteActivity(pathname: string, search: string): {
     return {
       pageLabel: 'Nhiệm vụ & Thẻ Học Tập',
       activityLabel: 'Đang xem Nhiệm vụ & Thẻ Học Tập',
+    };
+  }
+  if (pathname.startsWith('/career')) {
+    return {
+      pageLabel: 'Định hướng nghề nghiệp',
+      activityLabel: 'Đang khám phá La bàn Định hướng nghề nghiệp',
     };
   }
   if (pathname.startsWith('/community')) {
@@ -704,7 +711,33 @@ export function Layout({ children }: { children: React.ReactNode }) {
             })}
 
             {isAuthenticated && (
-              <div className="mt-2 border-t border-line pt-2.5">
+              <div className="mt-2 space-y-1 border-t border-line pt-2.5">
+                <NavLink
+                  to="/career"
+                  title={sidebarCollapsed ? 'Định hướng' : undefined}
+                  aria-label="Định hướng nghề nghiệp"
+                  {...routePrefetchHandlers('/career')}
+                  className={({ isActive }) =>
+                    `group relative flex min-h-[40px] items-center rounded-xl text-xs font-medium transition-colors ${
+                      sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3.5 py-2'
+                    } ${
+                      isActive
+                        ? 'bg-accent-500/15 text-accent-600'
+                        : 'text-ink-muted hover:bg-surface-muted hover:text-ink'
+                    }`
+                  }
+                >
+                  <Compass className="h-4 w-4 shrink-0" />
+                  {!sidebarCollapsed && <span className="truncate">Định hướng nghề nghiệp</span>}
+                  {sidebarCollapsed && (
+                    <span
+                      role="tooltip"
+                      className="pointer-events-none absolute left-full top-1/2 z-50 ml-2.5 -translate-y-1/2 whitespace-nowrap rounded-lg border border-line bg-surface-elevated px-2.5 py-1.5 text-xs font-semibold text-ink opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                    >
+                      Định hướng nghề nghiệp
+                    </span>
+                  )}
+                </NavLink>
                 <NavLink
                   to="/quests"
                   title={sidebarCollapsed ? 'Nhiệm vụ & Thẻ Học Tập' : undefined}
@@ -1244,6 +1277,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
               >
                 <Sparkles className="h-4 w-4 text-status-warning" />
                 <span>Sự kiện & Minigame</span>
+              </Link>
+              <Link
+                to="/career"
+                onClick={() => setMobileAccountSheetOpen(false)}
+                className="flex min-h-[46px] items-center gap-3 rounded-xl px-3.5 py-2.5 font-medium text-ink hover:bg-surface-muted"
+              >
+                <Compass className="h-4 w-4 text-accent-600" />
+                <span>Định hướng nghề nghiệp</span>
               </Link>
               <Link
                 to="/quests"

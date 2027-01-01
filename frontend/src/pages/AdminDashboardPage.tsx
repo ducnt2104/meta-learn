@@ -3,30 +3,33 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Activity,
   BarChart3,
+  BookOpen,
+  Cpu,
   Edit3,
+  FileText,
   Flame,
   Gift,
   History,
   KeyRound,
+  Layers,
   Lock,
   Mail,
   Megaphone,
   MessageSquareText,
   Plus,
   RefreshCw,
-  RotateCcw,
   Save,
   Search,
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Trash2,
   Unlock,
   Upload,
   UserCog,
   Users,
   X,
-  Zap,
 } from 'lucide-react';
 import { Layout } from '@/components/Layout';
 import { SkeletonDashboard } from '@/components/Skeleton';
@@ -47,16 +50,18 @@ import {
   AdminSystemOpsPanel,
   AdminUserSecurityModal,
 } from '@/components/AdminV3Panels';
+import { AdminGeminiGatewayPanel } from '@/components/admin/AdminGeminiGatewayPanel';
+import { AdminCurriculumCmsPanel } from '@/components/admin/AdminCurriculumCmsPanel';
+import { AdminExamsAntiCheatPanel } from '@/components/admin/AdminExamsAntiCheatPanel';
 import { useToast } from '@/contexts/ToastContext';
 import { api, getAdminFeedback, updateAdminFeedback } from '@/lib/api';
 import { readSpreadsheetAsCsv } from '@/lib/export';
 import { extractCsvUsers } from '@/lib/wasm';
-import { formatDateTime, roleLabel } from '@/lib/format';
+import { formatDateTime, formatNumber, roleLabel } from '@/lib/format';
 import {
   FEEDBACK_CATEGORY_LABELS,
   FEEDBACK_STATUS_LABELS,
   type AdminStats,
-  type ApiKeyInfo,
   type FeedbackCategory,
   type FeedbackItem,
   type FeedbackStatus,
@@ -65,20 +70,111 @@ import {
   type WasmCsvUserRow,
 } from '@/types';
 
-type AdminTab =
-  | 'events'
-  | 'economy'
-  | 'shop_crud'
-  | 'moderation'
-  | 'users'
-  | 'giftcodes'
+export type AdminSuiteId =
   | 'ops'
-  | 'mail'
-  | 'audit'
-  | 'keys'
-  | 'feedback';
+  | 'gemini'
+  | 'curriculum'
+  | 'exams'
+  | 'shop_economy'
+  | 'users_rbac';
 
+export interface AdminSuiteSubTabSpec {
+  id: string;
+  label: string;
+}
+
+export interface AdminSuiteSpec {
+  id: AdminSuiteId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  subTabs: readonly AdminSuiteSubTabSpec[];
+}
+
+export const ADMIN_SUITES: readonly AdminSuiteSpec[] = [
+  {
+    id: 'ops',
+    label: 'Tổng quan & Giám sát',
+    shortLabel: 'Tổng quan Ops',
+    description:
+      'Giám sát RAM/CPU, P50/P95, MongoDB RTT, L1 Cache Namespace Flush, Bảo trì cứng & Thông báo.',
+    subTabs: [
+      { id: 'telemetry', label: 'Giám sát trực tiếp & L1 Cache' },
+      { id: 'maintenance', label: 'Bảo trì cứng & Thông báo' },
+    ],
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini AI Gateway',
+    shortLabel: 'Gemini AI',
+    description:
+      'Quản lý nhóm API Key, cấu hình Model chính/dự phòng và kiểm tra kết nối phân tích thử trực tiếp.',
+    subTabs: [],
+  },
+  {
+    id: 'curriculum',
+    label: 'Học liệu & CMS Bài học',
+    shortLabel: 'Học liệu CMS',
+    description:
+      'Quản trị 100 bài học GDPT 2018 (Lớp 6–12, 8 môn), bài giảng tùy chỉnh, kiểm định KaTeX & Thư viện.',
+    subTabs: [
+      { id: 'cms', label: 'CMS Bài học & Kiểm định KaTeX' },
+      { id: 'library', label: 'Thư viện Mô phỏng' },
+    ],
+  },
+  {
+    id: 'exams',
+    label: 'Đề thi & Chống gian lận',
+    shortLabel: 'Đề thi & Anti-Cheat',
+    description:
+      'Duyệt/ẩn/gỡ đề thi công khai và giám sát trực tiếp cảnh báo gian lận phòng thi.',
+    subTabs: [],
+  },
+  {
+    id: 'shop_economy',
+    label: 'Cửa hàng & Kinh tế',
+    shortLabel: 'Cửa hàng & Kinh tế',
+    description:
+      'Quản trị danh mục Cửa hàng v8, giá MLC/MLD, sức khỏe kinh tế chống lạm phát, Sự kiện & Giftcode.',
+    subTabs: [
+      { id: 'shop_crud', label: 'Cửa hàng v8 (CRUD)' },
+      { id: 'economy', label: 'Sức khỏe Kinh tế & Rebase' },
+      { id: 'events', label: 'Sự kiện Server' },
+      { id: 'giftcodes', label: 'Giftcode' },
+    ],
+  },
+  {
+    id: 'users_rbac',
+    label: 'Người dùng, RBAC & Nhật ký',
+    shortLabel: 'Người dùng & RBAC',
+    description:
+      'Quản lý tài khoản, phân quyền 5 cấp, khóa/mở khóa, thu hồi phiên, cộng đồng, hòm thư, góp ý & Audit Log.',
+    subTabs: [
+      { id: 'users', label: 'Người dùng & RBAC' },
+      { id: 'audit', label: 'Nhật ký Bất biến' },
+      { id: 'moderation', label: 'Kiểm duyệt & Phòng' },
+      { id: 'mail', label: 'Hòm thư & Quà tặng' },
+      { id: 'feedback', label: 'Góp ý Người dùng' },
+    ],
+  },
+] as const;
+
+const ADMIN_SUITE_STORAGE_KEY = 'metalearn_admin_suite_v8';
 const FEEDBACK_STATUSES: FeedbackStatus[] = ['open', 'in_progress', 'resolved', 'closed'];
+const ALL_RBAC_ROLES: UserRole[] = ['SUPER_ADMIN', 'ADMIN', 'MODERATOR', 'TEACHER', 'STUDENT'];
+
+function readSavedSuite(): AdminSuiteId {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return 'ops';
+    const raw = window.sessionStorage.getItem(ADMIN_SUITE_STORAGE_KEY);
+    if (raw && ADMIN_SUITES.some((s) => s.id === raw)) {
+      return raw as AdminSuiteId;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'ops';
+}
 
 function normalizeFeedbackStatus(raw?: string): FeedbackStatus {
   const v = (raw || '').trim().toLowerCase();
@@ -99,31 +195,47 @@ function normalizeFeedbackCategory(raw?: string): FeedbackCategory {
 
 export function AdminDashboardPage() {
   const toast = useToast();
-  const [tab, setTab] = useState<AdminTab>('keys');
+  const [suite, setSuite] = useState<AdminSuiteId>(readSavedSuite);
+  const [opsSubTab, setOpsSubTab] = useState<'telemetry' | 'maintenance'>('telemetry');
+  const [curriculumSubTab, setCurriculumSubTab] = useState<'cms' | 'library'>('cms');
+  const [shopSubTab, setShopSubTab] = useState<'shop_crud' | 'economy' | 'events' | 'giftcodes'>(
+    'shop_crud'
+  );
+  const [usersSubTab, setUsersSubTab] = useState<
+    'users' | 'audit' | 'moderation' | 'mail' | 'feedback'
+  >('users');
+
   const [loading, setLoading] = useState(true);
   const [autoRefresh, setAutoRefresh] = useState(false);
 
   const [stats, setStats] = useState<AdminStats | null>(null);
-  const [keys, setKeys] = useState<ApiKeyInfo[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [feedbackItems, setFeedbackItems] = useState<FeedbackItem[]>([]);
   const [feedbackFilter, setFeedbackFilter] = useState<string>('ALL');
-  const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, { status: FeedbackStatus; admin_note: string }>>({});
+  const [feedbackDrafts, setFeedbackDrafts] = useState<
+    Record<string, { status: FeedbackStatus; admin_note: string }>
+  >({});
   const [savingFeedbackId, setSavingFeedbackId] = useState<string | null>(null);
-
-  // Key pool actions
-  const [newApiKey, setNewApiKey] = useState('');
-  const [addingKey, setAddingKey] = useState(false);
-  const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
-  const [deleteKeyTarget, setDeleteKeyTarget] = useState<ApiKeyInfo | null>(null);
 
   // User filters & modals
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
+  const [updatingRoleUserId, setUpdatingRoleUserId] = useState<string | null>(null);
   const [showCreateUser, setShowCreateUser] = useState(false);
-  const [uForm, setUForm] = useState({ username: '', email: '', full_name: '', role: 'STUDENT' as UserRole, password: '' });
+  const [uForm, setUForm] = useState({
+    username: '',
+    email: '',
+    full_name: '',
+    role: 'STUDENT' as UserRole,
+    password: '',
+  });
   const [editUserTarget, setEditUserTarget] = useState<User | null>(null);
-  const [editForm, setEditForm] = useState({ full_name: '', email: '', role: 'STUDENT' as UserRole, is_active: true });
+  const [editForm, setEditForm] = useState({
+    full_name: '',
+    email: '',
+    role: 'STUDENT' as UserRole,
+    is_active: true,
+  });
   const [resetUserTarget, setResetUserTarget] = useState<User | null>(null);
   const [resetPw, setResetPw] = useState('');
   const [deleteUserTarget, setDeleteUserTarget] = useState<User | null>(null);
@@ -136,18 +248,27 @@ export function AdminDashboardPage() {
   const [importingBulk, setImportingBulk] = useState(false);
   const bulkFileRef = useRef<HTMLInputElement | null>(null);
 
+  const selectSuite = (next: AdminSuiteId) => {
+    setSuite(next);
+    try {
+      window.sessionStorage?.setItem(ADMIN_SUITE_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
   const fetchAll = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const [sRes, kRes, uRes, fRes] = await Promise.allSettled([
+      const [sRes, uRes, fRes] = await Promise.allSettled([
         api.get<AdminStats>('/api/admin/stats'),
-        api.get<ApiKeyInfo[] | { keys?: ApiKeyInfo[] }>('/api/admin/keys'),
         api.get<User[] | { users?: User[] }>('/api/admin/users'),
         getAdminFeedback({ limit: 100 }),
       ]);
       if (sRes.status === 'fulfilled') setStats(sRes.value);
-      if (kRes.status === 'fulfilled') setKeys(Array.isArray(kRes.value) ? kRes.value : kRes.value?.keys || []);
-      if (uRes.status === 'fulfilled') setUsers(Array.isArray(uRes.value) ? uRes.value : uRes.value?.users || []);
+      if (uRes.status === 'fulfilled') {
+        setUsers(Array.isArray(uRes.value) ? uRes.value : uRes.value?.users || []);
+      }
       if (fRes.status === 'fulfilled') {
         const rawList = Array.isArray(fRes.value) ? fRes.value : fRes.value?.items || [];
         const list = rawList.map((item) => ({
@@ -172,7 +293,7 @@ export function AdminDashboardPage() {
   }, []);
 
   useEffect(() => {
-    fetchAll(false);
+    void fetchAll(false);
   }, [fetchAll]);
 
   useEffect(() => {
@@ -191,7 +312,7 @@ export function AdminDashboardPage() {
       timer = setInterval(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
         void fetchAll(true);
-      }, 12000);
+      }, 12_000);
     };
 
     const onVisibilityChange = () => {
@@ -211,102 +332,6 @@ export function AdminDashboardPage() {
     };
   }, [autoRefresh, fetchAll]);
 
-  const hasActiveCooldownKey = keys.some(
-    (k) =>
-      k.status === 'COOLDOWN' &&
-      ((k.cooldown_until && k.cooldown_until > Date.now() / 1000) ||
-        (k.cooldown_remaining_seconds && k.cooldown_remaining_seconds > 0))
-  );
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (tab !== 'keys' || !hasActiveCooldownKey) return;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const stop = () => {
-      if (timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-    const start = () => {
-      if (timer !== null || (typeof document !== 'undefined' && document.hidden)) return;
-      timer = setInterval(() => {
-        if (typeof document !== 'undefined' && document.hidden) return;
-        setTick((x) => x + 1);
-      }, 1000);
-    };
-    const onVis = () => (document.hidden ? stop() : start());
-    start();
-    document.addEventListener('visibilitychange', onVis);
-    return () => {
-      stop();
-      document.removeEventListener('visibilitychange', onVis);
-    };
-  }, [tab, hasActiveCooldownKey]);
-
-  const handleAddKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newApiKey.trim()) return;
-    setAddingKey(true);
-    try {
-      await api.post('/api/admin/keys', { key: newApiKey.trim(), api_key: newApiKey.trim() });
-      setNewApiKey('');
-      toast.success('Đã nạp Khóa AI vào nhóm hoạt động.');
-      fetchAll(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Không thể thêm Khóa AI.');
-    } finally {
-      setAddingKey(false);
-    }
-  };
-
-  const handleTestKey = async (keyItem: ApiKeyInfo) => {
-    setTestingKeyId(keyItem.id);
-    try {
-      const res = await api.post<{
-        ok?: boolean;
-        latency_ms?: number;
-        error?: string;
-        key?: ApiKeyInfo;
-      }>(`/api/admin/keys/${keyItem.id}/test`);
-      if (res.key) {
-        setKeys((prev) => prev.map((k) => (k.id === keyItem.id ? { ...k, ...res.key } : k)));
-      }
-      if (res.ok === false) {
-        toast.error(`Key lỗi (${res.latency_ms ?? 0}ms): ${res.error || 'Không hợp lệ'}`);
-      } else {
-        toast.success(`Key hoạt động tốt (${res.latency_ms ?? 0}ms).`);
-      }
-      fetchAll(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Kiểm tra key thất bại.');
-    } finally {
-      setTestingKeyId(null);
-    }
-  };
-
-  const handleResetKey = async (keyItem: ApiKeyInfo) => {
-    try {
-      await api.post(`/api/admin/keys/${keyItem.id}/reset`);
-      toast.success('Đã khôi phục trạng thái khỏe cho key.');
-      fetchAll(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Lỗi khôi phục key.');
-    }
-  };
-
-  const handleDeleteKey = async () => {
-    if (!deleteKeyTarget) return;
-    try {
-      await api.delete(`/api/admin/keys/${deleteKeyTarget.id}`);
-      toast.success('Đã xóa key khỏi hệ thống.');
-      fetchAll(true);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Lỗi xóa key.');
-    } finally {
-      setDeleteKeyTarget(null);
-    }
-  };
-
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -314,9 +339,23 @@ export function AdminDashboardPage() {
       toast.success('Đã tạo tài khoản mới.');
       setShowCreateUser(false);
       setUForm({ username: '', email: '', full_name: '', role: 'STUDENT', password: '' });
-      fetchAll(true);
+      void fetchAll(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Lỗi tạo người dùng.');
+    }
+  };
+
+  const handleQuickRoleChange = async (user: User, nextRole: UserRole) => {
+    if (nextRole === user.role) return;
+    setUpdatingRoleUserId(user.id);
+    try {
+      await api.patch(`/api/admin/users/${user.id}`, { role: nextRole });
+      setUsers((prev) => prev.map((u) => (u.id === user.id ? { ...u, role: nextRole } : u)));
+      toast.success(`Đã đổi vai trò ${user.username} thành ${roleLabel(nextRole)}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể thay đổi vai trò.');
+    } finally {
+      setUpdatingRoleUserId(null);
     }
   };
 
@@ -332,7 +371,7 @@ export function AdminDashboardPage() {
       });
       toast.success(`Đã cập nhật tài khoản ${editUserTarget.username}.`);
       setEditUserTarget(null);
-      fetchAll(true);
+      void fetchAll(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Lỗi cập nhật người dùng.');
     }
@@ -342,7 +381,7 @@ export function AdminDashboardPage() {
     try {
       await api.patch(`/api/admin/users/${user.id}`, { is_active: !user.is_active });
       toast.success(user.is_active ? 'Đã khóa tài khoản.' : 'Đã mở khóa tài khoản.');
-      fetchAll(true);
+      void fetchAll(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái.');
     }
@@ -369,7 +408,7 @@ export function AdminDashboardPage() {
     try {
       await api.delete(`/api/admin/users/${deleteUserTarget.id}`);
       toast.success('Đã xóa tài khoản.');
-      fetchAll(true);
+      void fetchAll(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Lỗi xóa người dùng.');
     } finally {
@@ -385,8 +424,11 @@ export function AdminDashboardPage() {
       const parsed = await extractCsvUsers(csvText);
       setBulkPreview(parsed.users || []);
       setBulkErrors(parsed.errors || []);
-      setTab('users');
-      toast.info(`Đã đọc ${parsed.users.length} tài khoản hợp lệ từ "${file.name}".`);
+      selectSuite('users_rbac');
+      setUsersSubTab('users');
+      toast.info(
+        `Đã đọc ${formatNumber(parsed.users.length)} tài khoản hợp lệ từ "${file.name}".`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Không thể đọc tệp Excel/CSV.');
     } finally {
@@ -401,10 +443,14 @@ export function AdminDashboardPage() {
       const res = await api.post<{ created?: number; skipped?: number }>('/api/admin/users/bulk', {
         users: bulkPreview,
       });
-      toast.success(`Nhập hoàn tất: tạo mới ${res.created ?? bulkPreview.length}, bỏ qua ${res.skipped ?? 0}.`);
+      toast.success(
+        `Nhập hoàn tất: tạo mới ${formatNumber(res.created ?? bulkPreview.length)}, bỏ qua ${formatNumber(
+          res.skipped ?? 0
+        )}.`
+      );
       setBulkPreview(null);
       setBulkErrors([]);
-      fetchAll(true);
+      void fetchAll(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Lỗi nhập hàng loạt.');
     } finally {
@@ -458,7 +504,10 @@ export function AdminDashboardPage() {
   const virtualPadTop = virtualUserItems.length > 0 ? virtualUserItems[0].start : 0;
   const virtualPadBottom =
     virtualUserItems.length > 0
-      ? Math.max(0, userRowVirtualizer.getTotalSize() - virtualUserItems[virtualUserItems.length - 1].end)
+      ? Math.max(
+          0,
+          userRowVirtualizer.getTotalSize() - virtualUserItems[virtualUserItems.length - 1].end
+        )
       : 0;
   const visibleUsers = useVirtualUsers
     ? virtualUserItems.map((vi) => filteredUsers[vi.index]).filter(Boolean)
@@ -467,8 +516,25 @@ export function AdminDashboardPage() {
   const filteredFeedback = feedbackItems.filter(
     (f) => feedbackFilter === 'ALL' || f.status === feedbackFilter
   );
-
   const openFeedbackCount = feedbackItems.filter((f) => f.status === 'open').length;
+  const activeSuiteMeta = ADMIN_SUITES.find((s) => s.id === suite) || ADMIN_SUITES[0];
+
+  const suiteIcon = (id: AdminSuiteId) => {
+    switch (id) {
+      case 'ops':
+        return Cpu;
+      case 'gemini':
+        return Sparkles;
+      case 'curriculum':
+        return BookOpen;
+      case 'exams':
+        return ShieldAlert;
+      case 'shop_economy':
+        return ShoppingBag;
+      case 'users_rbac':
+        return Users;
+    }
+  };
 
   if (loading) {
     return (
@@ -480,15 +546,14 @@ export function AdminDashboardPage() {
 
   return (
     <Layout>
-      <div className="space-y-6">
+      <div className="space-y-6 bg-canvas text-ink">
+        {/* Top Admin Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold text-ink">Quản trị Hệ thống</h1>
-            <p className="mt-1 text-sm text-ink-muted">
-              Quản lý tài khoản, khóa AI và phản hồi người dùng gửi tới Đội ngũ DNT.
-            </p>
+            <h1 className="text-2xl font-semibold text-ink">Trung tâm Quản trị MetaLearn</h1>
+            <p className="mt-1 text-sm text-ink-muted">{activeSuiteMeta.description}</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-ink-secondary">
               <input
                 type="checkbox"
@@ -498,775 +563,748 @@ export function AdminDashboardPage() {
               />
               Tự làm mới (12s)
             </label>
-            <button type="button" onClick={() => fetchAll(true)} className="btn-secondary min-h-[36px] px-3 py-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => void fetchAll(true)}
+              className="btn-secondary min-h-[36px] px-3 py-1.5 text-xs"
+            >
               <RefreshCw className="h-3.5 w-3.5" /> Làm mới
             </button>
           </div>
         </div>
 
-        {/* KPI Cards */}
-        {stats && (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[
-              { label: 'Người dùng', value: stats.total_users ?? stats.users ?? 0 },
-              { label: 'Giáo viên', value: stats.teacher_count ?? stats.teachers ?? 0 },
-              { label: 'Học sinh', value: stats.student_count ?? stats.students ?? 0 },
-              { label: 'Lớp học', value: stats.total_classes ?? stats.classes ?? 0 },
-              { label: 'Đề thi', value: stats.total_exams ?? stats.exams ?? 0 },
-              { label: 'Lượt nộp bài', value: stats.total_submissions ?? stats.submissions ?? 0 },
-              { label: 'Lộ trình AI', value: stats.total_learning_paths ?? stats.learning_paths ?? 0 },
-              {
-                label: 'Khóa AI hoạt động',
-                value: `${stats.gemini_pool?.healthy ?? 0}/${stats.gemini_pool?.total ?? 0}`,
-              },
-            ].map((item) => (
-              <div key={item.label} className="card p-4">
-                <p className="text-xs text-ink-muted">{item.label}</p>
-                <p className="mt-1 font-mono text-xl font-bold tabular-nums text-ink">{item.value}</p>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Library Reuse Summary (100% Real Anti-Spam Usage Count — Zero Fake/Seeded Numbers) */}
-        {stats && (() => {
-          const statsExt = stats as AdminStats & {
-            real_library_usage?: number;
-            real_usage_count?: number;
-          };
-          const realUsageCount = Number(
-            statsExt.real_library_usage ??
-              statsExt.real_usage_count ??
-              stats.total_library_usage ??
-              0
-          );
-          const safeRealUsage = Number.isFinite(realUsageCount) && realUsageCount >= 0 ? realUsageCount : 0;
-          return (
-            <div className="card flex flex-wrap items-center justify-between gap-4 border-status-success/30 bg-status-success/5 p-4 sm:p-5">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-status-success">
-                  Hiệu quả tái sử dụng học liệu dùng chung
-                </p>
-                <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-ink">
-                  {new Intl.NumberFormat('vi-VN').format(safeRealUsage)}{' '}
-                  <span className="text-sm font-medium text-ink-muted">lượt sử dụng thực tế</span>
-                </p>
-                <p className="mt-1 text-xs text-ink-muted">
-                  Tổng {stats.total_library_labs ?? 0} học liệu ({stats.verified_library_assets ?? 0} đã duyệt) · Ghi nhận chống spam theo từng người dùng/ngày.
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-5 font-mono text-xs tabular-nums">
-                <div>
-                  <span className="block text-[10px] uppercase text-ink-muted">Góp ý chưa xử lý</span>
-                  <strong className="text-lg text-accent-600">{openFeedbackCount}</strong>
+        {/* 6 Crisp Production Admin Suite Navigation Cards */}
+        <nav
+          aria-label="6 Phân hệ Quản trị MetaLearn"
+          className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6"
+        >
+          {ADMIN_SUITES.map((item) => {
+            const Icon = suiteIcon(item.id);
+            const active = suite === item.id;
+            const badgeCount =
+              item.id === 'users_rbac' && openFeedbackCount > 0 ? openFeedbackCount : null;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => selectSuite(item.id)}
+                className={`flex min-h-[56px] flex-col items-start justify-between rounded-xl border p-3 text-left transition-colors ${
+                  active
+                    ? 'border-accent-600 bg-accent-600/10 text-ink shadow-sm'
+                    : 'border-line bg-surface text-ink-secondary hover:border-line-strong hover:bg-surface-muted/50 hover:text-ink'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between gap-1.5">
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      active ? 'text-accent-600' : 'text-ink-muted'
+                    }`}
+                  />
+                  {badgeCount !== null && (
+                    <span className="badge-danger text-[10px]">{formatNumber(badgeCount)}</span>
+                  )}
                 </div>
-                <div>
-                  <span className="block text-[10px] uppercase text-ink-muted">Đang ẩn</span>
-                  <strong className="text-lg text-status-warning">{stats.hidden_library_assets ?? 0}</strong>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
-
-        {/* Live Rust Telemetry Card Panel right on Admin Dashboard */}
-        <AdminLiveTelemetryPanel />
-
-        {/* Responsive Scrollable Admin Tabs */}
-        <div className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto border-b border-line pb-0.5 md:flex-wrap">
-          <button
-            type="button"
-            onClick={() => setTab('events')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'events' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Flame className="h-4 w-4 text-amber-500" />
-            Sự kiện Server
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('economy')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'economy' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <BarChart3 className="h-4 w-4" />
-            Sức khỏe Kinh tế
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('shop_crud')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'shop_crud' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <ShoppingBag className="h-4 w-4" />
-            Cửa hàng Live
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('moderation')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'moderation' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <ShieldAlert className="h-4 w-4" />
-            Kiểm duyệt & Phòng
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('users')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'users' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Users className="h-4 w-4" />
-            Tài khoản ({users.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('giftcodes')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'giftcodes' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Gift className="h-4 w-4" />
-            Giftcode
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('ops')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'ops' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Megaphone className="h-4 w-4" />
-            Nội dung & Bảo trì
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('mail')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'mail' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Mail className="h-4 w-4" />
-            Hòm thư
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('audit')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'audit' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <ShieldCheck className="h-4 w-4" />
-            Nhật ký Bất biến
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('keys')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'keys' ? 'border-accent-600 text-accent-600' : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <Activity className="h-4 w-4" />
-            Khóa AI ({keys.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('feedback')}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-semibold transition-colors md:min-h-[38px] ${
-              tab === 'feedback'
-                ? 'border-accent-600 text-accent-600'
-                : 'border-transparent text-ink-muted hover:text-ink'
-            }`}
-          >
-            <MessageSquareText className="h-4 w-4" />
-            Góp ý ({feedbackItems.length})
-            {openFeedbackCount > 0 && <span className="badge-accent">{openFeedbackCount}</span>}
-          </button>
-        </div>
-
-        {/* Tab: Server Events Manager */}
-        {tab === 'events' && <AdminEventsManagerPanel />}
-
-        {/* Tab: Economy Health & Rebase */}
-        {tab === 'economy' && <AdminEconomyHealthPanel />}
-
-        {/* Tab: Live Shop CRUD */}
-        {tab === 'shop_crud' && <AdminShopCrudPanel />}
-
-        {/* Tab: Chat & Community Moderation */}
-        {tab === 'moderation' && <AdminModerationPanel users={users} />}
-
-        {/* Tab: Global Broadcast, Maintenance & Content Governance */}
-        {tab === 'ops' && <AdminSystemOpsPanel />}
-
-        {/* Tab: AI Keys */}
-        {tab === 'keys' && (
-          <div className="space-y-4">
-            <form onSubmit={handleAddKey} className="card flex flex-wrap items-center gap-2 p-4">
-              <KeyRound className="h-4 w-4 shrink-0 text-ink-muted" />
-              <input
-                className="input min-w-[220px] flex-1 font-mono text-xs"
-                value={newApiKey}
-                onChange={(e) => setNewApiKey(e.target.value)}
-                placeholder="Nhập Khóa AI mới để nạp nóng không cần khởi động lại..."
-              />
-              <button type="submit" disabled={addingKey} className="btn-accent min-h-[38px] text-xs">
-                <Plus className="h-3.5 w-3.5" /> {addingKey ? 'Đang nạp...' : 'Thêm Key'}
+                <span
+                  className={`mt-2 line-clamp-1 text-xs font-semibold ${
+                    active ? 'text-accent-600' : 'text-ink'
+                  }`}
+                >
+                  {item.shortLabel}
+                </span>
               </button>
-            </form>
+            );
+          })}
+        </nav>
 
-            <div className="card overflow-hidden">
-              {/* Mobile Accordion Cards for AI Keys (< 768px) */}
-              <div className="space-y-2.5 p-3 md:hidden">
-                {keys.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-ink-muted">
-                    Chưa có khóa AI nào được cấu hình.
-                  </p>
-                ) : (
-                  keys.map((k) => {
-                    const cdSec =
-                      k.cooldown_until && k.cooldown_until > Date.now() / 1000
-                        ? Math.ceil(k.cooldown_until - Date.now() / 1000)
-                        : k.cooldown_remaining_seconds || 0;
+        {/* =================================================================
+            SUITE 1: TỔNG QUAN & GIÁM SÁT TRỰC TIẾP (OPS COMMAND CENTER)
+            ================================================================= */}
+        {suite === 'ops' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2">
+              <button
+                type="button"
+                onClick={() => setOpsSubTab('telemetry')}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  opsSubTab === 'telemetry'
+                    ? 'bg-accent-600 text-white'
+                    : 'bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" />
+                Giám sát trực tiếp & L1 Cache
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpsSubTab('maintenance')}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  opsSubTab === 'maintenance'
+                    ? 'bg-accent-600 text-white'
+                    : 'bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                }`}
+              >
+                <Megaphone className="h-3.5 w-3.5" />
+                Bảo trì cứng & Thông báo toàn hệ thống
+              </button>
+            </div>
+
+            {opsSubTab === 'telemetry' && (
+              <div className="space-y-5">
+                {/* KPI Cards */}
+                {stats && (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {[
+                      { label: 'Người dùng', value: formatNumber(stats.total_users ?? stats.users ?? 0) },
+                      {
+                        label: 'Giáo viên',
+                        value: formatNumber(stats.teacher_count ?? stats.teachers ?? 0),
+                      },
+                      {
+                        label: 'Học sinh',
+                        value: formatNumber(stats.student_count ?? stats.students ?? 0),
+                      },
+                      {
+                        label: 'Lớp học',
+                        value: formatNumber(stats.total_classes ?? stats.classes ?? 0),
+                      },
+                      {
+                        label: 'Đề thi',
+                        value: formatNumber(stats.total_exams ?? stats.exams ?? 0),
+                      },
+                      {
+                        label: 'Lượt nộp bài',
+                        value: formatNumber(stats.total_submissions ?? stats.submissions ?? 0),
+                      },
+                      {
+                        label: 'Lộ trình AI',
+                        value: formatNumber(stats.total_learning_paths ?? stats.learning_paths ?? 0),
+                      },
+                      {
+                        label: 'Khóa AI hoạt động',
+                        value: `${formatNumber(stats.gemini_pool?.healthy ?? 0)}/${formatNumber(
+                          stats.gemini_pool?.total ?? 0
+                        )}`,
+                      },
+                    ].map((item) => (
+                      <div key={item.label} className="card p-4">
+                        <p className="text-xs text-ink-muted">{item.label}</p>
+                        <p className="mt-1 font-mono text-xl font-bold tabular-nums text-ink">
+                          {item.value}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Real Library Reuse Summary */}
+                {stats &&
+                  (() => {
+                    const statsExt = stats as AdminStats & {
+                      real_library_usage?: number;
+                      real_usage_count?: number;
+                    };
+                    const realUsageCount = Number(
+                      statsExt.real_library_usage ??
+                        statsExt.real_usage_count ??
+                        stats.total_library_usage ??
+                        0
+                    );
+                    const safeRealUsage =
+                      Number.isFinite(realUsageCount) && realUsageCount >= 0 ? realUsageCount : 0;
                     return (
-                      <div
-                        key={k.id}
-                        className="space-y-2 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-mono font-bold text-ink">{k.masked_key}</span>
-                          {k.status === 'HEALTHY' ? (
-                            <span className="badge-success">Hoạt động</span>
-                          ) : k.status === 'COOLDOWN' ? (
-                            <span className="badge-warning font-mono">
-                              Tạm nghỉ {cdSec > 0 ? `(${cdSec}s)` : ''}
-                            </span>
-                          ) : (
-                            <span className="badge-danger">Ngừng hoạt động</span>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between text-[11px] text-ink-muted">
-                          <span className="font-mono">
-                            OK {k.success_count}/{k.total_calls ?? k.success_count + k.error_count}
-                            {k.error_count > 0 ? ` (${k.error_count} lỗi)` : ''}
-                          </span>
-                          <span className="font-mono">
-                            {k.avg_latency_ms > 0 ? `${Math.round(k.avg_latency_ms)} ms` : '—'}
-                          </span>
-                        </div>
-                        {k.last_error && (
-                          <p className="line-clamp-2 rounded bg-rose-500/10 px-2 py-1 text-[10px] text-rose-600">
-                            {k.last_error}
+                      <div className="card flex flex-wrap items-center justify-between gap-4 border-status-success/30 bg-status-success/5 p-4 sm:p-5">
+                        <div>
+                          <p className="text-xs font-semibold uppercase tracking-wide text-status-success">
+                            Hiệu quả tái sử dụng học liệu dùng chung
                           </p>
-                        )}
-                        <div className="grid grid-cols-3 gap-1.5 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => handleTestKey(k)}
-                            disabled={testingKeyId === k.id}
-                            className="btn-secondary min-h-[44px] text-xs"
-                          >
-                            <Zap className="h-3.5 w-3.5" /> Thử
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleResetKey(k)}
-                            className="btn-secondary min-h-[44px] text-xs"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" /> Đặt lại
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteKeyTarget(k)}
-                            className="btn-secondary min-h-[44px] text-xs text-status-danger"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" /> Xóa
-                          </button>
+                          <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-ink">
+                            {formatNumber(safeRealUsage)}{' '}
+                            <span className="text-sm font-medium text-ink-muted">
+                              lượt sử dụng thực tế
+                            </span>
+                          </p>
+                          <p className="mt-1 text-xs text-ink-muted">
+                            Tổng {formatNumber(stats.total_library_labs ?? 0)} học liệu (
+                            {formatNumber(stats.verified_library_assets ?? 0)} đã duyệt) · Ghi nhận
+                            chống spam theo từng người dùng/ngày.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-5 font-mono text-xs tabular-nums">
+                          <div>
+                            <span className="block text-[10px] uppercase text-ink-muted">
+                              Góp ý chưa xử lý
+                            </span>
+                            <strong className="text-lg text-accent-600">
+                              {formatNumber(openFeedbackCount)}
+                            </strong>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] uppercase text-ink-muted">
+                              Đang ẩn
+                            </span>
+                            <strong className="text-lg text-status-warning">
+                              {formatNumber(stats.hidden_library_assets ?? 0)}
+                            </strong>
+                          </div>
                         </div>
                       </div>
                     );
-                  })
-                )}
-              </div>
+                  })()}
 
-              <div className="hidden overflow-x-auto md:block">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
-                    <tr>
-                      <th className="px-4 py-3 font-medium">Khóa (Đã che)</th>
-                      <th className="px-4 py-3 font-medium">Trạng thái</th>
-                      <th className="px-4 py-3 font-medium text-right">Thành công / Tổng</th>
-                      <th className="px-4 py-3 font-medium text-right">Độ trễ TB (Gần nhất)</th>
-                      <th className="px-4 py-3 font-medium">Ghi chú lỗi</th>
-                      <th className="px-4 py-3 font-medium text-right">Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {keys.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="px-4 py-10 text-center text-ink-muted">
-                          Chưa có khóa AI nào được cấu hình.
-                        </td>
-                      </tr>
-                    ) : (
-                      keys.map((k) => {
-                        const cdSec =
-                          k.cooldown_until && k.cooldown_until > Date.now() / 1000
-                            ? Math.ceil(k.cooldown_until - Date.now() / 1000)
-                            : k.cooldown_remaining_seconds || 0;
-                        return (
-                          <tr key={k.id}>
-                            <td className="px-4 py-3 font-mono font-medium text-ink">{k.masked_key}</td>
+                {/* Live Rust Telemetry + Namespace Cache Flush + Online Inspector */}
+                <AdminLiveTelemetryPanel />
+              </div>
+            )}
+
+            {opsSubTab === 'maintenance' && (
+              <AdminSystemOpsPanel hideTelemetry hideContentGovernance />
+            )}
+          </div>
+        )}
+
+        {/* =================================================================
+            SUITE 2: QUẢN LÝ GEMINI AI GATEWAY
+            ================================================================= */}
+        {suite === 'gemini' && (
+          <AdminGeminiGatewayPanel onPoolChanged={() => void fetchAll(true)} />
+        )}
+
+        {/* =================================================================
+            SUITE 3: QUẢN LÝ HỌC LIỆU — CMS BÀI HỌC
+            ================================================================= */}
+        {suite === 'curriculum' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2">
+              <button
+                type="button"
+                onClick={() => setCurriculumSubTab('cms')}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  curriculumSubTab === 'cms'
+                    ? 'bg-accent-600 text-white'
+                    : 'bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                CMS Bài học & Kiểm định KaTeX
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurriculumSubTab('library')}
+                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  curriculumSubTab === 'library'
+                    ? 'bg-accent-600 text-white'
+                    : 'bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Thư viện Mô phỏng Dùng chung
+              </button>
+            </div>
+
+            {curriculumSubTab === 'cms' && <AdminCurriculumCmsPanel />}
+            {curriculumSubTab === 'library' && (
+              <AdminSystemOpsPanel hideTelemetry onlyContentKind="library" />
+            )}
+          </div>
+        )}
+
+        {/* =================================================================
+            SUITE 4: QUẢN LÝ ĐỀ THI & GIÁM SÁT GIAN LẬN
+            ================================================================= */}
+        {suite === 'exams' && <AdminExamsAntiCheatPanel />}
+
+        {/* =================================================================
+            SUITE 5: QUẢN LÝ CỬA HÀNG & KINH TẾ
+            ================================================================= */}
+        {suite === 'shop_economy' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2">
+              {(
+                [
+                  { id: 'shop_crud', label: 'Cửa hàng v8 (CRUD)', icon: ShoppingBag },
+                  { id: 'economy', label: 'Sức khỏe Kinh tế & Rebase', icon: BarChart3 },
+                  { id: 'events', label: 'Sự kiện Server', icon: Flame },
+                  { id: 'giftcodes', label: 'Giftcode', icon: Gift },
+                ] as const
+              ).map((st) => {
+                const Icon = st.icon;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setShopSubTab(st.id)}
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                      shopSubTab === st.id
+                        ? 'bg-accent-600 text-white'
+                        : 'bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {st.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {shopSubTab === 'shop_crud' && <AdminShopCrudPanel />}
+            {shopSubTab === 'economy' && <AdminEconomyHealthPanel />}
+            {shopSubTab === 'events' && <AdminEventsManagerPanel />}
+            {shopSubTab === 'giftcodes' && <AdminGiftcodesPanel />}
+          </div>
+        )}
+
+        {/* =================================================================
+            SUITE 6: QUẢN LÝ NGƯỜI DÙNG, PHÂN QUYỀN RBAC & NHẬT KÝ
+            ================================================================= */}
+        {suite === 'users_rbac' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2">
+              {(
+                [
+                  {
+                    id: 'users',
+                    label: `Tài khoản & RBAC (${formatNumber(users.length)})`,
+                    icon: Users,
+                  },
+                  { id: 'audit', label: 'Nhật ký Bất biến', icon: ShieldCheck },
+                  { id: 'moderation', label: 'Kiểm duyệt & Phòng', icon: ShieldAlert },
+                  { id: 'mail', label: 'Hòm thư & Broadcast', icon: Mail },
+                  {
+                    id: 'feedback',
+                    label: `Góp ý (${formatNumber(feedbackItems.length)})`,
+                    icon: MessageSquareText,
+                  },
+                ] as const
+              ).map((st) => {
+                const Icon = st.icon;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setUsersSubTab(st.id)}
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                      usersSubTab === st.id
+                        ? 'bg-accent-600 text-white'
+                        : 'bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {st.label}
+                    {st.id === 'feedback' && openFeedbackCount > 0 && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                          usersSubTab === 'feedback'
+                            ? 'bg-white/20 text-white'
+                            : 'bg-status-danger/15 text-status-danger'
+                        }`}
+                      >
+                        {formatNumber(openFeedbackCount)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Sub-tab: Users & RBAC */}
+            {usersSubTab === 'users' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-1 flex-wrap items-center gap-2">
+                    <div className="relative min-w-[220px] flex-1">
+                      <Search className="absolute left-3 top-2.5 h-4 w-4 text-ink-muted" />
+                      <input
+                        className="input pl-9 text-xs"
+                        placeholder="Tìm họ tên, tên đăng nhập hoặc email..."
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                      />
+                    </div>
+                    <select
+                      className="input w-48 text-xs"
+                      value={roleFilter}
+                      onChange={(e) => setRoleFilter(e.target.value)}
+                    >
+                      <option value="ALL">Tất cả 5 cấp vai trò</option>
+                      {ALL_RBAC_ROLES.map((r) => (
+                        <option key={r} value={r}>
+                          {roleLabel(r)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      ref={bulkFileRef}
+                      type="file"
+                      accept=".csv,.xlsx,.xls"
+                      onChange={handleBulkFile}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => bulkFileRef.current?.click()}
+                      className="btn-secondary min-h-[38px] text-xs"
+                    >
+                      <Upload className="h-3.5 w-3.5" /> Nhập CSV / Excel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateUser(true)}
+                      className="btn-accent min-h-[38px] text-xs"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Tạo người dùng
+                    </button>
+                  </div>
+                </div>
+
+                <div className="card overflow-hidden">
+                  {/* Mobile Cards */}
+                  <div className="space-y-2.5 p-3 md:hidden">
+                    {filteredUsers.slice(0, 80).map((u) => (
+                      <div
+                        key={u.id}
+                        className="space-y-2 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-ink">{u.full_name}</p>
+                            <p className="truncate font-mono text-[11px] text-ink-muted">
+                              @{u.username} · {u.email}
+                            </p>
+                          </div>
+                          <span className={u.is_active ? 'badge-success' : 'badge-warning'}>
+                            {u.is_active ? 'Hoạt động' : 'Đã khóa'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label={`Vai trò ${u.username}`}
+                            disabled={updatingRoleUserId === u.id}
+                            value={u.role}
+                            onChange={(e) =>
+                              void handleQuickRoleChange(u, e.target.value as UserRole)
+                            }
+                            className="input h-9 flex-1 text-xs"
+                          >
+                            {ALL_RBAC_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {roleLabel(r)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setResourceUserTarget(u)}
+                            className="btn-secondary min-h-[40px] text-xs"
+                          >
+                            <UserCog className="h-3.5 w-3.5 text-accent-600" /> Ví & Quyền
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSecurityUserTarget(u)}
+                            className="btn-secondary min-h-[40px] text-xs"
+                          >
+                            <History className="h-3.5 w-3.5 text-status-success" /> Phiên & Backup
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditUserTarget(u);
+                              setEditForm({
+                                full_name: u.full_name || '',
+                                email: u.email || '',
+                                role: u.role,
+                                is_active: u.is_active,
+                              });
+                            }}
+                            className="btn-secondary min-h-[40px] text-xs"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Sửa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleLock(u)}
+                            className="btn-secondary min-h-[40px] text-xs"
+                          >
+                            {u.is_active ? (
+                              <Lock className="h-3.5 w-3.5" />
+                            ) : (
+                              <Unlock className="h-3.5 w-3.5" />
+                            )}
+                            {u.is_active ? 'Khóa' : 'Mở khóa'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Desktop Virtualized Table */}
+                  <div
+                    ref={usersScrollRef}
+                    className={`hidden overflow-x-auto md:block ${
+                      useVirtualUsers ? 'max-h-[66vh] overflow-y-auto' : ''
+                    }`}
+                  >
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 z-10 border-b border-line bg-surface-muted/95 text-ink-muted">
+                        <tr>
+                          <th className="px-4 py-3 font-medium">Họ tên</th>
+                          <th className="px-4 py-3 font-medium">Tên đăng nhập</th>
+                          <th className="px-4 py-3 font-medium">Email</th>
+                          <th className="px-4 py-3 font-medium">Phân quyền RBAC</th>
+                          <th className="px-4 py-3 font-medium">Trạng thái</th>
+                          <th className="px-4 py-3 text-right font-medium">Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line">
+                        {virtualPadTop > 0 && (
+                          <tr aria-hidden="true">
+                            <td colSpan={6} style={{ height: `${virtualPadTop}px`, padding: 0 }} />
+                          </tr>
+                        )}
+                        {visibleUsers.map((u) => (
+                          <tr key={u.id} className="hover:bg-surface-muted/25">
+                            <td className="px-4 py-3 font-medium text-ink">{u.full_name}</td>
+                            <td className="px-4 py-3 font-mono text-ink-secondary">{u.username}</td>
+                            <td className="px-4 py-3 text-ink-muted">{u.email}</td>
                             <td className="px-4 py-3">
-                              {k.status === 'HEALTHY' ? (
+                              <select
+                                aria-label={`Phân quyền cho ${u.username}`}
+                                disabled={updatingRoleUserId === u.id}
+                                value={u.role}
+                                onChange={(e) =>
+                                  void handleQuickRoleChange(u, e.target.value as UserRole)
+                                }
+                                className="input h-8 w-40 px-2 text-[11px]"
+                              >
+                                {ALL_RBAC_ROLES.map((r) => (
+                                  <option key={r} value={r}>
+                                    {roleLabel(r)}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="px-4 py-3">
+                              {u.is_active ? (
                                 <span className="badge-success">Hoạt động</span>
-                              ) : k.status === 'COOLDOWN' ? (
-                                <span className="badge-warning font-mono">
-                                  Tạm nghỉ {cdSec > 0 ? `(${cdSec}s)` : ''}
-                                </span>
                               ) : (
-                                <span className="badge-danger">Ngừng hoạt động</span>
+                                <span className="badge-warning">Đã khóa</span>
                               )}
-                            </td>
-                            <td className="px-4 py-3 text-right font-mono tabular-nums">
-                              <span className="text-status-success">{k.success_count}</span>
-                              {' / '}
-                              <span className="text-ink">
-                                {k.total_calls ?? k.success_count + k.error_count}
-                              </span>
-                              {k.error_count > 0 && (
-                                <span className="ml-1 text-[10px] text-status-danger">
-                                  ({k.error_count} lỗi)
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-right font-mono tabular-nums text-ink-muted">
-                              {k.avg_latency_ms > 0 ? `${Math.round(k.avg_latency_ms)} ms` : '—'}
-                              {typeof k.last_latency_ms === 'number' && k.last_latency_ms > 0 && (
-                                <span className="ml-1 text-[10px] text-ink-secondary">
-                                  ({k.last_latency_ms} ms)
-                                </span>
-                              )}
-                            </td>
-                            <td className="max-w-[220px] truncate px-4 py-3 text-ink-muted" title={k.last_error || ''}>
-                              {k.last_error || '—'}
                             </td>
                             <td className="px-4 py-3 text-right">
                               <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => handleTestKey(k)}
-                                  disabled={testingKeyId === k.id}
-                                  className="btn-secondary min-h-[30px] px-2 py-1 text-[11px]"
-                                  title="Kiểm tra kết nối"
+                                  onClick={() => setResourceUserTarget(u)}
+                                  className="btn-secondary min-h-[28px] px-2 py-1 text-[11px]"
+                                  title="Điều chỉnh MLC/MLD, vật phẩm, vai trò & khóa/cấm chat"
                                 >
-                                  <Zap className="h-3 w-3" /> {testingKeyId === k.id ? '...' : 'Thử'}
+                                  <UserCog className="h-3.5 w-3.5 text-accent-600" />
+                                  Ví & Quyền
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleResetKey(k)}
+                                  onClick={() => setSecurityUserTarget(u)}
                                   className="btn-ghost px-2 py-1 text-[11px]"
-                                  title="Khôi phục trạng thái"
+                                  title="Xem giao dịch, bản sao hồ sơ & đăng xuất mọi thiết bị"
                                 >
-                                  <RotateCcw className="h-3 w-3" />
+                                  <History className="h-3.5 w-3.5 text-status-success" />
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setDeleteKeyTarget(k)}
-                                  className="btn-ghost px-2 py-1 text-[11px] text-status-danger"
-                                  title="Xóa Key"
+                                  onClick={() => {
+                                    setEditUserTarget(u);
+                                    setEditForm({
+                                      full_name: u.full_name || '',
+                                      email: u.email || '',
+                                      role: u.role,
+                                      is_active: u.is_active,
+                                    });
+                                  }}
+                                  className="btn-ghost px-2 py-1 text-[11px]"
+                                  title="Chỉnh sửa"
                                 >
-                                  <Trash2 className="h-3 w-3" />
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleLock(u)}
+                                  className="btn-ghost px-2 py-1 text-[11px]"
+                                  title={u.is_active ? 'Khóa tài khoản' : 'Mở khóa'}
+                                >
+                                  {u.is_active ? (
+                                    <Lock className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Unlock className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResetUserTarget(u);
+                                    setResetPw('');
+                                  }}
+                                  className="btn-ghost px-2 py-1 text-[11px]"
+                                  title="Đặt lại mật khẩu"
+                                >
+                                  <KeyRound className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteUserTarget(u)}
+                                  className="btn-ghost px-2 py-1 text-[11px] text-status-danger"
+                                  title="Xóa người dùng"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
                                 </button>
                               </div>
                             </td>
                           </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Tab: Users */}
-        {tab === 'users' && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-1 flex-wrap items-center gap-2">
-                <div className="relative min-w-[220px] flex-1">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-ink-muted" />
-                  <input
-                    className="input pl-9 text-xs"
-                    placeholder="Tìm họ tên, tên đăng nhập hoặc email..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                </div>
-                <select
-                  className="input w-44 text-xs"
-                  value={roleFilter}
-                  onChange={(e) => setRoleFilter(e.target.value)}
-                >
-                  <option value="ALL">Tất cả vai trò</option>
-                  <option value="SUPER_ADMIN">Quản trị cấp cao</option>
-                  <option value="ADMIN">Quản trị viên</option>
-                  <option value="MODERATOR">Kiểm duyệt viên</option>
-                  <option value="TEACHER">Giáo viên</option>
-                  <option value="STUDENT">Học sinh</option>
-                </select>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <input
-                  ref={bulkFileRef}
-                  type="file"
-                  accept=".csv,.xlsx,.xls"
-                  onChange={handleBulkFile}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => bulkFileRef.current?.click()}
-                  className="btn-secondary min-h-[38px] text-xs"
-                >
-                  <Upload className="h-3.5 w-3.5" /> Nhập CSV / Excel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateUser(true)}
-                  className="btn-accent min-h-[38px] text-xs"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Tạo người dùng
-                </button>
-              </div>
-            </div>
-
-            <div className="card overflow-hidden">
-              {/* Mobile Accordion Cards for Users (< 768px) */}
-              <div className="space-y-2.5 p-3 md:hidden">
-                {filteredUsers.slice(0, 80).map((u) => (
-                  <div
-                    key={u.id}
-                    className="space-y-2 rounded-xl border border-line bg-surface-muted/30 p-3 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate font-bold text-ink">{u.full_name}</p>
-                        <p className="truncate font-mono text-[11px] text-ink-muted">
-                          @{u.username} · {u.email}
-                        </p>
-                      </div>
-                      <span className={u.is_active ? 'badge-success' : 'badge-warning'}>
-                        {u.is_active ? 'Hoạt động' : 'Đã khóa'}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={
-                          u.role === 'ADMIN'
-                            ? 'badge-danger'
-                            : u.role === 'TEACHER'
-                            ? 'badge-accent'
-                            : 'badge-neutral'
-                        }
-                      >
-                        {roleLabel(u.role)}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setResourceUserTarget(u)}
-                        className="btn-secondary min-h-[44px] text-xs"
-                      >
-                        <UserCog className="h-3.5 w-3.5 text-accent-600" /> Ví & Quyền
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSecurityUserTarget(u)}
-                        className="btn-secondary min-h-[44px] text-xs"
-                      >
-                        <History className="h-3.5 w-3.5 text-emerald-600" /> Giao dịch
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditUserTarget(u);
-                          setEditForm({
-                            full_name: u.full_name || '',
-                            email: u.email || '',
-                            role: u.role,
-                            is_active: u.is_active,
-                          });
-                        }}
-                        className="btn-secondary min-h-[44px] text-xs"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" /> Sửa
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleLock(u)}
-                        className="btn-secondary min-h-[44px] text-xs"
-                      >
-                        {u.is_active ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                        {u.is_active ? 'Khóa' : 'Mở khóa'}
-                      </button>
-                    </div>
+                        ))}
+                        {virtualPadBottom > 0 && (
+                          <tr aria-hidden="true">
+                            <td
+                              colSpan={6}
+                              style={{ height: `${virtualPadBottom}px`, padding: 0 }}
+                            />
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
                   </div>
-                ))}
+                </div>
               </div>
+            )}
 
-              <div
-                ref={usersScrollRef}
-                className={`hidden overflow-x-auto md:block ${useVirtualUsers ? 'max-h-[66vh] overflow-y-auto' : ''}`}
-              >
-                <table className="w-full text-left text-xs">
-                  <thead className="sticky top-0 z-10 border-b border-line bg-surface-muted/95 text-ink-muted backdrop-blur-sm">
-                    <tr>
-                      <th className="px-4 py-3 font-medium">Họ tên</th>
-                      <th className="px-4 py-3 font-medium">Tên đăng nhập</th>
-                      <th className="px-4 py-3 font-medium">Email</th>
-                      <th className="px-4 py-3 font-medium">Vai trò</th>
-                      <th className="px-4 py-3 font-medium">Trạng thái</th>
-                      <th className="px-4 py-3 font-medium text-right">Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-line">
-                    {virtualPadTop > 0 && (
-                      <tr aria-hidden="true">
-                        <td colSpan={6} style={{ height: `${virtualPadTop}px`, padding: 0 }} />
-                      </tr>
-                    )}
-                    {visibleUsers.map((u) => (
-                      <tr key={u.id}>
-                        <td className="px-4 py-3 font-medium text-ink">{u.full_name}</td>
-                        <td className="px-4 py-3 font-mono text-ink-secondary">{u.username}</td>
-                        <td className="px-4 py-3 text-ink-muted">{u.email}</td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={
-                              u.role === 'ADMIN'
-                                ? 'badge-danger'
-                                : u.role === 'TEACHER'
-                                ? 'badge-accent'
-                                : 'badge-neutral'
-                            }
-                          >
-                            {roleLabel(u.role)}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          {u.is_active ? (
-                            <span className="badge-success">Hoạt động</span>
-                          ) : (
-                            <span className="badge-warning">Đã khóa</span>
+            {usersSubTab === 'audit' && <AdminAuditLogsPanel />}
+            {usersSubTab === 'moderation' && <AdminModerationPanel users={users} />}
+            {usersSubTab === 'mail' && <AdminMailComposerPanel users={users} />}
+
+            {/* Sub-tab: DNT Feedback Management */}
+            {usersSubTab === 'feedback' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-ink-muted">
+                    Theo dõi báo lỗi và đề xuất tính năng do học sinh, giáo viên gửi trực tiếp về
+                    Đội ngũ DNT.
+                  </p>
+                  <select
+                    className="input w-48 text-xs"
+                    value={feedbackFilter}
+                    onChange={(e) => setFeedbackFilter(e.target.value)}
+                    aria-label="Lọc trạng thái góp ý"
+                  >
+                    <option value="ALL">Tất cả trạng thái</option>
+                    {FEEDBACK_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {FEEDBACK_STATUS_LABELS[st]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {filteredFeedback.length === 0 ? (
+                  <EmptyState
+                    icon={FileText}
+                    title="Chưa có góp ý nào trong mục này"
+                    description="Khi người dùng gửi báo lỗi hoặc đề xuất từ hộp Góp ý, danh sách sẽ hiển thị tại đây."
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    {filteredFeedback.map((item) => {
+                      const draft = feedbackDrafts[item.id] || {
+                        status: item.status,
+                        admin_note: item.admin_note || '',
+                      };
+                      const catLabel =
+                        FEEDBACK_CATEGORY_LABELS[normalizeFeedbackCategory(item.category)] ||
+                        item.category;
+                      return (
+                        <div key={item.id} className="card space-y-3 p-4">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="badge-accent">{catLabel}</span>
+                              <span className="font-mono text-[11px] text-ink-muted">
+                                {item.page_url}
+                              </span>
+                              <span className="text-ink-muted">
+                                · {formatDateTime(item.created_at)}
+                              </span>
+                            </div>
+                            <span
+                              className={
+                                item.status === 'resolved'
+                                  ? 'badge-success'
+                                  : item.status === 'in_progress'
+                                  ? 'badge-warning'
+                                  : item.status === 'closed'
+                                  ? 'badge-neutral'
+                                  : 'badge-danger'
+                              }
+                            >
+                              {FEEDBACK_STATUS_LABELS[item.status] || item.status}
+                            </span>
+                          </div>
+
+                          <p className="whitespace-pre-wrap text-sm text-ink">{item.message}</p>
+
+                          {(item.user_name || item.user_email) && (
+                            <p className="text-[11px] text-ink-muted">
+                              Người gửi:{' '}
+                              <strong className="text-ink-secondary">
+                                {item.user_name || 'Khách'}
+                              </strong>
+                              {item.user_email ? ` (${item.user_email})` : ''}
+                            </p>
                           )}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-1">
+
+                          <div className="grid gap-2 border-t border-line pt-3 sm:grid-cols-[180px_1fr_auto]">
+                            <select
+                              className="input text-xs"
+                              value={draft.status}
+                              onChange={(e) =>
+                                setFeedbackDrafts((prev) => ({
+                                  ...prev,
+                                  [item.id]: { ...draft, status: e.target.value as FeedbackStatus },
+                                }))
+                              }
+                            >
+                              {FEEDBACK_STATUSES.map((st) => (
+                                <option key={st} value={st}>
+                                  {FEEDBACK_STATUS_LABELS[st]}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              className="input text-xs"
+                              placeholder="Ghi chú xử lý nội bộ của Đội ngũ DNT..."
+                              value={draft.admin_note}
+                              onChange={(e) =>
+                                setFeedbackDrafts((prev) => ({
+                                  ...prev,
+                                  [item.id]: { ...draft, admin_note: e.target.value },
+                                }))
+                              }
+                            />
                             <button
                               type="button"
-                              onClick={() => setResourceUserTarget(u)}
-                              className="btn-secondary min-h-[28px] px-2 py-1 text-[11px]"
-                              title="Điều chỉnh MLC/MLD, vật phẩm, vai trò & khóa/cấm chat"
+                              disabled={savingFeedbackId === item.id}
+                              onClick={() => void handleSaveFeedback(item)}
+                              className="btn-accent min-h-[38px] px-3 py-1.5 text-xs"
                             >
-                              <UserCog className="h-3.5 w-3.5 text-accent-600" />
-                              Ví & Quyền
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSecurityUserTarget(u)}
-                              className="btn-ghost px-2 py-1 text-[11px]"
-                              title="Xem giao dịch, bản sao hồ sơ & đăng xuất mọi thiết bị"
-                            >
-                              <History className="h-3.5 w-3.5 text-emerald-600" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditUserTarget(u);
-                                setEditForm({
-                                  full_name: u.full_name || '',
-                                  email: u.email || '',
-                                  role: u.role,
-                                  is_active: u.is_active,
-                                });
-                              }}
-                              className="btn-ghost px-2 py-1 text-[11px]"
-                              title="Chỉnh sửa"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleLock(u)}
-                              className="btn-ghost px-2 py-1 text-[11px]"
-                              title={u.is_active ? 'Khóa tài khoản' : 'Mở khóa'}
-                            >
-                              {u.is_active ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetUserTarget(u);
-                                setResetPw('');
-                              }}
-                              className="btn-ghost px-2 py-1 text-[11px]"
-                              title="Đặt lại mật khẩu"
-                            >
-                              <KeyRound className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteUserTarget(u)}
-                              className="btn-ghost px-2 py-1 text-[11px] text-status-danger"
-                              title="Xóa người dùng"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Save className="h-3.5 w-3.5" />
+                              {savingFeedbackId === item.id ? 'Đang lưu...' : 'Cập nhật'}
                             </button>
                           </div>
-                        </td>
-                      </tr>
-                    ))}
-                    {virtualPadBottom > 0 && (
-                      <tr aria-hidden="true">
-                        <td colSpan={6} style={{ height: `${virtualPadBottom}px`, padding: 0 }} />
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Tab: Giftcodes */}
-        {tab === 'giftcodes' && <AdminGiftcodesPanel />}
-
-        {/* Tab: Mail & Global Broadcast */}
-        {tab === 'mail' && <AdminMailComposerPanel users={users} />}
-
-        {/* Tab: Persistent Audit Logs */}
-        {tab === 'audit' && <AdminAuditLogsPanel />}
-
-        {/* Tab: DNT Feedback Management */}
-        {tab === 'feedback' && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-ink-muted">
-                Theo dõi báo lỗi và đề xuất tính năng do học sinh, giáo viên gửi trực tiếp về Đội ngũ DNT.
-              </p>
-              <select
-                className="input w-48 text-xs"
-                value={feedbackFilter}
-                onChange={(e) => setFeedbackFilter(e.target.value)}
-                aria-label="Lọc trạng thái góp ý"
-              >
-                <option value="ALL">Tất cả trạng thái</option>
-                {FEEDBACK_STATUSES.map((st) => (
-                  <option key={st} value={st}>
-                    {FEEDBACK_STATUS_LABELS[st]}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {filteredFeedback.length === 0 ? (
-              <EmptyState
-                icon={MessageSquareText}
-                title="Chưa có góp ý nào trong mục này"
-                description="Khi người dùng gửi báo lỗi hoặc đề xuất từ hộp Góp ý, danh sách sẽ hiển thị tại đây."
-              />
-            ) : (
-              <div className="space-y-3">
-                {filteredFeedback.map((item) => {
-                  const draft = feedbackDrafts[item.id] || {
-                    status: item.status,
-                    admin_note: item.admin_note || '',
-                  };
-                  const catLabel =
-                    FEEDBACK_CATEGORY_LABELS[normalizeFeedbackCategory(item.category)] || item.category;
-                  return (
-                    <div key={item.id} className="card space-y-3 p-4">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="badge-accent">{catLabel}</span>
-                          <span className="font-mono text-[11px] text-ink-muted">{item.page_url}</span>
-                          <span className="text-ink-muted">· {formatDateTime(item.created_at)}</span>
                         </div>
-                        <span
-                          className={
-                            item.status === 'resolved'
-                              ? 'badge-success'
-                              : item.status === 'in_progress'
-                              ? 'badge-warning'
-                              : item.status === 'closed'
-                              ? 'badge-neutral'
-                              : 'badge-danger'
-                          }
-                        >
-                          {FEEDBACK_STATUS_LABELS[item.status] || item.status}
-                        </span>
-                      </div>
-
-                      <p className="whitespace-pre-wrap text-sm text-ink">{item.message}</p>
-
-                      {(item.user_name || item.user_email) && (
-                        <p className="text-[11px] text-ink-muted">
-                          Người gửi: <strong className="text-ink-secondary">{item.user_name || 'Khách'}</strong>
-                          {item.user_email ? ` (${item.user_email})` : ''}
-                        </p>
-                      )}
-
-                      <div className="grid gap-2 border-t border-line pt-3 sm:grid-cols-[180px_1fr_auto]">
-                        <select
-                          className="input text-xs"
-                          value={draft.status}
-                          onChange={(e) =>
-                            setFeedbackDrafts((prev) => ({
-                              ...prev,
-                              [item.id]: { ...draft, status: e.target.value as FeedbackStatus },
-                            }))
-                          }
-                        >
-                          {FEEDBACK_STATUSES.map((st) => (
-                            <option key={st} value={st}>
-                              {FEEDBACK_STATUS_LABELS[st]}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          className="input text-xs"
-                          placeholder="Ghi chú xử lý nội bộ của Đội ngũ DNT..."
-                          value={draft.admin_note}
-                          onChange={(e) =>
-                            setFeedbackDrafts((prev) => ({
-                              ...prev,
-                              [item.id]: { ...draft, admin_note: e.target.value },
-                            }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          disabled={savingFeedbackId === item.id}
-                          onClick={() => handleSaveFeedback(item)}
-                          className="btn-accent min-h-[38px] px-3 py-1.5 text-xs"
-                        >
-                          <Save className="h-3.5 w-3.5" />
-                          {savingFeedbackId === item.id ? 'Đang lưu...' : 'Cập nhật'}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1293,17 +1331,24 @@ export function AdminDashboardPage() {
             <div className="mb-4 flex items-start justify-between">
               <div>
                 <h3 className="text-base font-semibold text-ink">
-                  Xem trước nhập hàng loạt ({bulkPreview.length} tài khoản)
+                  Xem trước nhập hàng loạt ({formatNumber(bulkPreview.length)} tài khoản)
                 </h3>
-                <p className="text-xs text-ink-muted">Kiểm tra nhanh danh sách trước khi xác nhận tạo.</p>
+                <p className="text-xs text-ink-muted">
+                  Kiểm tra nhanh danh sách trước khi xác nhận tạo.
+                </p>
               </div>
-              <button type="button" onClick={() => setBulkPreview(null)} className="rounded p-1 text-ink-muted">
+              <button
+                type="button"
+                onClick={() => setBulkPreview(null)}
+                className="rounded p-1 text-ink-muted"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
             {bulkErrors.length > 0 && (
               <div className="mb-3 rounded-lg border border-status-warning/30 bg-status-warning/10 p-3 text-xs text-status-warning">
-                Có {bulkErrors.length} dòng bị bỏ qua do thiếu dữ liệu (dòng {bulkErrors[0].row}: {bulkErrors[0].message}).
+                Có {formatNumber(bulkErrors.length)} dòng bị bỏ qua do thiếu dữ liệu (dòng{' '}
+                {formatNumber(bulkErrors[0].row)}: {bulkErrors[0].message}).
               </div>
             )}
             <div className="overflow-x-auto rounded-lg border border-line">
@@ -1329,11 +1374,22 @@ export function AdminDashboardPage() {
               </table>
             </div>
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" onClick={() => setBulkPreview(null)} className="btn-secondary">
+              <button
+                type="button"
+                onClick={() => setBulkPreview(null)}
+                className="btn-secondary"
+              >
                 Hủy
               </button>
-              <button type="button" onClick={handleConfirmBulkImport} disabled={importingBulk} className="btn-accent">
-                {importingBulk ? 'Đang nhập...' : `Xác nhận nhập ${bulkPreview.length} tài khoản`}
+              <button
+                type="button"
+                onClick={() => void handleConfirmBulkImport()}
+                disabled={importingBulk}
+                className="btn-accent"
+              >
+                {importingBulk
+                  ? 'Đang nhập...'
+                  : `Xác nhận nhập ${formatNumber(bulkPreview.length)} tài khoản`}
               </button>
             </div>
           </div>
@@ -1376,9 +1432,11 @@ export function AdminDashboardPage() {
                 value={uForm.role}
                 onChange={(e) => setUForm({ ...uForm, role: e.target.value as UserRole })}
               >
-                <option value="STUDENT">Học sinh</option>
-                <option value="TEACHER">Giáo viên</option>
-                <option value="ADMIN">Quản trị viên</option>
+                {ALL_RBAC_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {roleLabel(r)}
+                  </option>
+                ))}
               </select>
               <input
                 type="password"
@@ -1390,7 +1448,11 @@ export function AdminDashboardPage() {
                 required
               />
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowCreateUser(false)} className="btn-secondary">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateUser(false)}
+                  className="btn-secondary"
+                >
                   Hủy
                 </button>
                 <button type="submit" className="btn-accent">
@@ -1437,11 +1499,11 @@ export function AdminDashboardPage() {
                   value={editForm.role}
                   onChange={(e) => setEditForm({ ...editForm, role: e.target.value as UserRole })}
                 >
-                  <option value="STUDENT">Học sinh</option>
-                  <option value="TEACHER">Giáo viên</option>
-                  <option value="MODERATOR">Kiểm duyệt viên</option>
-                  <option value="ADMIN">Quản trị viên</option>
-                  <option value="SUPER_ADMIN">Quản trị cấp cao</option>
+                  {ALL_RBAC_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {roleLabel(r)}
+                    </option>
+                  ))}
                 </select>
               </div>
               <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
@@ -1454,7 +1516,11 @@ export function AdminDashboardPage() {
                 Tài khoản đang hoạt động
               </label>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setEditUserTarget(null)} className="btn-secondary">
+                <button
+                  type="button"
+                  onClick={() => setEditUserTarget(null)}
+                  className="btn-secondary"
+                >
                   Hủy
                 </button>
                 <button type="submit" className="btn-accent">
@@ -1486,7 +1552,11 @@ export function AdminDashboardPage() {
                 required
               />
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setResetUserTarget(null)} className="btn-secondary">
+                <button
+                  type="button"
+                  onClick={() => setResetUserTarget(null)}
+                  className="btn-secondary"
+                >
                   Hủy
                 </button>
                 <button type="submit" className="btn-accent">
@@ -1499,21 +1569,12 @@ export function AdminDashboardPage() {
       )}
 
       <ConfirmModal
-        open={Boolean(deleteKeyTarget)}
-        title="Xóa khóa AI?"
-        description={`Xóa khóa "${deleteKeyTarget?.masked_key || ''}" khỏi danh sách?`}
-        confirmLabel="Xóa khóa"
-        destructive
-        onConfirm={handleDeleteKey}
-        onClose={() => setDeleteKeyTarget(null)}
-      />
-      <ConfirmModal
         open={Boolean(deleteUserTarget)}
         title="Xóa người dùng?"
         description={`Xóa vĩnh viễn tài khoản "${deleteUserTarget?.username || ''}"?`}
         confirmLabel="Xóa tài khoản"
         destructive
-        onConfirm={handleDeleteUser}
+        onConfirm={() => void handleDeleteUser()}
         onClose={() => setDeleteUserTarget(null)}
       />
       <AdminUserSecurityModal

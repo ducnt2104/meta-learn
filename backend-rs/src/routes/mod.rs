@@ -5,6 +5,7 @@ pub mod ai_stream;
 pub mod audio;
 pub mod auth;
 pub mod bootstrap;
+pub mod career;
 pub mod chat;
 pub mod classroom;
 pub mod community;

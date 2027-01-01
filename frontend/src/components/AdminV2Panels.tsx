@@ -1357,7 +1357,13 @@ export function AdminAuditLogsPanel() {
             }}
           >
             <option value="">Tất cả hành động</option>
+            <option value="USER_UPDATE">Cập nhật người dùng / RBAC</option>
             <option value="user_resources">Điều chỉnh tài nguyên</option>
+            <option value="GEMINI_CONFIG_UPDATE">Cấu hình Gemini Gateway</option>
+            <option value="ADMIN_CONTENT_UPDATE">Kiểm duyệt CMS / Đề thi</option>
+            <option value="CACHE_FLUSH_L1">Làm mới L1 Cache</option>
+            <option value="SYSTEM_MAINTENANCE_TOGGLE">Bật/Tắt Bảo trì cứng</option>
+            <option value="SHOP_ITEM_UPDATE">Cập nhật Cửa hàng</option>
             <option value="giftcode_create">Tạo Giftcode</option>
             <option value="giftcode_update">Cập nhật Giftcode</option>
             <option value="giftcode_delete">Xóa Giftcode</option>

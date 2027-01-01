@@ -51,7 +51,6 @@ import {
   createAdminShopItem,
   deleteAdminBroadcast,
   deleteAdminShopItem,
-  flushAdminCache,
   getAdminBroadcasts,
   getAdminContentModeration,
   getAdminEconomyHealth,
@@ -77,9 +76,11 @@ import {
   connectAdminTelemetryWs,
   createAdminEvent,
   deleteAdminEvent,
+  flushAdminCacheV8,
   getAdminTelemetryV6,
   listAdminEvents,
   updateAdminEvent,
+  type AdminCacheNamespaceV8,
   type AdminTelemetryV6Snapshot,
   type LiveAuditEntry,
   type ServerEventDoc,
@@ -1411,15 +1412,16 @@ const MiniSparkline: React.FC<{
 };
 
 const CACHE_NAMESPACE_ACTIONS: Array<{
-  key: 'auth' | 'exams' | 'shop' | 'leaderboard' | 'lessons' | 'system';
+  key: AdminCacheNamespaceV8;
   label: string;
 }> = [
   { key: 'auth', label: 'Auth' },
   { key: 'exams', label: 'Đề thi' },
   { key: 'shop', label: 'Cửa hàng' },
   { key: 'leaderboard', label: 'BXH' },
-  { key: 'lessons', label: 'Bài học' },
+  { key: 'learning', label: 'Học liệu' },
   { key: 'system', label: 'Hệ thống' },
+  { key: 'all', label: 'Tất cả' },
 ];
 
 export const AdminLiveTelemetryPanel: React.FC = () => {
@@ -1520,12 +1522,10 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
     return () => window.clearInterval(t);
   }, [wsState, loadTelemetryHttp]);
 
-  const handleFlushCache = async (
-    namespace: 'all' | 'auth' | 'exams' | 'shop' | 'leaderboard' | 'lessons' | 'system' = 'all'
-  ) => {
+  const handleFlushCache = async (namespace: AdminCacheNamespaceV8 = 'all') => {
     setFlushingNs(namespace);
     try {
-      const res = await flushAdminCache(namespace);
+      const res = await flushAdminCacheV8(namespace);
       toast.success(res.message || 'Đã làm mới bộ nhớ đệm L1 thành công!');
       await loadTelemetryHttp(true);
     } catch (err) {
@@ -3032,7 +3032,11 @@ export const AdminEventsManagerPanel: React.FC = () => {
 // 3. SYSTEM OPERATIONS (TELEMETRY, BROADCAST, HARD MAINTENANCE & CONTENT)
 // =========================================================================
 
-export const AdminSystemOpsPanel: React.FC = () => {
+export const AdminSystemOpsPanel: React.FC<{
+  hideTelemetry?: boolean;
+  hideContentGovernance?: boolean;
+  onlyContentKind?: 'exams' | 'library';
+}> = ({ hideTelemetry = false, hideContentGovernance = false, onlyContentKind }) => {
   const toast = useToast();
   const [broadcasts, setBroadcasts] = useState<SystemBroadcastItem[]>([]);
   const [maintenance, setMaintenance] = useState(false);
@@ -3047,24 +3051,32 @@ export const AdminSystemOpsPanel: React.FC = () => {
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
 
-  const [contentKind, setContentKind] = useState<'exams' | 'library'>('exams');
+  const [contentKind, setContentKind] = useState<'exams' | 'library'>(onlyContentKind || 'exams');
   const [contentQuery, setContentQuery] = useState('');
   const [contentItems, setContentItems] = useState<Array<Record<string, unknown>>>([]);
+
+  const activeKind = onlyContentKind || contentKind;
 
   const loadOps = useCallback(async () => {
     try {
       const [bcRes, cntRes] = await Promise.all([
-        getAdminBroadcasts(),
-        getAdminContentModeration(contentKind, contentQuery || undefined),
+        onlyContentKind ? Promise.resolve(null) : getAdminBroadcasts(),
+        hideContentGovernance
+          ? Promise.resolve(null)
+          : getAdminContentModeration(activeKind, contentQuery || undefined),
       ]);
-      setBroadcasts(bcRes.items || []);
-      setMaintenance(Boolean(bcRes.maintenance_mode));
-      setMaintenanceMsg(bcRes.maintenance_message || '');
-      setContentItems(cntRes.items || []);
+      if (bcRes) {
+        setBroadcasts(bcRes.items || []);
+        setMaintenance(Boolean(bcRes.maintenance_mode));
+        setMaintenanceMsg(bcRes.maintenance_message || '');
+      }
+      if (cntRes) {
+        setContentItems(cntRes.items || []);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Không tải được dữ liệu vận hành.');
     }
-  }, [contentKind, contentQuery, toast]);
+  }, [activeKind, contentQuery, hideContentGovernance, onlyContentKind, toast]);
 
   useEffect(() => {
     void loadOps();
@@ -3150,7 +3162,7 @@ export const AdminSystemOpsPanel: React.FC = () => {
     patch: { is_published?: boolean; is_verified?: boolean; is_hidden?: boolean }
   ) => {
     try {
-      await patchAdminContentModeration(contentKind, id, patch);
+      await patchAdminContentModeration(activeKind, id, patch);
       toast.success('Đã cập nhật trạng thái nội dung.');
       void loadOps();
     } catch (err) {
@@ -3160,8 +3172,9 @@ export const AdminSystemOpsPanel: React.FC = () => {
 
   return (
     <div className="space-y-5 text-xs">
-      <AdminLiveTelemetryPanel />
+      {!hideTelemetry && !onlyContentKind && <AdminLiveTelemetryPanel />}
 
+      {!onlyContentKind && (
       <div className="grid gap-4 lg:grid-cols-12">
         {/* Global Broadcast Banner Composer */}
         <form onSubmit={handleCreateBroadcast} className="card space-y-3 p-5 lg:col-span-6">
@@ -3349,23 +3362,29 @@ export const AdminSystemOpsPanel: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* Quick Content Governance */}
+      {!hideContentGovernance && (
       <section className="card space-y-3 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="flex items-center gap-1.5 text-sm font-bold text-ink">
             <Activity className="h-4 w-4 text-indigo-500" />
-            Quản trị Nội dung nhanh (Đề thi & Học liệu Mô phỏng)
+            {onlyContentKind === 'library'
+              ? 'Kiểm duyệt Thư viện Mô phỏng & Học liệu Dùng chung'
+              : 'Quản trị Nội dung nhanh (Đề thi & Học liệu Mô phỏng)'}
           </h2>
           <div className="flex items-center gap-2">
-            <select
-              value={contentKind}
-              onChange={(e) => setContentKind(e.target.value as 'exams' | 'library')}
-              className="input h-8 text-xs"
-            >
-              <option value="exams">Kho Đề thi</option>
-              <option value="library">Thư viện Mô phỏng</option>
-            </select>
+            {!onlyContentKind && (
+              <select
+                value={contentKind}
+                onChange={(e) => setContentKind(e.target.value as 'exams' | 'library')}
+                className="input h-8 text-xs"
+              >
+                <option value="exams">Kho Đề thi</option>
+                <option value="library">Thư viện Mô phỏng</option>
+              </select>
+            )}
             <input
               className="input h-8 w-44 text-xs"
               placeholder="Lọc theo tiêu đề..."
@@ -3376,62 +3395,67 @@ export const AdminSystemOpsPanel: React.FC = () => {
         </div>
 
         <div className="divide-y divide-line">
-          {contentItems.slice(0, 20).map((it) => {
-            const id = String(it.id || '');
-            const isPub = Boolean(it.is_published);
-            const isVer = Boolean(it.is_verified);
-            const isHid = Boolean(it.is_hidden);
-            return (
-              <div key={id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold text-ink">{String(it.title || 'Không tiêu đề')}</p>
-                  <p className="text-[11px] text-ink-muted">
-                    {String(it.subject || 'Chung')}
-                    {it.share_code ? ` · Mã ${String(it.share_code)}` : ''}
-                    {it.creator_name ? ` · ${String(it.creator_name)}` : ''}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {contentKind === 'exams' ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleQuickContentToggle(id, { is_published: !isPub })}
-                      className="btn-secondary px-2.5 py-1 text-[11px]"
-                    >
-                      {isPub ? (
-                        <>
-                          <EyeOff className="h-3 w-3" /> Ẩn đề
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="h-3 w-3" /> Hiện đề
-                        </>
-                      )}
-                    </button>
-                  ) : (
-                    <>
+          {contentItems.length === 0 ? (
+            <p className="py-6 text-center text-ink-muted">Không có học liệu nào khớp bộ lọc.</p>
+          ) : (
+            contentItems.slice(0, 40).map((it) => {
+              const id = String(it.id || '');
+              const isPub = Boolean(it.is_published);
+              const isVer = Boolean(it.is_verified);
+              const isHid = Boolean(it.is_hidden);
+              return (
+                <div key={id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold text-ink">{String(it.title || 'Không tiêu đề')}</p>
+                    <p className="text-[11px] text-ink-muted">
+                      {String(it.subject || 'Chung')}
+                      {it.share_code ? ` · Mã ${String(it.share_code)}` : ''}
+                      {it.creator_name ? ` · ${String(it.creator_name)}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {activeKind === 'exams' ? (
                       <button
                         type="button"
-                        onClick={() => void handleQuickContentToggle(id, { is_verified: !isVer })}
+                        onClick={() => void handleQuickContentToggle(id, { is_published: !isPub })}
                         className="btn-secondary px-2.5 py-1 text-[11px]"
                       >
-                        <CheckCircle2 className="h-3 w-3" /> {isVer ? 'Bỏ duyệt' : 'Duyệt chuẩn'}
+                        {isPub ? (
+                          <>
+                            <EyeOff className="h-3 w-3" /> Ẩn đề
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="h-3 w-3" /> Hiện đề
+                          </>
+                        )}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleQuickContentToggle(id, { is_hidden: !isHid })}
-                        className="btn-secondary px-2.5 py-1 text-[11px]"
-                      >
-                        {isHid ? 'Hiện lại' : 'Ẩn'}
-                      </button>
-                    </>
-                  )}
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickContentToggle(id, { is_verified: !isVer })}
+                          className="btn-secondary px-2.5 py-1 text-[11px]"
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> {isVer ? 'Bỏ duyệt' : 'Duyệt chuẩn'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickContentToggle(id, { is_hidden: !isHid })}
+                          className="btn-secondary px-2.5 py-1 text-[11px]"
+                        >
+                          {isHid ? 'Hiện lại' : 'Ẩn'}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
       </section>
+      )}
     </div>
   );
 };
