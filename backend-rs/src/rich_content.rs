@@ -215,7 +215,7 @@ fn is_ssrf_host(raw_host: &str) -> bool {
 /// Extracts the host portion of an `http://` or `https://` URL (stripping userinfo, port, path, query).
 fn extract_http_host(after_scheme: &str) -> Option<&str> {
     let authority_end = after_scheme
-        .find(|c| matches!(c, '/' | '?' | '#' | '\\'))
+        .find(['/', '?', '#', '\\'])
         .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..authority_end];
     if authority.is_empty() {
@@ -396,7 +396,7 @@ const SUPPORTED_MEDIA_TAGS: &[(&str, &str)] = &[
 /// Parses shorthand `key=val; data=a:1, b:2` into a structured `serde_json::Map`.
 fn parse_shorthand_kv_payload(raw_body: &str) -> Map<String, Value> {
     let mut map = Map::new();
-    for segment in raw_body.split(|c| c == ';' || c == '\n') {
+    for segment in raw_body.split([';', '\n']) {
         let seg = segment.trim();
         if seg.is_empty() {
             continue;
@@ -467,6 +467,7 @@ fn parse_shorthand_kv_payload(raw_body: &str) -> Map<String, Value> {
 /// Recursively sanitizes a JSON configuration value inside a `QuestionMediaBlock`:
 /// - Strips event-handler keys (`onload`, `onerror`, `onclick`, etc.) and `<script` payloads.
 /// - Validates URL fields (`url`, `src`, `href`, `image_url`, `texture_url`, `glb_url`) via `sanitize_media_url`.
+#[allow(clippy::only_used_in_recursion)]
 fn sanitize_media_config_value(
     block_type: &str,
     val: Value,
@@ -748,6 +749,7 @@ pub fn sanitize_existing_media_block(
 /// Enriches & sanitizes all questions and passages of an `Exam` in-place:
 /// - Extracts inline `[CHART]`/`[DIAGRAM]`/`[GRAPH]`/`[MODEL3D]`/`[IMAGE]` tags from `content` and `explanation`
 /// - Sanitizes pre-existing `media_blocks`, `explanation_media_blocks`, `image_url`, and `media_urls` against XSS/SSRF.
+///
 /// Returns all plain-Vietnamese security notices generated during sanitization.
 pub fn enrich_exam_questions_media(exam: &mut Exam) -> Vec<String> {
     let mut all_warnings = Vec::new();
@@ -1466,6 +1468,7 @@ pub fn render_mindmap_svg(raw_root: &MindmapNode) -> String {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place_nodes<'a>(
         node: &'a MindmapNode,
         depth: usize,

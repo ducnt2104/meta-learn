@@ -2378,15 +2378,22 @@ pub fn all_exam_shop_items() -> &'static [ExamShopItemDoc] {
     EXAM_SHOP_REGISTRY.get_or_init(default_exam_shop_items)
 }
 
-/// Looks up an Exam Room Shop item by canonical ID (case-insensitive).
+/// Looks up an Exam Room Shop item by canonical ID or frontend alias (case-insensitive).
 pub fn lookup_exam_shop_item(raw_id: &str) -> Option<&'static ExamShopItemDoc> {
     let trimmed = raw_id.trim();
     if trimmed.is_empty() {
         return None;
     }
+    let normalized = match trimmed.to_ascii_lowercase().as_str() {
+        "timer_default" => "timer_skin_default",
+        "timer_minimal" => "timer_skin_minimal",
+        "timer_flip" => "timer_skin_flip",
+        "timer_neon_ring" => "timer_skin_neon_ring",
+        _ => trimmed,
+    };
     all_exam_shop_items()
         .iter()
-        .find(|it| it.id.eq_ignore_ascii_case(trimmed))
+        .find(|it| it.id.eq_ignore_ascii_case(normalized))
 }
 
 /// Looks up an Exam Room Shop item for a specific category by canonical ID OR `skin_key` (e.g. `"galaxy"` -> `"exam_theme_galaxy"`).
@@ -2719,7 +2726,7 @@ pub async fn purchase_exam_shop_item(
 
     if !outcome.duplicate {
         let ws_patch =
-            build_wallet_ws_patch(&outcome.wallet, "exam_shop_purchase", &[item.id.clone()]);
+            build_wallet_ws_patch(&outcome.wallet, "exam_shop_purchase", std::slice::from_ref(&item.id));
         state.realtime.push_user(
             &auth.user.id,
             RealtimeEvent::new("wallet:updated", None, ws_patch),
@@ -2910,6 +2917,7 @@ pub async fn list_mlc_ledger(
 }
 
 /// Builds a standardized `MlcLedgerDoc` from an `MlcTxSpec` & outcome (mirrored inside `economy_tx.rs`).
+#[allow(clippy::too_many_arguments)]
 pub fn build_mlc_ledger_doc(
     user_id: &str,
     idempotency_key: &str,

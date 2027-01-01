@@ -48,6 +48,12 @@ import {
   V3_CATALOG_BY_CATEGORY,
   V6_LIMITED_SHOWCASE,
   V6_VOICE_PACKS,
+  V8_ANIMATED_THEMES_CATALOG,
+  V8_BACKGROUNDS_CATALOG,
+  V8_CLICK_EFFECTS_CATALOG,
+  V8_CURSOR_TRAILS_CATALOG,
+  V8_TASK_EFFECTS_CATALOG,
+  V8_UI_EFFECTS_CATALOG,
   isCuratedStorefrontItem,
   resolveCuratedItemId,
   type AnyV3ExtensionItem,
@@ -98,6 +104,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { MAX_NEW_LOADOUT_PRESETS, useEconomy } from '@/contexts/EconomyContext';
 import { useGraphics } from '@/contexts/GraphicsContext';
 import { THEME_CATALOG, useTheme, type ThemeMeta } from '@/contexts/ThemeContext';
+import { SHOP_THEME_CATALOG } from '@/effects/shopThemePalettes';
+import { getTierBadgeClasses, getTierCardClasses, resolveTierVisualSpec } from '@/effects/tierEvolutionEngine';
 import { useToast } from '@/contexts/ToastContext';
 import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
 import { UpgradeCinemaModal } from '@/effects/UpgradeCinemaModal';
@@ -157,7 +165,7 @@ const RARITY_VI_LABEL: Record<Rarity, string> = {
   legendary: 'S · Huyền thoại',
   mythic: 'SS · Thần thoại',
   supreme: 'SSS · Chí tôn',
-  limited: 'Hữu hạn · LIMITED',
+  limited: 'Hữu hạn · Độc bản',
 };
 
 const RARITY_ORDER: Record<Rarity, number> = {
@@ -954,8 +962,8 @@ const CoreShopCard: React.FC<{
       ? computeUpgradeTierCost(cosmeticTier, item.rarity)
       : null;
 
-  const tierMeta = getTierDisplayMetaV7(cosmeticTier);
-  const tierCardClass = cosmeticTier >= 2 ? tierMeta.cardClass : '';
+  const tierSpec = resolveTierVisualSpec(item.id, cosmeticTier);
+  const tierCardClass = getTierCardClasses(tierSpec.tier);
 
   return (
     <article
@@ -981,11 +989,11 @@ const CoreShopCard: React.FC<{
             >
               {RARITY_VI_LABEL[item.rarity]}
             </span>
-            {owned && cosmeticTier >= 2 && (
-              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${tierMeta.badgeClass}`}>
-                {tierMeta.name}
+            {owned && cosmeticTier >= 2 ? (
+              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${getTierBadgeClasses(tierSpec.tier)}`}>
+                {tierSpec.badgeText}
               </span>
-            )}
+            ) : null}
           </div>
           {item.price === 0 && (
             <span className="rounded-full bg-status-success/10 px-1.5 py-0.5 text-[10px] font-semibold text-status-success">
@@ -1701,7 +1709,7 @@ export function ShopPage() {
       });
     }
 
-    // 2. Canonical App Themes -> vip_fx_themes
+    // 2. Canonical App Themes + Premium Shop Themes (34+ unique themes) -> vip_fx_themes
     for (const t of THEME_CATALOG) {
       if (seenIds.has(t.id)) continue;
       seenIds.add(t.id);
@@ -1728,6 +1736,36 @@ export function ShopPage() {
           t.swatches[2] || '#38BDF8',
         ],
         item: t,
+      });
+    }
+
+    for (const st of SHOP_THEME_CATALOG) {
+      if (seenIds.has(st.id)) continue;
+      seenIds.add(st.id);
+      out.push({
+        kind: 'server_v6',
+        id: st.id,
+        section: 'vip_fx_themes',
+        category: 'themes',
+        name: st.label,
+        description: st.description,
+        rarity: st.rarity,
+        price: st.priceMlc,
+        priceMld: st.priceMld,
+        style: inferStyleTagFromText(`${st.label} ${st.description}`),
+        colors: st.swatches,
+        item: {
+          id: st.id,
+          name: st.label,
+          description: st.description,
+          category: 'themes',
+          rarity: st.rarity,
+          price: st.priceMlc,
+          price_mlc: st.priceMlc,
+          price_mld: st.priceMld ?? 0,
+          colors: st.swatches,
+          free: st.priceMlc === 0 && !st.priceMld,
+        },
       });
     }
 
@@ -1766,6 +1804,62 @@ export function ShopPage() {
         style: inferStyleTagFromText(`${sfx.name} ${sfx.description}`),
         colors: ['#0F172A', sfx.accentColor, '#A855F7'],
         item: sfx,
+      });
+    }
+
+    // 4B. Curated v8 Expanded Visual Catalog (25 Backgrounds + 24 Animated Themes + 24 UI FX + 24 Cursor Trails + 24 Click FX + 24 Task FX)
+    const v8CoreVisualLists = [
+      ...V8_BACKGROUNDS_CATALOG,
+      ...V8_UI_EFFECTS_CATALOG,
+      ...V8_CURSOR_TRAILS_CATALOG,
+      ...V8_CLICK_EFFECTS_CATALOG,
+      ...V8_TASK_EFFECTS_CATALOG,
+    ];
+    for (const c of v8CoreVisualLists) {
+      if (seenIds.has(c.id)) continue;
+      if (c.category === 'backgrounds') {
+        const nk = normalizeVnSearch(c.name);
+        if (seenBgNames.has(nk)) continue;
+        seenBgNames.add(nk);
+      }
+      seenIds.add(c.id);
+      out.push({
+        kind: 'core',
+        id: c.id,
+        section: categoryToV5Section(c.category),
+        category: c.category,
+        name: c.name,
+        description: c.description,
+        rarity: c.rarity,
+        price: c.price,
+        style: inferStyleTagFromText(`${c.name} ${c.description}`),
+        colors: extractCoreColors(c),
+        item: c,
+      });
+    }
+    for (const v of V8_ANIMATED_THEMES_CATALOG) {
+      if (seenIds.has(v.id)) continue;
+      const nk = normalizeVnSearch(v.name);
+      if (seenBgNames.has(nk)) continue;
+      seenBgNames.add(nk);
+      seenIds.add(v.id);
+      const colArr = v.config.palette;
+      out.push({
+        kind: 'v3',
+        id: v.id,
+        section: categoryToV5Section(v.category),
+        category: v.category,
+        name: v.name,
+        description: v.description,
+        rarity: v.rarity,
+        price: v.price,
+        style: inferStyleTagFromText(`${v.name} ${v.description}`),
+        colors: [
+          String(colArr[0] || '#4F46E5'),
+          String(colArr[1] || '#0EA5E9'),
+          String(colArr[2] || '#EC4899'),
+        ],
+        item: v,
       });
     }
 
@@ -1971,10 +2065,12 @@ export function ShopPage() {
       }
       if (entry.category === 'themes') {
         const bare = entry.id.startsWith('theme:') ? entry.id.slice(6) : entry.id;
-        const normalized = `theme:${bare}`;
+        const normalized = entry.id.startsWith('lim_') ? entry.id : `theme:${bare}`;
         return (
           persistedCustomThemeId === normalized ||
+          persistedCustomThemeId === entry.id ||
           wallet.equipped.theme === normalized ||
+          wallet.equipped.theme === entry.id ||
           wallet.equipped.theme === bare
         );
       }
@@ -2712,7 +2808,7 @@ export function ShopPage() {
       const isSoldOut = typeof stockRemaining === 'number' && stockRemaining <= 0;
       const upgradeCost =
         owned && cosmeticTier < 7 ? computeUpgradeTierCost(cosmeticTier, entry.rarity) : null;
-      const tierMeta = getTierDisplayMetaV7(cosmeticTier);
+      const tierSpec = resolveTierVisualSpec(entry.id, cosmeticTier);
       const rarityBadgeCls =
         entry.rarity === 'supreme'
           ? 'ml-rarity-badge-sss'
@@ -2726,7 +2822,7 @@ export function ShopPage() {
           onMouseEnter={() => playSfx('hover')}
           className={`card ml-virtual-card flex flex-col justify-between p-3.5 transition-all ${
             cosmeticTier >= 2
-              ? tierMeta.cardClass
+              ? getTierCardClasses(tierSpec.tier)
               : entry.rarity === 'supreme'
               ? 'ml-rarity-card-supreme'
               : entry.rarity === 'limited'
@@ -2747,11 +2843,11 @@ export function ShopPage() {
               >
                 {rarityMeta.label}
               </span>
-              {owned && cosmeticTier >= 2 && (
-                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${tierMeta.badgeClass}`}>
-                  {tierMeta.name}
+              {owned && cosmeticTier >= 2 ? (
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${getTierBadgeClasses(tierSpec.tier)}`}>
+                  {tierSpec.badgeText}
                 </span>
-              )}
+              ) : null}
             </div>
 
             <CategoryPreviewRenderer
@@ -2785,40 +2881,41 @@ export function ShopPage() {
           </div>
 
           <div className="relative z-10 mt-3 space-y-1.5">
-            <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => handleOpenLivePreview(entry)}
-                className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-muted/70 px-2.5 text-[11px] font-semibold text-ink-secondary hover:bg-surface-muted hover:text-ink"
+                className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-line bg-surface-muted/70 px-2 text-[11px] font-semibold text-ink-secondary hover:bg-surface-muted hover:text-ink"
               >
-                <Eye className="h-3.5 w-3.5 text-accent-600" />
+                <Eye className="h-3.5 w-3.5 shrink-0 text-accent-600" />
                 <span>Xem thử</span>
               </button>
               {equipped ? (
-                <span className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2.5 text-xs font-bold text-status-success">
-                  <Check className="h-3.5 w-3.5" />
-                  Đang dùng
+                <span className="inline-flex min-h-[38px] min-w-0 flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2 text-xs font-bold text-status-success">
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Đang dùng</span>
                 </span>
               ) : owned ? (
                 <button
                   type="button"
                   onClick={() => handleEquipEntry(entry)}
-                  className="btn-secondary min-h-[38px] flex-1 text-xs font-semibold"
+                  className="btn-secondary min-h-[38px] min-w-0 flex-1 px-2 text-xs font-semibold"
                 >
-                  Trang bị
+                  <span className="truncate">Trang bị</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={isSoldOut}
+                  title={formatPriceLabel(entry.price, entry.priceMld)}
                   onClick={() => handleBuyEntry(entry)}
-                  className="btn-accent min-h-[38px] flex-1 px-2.5 text-xs font-bold disabled:opacity-50"
+                  className="btn-accent min-h-[38px] min-w-0 flex-1 overflow-hidden px-2 text-[11px] font-bold disabled:opacity-50"
                 >
                   {isSoldOut ? (
-                    <span>Đã hết bản</span>
+                    <span className="truncate">Đã hết bản</span>
                   ) : (
                     <>
-                      {entry.priceMld && entry.priceMld > 0 ? (
+                      {Number(entry.priceMld) > 0 ? (
                         <Gem className="h-3.5 w-3.5 shrink-0" />
                       ) : (
                         <Coins className="h-3.5 w-3.5 shrink-0" />
@@ -3573,7 +3670,7 @@ export function ShopPage() {
                 setBatchSelectedIds([]);
               }}
               aria-pressed={batchMode}
-              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
+              className={`hidden min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors md:inline-flex ${
                 batchMode
                   ? 'border-fuchsia-500 bg-fuchsia-600 text-white'
                   : 'border-line bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink'
@@ -3649,7 +3746,7 @@ export function ShopPage() {
                 <option value="legendary">S · Huyền thoại</option>
                 <option value="mythic">SS · Thần thoại</option>
                 <option value="supreme">SSS · Chí tôn</option>
-                <option value="limited">Hữu hạn · LIMITED</option>
+                <option value="limited">Hữu hạn · Độc bản</option>
               </select>
 
               {!inventoryOnly && (

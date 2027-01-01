@@ -22,8 +22,7 @@ pub fn normalize_hash_segment(raw: &str) -> String {
 
 /// Normalizes exact text without folding diacritics (for OCR-fix where Vietnamese accents matter).
 pub fn normalize_exact_segment(raw: &str) -> String {
-    raw.trim()
-        .split_whitespace()
+    raw.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
 }

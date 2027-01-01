@@ -103,6 +103,7 @@ fn build_v7_test_state() -> AppState {
         user_locks: Arc::new(DashMap::new()),
         audit_batcher: AuditBatcherHandle::noop_for_test(),
         cheat_log_batcher: crate::cheat_log_batcher::CheatLogBatcherHandle::noop_for_test(),
+        focus_telemetry_batcher: crate::routes::speed_focus::FocusTelemetryBatcherHandle::noop_for_test(),
         started_at: Instant::now(),
     }
 }

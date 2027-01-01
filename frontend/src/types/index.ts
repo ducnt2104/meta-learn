@@ -1,6 +1,7 @@
 export * from './v2';
 export * from './community';
 export * from './exams';
+export * from './v8';
 import type {
   AntiCheatConfig,
   AttemptAnswerState,

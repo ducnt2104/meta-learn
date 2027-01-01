@@ -18,6 +18,7 @@ pub struct V6ItemMeta {
     pub sale_duration_days: Option<i64>,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn v6_item(
     id: &'static str,
     name: &'static str,
@@ -53,6 +54,7 @@ const fn v6_item(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn limited_item(
     id: &'static str,
     name: &'static str,

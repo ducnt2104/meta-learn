@@ -521,9 +521,9 @@ fn sha256_v2_digest(data: &[u8]) -> [u8; 32] {
     padded.extend_from_slice(&((total_len as u64) * 8).to_be_bytes());
 
     let mut state = sha256_v2_init(&data[..7]);
-    for chunk in padded.chunks_exact(64) {
+    for chunk in padded.as_chunks::<64>().0 {
         let mut words = [0u32; 64];
-        for (i, w) in chunk.chunks_exact(4).enumerate() {
+        for (i, w) in chunk.as_chunks::<4>().0.iter().enumerate() {
             words[i] = u32::from_be_bytes([w[0], w[1], w[2], w[3]]);
         }
         expand_sha256_schedule(&mut words, 16);
@@ -563,7 +563,7 @@ fn cs64_v2_digest(data: &[u8], digest: &[u8; 32]) -> (u32, u32) {
         raw.push(0u8);
     }
     let mut words = Vec::with_capacity((raw.len() / 4) + 1);
-    for chunk in raw.chunks_exact(4) {
+    for chunk in raw.as_chunks::<4>().0 {
         words.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     if words.len() % 2 == 1 {

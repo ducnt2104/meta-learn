@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom';
 import '@/effects/effects.css';
 import { getLesson } from '@/lib/api';
-import { initWasmMain, isWasmMainReady } from '@/lib/wasmRuntime';
+import { warmUpWasmMainBackground } from '@/lib/wasmRuntime';
 import type { InteractiveLesson } from '@/types';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { GraphicsProvider } from '@/contexts/GraphicsContext';
@@ -11,6 +11,7 @@ import { AuthProvider } from '@/contexts/AuthContext';
 import { NotificationProvider } from '@/contexts/NotificationContext';
 import { EconomyProvider, GlobalEffectsOverlay } from '@/contexts/EconomyContext';
 import { AudioProvider } from '@/contexts/AudioContext';
+import { GlobalAudioPlayer } from '@/components/audio/GlobalAudioPlayer';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { ProtectedRoute } from '@/components/ProtectedRoute';
 import { Layout } from '@/components/Layout';
@@ -21,7 +22,6 @@ import { Skeleton } from '@/components/Skeleton';
 import { OnboardingTour } from '@/components/OnboardingTour';
 import { HandbookCornerWidget } from '@/components/HandbookCornerWidget';
 import { MaintenanceGate } from '@/components/MaintenanceGate';
-import { WasmBootSplash, isLightBootPath } from '@/components/LightBootShell';
 
 // Route-level code splitting: every page chunk loads on demand for fast TTI
 const LandingPage = lazy(() =>
@@ -134,6 +134,9 @@ const EventsPage = lazy(() =>
 const CareerCompassPage = lazy(() =>
   import('@/pages/CareerCompassPage').then((m) => ({ default: m.CareerCompassPage }))
 );
+const FocusPage = lazy(() =>
+  import('@/pages/FocusPage').then((m) => ({ default: m.FocusPage }))
+);
 
 const AUTH_HIDDEN_HANDBOOK_PATHS = new Set(['/login', '/register', '/forgot-password']);
 
@@ -146,32 +149,13 @@ function ConditionalHandbookWidget() {
 }
 
 /**
- * Route-boundary safety guard ensuring `wasm-core` is initialized before any
- * non-light route mounts (protects all 180+ `getWasmSync()` call sites).
+ * Non-blocking background WASM warmer so routes render immediately on Frame 1 (<50ms)
+ * while the Rust WebAssembly core hydrates seamlessly in the background.
  */
 function WasmRouteBoundary({ children }: { children: React.ReactNode }) {
-  const { pathname } = useLocation();
-  const [ready, setReady] = useState<boolean>(() => isWasmMainReady());
-
   useEffect(() => {
-    if (ready) return;
-    let alive = true;
-    void initWasmMain()
-      .then(() => {
-        if (alive) setReady(true);
-      })
-      .catch((err) => {
-        console.warn('[WasmRouteBoundary] Failed to initialize WASM:', err);
-        if (alive) setReady(true);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [ready]);
-
-  if (!ready && !isLightBootPath(pathname)) {
-    return <WasmBootSplash label="Đang nạp bộ máy mô phỏng & học tập..." />;
-  }
+    warmUpWasmMainBackground();
+  }, []);
 
   return <>{children}</>;
 }
@@ -285,6 +269,7 @@ export function App() {
                         <Route path="/terms" element={<TermsPage />} />
                         <Route path="/privacy" element={<PrivacyPage />} />
                         <Route path="/guide" element={<GuidePage />} />
+                        <Route path="/focus" element={<FocusPage />} />
                         <Route path="/settings" element={<SettingsPage />} />
                         <Route path="/shop" element={<LazyShopPage />} />
                         <Route path="/compendium" element={<Navigate to="/shop?tab=compendium" replace />} />
@@ -472,6 +457,7 @@ export function App() {
                     </Suspense>
                     </WasmRouteBoundary>
                     <GlobalEffectsOverlay />
+                    <GlobalAudioPlayer mode="floating" />
                     <OnboardingTour />
                     <ConditionalHandbookWidget />
                   </BrowserRouter>

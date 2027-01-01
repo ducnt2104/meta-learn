@@ -1130,7 +1130,7 @@ mod tests {
         let mut has_bg = false;
         let mut has_trail = false;
         let mut has_particle = false;
-        for chunk in buf[CMD_STRIDE..].chunks_exact(CMD_STRIDE) {
+        for chunk in buf[CMD_STRIDE..].as_chunks::<CMD_STRIDE>().0 {
             if (chunk[0] - CMD_KIND_BG).abs() < 1e-4 {
                 has_bg = true;
             } else if (chunk[0] - CMD_KIND_TRAIL).abs() < 1e-4 {

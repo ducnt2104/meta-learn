@@ -362,7 +362,7 @@ fn resolve_sfx_recipe(pack_id: &str) -> SoundPackRecipe {
         let sub_wave = P2_WAVES[(h + 1) % P2_WAVES.len()].to_string();
         let base_freq = meta
             .and_then(|m| m.base_freq)
-            .unwrap_or_else(|| 320.0 + (h % 380) as f32);
+            .unwrap_or(320.0 + (h % 380) as f32);
         let style = meta
             .map(|m| m.style.as_str())
             .unwrap_or_else(|| infer_style_tag(&trimmed.replace('_', " ")));
@@ -1420,7 +1420,7 @@ pub fn audio_phase2_sound_recipe_json_impl(
     freq_hint: f64,
 ) -> String {
     const WAVES: [&str; 4] = ["sine", "triangle", "sawtooth", "square"];
-    let h = fnv1a_abs(pack_id) as usize;
+    let h = fnv1a_abs(pack_id);
     let wave = if !wave_hint.trim().is_empty() {
         wave_hint.trim()
     } else {

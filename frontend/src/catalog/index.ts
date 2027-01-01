@@ -1,5 +1,27 @@
 export * from './types';
 export {
+  LEGACY_BACKGROUND_ALIASES,
+  V8_ANIMATED_THEMES_CATALOG,
+  V8_BACKGROUNDS_CATALOG,
+  V8_BACKGROUND_MAP,
+  V8_CLICK_EFFECTS_CATALOG,
+  V8_CURSOR_TRAILS_CATALOG,
+  V8_TASK_EFFECTS_CATALOG,
+  V8_UI_EFFECTS_CATALOG,
+  resolveV8BackgroundById,
+  type BackgroundSceneId,
+  type BackgroundV8Item,
+} from './v8VisualCatalog';
+import {
+  V8_ANIMATED_THEMES_CATALOG,
+  V8_BACKGROUNDS_CATALOG,
+  V8_CLICK_EFFECTS_CATALOG,
+  V8_CURSOR_TRAILS_CATALOG,
+  V8_TASK_EFFECTS_CATALOG,
+  V8_UI_EFFECTS_CATALOG,
+  resolveV8BackgroundById,
+} from './v8VisualCatalog';
+export {
   ANIMATED_THEMES_CATALOG,
   AVATARS_CATALOG,
   AVATAR_FRAMES_CATALOG,
@@ -144,25 +166,58 @@ const AVATAR_FRAME_MAP = new Map<string, AvatarFrameItem>(
   AVATAR_FRAMES_CATALOG.map((i) => [i.id, i])
 );
 
-export const getShopItemById = (id?: string | null) => (id ? SHOP_ITEM_MAP.get(id) : undefined);
+const V8_UI_EFFECT_MAP = new Map<string, UiEffectItem>(V8_UI_EFFECTS_CATALOG.map((i) => [i.id, i]));
+const V8_TASK_EFFECT_MAP = new Map<string, TaskEffectItem>(
+  V8_TASK_EFFECTS_CATALOG.map((i) => [i.id, i])
+);
+const V8_CURSOR_TRAIL_MAP = new Map<string, CursorTrailItem>(
+  V8_CURSOR_TRAILS_CATALOG.map((i) => [i.id, i])
+);
+const V8_CLICK_EFFECT_MAP = new Map<string, ClickEffectItem>(
+  V8_CLICK_EFFECTS_CATALOG.map((i) => [i.id, i])
+);
+const V8_ANIMATED_THEME_MAP = new Map<string, AnimatedThemeItem>(
+  V8_ANIMATED_THEMES_CATALOG.map((i) => [i.id, i])
+);
+
+export const getShopItemById = (id?: string | null) =>
+  id
+    ? SHOP_ITEM_MAP.get(id) ??
+      resolveV8BackgroundById(id) ??
+      V8_UI_EFFECT_MAP.get(id) ??
+      V8_CURSOR_TRAIL_MAP.get(id) ??
+      V8_CLICK_EFFECT_MAP.get(id) ??
+      V8_TASK_EFFECT_MAP.get(id)
+    : undefined;
 export const getCategoryItems = <C extends ShopCategoryId>(category: C): CatalogByCategoryMap[C] =>
   CATALOG_BY_CATEGORY[category];
 export const getTitleById = (id?: string | null) => (id ? TITLE_MAP.get(id) : undefined);
 export const getBadgeById = (id?: string | null) => (id ? BADGE_MAP.get(id) : undefined);
-export const getUiEffectById = (id?: string | null) => (id ? UI_EFFECT_MAP.get(id) : undefined);
+export const getUiEffectById = (id?: string | null) =>
+  id ? UI_EFFECT_MAP.get(id) ?? V8_UI_EFFECT_MAP.get(id) : undefined;
 export const getSoundPackById = (id?: string | null) => (id ? SOUND_PACK_MAP.get(id) : undefined);
-export const getBackgroundById = (id?: string | null) => (id ? BACKGROUND_MAP.get(id) : undefined);
-export const getTaskEffectById = (id?: string | null) => (id ? TASK_EFFECT_MAP.get(id) : undefined);
+export const getBackgroundById = (id?: string | null) =>
+  id ? BACKGROUND_MAP.get(id) ?? resolveV8BackgroundById(id) : undefined;
+export const getTaskEffectById = (id?: string | null) =>
+  id ? TASK_EFFECT_MAP.get(id) ?? V8_TASK_EFFECT_MAP.get(id) : undefined;
 export const getCursorTrailById = (id?: string | null) =>
-  id ? CURSOR_TRAIL_MAP.get(id) : undefined;
+  id ? CURSOR_TRAIL_MAP.get(id) ?? V8_CURSOR_TRAIL_MAP.get(id) : undefined;
 export const getClickEffectById = (id?: string | null) =>
-  id ? CLICK_EFFECT_MAP.get(id) : undefined;
+  id ? CLICK_EFFECT_MAP.get(id) ?? V8_CLICK_EFFECT_MAP.get(id) : undefined;
 export const getAvatarById = (id?: string | null) => (id ? AVATAR_MAP.get(id) : undefined);
 export const getAvatarFrameById = (id?: string | null) =>
   id ? AVATAR_FRAME_MAP.get(id) : undefined;
 
-export const FREE_STARTER_ITEM_IDS: string[] = ALL_SHOP_ITEMS.filter((i) => i.price === 0).map(
-  (i) => i.id
+export const FREE_STARTER_ITEM_IDS: string[] = Array.from(
+  new Set([
+    ...ALL_SHOP_ITEMS.filter((i) => i.price === 0).map((i) => i.id),
+    ...V8_BACKGROUNDS_CATALOG.filter((i) => i.price === 0).map((i) => i.id),
+    ...V8_ANIMATED_THEMES_CATALOG.filter((i) => i.price === 0).map((i) => i.id),
+    ...V8_UI_EFFECTS_CATALOG.filter((i) => i.price === 0).map((i) => i.id),
+    ...V8_CURSOR_TRAILS_CATALOG.filter((i) => i.price === 0).map((i) => i.id),
+    ...V8_CLICK_EFFECTS_CATALOG.filter((i) => i.price === 0).map((i) => i.id),
+    ...V8_TASK_EFFECTS_CATALOG.filter((i) => i.price === 0).map((i) => i.id),
+  ])
 );
 
 export const DEFAULT_EQUIPPED_IDS: Record<EquipSlotKey, string> = {
@@ -364,9 +419,17 @@ export const getStickerPackById = (id?: string | null) =>
 export const getPetById = (id?: string | null) => (id ? PET_MAP.get(id) : undefined);
 export const getBgmPackById = (id?: string | null) => (id ? BGM_PACK_MAP.get(id) : undefined);
 export const getAnimatedThemeById = (id?: string | null) =>
-  id ? ANIMATED_THEME_MAP.get(id) : undefined;
+  id ? ANIMATED_THEME_MAP.get(id) ?? V8_ANIMATED_THEME_MAP.get(id) : undefined;
 export const getAnyCatalogItemById = (id?: string | null) =>
-  id ? ALL_CATALOG_ITEM_MAP.get(id) : undefined;
+  id
+    ? ALL_CATALOG_ITEM_MAP.get(id) ??
+      resolveV8BackgroundById(id) ??
+      V8_ANIMATED_THEME_MAP.get(id) ??
+      V8_UI_EFFECT_MAP.get(id) ??
+      V8_CURSOR_TRAIL_MAP.get(id) ??
+      V8_CLICK_EFFECT_MAP.get(id) ??
+      V8_TASK_EFFECT_MAP.get(id)
+    : undefined;
 
 export {
   V6_LIMITED_SHOWCASE,

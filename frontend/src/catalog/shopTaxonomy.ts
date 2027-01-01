@@ -105,7 +105,7 @@ export const SHOP_V5_SECTIONS_FALLBACK: ShopV5SectionMeta[] = [
     id: 'audio_bgm',
     label: 'Âm thanh & Nhạc nền',
     shortLabel: 'Âm thanh',
-    description: '16 Nhạc nền học tập tập trung, 8 Gói âm thanh tương tác & Bộ trộn âm thanh 3 kênh.',
+    description: 'Nhạc nền học tập tập trung, Gói âm thanh tương tác & Bộ trộn âm thanh 4 kênh.',
     categories: ['bgm_packs', 'sound_packs', 'audio_studio'],
   },
   {
@@ -294,7 +294,7 @@ export const SHOP_MEGA_GROUPS: MegaGroupMeta[] = [
     id: 'treasures_utils',
     label: 'Kho báu & Tiện ích',
     shortLabel: 'Kho báu',
-    description: 'Rương kho báu bảo hiểm Pity, vật phẩm hỗ trợ và nhập Giftcode.',
+    description: 'Rương kho báu với Bảo hiểm trúng hiếm, vật phẩm hỗ trợ và nhập Mã quà tặng.',
     defaultSubTab: 'mystery',
     subTabs: ['mystery', 'utilities', 'giftcode'],
   },

@@ -294,6 +294,7 @@ impl Scene2D {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn round_rect(
         &mut self,
         x: f64,
@@ -339,6 +340,7 @@ impl Scene2D {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn dashed_line(
         &mut self,
         x1: f64,
@@ -404,6 +406,7 @@ impl Scene2D {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn arrow(
         &mut self,
         x1: f64,

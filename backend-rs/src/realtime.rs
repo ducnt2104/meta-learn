@@ -23,6 +23,7 @@ pub const CHAT_PERSIST_QUEUE_CAPACITY: usize = 2048;
 const CHANNEL_PREVIEW_FLUSH_SECS: u64 = 3;
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum ChatPersistJob {
     #[allow(dead_code)]
     SaveMessage {

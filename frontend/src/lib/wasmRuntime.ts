@@ -4,10 +4,22 @@ export type WasmCoreExports = typeof wasmMod;
 
 let initialized = false;
 let initPromise: Promise<WasmCoreExports> | null = null;
+let backgroundWarmupStarted = false;
+const readyListeners = new Set<(ready: boolean) => void>();
 
 interface NodeProcessLike {
   versions?: { node?: string };
   getBuiltinModule?: (id: string) => unknown;
+}
+
+function notifyReady(): void {
+  for (const fn of readyListeners) {
+    try {
+      fn(true);
+    } catch {
+      // isolate subscriber errors
+    }
+  }
 }
 
 function tryInitSyncInNode(): boolean {
@@ -17,13 +29,18 @@ function tryInitSyncInNode(): boolean {
     return false;
   }
   try {
-    const fs = proc.getBuiltinModule('node:fs') as { readFileSync: (p: string) => Uint8Array } | undefined;
-    const urlMod = proc.getBuiltinModule('node:url') as { fileURLToPath: (u: URL) => string } | undefined;
+    const fs = proc.getBuiltinModule('node:fs') as
+      | { readFileSync: (p: string) => Uint8Array }
+      | undefined;
+    const urlMod = proc.getBuiltinModule('node:url') as
+      | { fileURLToPath: (u: URL) => string }
+      | undefined;
     if (!fs || !urlMod) return false;
     const wasmUrl = new URL('../wasm-pkg/wasm_core_bg.wasm', import.meta.url);
     const bytes = fs.readFileSync(urlMod.fileURLToPath(wasmUrl));
     wasmMod.initSync({ module: bytes });
     initialized = true;
+    notifyReady();
     return true;
   } catch (err) {
     console.warn('[MetaLearn WASM] Node initSync failed:', err);
@@ -33,8 +50,8 @@ function tryInitSyncInNode(): boolean {
 
 /**
  * Returns initialized `wasm-core` exports synchronously.
- * - In Node/Vitest: transparently runs `initSync` on first access (0ms async overhead).
- * - In Browser: `main.tsx` awaits `initWasmMain()` before importing `App.tsx`, so it is ready synchronously.
+ * Callers running during Frame-1 boot MUST check `isWasmMainReady()` first
+ * and provide a fast pure-TS fallback while WASM streams in the background.
  */
 export function getWasmSync(): WasmCoreExports {
   if (!initialized) {
@@ -43,11 +60,30 @@ export function getWasmSync(): WasmCoreExports {
   return wasmMod;
 }
 
+export function getWasmIfReady(): WasmCoreExports | null {
+  return isWasmMainReady() ? wasmMod : null;
+}
+
 export function isWasmMainReady(): boolean {
   if (!initialized) {
     tryInitSyncInNode();
   }
   return initialized;
+}
+
+export function subscribeWasmMainReady(cb: (ready: boolean) => void): () => void {
+  if (isWasmMainReady()) {
+    try {
+      cb(true);
+    } catch {
+      // ignore
+    }
+    return () => {};
+  }
+  readyListeners.add(cb);
+  return () => {
+    readyListeners.delete(cb);
+  };
 }
 
 /**
@@ -63,6 +99,7 @@ export async function initWasmMain(): Promise<WasmCoreExports> {
     .default()
     .then(() => {
       initialized = true;
+      notifyReady();
       return wasmMod;
     })
     .catch((err) => {
@@ -71,4 +108,39 @@ export async function initWasmMain(): Promise<WasmCoreExports> {
     });
 
   return initPromise;
+}
+
+/**
+ * Schedules non-blocking background warmup for main-thread WASM after Frame-1 paint.
+ * Safe to call repeatedly; runs at most once per page load and never throws.
+ */
+export function warmUpWasmMainBackground(): void {
+  if (backgroundWarmupStarted || initialized) return;
+  if (tryInitSyncInNode()) return;
+  backgroundWarmupStarted = true;
+
+  const run = () => {
+    void initWasmMain().catch(() => {
+      // Single quiet retry after transient network hiccup; JS fallback remains active.
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          void initWasmMain().catch(() => {});
+        }, 1200);
+      }
+    });
+  };
+
+  if (typeof window === 'undefined') {
+    run();
+    return;
+  }
+
+  const idleWin = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+  };
+  if (typeof idleWin.requestIdleCallback === 'function') {
+    idleWin.requestIdleCallback(run, { timeout: 600 });
+  } else {
+    window.setTimeout(run, 60);
+  }
 }

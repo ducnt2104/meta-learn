@@ -305,13 +305,22 @@ export function Layout({ children }: { children: React.ReactNode }) {
     };
   }, [zenMode, isExamRoom]);
 
-  // Automatic lightweight real-time presence reporter (authenticated members only)
+  // Adaptive lightweight presence reporter:
+  // - Never fires for unauthenticated guests
+  // - Pauses automatically when tab is hidden or user is idle > 3 minutes
   useEffect(() => {
     if (typeof window === 'undefined' || !isAuthenticated) return;
+    const IDLE_THRESHOLD_MS = 3 * 60 * 1000;
     const startedAtMs = getPresenceSessionStartedMs();
+    let lastInteractionMs = Date.now();
+
+    const markActive = () => {
+      lastInteractionMs = Date.now();
+    };
 
     const reportNow = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (Date.now() - lastInteractionMs > IDLE_THRESHOLD_MS) return;
       const base = describeRouteActivity(location.pathname, location.search);
       const override = customPresenceDetailRef.current;
       const activityLabel = override?.activityLabel || base.activityLabel;
@@ -327,6 +336,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
         realtimeWs.sendPresenceActivity(payload);
       }
       void sendPresenceHeartbeat(payload);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        lastInteractionMs = Date.now();
+        reportNow();
+      }
     };
 
     customPresenceDetailRef.current = null;
@@ -345,9 +361,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
       reportNow();
     };
 
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('scroll', markActive, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('metalearn:presence-context', onCustomPresence);
-    const interval = window.setInterval(reportNow, 15_000);
+    const interval = window.setInterval(reportNow, 30_000);
     return () => {
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('scroll', markActive);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('metalearn:presence-context', onCustomPresence);
       window.clearInterval(interval);
     };
@@ -913,19 +937,19 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <div className="print-shell-col flex min-w-0 flex-1 flex-col">
         {isSeasonalRibbon && <div className="festive-ribbon no-print" aria-hidden="true" />}
 
-        {/* Desktop Topbar Header (>= 768px) */}
+        {/* Desktop Topbar Header (>= 768px) — compact action cluster so "Giao diện" NEVER clips on 1280px–1366px */}
         {!zenMode && (
           <header
             ref={desktopHeaderRef}
-            className="no-print sticky top-0 z-30 hidden h-[var(--header-height)] items-center justify-between gap-3 border-b border-line bg-surface px-5 md:flex"
+            className="no-print sticky top-0 z-30 hidden h-[var(--header-height)] min-w-0 items-center justify-between gap-2.5 border-b border-line bg-surface px-4 lg:px-5 md:flex"
           >
             <button
               type="button"
               data-tour-id="header-search-btn"
               onClick={() => setPaletteOpen(true)}
-              className="flex w-full max-w-sm items-center justify-between rounded-xl border border-line bg-surface-muted/60 px-3.5 py-2 text-xs text-ink-muted transition-colors hover:border-line-strong hover:text-ink"
+              className="flex min-w-0 flex-1 max-w-[260px] xl:max-w-sm items-center justify-between rounded-xl border border-line bg-surface-muted/60 px-3 py-2 text-xs text-ink-muted transition-colors hover:border-line-strong hover:text-ink"
             >
-              <span className="flex items-center gap-2 truncate">
+              <span className="flex min-w-0 items-center gap-2 truncate">
                 <Search className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">Tìm nhanh bài học, mã đề, cửa hàng...</span>
               </span>
@@ -934,7 +958,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </kbd>
             </button>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5 lg:gap-2">
               {!isExamRoom && (
                 <StudyFocusBar
                   variant="topbar-pill"
@@ -1041,22 +1065,22 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 type="button"
                 data-tour-id="header-theme-btn"
                 onClick={() => setSettingsOpen(true)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink"
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink"
                 title="Cài đặt nhanh giao diện, hiệu năng & âm thanh"
                 aria-label="Cài đặt nhanh giao diện, hiệu năng và âm thanh"
               >
-                <SlidersHorizontal className="h-3.5 w-3.5 text-accent-600" />
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-accent-600" />
                 <span className="hidden lg:inline">Giao diện</span>
               </button>
             </div>
           </header>
         )}
 
-        {/* Mobile Topbar (< 768px) — SOUL.md rule: max 3 interactive clusters, 0px overflow on 360–390px */}
+        {/* Mobile Topbar (< 768px) — safe-area aware for Messenger/Zalo WebViews, 0px overflow on 360–430px */}
         {!(zenMode && isExamRoom) && (
           <header
             ref={mobileHeaderRef}
-            className="no-print sticky top-0 z-30 flex h-[var(--header-height)] items-center justify-between gap-2 border-b border-line bg-surface px-3 sm:px-4 md:hidden"
+            className="no-print sticky top-0 z-30 flex min-h-[var(--header-height)] items-center justify-between gap-2 border-b border-line bg-surface px-3 pt-[env(safe-area-inset-top)] sm:px-4 md:hidden"
           >
             <Link to="/" className="flex min-w-0 shrink-0 items-center gap-2">
               <BrandLogo className="h-7 w-7 shrink-0" />

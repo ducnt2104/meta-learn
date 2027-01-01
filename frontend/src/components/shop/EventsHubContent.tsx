@@ -100,7 +100,7 @@ const FALLBACK_EVENTS: ServerEventItem[] = [
     can_claim: true,
     claimed: false,
     cta_href: '/quests',
-    cta_label: 'Xem Nhiệm vụ & Study Pass',
+    cta_label: 'Xem Nhiệm vụ & Thẻ Học Tập Tháng',
   },
 ];
 
@@ -343,18 +343,18 @@ export const EventsHubContent: React.FC<EventsHubContentProps> = ({
                   <h3 className="mt-3 text-lg font-extrabold leading-snug drop-shadow">
                     {ev.title}
                   </h3>
-                  {(ev.mlc_multiplier && ev.mlc_multiplier > 1) || (ev.mld_multiplier && ev.mld_multiplier > 1) ? (
+                  {Number(ev.mlc_multiplier) > 1 || Number(ev.mld_multiplier) > 1 ? (
                     <div className="mt-2 flex flex-wrap gap-1.5">
-                      {ev.mlc_multiplier && ev.mlc_multiplier > 1 && (
+                      {Number(ev.mlc_multiplier) > 1 ? (
                         <span className="rounded-lg bg-amber-400/90 px-2 py-0.5 text-[11px] font-extrabold text-slate-950">
                           ×{ev.mlc_multiplier} MLC
                         </span>
-                      )}
-                      {ev.mld_multiplier && ev.mld_multiplier > 1 && (
+                      ) : null}
+                      {Number(ev.mld_multiplier) > 1 ? (
                         <span className="rounded-lg bg-cyan-300/90 px-2 py-0.5 text-[11px] font-extrabold text-slate-950">
                           ×{ev.mld_multiplier} MLD
                         </span>
-                      )}
+                      ) : null}
                     </div>
                   ) : null}
                 </div>

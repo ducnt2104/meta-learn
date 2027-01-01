@@ -706,9 +706,12 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
               {[
                 { tier: 1, label: 'Bậc 1 · Cơ bản' },
-                { tier: 2, label: 'Bậc 2 · Tinh anh' },
-                { tier: 3, label: 'Bậc 3 · Huyền ảo' },
-                { tier: 4, label: 'Bậc 4 · Tối Thượng' },
+                { tier: 2, label: 'Bậc 2 · Tinh Anh' },
+                { tier: 3, label: 'Bậc 3 · Hiếm' },
+                { tier: 4, label: 'Bậc 4 · Sử Thi' },
+                { tier: 5, label: 'Bậc 5 · Huyền Thoại' },
+                { tier: 6, label: 'Bậc 6 · Thần Thoại' },
+                { tier: 7, label: 'Bậc 7 · Siêu Việt' },
               ].map((t) => {
                 const active = selectedTier === t.tier;
                 return (
@@ -751,7 +754,7 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
               </button>
             )}
 
-            {item.owned && item.supportsTierUpgrade && (item.currentTier || 1) < 4 && onUpgradeTier && (
+            {item.owned && item.supportsTierUpgrade && (item.currentTier || 1) < 7 && onUpgradeTier ? (
               <button
                 type="button"
                 onClick={() => onUpgradeTier((item.currentTier || 1) + 1)}
@@ -760,7 +763,7 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
                 <ArrowUpCircle className="h-4 w-4" />
                 {computeUpgradeTierCost(item.currentTier || 1, item.rarity)?.label || 'Nâng Bậc'}
               </button>
-            )}
+            ) : null}
 
             {item.equipped ? (
               <span className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-status-success/40 bg-status-success/10 px-5 text-xs font-bold text-status-success">
@@ -788,7 +791,7 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
                 }}
                 className="btn-accent min-h-[42px] px-5 text-xs font-bold"
               >
-                {item.priceMld && item.priceMld > 0 ? (
+                {Number(item.priceMld) > 0 ? (
                   <Gem className="h-4 w-4" />
                 ) : (
                   <Coins className="h-4 w-4" />

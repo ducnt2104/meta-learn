@@ -1,5 +1,12 @@
-import { api, getAuthToken } from '@/lib/api';
-import type { UserWallet } from '@/types';
+import { api, ApiError, getAuthToken, toFriendlyErrorMessage } from '@/lib/api';
+import type {
+  InteractiveExerciseSpec,
+  LearningRoadmapV8,
+  RoadmapMilestoneV8,
+  RoadmapStreamEventV8,
+  SelfLevelV8,
+  UserWallet,
+} from '@/types';
 
 export type LessonCompletionStatus = 'not_started' | 'in_progress' | 'completed' | 'mastered';
 
@@ -281,5 +288,556 @@ export async function completeCurriculumLesson(
   return {
     ...res,
     progress: updatedRec,
+  };
+}
+
+// =========================================================================
+// MetaLearn AI v8.0 — AI Mastery Roadmaps & Document Extraction Client
+// =========================================================================
+
+export interface ExtractedDocumentV8 {
+  file_name: string;
+  file_type: string;
+  text: string;
+  image_base64?: string | null;
+  mime_type: string;
+  char_count: number;
+  warnings: string[];
+}
+
+export interface CreateRoadmapStreamPayloadV8 {
+  goal: string;
+  subject?: string;
+  grade?: string;
+  self_level: SelfLevelV8;
+  daily_minutes: number;
+  document_text?: string;
+  source_file_name?: string | null;
+  source_type?: string | null;
+  image_base64?: string | null;
+  image_mime_type?: string | null;
+}
+
+export interface CompleteRoadmapMilestoneResponseV8 {
+  ok: boolean;
+  roadmap?: LearningRoadmapV8;
+  milestone?: RoadmapMilestoneV8;
+  mlc_awarded?: number;
+  already_rewarded?: boolean;
+  next_review_at?: string | null;
+  message?: string;
+}
+
+export interface MoreMilestoneExercisesResponseV8 {
+  ok: boolean;
+  roadmap?: LearningRoadmapV8;
+  milestone?: RoadmapMilestoneV8;
+  added_exercises?: InteractiveExerciseSpec[];
+  exercises?: InteractiveExerciseSpec[];
+  message?: string;
+}
+
+const LOCAL_ROADMAPS_V8_KEY = 'metalearn_ai_roadmaps_v8';
+const SUPPORTED_DOC_EXTENSIONS = [
+  '.pdf',
+  '.docx',
+  '.pptx',
+  '.txt',
+  '.md',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+] as const;
+const MAX_UPLOAD_BYTES_V8 = 10 * 1024 * 1024;
+
+function isRoadmapV8Like(raw: unknown): raw is LearningRoadmapV8 {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    typeof obj.id === 'string' &&
+    obj.id.length > 0 &&
+    typeof obj.title === 'string' &&
+    Array.isArray(obj.milestones)
+  );
+}
+
+function normalizeRoadmapV8(raw: Record<string, unknown>): LearningRoadmapV8 {
+  const milestonesRaw = Array.isArray(raw.milestones) ? raw.milestones : [];
+  const milestones: RoadmapMilestoneV8[] = milestonesRaw
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+    .map((m, idx) => ({
+      id: typeof m.id === 'string' && m.id ? m.id : `ms_${idx + 1}`,
+      order: typeof m.order === 'number' ? m.order : idx + 1,
+      title: typeof m.title === 'string' && m.title ? m.title : `Chặng ${idx + 1}`,
+      duration_minutes: Math.max(3, Math.min(30, Number(m.duration_minutes) || 7)),
+      summary_markdown: typeof m.summary_markdown === 'string' ? m.summary_markdown : '',
+      key_formulas: Array.isArray(m.key_formulas)
+        ? m.key_formulas.filter((f): f is string => typeof f === 'string')
+        : [],
+      interactive_exercises: Array.isArray(m.interactive_exercises)
+        ? (m.interactive_exercises as InteractiveExerciseSpec[])
+        : [],
+      socratic_hints: Array.isArray(m.socratic_hints)
+        ? m.socratic_hints.filter((h): h is string => typeof h === 'string')
+        : [],
+      review_intervals_days:
+        Array.isArray(m.review_intervals_days) && m.review_intervals_days.length > 0
+          ? m.review_intervals_days.map((d) => Number(d) || 1)
+          : [1, 3, 7],
+      completed: Boolean(m.completed),
+      mastered_score: typeof m.mastered_score === 'number' ? m.mastered_score : null,
+      completed_at: typeof m.completed_at === 'string' ? m.completed_at : null,
+    }));
+
+  const levelRaw = String(raw.self_level || 'medium');
+  const selfLevel: SelfLevelV8 =
+    levelRaw === 'lost_root' || levelRaw === 'advanced' ? levelRaw : 'medium';
+
+  return {
+    id: String(raw.id || ''),
+    user_id: String(raw.user_id || ''),
+    title: String(raw.title || raw.goal || 'Lộ trình học cá nhân hóa'),
+    goal: String(raw.goal || raw.title || ''),
+    subject: String(raw.subject || 'Tổng hợp'),
+    grade: String(raw.grade || 'THPT'),
+    self_level: selfLevel,
+    daily_minutes: Math.max(10, Math.min(180, Number(raw.daily_minutes) || 30)),
+    source_file_name: typeof raw.source_file_name === 'string' ? raw.source_file_name : null,
+    source_type: typeof raw.source_type === 'string' ? raw.source_type : null,
+    entry_check_questions: Array.isArray(raw.entry_check_questions)
+      ? (raw.entry_check_questions as LearningRoadmapV8['entry_check_questions'])
+      : [],
+    entry_check_completed: Boolean(raw.entry_check_completed),
+    skipped_milestone_ids: Array.isArray(raw.skipped_milestone_ids)
+      ? raw.skipped_milestone_ids.filter((id): id is string => typeof id === 'string')
+      : [],
+    milestones,
+    next_review_at: typeof raw.next_review_at === 'string' ? raw.next_review_at : null,
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : new Date().toISOString(),
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : new Date().toISOString(),
+  };
+}
+
+export function readLocalRoadmapsV8(): LearningRoadmapV8[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ROADMAPS_V8_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => isRoadmapV8Like(item))
+      .map(normalizeRoadmapV8)
+      .sort((a, b) => Date.parse(b.updated_at || '') - Date.parse(a.updated_at || ''));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalRoadmapV8(roadmap: LearningRoadmapV8): void {
+  if (typeof window === 'undefined' || !roadmap?.id) return;
+  try {
+    const existing = readLocalRoadmapsV8();
+    const filtered = existing.filter((r) => r.id !== roadmap.id);
+    const next = [roadmap, ...filtered].slice(0, 30);
+    window.localStorage.setItem(LOCAL_ROADMAPS_V8_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getLocalRoadmapV8(id: string): LearningRoadmapV8 | null {
+  return readLocalRoadmapsV8().find((r) => r.id === id) || null;
+}
+
+function mergeRoadmapsV8(
+  remote: LearningRoadmapV8[],
+  local: LearningRoadmapV8[]
+): LearningRoadmapV8[] {
+  const byId = new Map<string, LearningRoadmapV8>();
+  for (const item of local) {
+    byId.set(item.id, item);
+  }
+  for (const item of remote) {
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => Date.parse(b.updated_at || b.created_at || '') - Date.parse(a.updated_at || a.created_at || '')
+  );
+}
+
+export async function listLearningRoadmapsV8(): Promise<LearningRoadmapV8[]> {
+  const local = readLocalRoadmapsV8();
+  if (!getAuthToken()) {
+    return local;
+  }
+  try {
+    const res = await api.get<
+      LearningRoadmapV8[] | { roadmaps?: LearningRoadmapV8[]; items?: LearningRoadmapV8[] }
+    >('/api/learning/roadmaps');
+    const rawList: unknown[] = Array.isArray(res)
+      ? res
+      : Array.isArray(res?.roadmaps)
+      ? res.roadmaps
+      : Array.isArray(res?.items)
+      ? res.items
+      : [];
+    const normalized = rawList
+      .filter((item): item is Record<string, unknown> => isRoadmapV8Like(item))
+      .map(normalizeRoadmapV8);
+    const merged = mergeRoadmapsV8(normalized, local);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(LOCAL_ROADMAPS_V8_KEY, JSON.stringify(merged.slice(0, 30)));
+      } catch {
+        // ignore quota errors
+      }
+    }
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
+export async function getLearningRoadmapV8(id: string): Promise<LearningRoadmapV8> {
+  const local = getLocalRoadmapV8(id);
+  if (!getAuthToken()) {
+    if (local) return local;
+    throw new ApiError('Vui lòng đăng nhập để xem lộ trình học này.', 401, 'AUTH_REQUIRED');
+  }
+  try {
+    const res = await api.get<LearningRoadmapV8 | { roadmap?: LearningRoadmapV8 }>(
+      `/api/learning/roadmaps/${encodeURIComponent(id)}`
+    );
+    const candidate =
+      res && typeof res === 'object' && 'roadmap' in res && res.roadmap
+        ? res.roadmap
+        : res;
+    if (!isRoadmapV8Like(candidate)) {
+      throw new ApiError('Không tìm thấy lộ trình học này.', 404, 'ROADMAP_NOT_FOUND');
+    }
+    const normalized = normalizeRoadmapV8(candidate as unknown as Record<string, unknown>);
+    saveLocalRoadmapV8(normalized);
+    return normalized;
+  } catch (err) {
+    if (local) return local;
+    throw err;
+  }
+}
+
+export async function extractDocumentFileV8(file: File): Promise<ExtractedDocumentV8> {
+  if (!file) {
+    throw new Error('Vui lòng chọn một tệp tài liệu hoặc hình ảnh.');
+  }
+  if (file.size === 0) {
+    throw new Error('Tệp tải lên đang trống, vui lòng chọn tệp khác.');
+  }
+  if (file.size > MAX_UPLOAD_BYTES_V8) {
+    throw new Error('Tệp vượt quá giới hạn 10 MB. Vui lòng chọn tệp nhẹ hơn.');
+  }
+  const lowerName = file.name.toLowerCase();
+  const isAcceptedExt = SUPPORTED_DOC_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+  const isAcceptedMime =
+    file.type.startsWith('image/') ||
+    file.type.startsWith('text/') ||
+    file.type === 'application/pdf' ||
+    file.type.includes('wordprocessingml') ||
+    file.type.includes('presentationml');
+  if (!isAcceptedExt && !isAcceptedMime) {
+    throw new Error(
+      'Định dạng tệp chưa được hỗ trợ. Hãy chọn tệp PDF, Word, PowerPoint, văn bản hoặc ảnh chụp.'
+    );
+  }
+
+  const fd = new FormData();
+  fd.append('file', file);
+  const raw = await api.post<Record<string, unknown>>('/api/learning/extract-document', fd, {
+    timeoutMs: 45_000,
+  });
+
+  const text = typeof raw.text === 'string' ? raw.text : '';
+  return {
+    file_name: typeof raw.file_name === 'string' && raw.file_name ? raw.file_name : file.name,
+    file_type: typeof raw.file_type === 'string' && raw.file_type ? raw.file_type : 'file',
+    text,
+    image_base64: typeof raw.image_base64 === 'string' ? raw.image_base64 : null,
+    mime_type: typeof raw.mime_type === 'string' && raw.mime_type ? raw.mime_type : file.type || 'application/octet-stream',
+    char_count: typeof raw.char_count === 'number' ? raw.char_count : text.length,
+    warnings: Array.isArray(raw.warnings)
+      ? raw.warnings.filter((w): w is string => typeof w === 'string')
+      : [],
+  };
+}
+
+export async function streamCreateRoadmapV8(
+  payload: CreateRoadmapStreamPayloadV8,
+  onEvent: (ev: RoadmapStreamEventV8) => void,
+  signal?: AbortSignal
+): Promise<LearningRoadmapV8> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream',
+  };
+  const token = getAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch('/api/learning/roadmaps/stream', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      throw err;
+    }
+    throw new Error('Không thể kết nối máy chủ để tạo lộ trình. Vui lòng kiểm tra mạng và thử lại.');
+  }
+
+  if (!res.ok) {
+    let rawMsg = '';
+    try {
+      const txt = await res.text();
+      const parsed = JSON.parse(txt) as Record<string, unknown>;
+      rawMsg =
+        (typeof parsed.error === 'string' && parsed.error.trim()) ||
+        (typeof parsed.message === 'string' && parsed.message.trim()) ||
+        '';
+    } catch {
+      // ignore non-structured error body
+    }
+    if (res.status === 401) {
+      throw new ApiError('Vui lòng đăng nhập tài khoản để tạo và lưu lộ trình học cá nhân.', 401, 'AUTH_REQUIRED');
+    }
+    throw new ApiError(
+      toFriendlyErrorMessage(
+        new ApiError(rawMsg || 'Chưa thể tạo lộ trình lúc này. Vui lòng thử lại sau giây lát.', res.status),
+        'Chưa thể tạo lộ trình lúc này. Vui lòng thử lại sau giây lát.'
+      ),
+      res.status
+    );
+  }
+
+  if (!res.body) {
+    throw new Error('Luồng phản hồi bị gián đoạn. Vui lòng thử tạo lại lộ trình.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalRoadmap: LearningRoadmapV8 | null = null;
+  let streamErrorMsg: string | null = null;
+
+  const dispatchFrame = (rawFrame: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of rawFrame.split(/\r?\n/)) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join('\n').trim();
+    if (!rawData || rawData === '[DONE]') return;
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    const resolvedKind = (
+      typeof parsed.event === 'string' ? parsed.event : eventName
+    ) as RoadmapStreamEventV8['event'];
+
+    if (resolvedKind === 'error') {
+      const msg =
+        (typeof parsed.message === 'string' && parsed.message.trim()) ||
+        (typeof parsed.error === 'string' && parsed.error.trim()) ||
+        'Không thể hoàn tất tạo lộ trình. Vui lòng thử lại.';
+      streamErrorMsg = msg;
+      onEvent({ event: 'error', message: msg });
+      return;
+    }
+
+    if (resolvedKind === 'complete') {
+      const candidate = parsed.roadmap ?? parsed;
+      if (isRoadmapV8Like(candidate)) {
+        const normalized = normalizeRoadmapV8(candidate as unknown as Record<string, unknown>);
+        finalRoadmap = normalized;
+        saveLocalRoadmapV8(normalized);
+        onEvent({
+          event: 'complete',
+          progress_pct: 100,
+          message: typeof parsed.message === 'string' ? parsed.message : 'Lộ trình học đã sẵn sàng!',
+          roadmap: normalized,
+        });
+      }
+      return;
+    }
+
+    if (resolvedKind === 'milestone_ready') {
+      onEvent({
+        event: 'milestone_ready',
+        step: typeof parsed.step === 'string' ? parsed.step : undefined,
+        progress_pct: typeof parsed.progress_pct === 'number' ? parsed.progress_pct : undefined,
+        message: typeof parsed.message === 'string' ? parsed.message : undefined,
+        milestone: parsed.milestone as RoadmapMilestoneV8 | undefined,
+      });
+      return;
+    }
+
+    onEvent({
+      event: 'step',
+      step: typeof parsed.step === 'string' ? parsed.step : undefined,
+      progress_pct: typeof parsed.progress_pct === 'number' ? parsed.progress_pct : undefined,
+      message: typeof parsed.message === 'string' ? parsed.message : undefined,
+    });
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() || '';
+      for (const frame of frames) {
+        if (frame.trim()) dispatchFrame(frame);
+      }
+    }
+    if (buffer.trim()) {
+      dispatchFrame(buffer);
+    }
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      throw err;
+    }
+    throw new Error('Kết nối bị ngắt trong lúc tạo lộ trình. Vui lòng thử lại.');
+  }
+
+  if (streamErrorMsg) {
+    throw new Error(streamErrorMsg);
+  }
+  if (!finalRoadmap) {
+    throw new Error('Chưa nhận đủ dữ liệu lộ trình học. Vui lòng thử lại.');
+  }
+  return finalRoadmap;
+}
+
+export async function completeRoadmapMilestoneV8(
+  roadmapId: string,
+  milestoneId: string,
+  scorePct: number
+): Promise<CompleteRoadmapMilestoneResponseV8> {
+  const safeScore = Math.max(0, Math.min(100, Math.round(Number(scorePct) || 0)));
+  const res = await api.post<Record<string, unknown>>(
+    `/api/learning/roadmaps/${encodeURIComponent(roadmapId)}/milestones/${encodeURIComponent(
+      milestoneId
+    )}/complete`,
+    { score_pct: safeScore }
+  );
+
+  const normalizedRoadmap =
+    res.roadmap && isRoadmapV8Like(res.roadmap)
+      ? normalizeRoadmapV8(res.roadmap as unknown as Record<string, unknown>)
+      : undefined;
+
+  if (normalizedRoadmap) {
+    saveLocalRoadmapV8(normalizedRoadmap);
+  } else {
+    const local = getLocalRoadmapV8(roadmapId);
+    if (local) {
+      const nowIso = new Date().toISOString();
+      const nextReviewIso =
+        typeof res.next_review_at === 'string'
+          ? res.next_review_at
+          : new Date(Date.now() + 86_400_000).toISOString();
+      const updated: LearningRoadmapV8 = {
+        ...local,
+        next_review_at: nextReviewIso,
+        updated_at: nowIso,
+        milestones: local.milestones.map((m) =>
+          m.id === milestoneId
+            ? {
+                ...m,
+                completed: true,
+                mastered_score: Math.max(m.mastered_score ?? 0, safeScore),
+                completed_at: m.completed_at || nowIso,
+              }
+            : m
+        ),
+      };
+      saveLocalRoadmapV8(updated);
+    }
+  }
+
+  return {
+    ok: res.ok !== false,
+    roadmap: normalizedRoadmap,
+    milestone: res.milestone as RoadmapMilestoneV8 | undefined,
+    mlc_awarded: typeof res.mlc_awarded === 'number' ? res.mlc_awarded : 0,
+    already_rewarded: Boolean(res.already_rewarded),
+    next_review_at: typeof res.next_review_at === 'string' ? res.next_review_at : null,
+    message: typeof res.message === 'string' ? res.message : undefined,
+  };
+}
+
+export async function generateMoreMilestoneExercisesV8(
+  roadmapId: string,
+  milestoneId: string
+): Promise<MoreMilestoneExercisesResponseV8> {
+  const res = await api.post<Record<string, unknown>>(
+    `/api/learning/roadmaps/${encodeURIComponent(roadmapId)}/milestones/${encodeURIComponent(
+      milestoneId
+    )}/more-exercises`,
+    {},
+    { timeoutMs: 45_000 }
+  );
+
+  const normalizedRoadmap =
+    res.roadmap && isRoadmapV8Like(res.roadmap)
+      ? normalizeRoadmapV8(res.roadmap as unknown as Record<string, unknown>)
+      : undefined;
+
+  const updatedMilestone =
+    res.milestone && typeof res.milestone === 'object'
+      ? (res.milestone as RoadmapMilestoneV8)
+      : normalizedRoadmap?.milestones.find((m) => m.id === milestoneId);
+
+  const addedExercises = Array.isArray(res.added_exercises)
+    ? (res.added_exercises as InteractiveExerciseSpec[])
+    : Array.isArray(res.exercises)
+    ? (res.exercises as InteractiveExerciseSpec[])
+    : [];
+
+  if (normalizedRoadmap) {
+    saveLocalRoadmapV8(normalizedRoadmap);
+  } else if (updatedMilestone) {
+    const local = getLocalRoadmapV8(roadmapId);
+    if (local) {
+      saveLocalRoadmapV8({
+        ...local,
+        updated_at: new Date().toISOString(),
+        milestones: local.milestones.map((m) => (m.id === milestoneId ? updatedMilestone : m)),
+      });
+    }
+  }
+
+  return {
+    ok: res.ok !== false,
+    roadmap: normalizedRoadmap,
+    milestone: updatedMilestone,
+    added_exercises: addedExercises,
+    exercises: updatedMilestone?.interactive_exercises || addedExercises,
+    message: typeof res.message === 'string' ? res.message : undefined,
   };
 }

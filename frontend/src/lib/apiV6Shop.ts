@@ -1,7 +1,7 @@
 import { api, ApiError } from '@/lib/api';
 import { fetchWithSwr, getSwrCached, invalidateSwrCache, setSwrCached } from '@/lib/swrCache';
 import { V6_THEME_COMBO_PACKS, type ThemeComboPack } from '@/catalog/v6CatalogData';
-import type { EquippedLoadout, ExamEquippedLoadout, UserWallet } from '@/types';
+import type { ComboPurchaseReceipt, EquippedLoadout, ExamEquippedLoadout, UserWallet } from '@/types';
 import type { InventoryItemEntry } from '@/lib/apiV7ShopSocial';
 
 export type ShopCurrencyFilter = 'all' | 'mlc' | 'mld' | 'free';
@@ -80,6 +80,7 @@ export interface AtomicEconomyMutationResponse {
   combo_id?: string;
   applied_slots?: string[];
   skipped_unowned?: string[];
+  receipt?: ComboPurchaseReceipt;
 }
 
 export interface ServerEventReward {

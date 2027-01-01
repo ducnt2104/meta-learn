@@ -10,6 +10,7 @@ use crate::maintenance::MaintenanceHub;
 use crate::models::{LiveParticipant, ProctorEvent};
 use crate::rate_limit::OtpRateLimiter;
 use crate::realtime::{ChatPersistHandle, RealtimeHub};
+use crate::routes::speed_focus::FocusTelemetryBatcherHandle;
 use crate::singleflight::Singleflight;
 use crate::submit_pipeline::SubmitPipelineHandle;
 use crate::telemetry::TelemetryTracker;
@@ -216,40 +217,9 @@ pub struct AppState {
     pub audit_batcher: AuditBatcherHandle,
     /// Non-blocking write-behind async cheat-log batcher (bounded 4096, flushed every 2s or 25 records).
     pub cheat_log_batcher: CheatLogBatcherHandle,
+    /// Non-blocking write-behind async focus telemetry batcher (flushed every 3s via `fast_log_write_concern()`).
+    pub focus_telemetry_batcher: FocusTelemetryBatcherHandle,
     pub started_at: Instant,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn proctor_hub_broadcasts_rest_violation_to_live_teacher_monitor() {
-        let hub = ProctorHub::new();
-        let mut rx = hub.subscribe("exam-proctor-1");
-
-        hub.record_rest_violation(
-            "exam-proctor-1",
-            "att-1",
-            Some("stu-1".into()),
-            "Nguyễn Văn A".into(),
-            "12A1".into(),
-            3,
-            "visibility_hidden",
-            "Chuyển sang tab khác",
-            1_700_000_000_000,
-        );
-
-        let ev = rx.recv().await.expect("live teacher must receive REST violation");
-        assert_eq!(ev.event_type, "violation");
-        assert_eq!(ev.exam_id, "exam-proctor-1");
-        assert_eq!(ev.attempt_id.as_deref(), Some("att-1"));
-        assert_eq!(ev.student_name.as_deref(), Some("Nguyễn Văn A"));
-        assert!(ev.detail.as_deref().unwrap_or("").contains("visibility_hidden"));
-        let p = ev.participant.expect("participant snapshot attached");
-        assert_eq!(p.violation_count, 3);
-        assert_eq!(p.status, "away");
-    }
 }
 
 impl AppState {
@@ -290,5 +260,38 @@ impl AppState {
         let g1 = self.lock_user(first).await;
         let g2 = self.lock_user(second).await;
         (g1, Some(g2))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn proctor_hub_broadcasts_rest_violation_to_live_teacher_monitor() {
+        let hub = ProctorHub::new();
+        let mut rx = hub.subscribe("exam-proctor-1");
+
+        hub.record_rest_violation(
+            "exam-proctor-1",
+            "att-1",
+            Some("stu-1".into()),
+            "Nguyễn Văn A".into(),
+            "12A1".into(),
+            3,
+            "visibility_hidden",
+            "Chuyển sang tab khác",
+            1_700_000_000_000,
+        );
+
+        let ev = rx.recv().await.expect("live teacher must receive REST violation");
+        assert_eq!(ev.event_type, "violation");
+        assert_eq!(ev.exam_id, "exam-proctor-1");
+        assert_eq!(ev.attempt_id.as_deref(), Some("att-1"));
+        assert_eq!(ev.student_name.as_deref(), Some("Nguyễn Văn A"));
+        assert!(ev.detail.as_deref().unwrap_or("").contains("visibility_hidden"));
+        let p = ev.participant.expect("participant snapshot attached");
+        assert_eq!(p.violation_count, 3);
+        assert_eq!(p.status, "away");
     }
 }

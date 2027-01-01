@@ -7,7 +7,8 @@
 
 use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
-use crate::catalog_registry::{self, CatalogItem};
+use crate::catalog_registry;
+use crate::catalog_v7_data;
 use crate::economy_tx::{build_wallet_ws_patch, run_mlc_transaction, MlcTxSpec};
 use crate::error::{AppError, AppResult};
 use crate::models::{now_iso, User};
@@ -19,96 +20,28 @@ use axum::extract::State;
 use axum::Json;
 use mongodb::bson::{doc, to_bson};
 use mongodb::options::ReturnDocument;
-use rand::Rng;
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
 // =========================================================================
-// 1. MYSTERY BOX WITH SERVER-SIDE PITY GUARANTEE
+// 1. UNIFIED MYSTERY CHEST / MYSTERY BOX (`POST /api/economy/mystery-box`)
+//    Backed by the exact same 5-chest CSPRNG + Pity engine as `/api/shop/chests/*`!
 // =========================================================================
 
-#[derive(Debug, Clone, Copy)]
-pub struct MysteryTierConfig {
-    pub id: &'static str,
-    pub price: i64,
-    pub pity_threshold: u32,
-    pub guaranteed_rarity: &'static str,
-    pub duplicate_refund_ratio: f64,
+#[allow(dead_code)]
+pub fn lookup_mystery_tier(raw: &str) -> Option<&'static catalog_v7_data::ChestDef> {
+    catalog_v7_data::lookup_chest_def(raw)
 }
 
-pub fn lookup_mystery_tier(raw: &str) -> Option<MysteryTierConfig> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "standard" => Some(MysteryTierConfig {
-            id: "standard",
-            price: 150,
-            pity_threshold: 10,
-            guaranteed_rarity: "epic",
-            duplicate_refund_ratio: 0.4,
-        }),
-        "epic" => Some(MysteryTierConfig {
-            id: "epic",
-            price: 380,
-            pity_threshold: 8,
-            guaranteed_rarity: "legendary",
-            duplicate_refund_ratio: 0.4,
-        }),
-        "mythic" => Some(MysteryTierConfig {
-            id: "mythic",
-            price: 780,
-            pity_threshold: 5,
-            guaranteed_rarity: "mythic",
-            duplicate_refund_ratio: 0.4,
-        }),
-        _ => None,
-    }
-}
-
-/// Pure deterministic pity + weighted rarity resolver (unit-tested!).
-pub fn resolve_mystery_rarity(tier: &MysteryTierConfig, current_pity: u32, roll_0_to_99: u32) -> (&'static str, u32) {
-    let next_attempt = current_pity.saturating_add(1);
-    if next_attempt >= tier.pity_threshold {
-        return (tier.guaranteed_rarity, 0);
-    }
-    let rarity = match tier.id {
-        "standard" => {
-            if roll_0_to_99 < 3 {
-                "legendary"
-            } else if roll_0_to_99 < 15 {
-                "epic"
-            } else if roll_0_to_99 < 45 {
-                "rare"
-            } else {
-                "common"
-            }
-        }
-        "epic" => {
-            if roll_0_to_99 < 4 {
-                "mythic"
-            } else if roll_0_to_99 < 18 {
-                "legendary"
-            } else if roll_0_to_99 < 52 {
-                "epic"
-            } else {
-                "rare"
-            }
-        }
-        _ => {
-            if roll_0_to_99 < 17 {
-                "mythic"
-            } else if roll_0_to_99 < 55 {
-                "legendary"
-            } else {
-                "epic"
-            }
-        }
-    };
-
-    let hit_guarantee = rarity == tier.guaranteed_rarity
-        || rarity == "mythic"
-        || (tier.guaranteed_rarity == "epic" && rarity == "legendary");
-    let next_pity = if hit_guarantee { 0 } else { next_attempt };
-    (rarity, next_pity)
+/// Pure deterministic pity + weighted rarity resolver delegating to `catalog_v7_data::resolve_unified_chest_rarity`.
+#[allow(dead_code)]
+pub fn resolve_mystery_rarity(
+    tier: &catalog_v7_data::ChestDef,
+    current_pity: u32,
+    roll_0_to_99: u32,
+) -> (&'static str, u32) {
+    catalog_v7_data::resolve_unified_chest_rarity(tier, current_pity, roll_0_to_99 as f64)
 }
 
 #[derive(Deserialize)]
@@ -118,138 +51,46 @@ pub struct MysteryBoxRequest {
     #[serde(default)]
     pub box_id: Option<String>,
     #[serde(default)]
+    pub chest_id: Option<String>,
+    #[serde(default = "default_mystery_count")]
+    pub count: i32,
+    #[serde(default)]
     pub idempotency_key: Option<String>,
 }
 
-/// `POST /api/economy/mystery-box`
+fn default_mystery_count() -> i32 {
+    1
+}
+
+/// `POST /api/economy/mystery-box` (and `/api/economy/mystery-box/open`)
+/// Delegates to the single unified 5-chest CSPRNG + server-side pity engine (`auto_buy = true`).
 pub async fn open_mystery_box(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(req): Json<MysteryBoxRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let raw_tier = req
-        .tier
+        .chest_id
         .as_deref()
+        .or(req.tier.as_deref())
         .or(req.box_id.as_deref())
-        .unwrap_or("standard");
-    let tier = lookup_mystery_tier(raw_tier).ok_or_else(|| {
-        AppError::validation(
-            "INVALID_MYSTERY_TIER",
-            "Loại rương không hợp lệ (chỉ hỗ trợ standard, epic, mythic).",
-        )
-    })?;
-
-    let db = state.db.get().await?;
-    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
-    if wallet.balance < tier.price {
+        .unwrap_or("chest_tri_thuc");
+    if catalog_v7_data::lookup_chest_def(raw_tier).is_none() {
         return Err(AppError::validation(
-            "INSUFFICIENT_COINS",
-            format!(
-                "Số dư MLC không đủ để mở rương (cần {} MLC, hiện có {} MLC).",
-                tier.price, wallet.balance
-            ),
+            "INVALID_MYSTERY_TIER",
+            "Không tìm thấy loại Rương Bí Mật này (hỗ trợ 5 rương chuẩn: chest_tri_thuc, chest_tinh_van, chest_than_thoai, chest_doc_ban, chest_su_kien_mua và bí danh cũ).",
         ));
     }
-
-    let current_pity = wallet.mystery_pity.get(tier.id).copied().unwrap_or(0);
-    let roll: u32 = rand::thread_rng().gen_range(0..100);
-    let (rolled_rarity, next_pity) = resolve_mystery_rarity(&tier, current_pity, roll);
-
-    // Filter paid catalog items of rolled_rarity; prefer unowned items first!
-    let paid_in_rarity: Vec<&CatalogItem> = catalog_registry::all_items()
-        .iter()
-        .filter(|it| !it.free && it.rarity == rolled_rarity)
-        .collect();
-    let unowned_in_rarity: Vec<&CatalogItem> = paid_in_rarity
-        .iter()
-        .copied()
-        .filter(|it| !catalog_registry::is_item_owned(&wallet.owned_items, it.id))
-        .collect();
-
-    let pool = if !unowned_in_rarity.is_empty() {
-        &unowned_in_rarity
-    } else if !paid_in_rarity.is_empty() {
-        &paid_in_rarity
-    } else {
-        return Err(AppError::internal("Danh mục rương kho báu trống."));
-    };
-    let chosen = pool[rand::thread_rng().gen_range(0..pool.len())];
-    let is_duplicate = catalog_registry::is_item_owned(&wallet.owned_items, chosen.id);
-    let duplicate_refund = if is_duplicate {
-        ((tier.price as f64) * tier.duplicate_refund_ratio).round() as i64
-    } else {
-        0
-    };
-    let net_delta = -tier.price + duplicate_refund;
-    let grant_items = if is_duplicate {
-        Vec::new()
-    } else {
-        vec![chosen.id.to_string()]
-    };
-
-    let idemp = req
-        .idempotency_key
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("mbox:{}:{}:{}", auth.user.id, tier.id, Uuid::new_v4()));
-
-    let outcome = run_mlc_transaction(
-        &db,
-        MlcTxSpec {
-            user_id: auth.user.id.clone(),
-            idempotency_key: idemp,
-            kind: "mystery_box".to_string(),
-            delta_mlc: net_delta,
-            grant_items,
-            metadata: json!({
-                "tier": tier.id,
-                "item_id": chosen.id,
-                "rarity": chosen.rarity,
-                "duplicate": is_duplicate,
-                "duplicate_refund_mlc": duplicate_refund,
-                "pity_after": next_pity,
-            }),
-            ..Default::default()
-        },
+    let payload = crate::routes::shop_v7::execute_unified_chest_open(
+        &state,
+        &auth.user.id,
+        raw_tier,
+        req.count,
+        true,
+        req.idempotency_key.as_deref(),
     )
     .await?;
-
-    // Persist updated pity counter on wallet
-    let _ = db
-        .col::<UserWalletDoc>("user_wallets")
-        .update_one(
-            doc! { "user_id": &auth.user.id },
-            doc! { "$set": { format!("mystery_pity.{}", tier.id): next_pity as i64 } },
-        )
-        .await;
-
-    let granted_for_ws = if is_duplicate {
-        Vec::new()
-    } else {
-        vec![chosen.id.to_string()]
-    };
-    state.realtime.push_user(
-        &auth.user.id,
-        RealtimeEvent::new(
-            "wallet:updated",
-            None,
-            build_wallet_ws_patch(&outcome.wallet, "mystery_box", &granted_for_ws),
-        ),
-    );
-
-    Ok(Json(json!({
-        "ok": true,
-        "tier": tier.id,
-        "item_id": chosen.id,
-        "item_name": chosen.name,
-        "category": chosen.category,
-        "rarity": chosen.rarity,
-        "is_duplicate": is_duplicate,
-        "duplicate_refund_mlc": duplicate_refund,
-        "pity_count": next_pity,
-        "pity_threshold": tier.pity_threshold,
-        "balance": outcome.wallet.balance,
-        "wallet": outcome.wallet,
-    })))
+    Ok(Json(payload))
 }
 
 // =========================================================================
@@ -812,19 +653,21 @@ mod tests {
     #[test]
     fn mystery_box_pity_guarantees_tier_rarity_and_resets_counter() {
         let epic_tier = lookup_mystery_tier("epic").unwrap();
+        assert_eq!(epic_tier.id, "chest_tinh_van");
         // Below pity threshold with high roll -> rare, pity increments 0 -> 1
-        let (r1, p1) = resolve_mystery_rarity(&epic_tier, 0, 80);
+        let (r1, p1) = resolve_mystery_rarity(epic_tier, 0, 80);
         assert_eq!(r1, "rare");
         assert_eq!(p1, 1);
 
         // At pity threshold (7 + 1 == 8) -> MUST guarantee legendary and reset pity to 0!
-        let (r_pity, p_reset) = resolve_mystery_rarity(&epic_tier, 7, 99);
+        let (r_pity, p_reset) = resolve_mystery_rarity(epic_tier, 7, 99);
         assert_eq!(r_pity, "legendary");
         assert_eq!(p_reset, 0);
 
-        // Mythic box pity at 5
+        // Mythic box alias -> chest_than_thoai, pity at 5
         let mythic_tier = lookup_mystery_tier("mythic").unwrap();
-        let (rm, pm) = resolve_mystery_rarity(&mythic_tier, 4, 99);
+        assert_eq!(mythic_tier.id, "chest_than_thoai");
+        let (rm, pm) = resolve_mystery_rarity(mythic_tier, 4, 99);
         assert_eq!(rm, "mythic");
         assert_eq!(pm, 0);
     }

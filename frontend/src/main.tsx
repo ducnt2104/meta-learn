@@ -1,11 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { initWasmMain } from './lib/wasmRuntime';
-import {
-  LightBootShell,
-  WasmBootSplash,
-  isLightBootPath,
-} from './components/LightBootShell';
+import { App } from './App';
+import { warmUpWasmMainBackground } from './lib/wasmRuntime';
 import './index.css';
 
 const EARLY_DARK_THEMES = new Set([
@@ -78,9 +74,11 @@ function applyPersistedThemeBeforeFirstPaint(): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   try {
     const root = document.documentElement;
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('metalearn_settings') : null;
+    const raw =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('metalearn_settings') : null;
     const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
-    const legacy = typeof localStorage !== 'undefined' ? localStorage.getItem('metalearn_theme') : null;
+    const legacy =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('metalearn_theme') : null;
     const prefersDark = Boolean(
       typeof window !== 'undefined' &&
         window.matchMedia &&
@@ -107,7 +105,8 @@ function applyPersistedThemeBeforeFirstPaint(): void {
     } else if (rawTheme) {
       resolvedTheme = rawTheme;
     } else if (parsed?.theme === 'festive') {
-      resolvedTheme = parsed?.festiveVariant === 'xmas' || parsed?.themePack === 'xmas' ? 'xmas' : 'tet';
+      resolvedTheme =
+        parsed?.festiveVariant === 'xmas' || parsed?.themePack === 'xmas' ? 'xmas' : 'tet';
     } else if (legacy === 'system') {
       resolvedTheme = prefersDark ? 'dark' : 'light';
     } else {
@@ -136,6 +135,22 @@ applyPersistedThemeBeforeFirstPaint();
 
 function scheduleBackgroundSetup(): void {
   if (typeof window === 'undefined') return;
+
+  // Warm up WASM Web Worker + lazy main-thread WASM AFTER React Frame-1 paint
+  const warmRuntime = () => {
+    void import('./lib/wasm')
+      .then((m) => m.initWasm())
+      .catch(() => {});
+    warmUpWasmMainBackground();
+  };
+
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      window.setTimeout(warmRuntime, 0);
+    });
+  } else {
+    window.setTimeout(warmRuntime, 0);
+  }
 
   const triggerFlush = () => {
     void import('./lib/offlineQueue')
@@ -245,71 +260,25 @@ function renderBootRecoveryScreen(rootEl: HTMLElement, err: unknown): void {
   rootEl.append(shell);
 }
 
-async function initWasmWithRetry(): Promise<void> {
-  try {
-    await initWasmMain();
-  } catch (firstErr) {
-    console.warn('[MetaLearn] Initial core runtime load failed, retrying once:', firstErr);
-    try {
-      await initWasmMain();
-    } catch (retryErr) {
-      console.warn('[MetaLearn] Continuing in JavaScript fallback mode:', retryErr);
-    }
-  }
-}
-
-async function bootstrap(): Promise<void> {
+function bootstrap(): void {
   const rootEl = document.getElementById('root');
   if (!rootEl) return;
 
-  const root = ReactDOM.createRoot(rootEl);
-  const initialPath =
-    typeof window !== 'undefined' ? window.location.pathname || '/' : '/';
-
-  const handleLightNavigate = (targetPath: string) => {
-    if (typeof window !== 'undefined' && targetPath && targetPath !== window.location.pathname) {
-      window.history.pushState(null, '', targetPath);
-    }
-  };
-
-  // Paint immediately at t = 0ms (Zero blank white screen, zero WASM blocking on Landing/Auth)
-  if (isLightBootPath(initialPath)) {
-    root.render(
-      <React.StrictMode>
-        <LightBootShell pathname={initialPath} onNavigateTarget={handleLightNavigate} />
-      </React.StrictMode>
-    );
-  } else {
-    root.render(
-      <React.StrictMode>
-        <WasmBootSplash />
-      </React.StrictMode>
-    );
-  }
-
   try {
-    // Initialize main-thread Rust core BEFORE dynamically importing App & catalog chunks
-    // so every module-level catalog & 180+ `getWasmSync()` call site is guaranteed safe.
-    await initWasmWithRetry();
-
-    // Warm up background worker runtime after main runtime settles (non-blocking)
-    void import('./lib/wasm')
-      .then((m) => m.initWasm())
-      .catch(() => {});
-
-    scheduleBackgroundSetup();
-
-    const { App } = await import('./App');
+    // Unblocked Frame-1 mount (<50ms): NEVER await the 7.35 MB WASM bundle before rendering <App />.
+    const root = ReactDOM.createRoot(rootEl);
     root.render(
       <React.StrictMode>
         <App />
       </React.StrictMode>
     );
+
+    // Warm up Web Worker + lazy main-thread WASM asynchronously after mount
+    scheduleBackgroundSetup();
   } catch (err) {
     console.error('[MetaLearn] Fatal bootstrap error:', err);
-    root.unmount();
     renderBootRecoveryScreen(rootEl, err);
   }
 }
 
-void bootstrap();
+bootstrap();

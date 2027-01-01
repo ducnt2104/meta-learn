@@ -91,6 +91,7 @@ fn now_us() -> f64 {
 fn rgba_to_luma(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
     let n = w * h;
     let mut out = vec![255u8; n];
+    #[allow(clippy::needless_range_loop)]
     for i in 0..n {
         let base = i * 4;
         let r = rgba[base] as u32;
@@ -164,6 +165,7 @@ fn apply_clahe(src: &[u8], w: usize, h: usize, tiles_x: usize, tiles_y: usize, c
                 }
             }
             if count == 0 {
+                #[allow(clippy::needless_range_loop)]
                 for i in 0..256 {
                     luts[gy * tx + gx][i] = i as u8;
                 }
@@ -451,6 +453,7 @@ fn detect_columns(luma: &[u8], w: usize, h: usize) -> (bool, Vec<ColumnRect>) {
     let mut best_run: Option<(usize, usize)> = None;
     let mut run_start: Option<usize> = None;
 
+    #[allow(clippy::needless_range_loop)]
     for x in search_start..search_end {
         if col_ink[x] <= gutter_thresh {
             if run_start.is_none() {
@@ -458,16 +461,15 @@ fn detect_columns(luma: &[u8], w: usize, h: usize) -> (bool, Vec<ColumnRect>) {
             }
         } else if let Some(rs) = run_start.take() {
             let len = x - rs;
-            if len >= min_gutter_w {
-                if best_run.map_or(true, |(bs, be)| len > be - bs) {
+            if len >= min_gutter_w
+                && best_run.is_none_or(|(bs, be)| len > be - bs) {
                     best_run = Some((rs, x));
                 }
-            }
         }
     }
     if let Some(rs) = run_start {
         let len = search_end - rs;
-        if len >= min_gutter_w && best_run.map_or(true, |(bs, be)| len > be - bs) {
+        if len >= min_gutter_w && best_run.is_none_or(|(bs, be)| len > be - bs) {
             best_run = Some((rs, search_end));
         }
     }
@@ -697,7 +699,7 @@ mod tests {
         let processed = preprocess_ocr_rgba_impl(&rgba, w as u32, h as u32, "{}");
         assert_eq!(processed.len(), w * h * 4);
         // Output should be crisp binarized black/white (0 or 255)
-        assert!(processed.chunks_exact(4).all(|px| (px[0] == 0 || px[0] == 255) && px[3] == 255));
+        assert!(processed.as_chunks::<4>().0.iter().all(|px| (px[0] == 0 || px[0] == 255) && px[3] == 255));
     }
 
     #[test]

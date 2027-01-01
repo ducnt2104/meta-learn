@@ -14,12 +14,15 @@ use uuid::Uuid;
 
 pub const MAX_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 const MAX_DOCX_XML_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_PPTX_XML_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_PPTX_SLIDES: usize = 150;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DetectedFileType {
     Pdf,
     Docx,
+    Pptx,
     Txt,
     Image,
 }
@@ -60,7 +63,40 @@ pub fn detect_magic_type(bytes: &[u8], file_name: &str) -> AppResult<(DetectedFi
     }
     if bytes.starts_with(b"PK\x03\x04") {
         let lower = file_name.to_ascii_lowercase();
-        if lower.ends_with(".docx") || lower.is_empty() || !lower.ends_with(".pdf") {
+        let mut is_pptx = lower.ends_with(".pptx");
+        let mut is_docx = lower.ends_with(".docx");
+
+        // Inspect ZIP central directory entries to accurately distinguish PPTX vs DOCX
+        // even when uploaded without a filename or with a generic extension.
+        if let Ok(archive) = zip::ZipArchive::new(Cursor::new(bytes)) {
+            let mut has_ppt = false;
+            let mut has_word = false;
+            for name in archive.file_names() {
+                if name == "ppt/presentation.xml"
+                    || (name.starts_with("ppt/slides/slide") && name.ends_with(".xml"))
+                {
+                    has_ppt = true;
+                } else if name == "word/document.xml" {
+                    has_word = true;
+                }
+            }
+            if has_ppt {
+                is_pptx = true;
+                is_docx = false;
+            } else if has_word {
+                is_docx = true;
+                is_pptx = false;
+            }
+        }
+
+        if is_pptx {
+            return Ok((
+                DetectedFileType::Pptx,
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                    .to_string(),
+            ));
+        }
+        if is_docx || lower.is_empty() || !lower.ends_with(".pdf") {
             return Ok((
                 DetectedFileType::Docx,
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_string(),
@@ -86,7 +122,7 @@ pub fn detect_magic_type(bytes: &[u8], file_name: &str) -> AppResult<(DetectedFi
 
     Err(AppError::validation(
         "UNSUPPORTED_FILE_TYPE",
-        "Định dạng tệp không hợp lệ hoặc không khớp chữ ký magic bytes (chỉ hỗ trợ PDF, DOCX, TXT, PNG, JPEG, WEBP).",
+        "Định dạng tệp không hợp lệ hoặc không khớp chữ ký magic bytes (chỉ hỗ trợ PDF, DOCX, PPTX, TXT, PNG, JPEG, WEBP).",
     ))
 }
 
@@ -125,6 +161,21 @@ pub fn extract_document(file_name: &str, bytes: &[u8]) -> AppResult<ExtractedDoc
                 text: normalized,
                 char_count,
                 page_count: None,
+                image_base64: None,
+                warnings,
+            })
+        }
+        DetectedFileType::Pptx => {
+            let (text, slide_count, warnings) = extract_pptx_text(bytes)?;
+            let normalized = normalize_extracted_text(&text);
+            let char_count = normalized.chars().count();
+            Ok(ExtractedDocument {
+                file_name: safe_name,
+                file_type,
+                mime_type,
+                text: normalized,
+                char_count,
+                page_count: Some(slide_count),
                 image_base64: None,
                 warnings,
             })
@@ -228,6 +279,156 @@ pub fn extract_docx_text(bytes: &[u8]) -> AppResult<(String, Vec<String>)> {
         warnings.push("Tệp DOCX không có nội dung văn bản.".to_string());
     }
     Ok((text, warnings))
+}
+
+fn parse_pptx_slide_number(entry_name: &str) -> Option<u32> {
+    let rest = entry_name.strip_prefix("ppt/slides/slide")?;
+    let num_str = rest.strip_suffix(".xml")?;
+    if num_str.is_empty() || !num_str.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    num_str.parse::<u32>().ok()
+}
+
+/// Extracts `<a:t>` text runs and paragraph breaks from DrawingML PPTX slide XML.
+fn strip_pptx_slide_xml(xml: &str) -> String {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(false);
+    let mut out = String::new();
+    let mut buf = Vec::new();
+    let mut in_text_node = false;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let local = e.local_name();
+                if local.as_ref() == b"t" {
+                    in_text_node = true;
+                } else if local.as_ref() == b"br" {
+                    out.push('\n');
+                } else if local.as_ref() == b"tab" {
+                    out.push('\t');
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let local = e.local_name();
+                if local.as_ref() == b"br" {
+                    out.push('\n');
+                } else if local.as_ref() == b"tab" {
+                    out.push('\t');
+                } else if local.as_ref() == b"p" && !out.ends_with('\n') && !out.is_empty() {
+                    out.push('\n');
+                }
+            }
+            Ok(Event::End(e)) => {
+                let local = e.local_name();
+                if local.as_ref() == b"t" {
+                    in_text_node = false;
+                } else if local.as_ref() == b"p" || local.as_ref() == b"tr" {
+                    if !out.ends_with('\n') && !out.is_empty() {
+                        out.push('\n');
+                    }
+                } else if local.as_ref() == b"tc" {
+                    out.push('\t');
+                }
+            }
+            Ok(Event::Text(e)) => {
+                if in_text_node {
+                    if let Ok(unescaped) = e.unescape() {
+                        out.push_str(&unescaped);
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    out.trim().to_string()
+}
+
+/// Extracts text from `.pptx` slide decks (`ppt/slides/slide{N}.xml` sorted numerically),
+/// strictly enforcing safety caps (max 150 slides, max 20 MB uncompressed XML total).
+pub fn extract_pptx_text(bytes: &[u8]) -> AppResult<(String, usize, Vec<String>)> {
+    let reader = Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(reader)
+        .map_err(|e| AppError::bad_request(format!("Tệp PPTX không hợp lệ (lỗi ZIP): {e}")))?;
+
+    let mut slide_entries: Vec<(u32, String)> = archive
+        .file_names()
+        .filter_map(|name| parse_pptx_slide_number(name).map(|n| (n, name.to_string())))
+        .collect();
+
+    if slide_entries.is_empty() {
+        return Err(AppError::bad_request(
+            "Không tìm thấy slide nào (ppt/slides/slide*.xml) trong tệp PPTX.",
+        ));
+    }
+
+    slide_entries.sort_unstable_by_key(|(num, _)| *num);
+
+    let mut warnings = Vec::new();
+    let total_slides = slide_entries.len();
+    if slide_entries.len() > MAX_PPTX_SLIDES {
+        warnings.push(format!(
+            "Bài trình chiếu có {total_slides} slide — hệ thống chỉ trích xuất tối đa {MAX_PPTX_SLIDES} slide đầu tiên để bảo đảm hiệu năng."
+        ));
+        slide_entries.truncate(MAX_PPTX_SLIDES);
+    }
+
+    let mut total_xml_read = 0_u64;
+    let mut combined = String::new();
+    let mut extracted_slides = 0_usize;
+
+    for (slide_num, entry_name) in &slide_entries {
+        let file = archive.by_name(entry_name).map_err(|e| {
+            AppError::bad_request(format!("Không thể mở {entry_name} trong tệp PPTX: {e}"))
+        })?;
+        let remaining_budget = MAX_PPTX_XML_BYTES.saturating_sub(total_xml_read);
+        if remaining_budget == 0 {
+            warnings.push(
+                "Nội dung XML PPTX chạm giới hạn an toàn 20MB — đã dừng trích xuất các slide tiếp theo."
+                    .to_string(),
+            );
+            break;
+        }
+        if file.size() > remaining_budget {
+            return Err(AppError::bad_request(
+                "Nội dung XML bên trong PPTX quá lớn (vượt giới hạn an toàn 20MB).",
+            ));
+        }
+
+        let mut xml = String::new();
+        let bytes_read = file
+            .take(remaining_budget + 1)
+            .read_to_string(&mut xml)
+            .map_err(|_| {
+                AppError::bad_request(format!("Không thể giải mã nội dung {entry_name}."))
+            })? as u64;
+        total_xml_read = total_xml_read.saturating_add(bytes_read);
+        if total_xml_read > MAX_PPTX_XML_BYTES {
+            return Err(AppError::bad_request(
+                "Tổng dung lượng XML giải nén của tệp PPTX vượt quá giới hạn an toàn 20MB.",
+            ));
+        }
+
+        let slide_text = strip_pptx_slide_xml(&xml);
+        extracted_slides += 1;
+        if !slide_text.is_empty() {
+            if !combined.is_empty() {
+                combined.push_str("\n\n");
+            }
+            combined.push_str(&format!("--- Slide {slide_num} ---\n{slide_text}"));
+        }
+    }
+
+    if combined.trim().is_empty() {
+        warnings.push("Tệp PPTX không chứa văn bản có thể trích xuất (có thể toàn bộ slide là hình ảnh).".to_string());
+    }
+
+    Ok((combined, extracted_slides, warnings))
 }
 
 fn strip_docx_xml(xml: &str) -> String {

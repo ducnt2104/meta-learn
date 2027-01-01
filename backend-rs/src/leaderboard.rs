@@ -588,6 +588,7 @@ mod tests {
     /// HOTFIX Mandatory Test Case 1 & 2:
     /// - Student A: Attempt 1 = 10.0đ in 03:35 (215s)
     /// - Student B: Attempt 1 = 9.36đ (300s), Attempt 2 = 10.0đ in 02:24 (144s)
+    ///
     /// Case 1 (`[highest_score, fastest_time]`): Student B MUST be #1 (and Student A shows +71s chase gap)!
     /// Case 2 (switch to `[first_score, fastest_time]`): Student A immediately returns to #1!
     #[test]

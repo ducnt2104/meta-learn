@@ -4,13 +4,17 @@ import {
   AlertTriangle,
   Bell,
   CloudRain,
+  Disc3,
   Headphones,
   Link2,
+  ListPlus,
   Loader2,
   Mic,
   Music2,
   Pause,
   Play,
+  Repeat,
+  Repeat1,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -29,9 +33,17 @@ import { CustomAudioUriModal } from './CustomAudioUriModal';
 import { CURATED_YOUTUBE_PRESETS, parseYouTubeUrl } from './YouTubePlayerBridge';
 
 export interface MiniAudioControllerProps {
-  variant?: 'hub' | 'topbar' | 'inline';
+  variant?: 'hub' | 'topbar' | 'inline' | 'lockdown';
   onOpenFullPlayer?: () => void;
   className?: string;
+}
+
+function formatMiniTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  const total = Math.floor(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 const MINI_BAR_COUNT = 14;
@@ -120,6 +132,197 @@ export const MiniAudioController: React.FC<MiniAudioControllerProps> = ({
       : activeBgmMeta?.name ?? 'Nhạc nền tập trung';
   const activeAccent =
     audio.sourceMode === 'youtube' ? '#F43F5E' : activeBgmMeta?.accentColor ?? '#6366F1';
+
+  if (variant === 'lockdown') {
+    const coverUrl = audio.sourceMode === 'youtube' ? audio.youtubeState.thumbnailUrl : null;
+    const duration = Math.max(0, audio.durationSec);
+    const current = Math.min(audio.currentTimeSec, duration || audio.currentTimeSec);
+    return (
+      <div
+        className={`w-full max-w-xl rounded-2xl border border-white/15 bg-white/10 p-3 text-xs text-white shadow-xl backdrop-blur-xl ${className}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/25 bg-black/30">
+              {coverUrl ? (
+                <img
+                  src={coverUrl}
+                  alt=""
+                  className={`h-full w-full object-cover ${audio.isPlaying ? 'animate-spin' : ''}`}
+                  style={audio.isPlaying ? { animationDuration: '9s' } : undefined}
+                />
+              ) : (
+                <Disc3
+                  className={`h-5 w-5 ${audio.isPlaying ? 'animate-spin' : ''}`}
+                  style={{ color: activeAccent, animationDuration: '6s' }}
+                />
+              )}
+              <span className="absolute h-2 w-2 rounded-full bg-slate-950" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-bold text-white">{nowPlayingLabel}</p>
+              <div className="mt-0.5 flex items-center gap-2 text-[10px] text-white/70">
+                <LiveSpectrumBars isPlaying={audio.isPlaying} accentColor={activeAccent} compact />
+                <span className="font-mono tabular-nums">
+                  {duration > 0
+                    ? `${formatMiniTime(current)} / ${formatMiniTime(duration)}`
+                    : audio.isPlaying
+                    ? 'Đang phát nền'
+                    : 'Chọn nhạc tập trung'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={audio.prevTrack}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-white/80 hover:bg-white/10 hover:text-white"
+              aria-label="Bài trước"
+            >
+              <SkipBack className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={audio.togglePlay}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-accent-500 text-white shadow hover:bg-accent-400"
+              aria-label={audio.isPlaying ? 'Tạm dừng nhạc' : 'Phát nhạc'}
+            >
+              {audio.isLoadingStream ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : audio.isPlaying ? (
+                <Pause className="h-4 w-4" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={audio.nextTrack}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-white/80 hover:bg-white/10 hover:text-white"
+              aria-label="Bài sau"
+            >
+              <SkipForward className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                audio.setRepeatMode(
+                  audio.repeatMode === 'all' ? 'one' : audio.repeatMode === 'one' ? 'none' : 'all',
+                )
+              }
+              className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                audio.repeatMode !== 'none'
+                  ? 'bg-white/20 text-white'
+                  : 'text-white/60 hover:bg-white/10'
+              }`}
+              aria-label="Chế độ lặp"
+            >
+              {audio.repeatMode === 'one' ? (
+                <Repeat1 className="h-3.5 w-3.5" />
+              ) : (
+                <Repeat className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => audio.setBgmMuted(!audio.bgmMuted)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-white/80 hover:bg-white/10"
+              aria-label={audio.bgmMuted ? 'Bật tiếng nhạc' : 'Tắt tiếng nhanh'}
+            >
+              {audio.bgmMuted ? (
+                <VolumeX className="h-3.5 w-3.5 text-rose-400" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {duration > 0 && (
+          <div className="mt-2 flex items-center gap-2 font-mono text-[10px] tabular-nums text-white/70">
+            <span>{formatMiniTime(current)}</span>
+            <input
+              type="range"
+              min={0}
+              max={duration}
+              step={1}
+              value={current}
+              onChange={(e) => audio.seekTo(Number(e.target.value))}
+              aria-label="Tua thời gian nhạc"
+              className="w-full accent-accent-400"
+            />
+            <span>{formatMiniTime(duration)}</span>
+          </div>
+        )}
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          {CURATED_YOUTUBE_PRESETS.slice(0, 4).map((preset) => {
+            const active =
+              audio.sourceMode === 'youtube' && audio.youtubeState.videoId === preset.videoId;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() =>
+                  active && audio.isPlaying
+                    ? audio.pauseAudio()
+                    : void audio.playYouTubeUrl(preset.url, preset.title)
+                }
+                className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold transition-colors ${
+                  active
+                    ? 'border-rose-400 bg-rose-500/30 text-white'
+                    : 'border-white/15 bg-white/5 text-white/80 hover:bg-white/15'
+                }`}
+              >
+                {preset.title}
+              </button>
+            );
+          })}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!quickYtUrl.trim()) return;
+              if (parseYouTubeUrl(quickYtUrl).valid) {
+                void audio.playYouTubeUrl(quickYtUrl);
+                setQuickYtUrl('');
+              }
+            }}
+            className="flex min-w-[180px] flex-1 items-center gap-1"
+          >
+            <input
+              value={quickYtUrl}
+              onChange={(e) => setQuickYtUrl(e.target.value)}
+              placeholder="Dán link YouTube..."
+              className="h-7 min-w-0 flex-1 rounded-lg border border-white/15 bg-black/30 px-2 text-[11px] text-white placeholder:text-white/45 focus:border-accent-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="flex h-7 shrink-0 items-center justify-center rounded-lg bg-white/15 px-2 text-[10px] font-bold text-white hover:bg-white/25"
+            >
+              Phát
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!quickYtUrl.trim()) return;
+                if (parseYouTubeUrl(quickYtUrl).valid) {
+                  audio.enqueueYouTubeUrl(quickYtUrl);
+                  setQuickYtUrl('');
+                }
+              }}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+              aria-label="Thêm link YouTube vào hàng đợi"
+              title="Thêm vào hàng đợi"
+            >
+              <ListPlus className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   if (variant === 'topbar') {
     return (

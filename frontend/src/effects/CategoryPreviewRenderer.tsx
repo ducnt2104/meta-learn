@@ -46,6 +46,12 @@ import {
   resolveVfxPreset,
 } from '@/effects/ProceduralVfxEngine';
 import { StudyPetRenderer } from '@/effects/StudyPetRenderer';
+import {
+  getTierBadgeClasses,
+  getTierMotifLabelVi,
+  resolveTierVisualSpec,
+  resolveTranscendentMotif,
+} from '@/effects/tierEvolutionEngine';
 
 export interface CategoryPreviewRendererProps {
   itemId: string;
@@ -1034,12 +1040,57 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
     );
   }
 
+  const effectiveTierSpec = useMemo(
+    () => resolveTierVisualSpec(itemId, tier),
+    [itemId, tier],
+  );
+  const transcendentMotif = useMemo(
+    () => resolveTranscendentMotif({ id: itemId, name, category: effectiveCategory, vfxPreset }),
+    [itemId, name, effectiveCategory, vfxPreset],
+  );
+
+  const tierEscalationOverlay =
+    effectiveTierSpec.tier >= 2 ? (
+      <>
+        {effectiveTierSpec.hasRotatingConicBorder && (
+          <div
+            aria-hidden="true"
+            className="ml-tier-conic-7 pointer-events-none absolute inset-0 rounded-[inherit]"
+            style={{ ['--ml-tier-conic-speed' as string]: `${effectiveTierSpec.conicSpeedSec}s` }}
+          />
+        )}
+        <span
+          className={`pointer-events-none absolute left-2 top-2 z-20 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-extrabold shadow ${getTierBadgeClasses(
+            effectiveTierSpec.tier,
+          )}`}
+          title={
+            effectiveTierSpec.hasTranscendentMotif
+              ? `${effectiveTierSpec.badgeText} · ${getTierMotifLabelVi(transcendentMotif)}`
+              : effectiveTierSpec.badgeText
+          }
+        >
+          {effectiveTierSpec.tier >= 7 && <Crown className="h-2.5 w-2.5" />}
+          {effectiveTierSpec.tier >= 7 ? 'Bậc 7 • Siêu Việt' : effectiveTierSpec.shortLabel}
+        </span>
+      </>
+    ) : null;
+
   // 13. BACKGROUNDS / ANIMATED THEMES / THEMES / DEFAULT — LUSH ATMOSPHERE CARD
   return (
     <div
+      data-tier-level={effectiveTierSpec.tier}
       className={`relative w-full overflow-hidden rounded-xl border border-black/15 ${
         isModal ? 'h-52' : 'h-28'
+      } ${effectiveTierSpec.hasShimmer ? 'ml-tier-shimmer' : ''} ${
+        effectiveTierSpec.hasBreathingAura ? 'ml-tier-breathing' : ''
       } ${className}`}
+      style={
+        effectiveTierSpec.glowRadiusPx > 0
+          ? {
+              boxShadow: `0 0 ${effectiveTierSpec.glowRadiusPx}px -8px ${colors[1]}`,
+            }
+          : undefined
+      }
     >
       <ProceduralVfxBackdrop
         itemId={itemId}
@@ -1048,11 +1099,12 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
         colors={colors}
         preset={resolvedPreset}
         rarity={rarity}
-        tier={tier}
+        tier={effectiveTierSpec.tier}
         active={active}
         reduceMotion={reduceMotion}
         graphicsTier={graphicsTier}
       />
+      {tierEscalationOverlay}
       <div className="pointer-events-none absolute bottom-2 left-2.5 flex items-center gap-1">
         {colors.map((hex, i) => (
           <span

@@ -2396,7 +2396,7 @@ mod tests {
 
         for fx_preset in ["aurora", "solar_corona", "phoenix_embers", "neural_mesh", "crystal_burst"] {
             let buf = vip_fx_step_particles_f32(fx_preset, 4, 80, 2.5, 0.4, 0.6, 0.85);
-            assert!(!buf.is_empty() && buf.len() % 8 == 0);
+            assert!(!buf.is_empty() && buf.len().is_multiple_of(8));
             assert!(buf.iter().all(|f| f.is_finite()));
         }
     }
@@ -2824,7 +2824,7 @@ mod tests {
         trail.push_pointer(165.0, 128.0, 32.0, false);
         trail.push_pointer(240.0, 140.0, 48.0, false);
         let tbuf = trail.step(0.016);
-        assert!(!tbuf.is_empty() && tbuf.len() % 8 == 0);
+        assert!(!tbuf.is_empty() && tbuf.len().is_multiple_of(8));
 
         let mut burst = ParticleBurstEngine::new(280);
         burst.set_viewport(1280.0, 720.0);
@@ -2832,7 +2832,7 @@ mod tests {
         burst.trigger_upgrade_vortex(1, 7, 68_500, 688);
         burst.trigger_upgrade_burst(7);
         let bbuf = burst.step(0.016);
-        assert!(!bbuf.is_empty() && bbuf.len() % 8 == 0);
+        assert!(!bbuf.is_empty() && bbuf.len().is_multiple_of(8));
 
         let cost_json = shop_batch_cost_wasm(r#"{"upgrades":[{"item_id":"x","from_tier":1,"to_tier":7}]}"#);
         let cost: serde_json::Value = serde_json::from_str(&cost_json).unwrap();

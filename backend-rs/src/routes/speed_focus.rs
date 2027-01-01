@@ -1,3 +1,4 @@
+use crate::db::{fast_log_write_concern, DbManager};
 use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
 use crate::cpu_guard::measure_db;
@@ -14,6 +15,7 @@ use crate::models::{
     DiagnosticOptionMeta, DiagnosticQuestion, DistractionEvent, FocusSession, LearningPath,
     PublicDiagnosticQuestion, Sm2ReviewItem,
 };
+use crate::models_v3::{FocusLockdownSessionDoc, FocusViolationEventDoc};
 use crate::routes::learning::{check_path_access, extract_markdown_bullets, sanitize_mindmap_tree};
 use crate::routes::library::find_matching_library_candidates;
 use crate::state::AppState;
@@ -1446,6 +1448,596 @@ pub async fn review_sm2_item(
         updated_at: now,
         ..item
     }))
+}
+
+// =========================================================================
+// v8.0 SERVER-AUTHORITATIVE POMODORO & DIRECT CLOCK LOCKDOWN + 3s TELEMETRY BATCHER
+// =========================================================================
+
+pub const LOCKDOWN_MAX_VIOLATIONS: u32 = 3;
+pub const LOCKDOWN_MAX_TOTAL_AWAY_MS: u64 = 15_000;
+pub const LOCKDOWN_MIN_SURRENDER_HOLD_MS: u64 = 4_800;
+pub const LOCKDOWN_STOPWATCH_MIN_MS: i64 = 300_000; // 5 minutes
+pub const FOCUS_TELEMETRY_FLUSH_SECS: u64 = 3;
+const FOCUS_TELEMETRY_CHANNEL_CAP: usize = 2048;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FocusTelemetryEvent {
+    pub session_id: String,
+    pub user_id: String,
+    pub event_type: String,
+    pub elapsed_ms: u64,
+    pub occurred_at_ms: i64,
+}
+
+/// Lightweight async write-behind batcher flushing non-critical focus telemetry/heartbeat
+/// events every 3 seconds via `mpsc` + `fast_log_write_concern()` so the UI never blocks on Atlas.
+#[derive(Clone)]
+pub struct FocusTelemetryBatcherHandle {
+    tx: mpsc::Sender<FocusTelemetryEvent>,
+}
+
+impl FocusTelemetryBatcherHandle {
+    pub fn spawn(db: DbManager) -> (Self, tokio::task::JoinHandle<()>) {
+        let (tx, mut rx) = mpsc::channel::<FocusTelemetryEvent>(FOCUS_TELEMETRY_CHANNEL_CAP);
+        let join = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(FOCUS_TELEMETRY_FLUSH_SECS));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut buf: Vec<FocusTelemetryEvent> = Vec::with_capacity(64);
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        if !buf.is_empty() {
+                            flush_focus_telemetry(&db, &mut buf).await;
+                        }
+                    }
+                    maybe_ev = rx.recv() => {
+                        let Some(ev) = maybe_ev else { break; };
+                        buf.push(ev);
+                        while buf.len() < 64 {
+                            match rx.try_recv() {
+                                Ok(more) => buf.push(more),
+                                Err(_) => break,
+                            }
+                        }
+                        if buf.len() >= 64 {
+                            flush_focus_telemetry(&db, &mut buf).await;
+                        }
+                    }
+                }
+            }
+            while let Ok(ev) = rx.try_recv() {
+                buf.push(ev);
+            }
+            if !buf.is_empty() {
+                flush_focus_telemetry(&db, &mut buf).await;
+            }
+        });
+        (Self { tx }, join)
+    }
+
+    /// Non-blocking enqueue (`< 0.1 ms`). Never blocks focus timer UI.
+    pub fn enqueue(&self, ev: FocusTelemetryEvent) -> bool {
+        self.tx.try_send(ev).is_ok()
+    }
+
+    #[cfg(test)]
+    pub fn noop_for_test() -> Self {
+        let (tx, _rx) = mpsc::channel(8);
+        Self { tx }
+    }
+}
+
+async fn flush_focus_telemetry(db: &DbManager, buf: &mut Vec<FocusTelemetryEvent>) {
+    let drained = std::mem::take(buf);
+    if drained.is_empty() {
+        return;
+    }
+    let Ok(database) = db.get().await else {
+        return;
+    };
+    let docs: Vec<Document> = drained
+        .into_iter()
+        .map(|ev| {
+            doc! {
+                "id": Uuid::new_v4().to_string(),
+                "sample_kind": "focus_lockdown_heartbeat",
+                "session_id": ev.session_id,
+                "user_id": ev.user_id,
+                "event_type": ev.event_type,
+                "elapsed_ms": ev.elapsed_ms as i64,
+                "occurred_at_ms": ev.occurred_at_ms,
+                "created_at": now_iso(),
+            }
+        })
+        .collect();
+    let col = database.col::<Document>("telemetry_samples");
+    let _ = measure_db(
+        col.insert_many(docs)
+            .ordered(false)
+            .write_concern(fast_log_write_concern()),
+    )
+    .await;
+}
+
+/// Pure deterministic violation state transition (unit-tested!):
+/// Appends violation event, increments `violation_count`, deducts 30 integrity points per violation,
+/// accumulates `total_away_ms`, and transitions `status` -> `"failed_violation"` when
+/// `violation_count >= 3` or `total_away_ms > 15_000`.
+pub fn apply_lockdown_violation(
+    session: &mut FocusLockdownSessionDoc,
+    kind: &str,
+    away_ms: u64,
+    now_ms: i64,
+) -> AppResult<bool> {
+    if session.status != "active" {
+        return Err(AppError::validation(
+            "LOCKDOWN_NOT_ACTIVE",
+            "Phiên tập trung này không còn ở trạng thái đang diễn ra.",
+        ));
+    }
+    let clean_kind = match kind.trim().to_ascii_lowercase().as_str() {
+        "tab_switch" => "tab_switch",
+        "window_blur" => "window_blur",
+        "fullscreen_exit" => "fullscreen_exit",
+        "back_navigation" => "back_navigation",
+        _ => {
+            return Err(AppError::validation(
+                "INVALID_VIOLATION_KIND",
+                "Loại vi phạm tập trung không hợp lệ (tab_switch | window_blur | fullscreen_exit | back_navigation).",
+            ));
+        }
+    };
+
+    session.violations.push(FocusViolationEventDoc {
+        kind: clean_kind.to_string(),
+        occurred_at_ms: now_ms,
+        away_ms,
+    });
+    session.violation_count = session.violation_count.saturating_add(1);
+    session.total_away_ms = session.total_away_ms.saturating_add(away_ms);
+    session.integrity_score = session.integrity_score.saturating_sub(30);
+    session.updated_at = now_iso();
+
+    let failed = session.violation_count >= session.max_violations.max(LOCKDOWN_MAX_VIOLATIONS)
+        || session.total_away_ms > LOCKDOWN_MAX_TOTAL_AWAY_MS;
+    if failed {
+        session.status = "failed_violation".to_string();
+        session.ended_at_ms = Some(now_ms);
+        session.rewarded_mlc = 0;
+    }
+    Ok(failed)
+}
+
+/// Pure deterministic server-clock completion validation & MLC reward calculation (unit-tested!):
+/// - Requires `status == "active"`.
+/// - For `countdown`: requires `(now_ms - started_at_ms) >= (target_minutes * 60_000 * 85 / 100)`.
+///   Rejects spoofed early completions with HTTP 400 `TOO_EARLY_CLOCK_MISMATCH`!
+/// - For `stopwatch`: requires `(now_ms - started_at_ms) >= 300_000` (5 min).
+/// - Awards atomic MLC based on verified focus duration (25 MLC for >=25m, 50 MLC for >=50m,
+///   or scaled 10..20 MLC for shorter valid sessions).
+pub fn validate_and_score_lockdown_completion(
+    session: &FocusLockdownSessionDoc,
+    now_ms: i64,
+) -> AppResult<(i64, i64)> {
+    if session.status != "active" {
+        return Err(AppError::validation(
+            "LOCKDOWN_NOT_ACTIVE",
+            "Phiên tập trung đã kết thúc hoặc bị hủy do vi phạm, không thể nhận thưởng.",
+        ));
+    }
+    let elapsed_ms = now_ms.saturating_sub(session.started_at_ms);
+    let required_ms = if session.timer_direction == "stopwatch" {
+        LOCKDOWN_STOPWATCH_MIN_MS
+    } else {
+        (session.target_minutes as i64)
+            .saturating_mul(60_000)
+            .saturating_mul(85)
+            / 100
+    };
+    if elapsed_ms < required_ms {
+        return Err(AppError::validation(
+            "TOO_EARLY_CLOCK_MISMATCH",
+            format!(
+                "Đồng hồ máy chủ xác nhận phiên chưa đạt thời lượng tối thiểu ({}s / {}s).",
+                elapsed_ms.max(0) / 1000,
+                required_ms / 1000
+            ),
+        ));
+    }
+
+    let effective_minutes = if session.timer_direction == "stopwatch" {
+        (elapsed_ms / 60_000).clamp(5, 180) as u32
+    } else {
+        session.target_minutes
+    };
+    let reward_mlc = if effective_minutes >= 50 {
+        50_i64
+    } else if effective_minutes >= 25 {
+        25_i64
+    } else if effective_minutes >= 15 {
+        15_i64
+    } else {
+        10_i64
+    };
+    Ok((elapsed_ms, reward_mlc))
+}
+
+#[derive(Deserialize)]
+pub struct StartLockdownRequest {
+    #[serde(default = "default_lockdown_mode")]
+    pub mode: String, // "pomodoro_strict" | "direct_clock"
+    #[serde(default = "default_lockdown_clock_style")]
+    pub clock_style: String, // "flip" | "ring"
+    #[serde(default = "default_lockdown_direction")]
+    pub timer_direction: String, // "countdown" | "stopwatch"
+    #[serde(default = "default_lockdown_minutes")]
+    pub target_minutes: i32,
+    #[serde(default)]
+    pub goal_note: String,
+}
+
+fn default_lockdown_mode() -> String {
+    "pomodoro_strict".to_string()
+}
+fn default_lockdown_clock_style() -> String {
+    "flip".to_string()
+}
+fn default_lockdown_direction() -> String {
+    "countdown".to_string()
+}
+fn default_lockdown_minutes() -> i32 {
+    25
+}
+
+/// `POST /api/focus/lockdown/start` — Creates a server-authoritative `FocusLockdownSessionDoc`
+/// with `started_at_ms = Utc::now().timestamp_millis()` persisted to `focus_sessions`.
+pub async fn start_focus_lockdown(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<StartLockdownRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let mode = match req.mode.trim().to_ascii_lowercase().as_str() {
+        "direct_clock" => "direct_clock".to_string(),
+        _ => "pomodoro_strict".to_string(),
+    };
+    let clock_style = match req.clock_style.trim().to_ascii_lowercase().as_str() {
+        "ring" => "ring".to_string(),
+        _ => "flip".to_string(),
+    };
+    let timer_direction = match req.timer_direction.trim().to_ascii_lowercase().as_str() {
+        "stopwatch" => "stopwatch".to_string(),
+        _ => "countdown".to_string(),
+    };
+    if timer_direction == "countdown" && (req.target_minutes < 5 || req.target_minutes > 180) {
+        return Err(AppError::validation(
+            "INVALID_TARGET_MINUTES",
+            "Thời lượng phiên tập trung phải từ 5 đến 180 phút.",
+        ));
+    }
+    let target_minutes = req.target_minutes.clamp(5, 180) as u32;
+    let goal_note: String = req.goal_note.trim().chars().take(180).collect();
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now = now_iso();
+    let session = FocusLockdownSessionDoc {
+        id: Uuid::new_v4().to_string(),
+        user_id: auth.user.id.clone(),
+        mode,
+        clock_style,
+        timer_direction,
+        target_minutes,
+        goal_note,
+        started_at_ms: now_ms,
+        ended_at_ms: None,
+        status: "active".to_string(),
+        violation_count: 0,
+        max_violations: LOCKDOWN_MAX_VIOLATIONS,
+        total_away_ms: 0,
+        integrity_score: 100,
+        violations: Vec::new(),
+        surrender_reason: None,
+        rewarded_mlc: 0,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+
+    let db = state.db.get().await?;
+    measure_db(
+        db.col::<FocusLockdownSessionDoc>("focus_sessions")
+            .insert_one(&session),
+    )
+    .await?;
+
+    state.focus_telemetry_batcher.enqueue(FocusTelemetryEvent {
+        session_id: session.id.clone(),
+        user_id: auth.user.id.clone(),
+        event_type: "lockdown_started".to_string(),
+        elapsed_ms: 0,
+        occurred_at_ms: now_ms,
+    });
+
+    Ok(Json(json!({
+        "ok": true,
+        "server_time_ms": now_ms,
+        "session": session,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct LockdownViolationRequest {
+    pub kind: String,
+    #[serde(default)]
+    pub away_ms: u64,
+}
+
+/// `POST /api/focus/lockdown/{id}/violation` — Records a lockdown integrity violation,
+/// reduces integrity score (-30), and transitions to `failed_violation` at >=3 violations or >15s away.
+pub async fn record_focus_lockdown_violation(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<LockdownViolationRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let col = db.col::<FocusLockdownSessionDoc>("focus_sessions");
+    let mut session = measure_db(
+        col.find_one(doc! { "id": session_id.trim(), "user_id": &auth.user.id }),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Không tìm thấy phiên tập trung này."))?;
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let failed = apply_lockdown_violation(&mut session, &req.kind, req.away_ms, now_ms)?;
+
+    let violations_bson = mongodb::bson::to_bson(&session.violations)
+        .map_err(|_| AppError::internal("Không thể mã hóa nhật ký vi phạm."))?;
+    let mut set_doc = doc! {
+        "violations": violations_bson,
+        "violation_count": session.violation_count as i32,
+        "total_away_ms": session.total_away_ms as i64,
+        "integrity_score": session.integrity_score as i32,
+        "status": &session.status,
+        "updated_at": &session.updated_at,
+    };
+    if let Some(ended) = session.ended_at_ms {
+        set_doc.insert("ended_at_ms", ended);
+    }
+
+    measure_db(col.update_one(
+        doc! { "id": &session.id, "user_id": &auth.user.id },
+        doc! { "$set": set_doc },
+    ))
+    .await?;
+
+    state.focus_telemetry_batcher.enqueue(FocusTelemetryEvent {
+        session_id: session.id.clone(),
+        user_id: auth.user.id.clone(),
+        event_type: format!("violation:{}", req.kind.trim()),
+        elapsed_ms: now_ms.saturating_sub(session.started_at_ms).max(0) as u64,
+        occurred_at_ms: now_ms,
+    });
+
+    Ok(Json(json!({
+        "ok": true,
+        "failed": failed,
+        "session": session,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct LockdownSurrenderRequest {
+    pub hold_duration_ms: u64,
+    #[serde(default)]
+    pub surrender_reason: Option<String>,
+    #[serde(default, alias = "reason")]
+    pub reason_alt: Option<String>,
+}
+
+/// `POST /api/focus/lockdown/{id}/surrender` — Validates deliberate hold (`>= 4800 ms`),
+/// transitions session to `"surrendered"`, saves `surrender_reason`, awards `0` MLC.
+pub async fn surrender_focus_lockdown(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<LockdownSurrenderRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if req.hold_duration_ms < LOCKDOWN_MIN_SURRENDER_HOLD_MS {
+        return Err(AppError::validation(
+            "SURRENDER_HOLD_TOO_SHORT",
+            "Vui lòng giữ nút xác nhận bỏ cuộc ít nhất 5 giây để tránh bấm nhầm.",
+        ));
+    }
+
+    let db = state.db.get().await?;
+    let col = db.col::<FocusLockdownSessionDoc>("focus_sessions");
+    let mut session = measure_db(
+        col.find_one(doc! { "id": session_id.trim(), "user_id": &auth.user.id }),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Không tìm thấy phiên tập trung này."))?;
+
+    if session.status != "active" {
+        return Err(AppError::validation(
+            "LOCKDOWN_NOT_ACTIVE",
+            "Phiên tập trung này không còn ở trạng thái đang chạy.",
+        ));
+    }
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now = now_iso();
+    let reason = req
+        .surrender_reason
+        .or(req.reason_alt)
+        .map(|s| s.trim().chars().take(240).collect::<String>())
+        .filter(|s| !s.is_empty());
+
+    session.status = "surrendered".to_string();
+    session.ended_at_ms = Some(now_ms);
+    session.surrender_reason = reason.clone();
+    session.rewarded_mlc = 0;
+    session.updated_at = now.clone();
+
+    measure_db(col.update_one(
+        doc! { "id": &session.id, "user_id": &auth.user.id },
+        doc! {
+            "$set": {
+                "status": "surrendered",
+                "ended_at_ms": now_ms,
+                "surrender_reason": &reason,
+                "rewarded_mlc": 0_i64,
+                "updated_at": &now,
+            }
+        },
+    ))
+    .await?;
+
+    state.focus_telemetry_batcher.enqueue(FocusTelemetryEvent {
+        session_id: session.id.clone(),
+        user_id: auth.user.id.clone(),
+        event_type: "lockdown_surrendered".to_string(),
+        elapsed_ms: now_ms.saturating_sub(session.started_at_ms).max(0) as u64,
+        occurred_at_ms: now_ms,
+    });
+
+    Ok(Json(json!({
+        "ok": true,
+        "rewarded_mlc": 0,
+        "session": session,
+    })))
+}
+
+/// `POST /api/focus/lockdown/{id}/complete` — Server-authoritative clock check + atomic MLC award!
+pub async fn complete_focus_lockdown(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(session_id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _guard = state.lock_user(&auth.user.id).await;
+    let db = state.db.get().await?;
+    let col = db.col::<FocusLockdownSessionDoc>("focus_sessions");
+    let mut session = measure_db(
+        col.find_one(doc! { "id": session_id.trim(), "user_id": &auth.user.id }),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Không tìm thấy phiên tập trung này."))?;
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (elapsed_ms, reward_mlc) = validate_and_score_lockdown_completion(&session, now_ms)?;
+    let now = now_iso();
+
+    // Atomic conditional update so duplicate complete calls never double-award
+    let updated_doc = measure_db(
+        col.find_one_and_update(
+            doc! { "id": &session.id, "user_id": &auth.user.id, "status": "active" },
+            doc! {
+                "$set": {
+                    "status": "completed",
+                    "ended_at_ms": now_ms,
+                    "rewarded_mlc": reward_mlc,
+                    "updated_at": &now,
+                }
+            },
+        )
+        .return_document(mongodb::options::ReturnDocument::After),
+    )
+    .await?;
+
+    let Some(completed_session) = updated_doc else {
+        return Err(AppError::validation(
+            "LOCKDOWN_ALREADY_CLOSED",
+            "Phiên tập trung này đã được hoàn thành hoặc đóng trước đó.",
+        ));
+    };
+    session = completed_session;
+
+    let idemp = format!("focus_lockdown_complete:{}:{}", auth.user.id, session.id);
+    let tx = crate::economy_tx::run_mlc_transaction_cached(
+        &state,
+        &db,
+        crate::economy_tx::MlcTxSpec {
+            user_id: auth.user.id.clone(),
+            idempotency_key: idemp,
+            kind: "FOCUS_LOCKDOWN_COMPLETE".to_string(),
+            delta_mlc: reward_mlc,
+            delta_exp: (reward_mlc as u64).saturating_mul(2),
+            flow_type: Some("faucet".to_string()),
+            metadata: json!({
+                "session_id": &session.id,
+                "mode": &session.mode,
+                "target_minutes": session.target_minutes,
+                "elapsed_ms": elapsed_ms,
+                "integrity_score": session.integrity_score,
+                "title_vi": format!("Hoàn thành phiên tập trung {} phút (+{} MLC)", session.target_minutes, reward_mlc),
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    if !tx.duplicate {
+        state.cache.invalidate_user_analytics(&auth.user.id).await;
+        state.realtime.push_user(
+            &auth.user.id,
+            crate::realtime::RealtimeEvent::new(
+                "wallet:updated",
+                None,
+                crate::economy_tx::build_wallet_ws_patch(&tx.wallet, "focus_lockdown_complete", &[]),
+            ),
+        );
+    }
+
+    state.focus_telemetry_batcher.enqueue(FocusTelemetryEvent {
+        session_id: session.id.clone(),
+        user_id: auth.user.id.clone(),
+        event_type: "lockdown_completed".to_string(),
+        elapsed_ms: elapsed_ms.max(0) as u64,
+        occurred_at_ms: now_ms,
+    });
+
+    Ok(Json(json!({
+        "ok": true,
+        "rewarded_mlc": if tx.duplicate { 0 } else { reward_mlc },
+        "elapsed_ms": elapsed_ms,
+        "balance": tx.wallet.balance,
+        "mld_balance": tx.wallet.mld_balance,
+        "session": session,
+        "wallet": tx.wallet,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct FocusHeartbeatRequest {
+    #[serde(default)]
+    pub event_type: String,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+}
+
+/// `POST /api/focus/lockdown/{id}/heartbeat` — Non-blocking telemetry heartbeat (< 1ms, flushed every 3s).
+pub async fn focus_lockdown_heartbeat(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(session_id): Path<String>,
+    Json(req): Json<FocusHeartbeatRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let queued = state.focus_telemetry_batcher.enqueue(FocusTelemetryEvent {
+        session_id: session_id.trim().to_string(),
+        user_id: auth.user.id.clone(),
+        event_type: if req.event_type.trim().is_empty() {
+            "heartbeat".to_string()
+        } else {
+            req.event_type.trim().chars().take(48).collect()
+        },
+        elapsed_ms: req.elapsed_ms,
+        occurred_at_ms: now_ms,
+    });
+    Ok(Json(json!({
+        "ok": true,
+        "queued": queued,
+        "server_time_ms": now_ms,
+    })))
 }
 
 #[cfg(test)]

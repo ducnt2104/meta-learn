@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { Layout } from '@/components/Layout';
 import { LearnSectionTabs } from '@/components/LearnSectionTabs';
+import { AiRoadmapBuilderCard } from '@/components/learning/AiRoadmapBuilderCard';
 import { LearningHubView } from '@/components/learning/LearningHubView';
 import { WorkedExampleStepper } from '@/components/learning/WorkedExampleStepper';
 import {
@@ -1253,12 +1254,15 @@ export function LearnPage() {
       <div className="min-w-0 space-y-6 pb-8">
         <LearnSectionTabs />
 
-        {/* MODE 1: HỌC LÝ THUYẾT & TƯƠNG TÁC */}
+        {/* MODE 1: TẠO LỘ TRÌNH HỌC VỚI AI + CÂY KIẾN THỨC GDPT 2018 */}
         {activeMode === 'theory' && (
-          <LearningHubView
-            onOpenAdaptive={() => handleSwitchMode('practice')}
-            onSwitchMode={handleSwitchMode}
-          />
+          <div className="min-w-0 space-y-8">
+            <AiRoadmapBuilderCard />
+            <LearningHubView
+              onOpenAdaptive={() => handleSwitchMode('practice')}
+              onSwitchMode={handleSwitchMode}
+            />
+          </div>
         )}
 
         {/* MODE 2: VÍ DỤ MẪU & TƯ DUY GIẢI NHANH */}

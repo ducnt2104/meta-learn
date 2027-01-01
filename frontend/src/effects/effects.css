@@ -1265,7 +1265,165 @@ html[data-low-spec='true'] .ml-v8-chat-sheen::after {
 }
 
 @media print {
-  .ml-effects-canvas {
+  .ml-effects-canvas,
+  .ml-bg-effects-canvas {
     display: none !important;
   }
+}
+
+/* =====================================================================
+   9. v8.0 LIVE ANIMATED BACKGROUND VISIBILITY & GLASS SURFACES
+   When `html[data-live-bg='true']` is set by VisualFXProvider:
+   - Suppresses static theme perspective grids / secondary background canvases
+     so user-equipped ocean waves, aurora, fireflies, sakura, meteors & cosmic
+     spirals shine visibly behind UI in <50ms!
+   - Gives `.card`, `.card-muted`, and `<main>` soft translucent glass surfaces
+     while maintaining crisp text legibility and honoring high-contrast / low-spec.
+   ===================================================================== */
+html[data-live-bg='true'] {
+  --ml-live-bg-opacity: 0.78;
+}
+
+html[data-live-bg='true'] .ml-bg-effects-canvas {
+  opacity: var(--ml-live-bg-opacity, 0.78) !important;
+  z-index: 0 !important;
+  visibility: visible !important;
+}
+
+/* Hide secondary static/theme canvas layers (e.g. Cyberpunk synthgrid) when live background is equipped */
+html[data-live-bg='true'] canvas[data-no-print='true']:not(.ml-bg-effects-canvas):not(.ml-effects-canvas) {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) body {
+  background-image: none !important;
+}
+
+html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) main {
+  position: relative;
+  z-index: 1;
+  background-color: rgb(var(--color-canvas) / 0.28);
+}
+
+html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) .card {
+  background-color: rgb(var(--color-surface) / 0.84) !important;
+  backdrop-filter: blur(8px) saturate(1.1);
+  -webkit-backdrop-filter: blur(8px) saturate(1.1);
+}
+
+html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) .card-muted {
+  background-color: rgb(var(--color-surface-muted) / 0.78) !important;
+}
+
+/* Shop theme subtle ambient aura glow */
+html[data-shop-theme] .btn-accent {
+  box-shadow: 0 6px 20px -6px var(--ml-theme-glow, rgba(99, 102, 241, 0.4));
+}
+
+/* =====================================================================
+   10. v8.0 TIER 1 -> TIER 7 ESCALATION UTILITIES
+   - Tier 2: diagonal shimmer sweep
+   - Tier 5: breathing luminous halo
+   - Tier 6: holographic prism sheen + entrance burst
+   - Tier 7: 360-degree rotating conic metallic border + Siêu Việt radiance
+   ===================================================================== */
+@keyframes ml-tier-breathe-kf {
+  0%,
+  100% {
+    box-shadow: 0 0 14px -4px rgba(249, 115, 22, 0.45), 0 0 26px -8px rgba(250, 204, 21, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 24px -2px rgba(249, 115, 22, 0.72), 0 0 38px -6px rgba(250, 204, 21, 0.65);
+  }
+}
+
+@keyframes ml-tier-entrance-burst-kf {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.94);
+    filter: brightness(1.35);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes ml-tier-conic-spin-kf {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ml-tier-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.ml-tier-shimmer::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 34%,
+    rgba(255, 255, 255, 0.24) 50%,
+    transparent 66%
+  );
+  transform: translateX(-140%) skewX(-18deg);
+  animation: ml-shimmer-sweep 4.4s ease-in-out infinite;
+  pointer-events: none !important;
+  z-index: 2;
+}
+
+.ml-tier-breathing {
+  animation: ml-tier-breathe-kf 3.2s ease-in-out infinite;
+}
+
+.ml-tier-holo {
+  animation: ml-tier-entrance-burst-kf 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ml-tier-conic-7 {
+  position: relative;
+  isolation: isolate;
+}
+
+.ml-tier-conic-7::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  padding: 2px;
+  background: conic-gradient(
+    from 0deg,
+    #facc15,
+    #38bdf8,
+    #a855f7,
+    #ec4899,
+    #22c55e,
+    #facc15
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none !important;
+  z-index: 2;
+  animation: ml-gradient-flow var(--ml-tier-conic-speed, 3.2s) linear infinite;
+}
+
+html[data-low-spec='true'] .ml-tier-shimmer::before,
+html[data-low-spec='true'] .ml-tier-breathing,
+html[data-low-spec='true'] .ml-tier-holo,
+html[data-low-spec='true'] .ml-tier-conic-7::before,
+html[data-reduce-motion='true'] .ml-tier-shimmer::before,
+html[data-reduce-motion='true'] .ml-tier-breathing,
+html[data-reduce-motion='true'] .ml-tier-holo,
+html[data-reduce-motion='true'] .ml-tier-conic-7::before {
+  animation: none !important;
 }

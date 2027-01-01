@@ -81,14 +81,15 @@ static CHAT_RATE_MAP: OnceLock<DashMap<String, Vec<Instant>>> = OnceLock::new();
 static CHAT_FLOOD_MUTE_MAP: OnceLock<DashMap<String, Instant>> = OnceLock::new();
 /// Duplicate-content spam detector (`user_id -> (normalized_msg, repeat_count, last_instant)`).
 static CHAT_DUPLICATE_MAP: OnceLock<DashMap<String, (String, u32, Instant)>> = OnceLock::new();
+type ChatIdempKey = (String, String, String);
+type ChatIdempVal = (String, i64, serde_json::Value, Instant);
+type ChatIdempMap = DashMap<ChatIdempKey, ChatIdempVal>;
+
 /// In-RAM idempotency dedupe cache for `(channel_id, sender_id, client_msg_id)` -> `(server_msg_id, created_at_ms, view, cached_at)`.
 /// Prevents duplicate messages across WS -> HTTP POST Dual-Transport Fallback & retries.
-static CHAT_IDEMPOTENCY_CACHE: OnceLock<
-    DashMap<(String, String, String), (String, i64, serde_json::Value, Instant)>,
-> = OnceLock::new();
+static CHAT_IDEMPOTENCY_CACHE: OnceLock<ChatIdempMap> = OnceLock::new();
 
-fn chat_idempotency_cache(
-) -> &'static DashMap<(String, String, String), (String, i64, serde_json::Value, Instant)> {
+fn chat_idempotency_cache() -> &'static ChatIdempMap {
     CHAT_IDEMPOTENCY_CACHE.get_or_init(DashMap::new)
 }
 

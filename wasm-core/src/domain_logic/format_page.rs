@@ -113,7 +113,7 @@ pub fn format_compact_number_impl(val: f64) -> String {
     let format_unit = |scaled: f64, suffix: &str| -> String {
         // Match JS Math.round(scaled * 10) / 10 for positive scaled values
         let tenths = (scaled * 10.0 + 0.5).floor() as u64;
-        if tenths % 10 == 0 {
+        if tenths.is_multiple_of(10) {
             format!("{}{}{}", sign, tenths / 10, suffix)
         } else {
             format!("{}{}.{}{}", sign, tenths / 10, tenths % 10, suffix)
@@ -150,7 +150,7 @@ pub fn format_exact_number_vi_impl(val: f64) -> String {
         out.push('-');
     }
     for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (len - idx) % 3 == 0 {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
             out.push('.');
         }
         out.push(ch);

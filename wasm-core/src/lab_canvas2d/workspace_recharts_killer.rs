@@ -778,6 +778,7 @@ pub fn lab_cs_segtree_svg_wasm_impl(
     }
 
     // Nodes
+    #[allow(clippy::needless_range_loop)]
     for idx in 1..=max_idx {
         let (x, y) = pos(idx);
         let val = nodes[idx];

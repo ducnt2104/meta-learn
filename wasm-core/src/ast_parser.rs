@@ -1504,7 +1504,7 @@ pub fn parse_exam_ast_impl(input: &str) -> ParseExamAstResult {
                 for (sub_id, body, exp_b, sig) in d.tf_items {
                     let resolved = exp_b
                         .or_else(|| key_maps.p2.get(&(d.number, sub_id.clone())).copied())
-                        .or_else(|| {
+                        .or({
                             if sig.red || sig.highlight || sig.underline {
                                 Some(true)
                             } else {

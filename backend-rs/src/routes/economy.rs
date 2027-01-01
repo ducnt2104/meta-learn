@@ -3646,6 +3646,7 @@ pub fn build_unified_shop_catalog_payload_full(
 
     if let Some(obj) = base.as_object_mut() {
         obj.insert("total_items".to_string(), json!(combined_total_items));
+        obj.insert("total_catalog_count".to_string(), json!(combined_total_items));
         obj.insert("shop_items_count".to_string(), json!(shop_items_count));
         obj.insert("exam_items_count".to_string(), json!(exam_items_count));
         obj.insert("exam_items".to_string(), json!(exam_items_json));
@@ -4169,6 +4170,14 @@ pub async fn unified_shop_purchase(
     auth: AuthUser,
     Json(req): Json<UnifiedShopPurchaseRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
+    if let Some(client_price) = req.price {
+        if client_price < 0 {
+            return Err(AppError::validation(
+                "INVALID_PRICE",
+                "Giá vật phẩm yêu cầu không được phép âm.",
+            ));
+        }
+    }
     let _guard = state.lock_user(&auth.user.id).await;
     let db = state.db.get().await?;
     let mut wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
@@ -5280,7 +5289,8 @@ pub struct ComboPurchaseRequest {
     pub idempotency_key: Option<String>,
 }
 
-/// `POST /api/economy/combos/{id}/purchase` — Atomically purchases all unowned items in a Theme Combo Pack at bundle discount.
+/// `POST /api/economy/combos/{id}/purchase` — Atomically purchases all unowned items in any v6 Combo Pack or v7 Bundle
+/// under `state.lock_user()`, computes transparent pro-rata refund, and returns `ComboPurchaseReceiptDoc`.
 pub async fn purchase_shop_combo(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -5292,16 +5302,19 @@ pub async fn purchase_shop_combo(
     } else {
         serde_json::from_slice(&body).unwrap_or_default()
     };
-    let combo = catalog_v6_data::lookup_combo_pack(&combo_id).ok_or_else(|| {
+    let combo = crate::routes::shop_v7::lookup_unified_combo(&combo_id).ok_or_else(|| {
         AppError::not_found("Không tìm thấy gói Combo giao diện yêu cầu.")
     })?;
 
+    let _guard = state.lock_user(&auth.user.id).await;
     let db = state.db.get().await?;
-    let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
     let overrides = crate::routes::admin_v3::load_shop_overrides_cached(&state, &db).await;
 
-    let (_orig_mlc, _bundle_mlc, eff_mlc, eff_mld, unowned_ids, _owned_cnt, _tot_cnt) =
-        compute_combo_pricing(combo, Some(&wallet), &overrides);
+    let (_, receipt, unowned_ids) =
+        crate::routes::shop_v7::evaluate_unified_combo_with_receipt(&combo, Some(&wallet), &overrides);
+    let eff_mlc = receipt.final_charged_mlc;
+    let eff_mld = receipt.final_charged_mld;
 
     if unowned_ids.is_empty() {
         return Ok(Json(json!({
@@ -5312,11 +5325,14 @@ pub async fn purchase_shop_combo(
             "price_paid_mlc": 0,
             "price_paid_mld": 0,
             "granted_items": Vec::<String>::new(),
+            "receipt": receipt,
             "balance": wallet.balance,
             "mld_balance": wallet.mld_balance,
             "owned_items": wallet.owned_items,
+            "inventory": wallet.inventory,
             "inventoryDelta": Vec::<String>::new(),
             "equipped": wallet.equipped,
+            "exam_equipped": wallet.exam_equipped,
             "cosmetic_tiers": wallet.cosmetic_tiers,
             "wallet": wallet,
         })));
@@ -5342,7 +5358,9 @@ pub async fn purchase_shop_combo(
     }
 
     let mut grant_keys: Vec<String> = Vec::new();
+    let mut inv_grants: Vec<(String, u32, String)> = Vec::new();
     for id in &unowned_ids {
+        inv_grants.push((id.clone(), 1, "bundle".to_string()));
         for k in catalog_registry::canonical_keys_for_raw_id(id) {
             if !grant_keys.contains(&k) {
                 grant_keys.push(k);
@@ -5369,6 +5387,7 @@ pub async fn purchase_shop_combo(
             delta_mlc: -eff_mlc,
             delta_mld: -eff_mld,
             grant_items: grant_keys.clone(),
+            inventory_grants: inv_grants,
             require_unowned_grant_items: false,
             flow_type: Some("sink".to_string()),
             metadata: json!({
@@ -5377,6 +5396,8 @@ pub async fn purchase_shop_combo(
                 "granted_items": &unowned_ids,
                 "price_mlc": eff_mlc,
                 "price_mld": eff_mld,
+                "refund_mlc": receipt.refund_mlc,
+                "refund_mld": receipt.refund_mld,
                 "title_vi": format!("Mua gói Combo \"{}\"", combo.name),
             }),
             ..Default::default()
@@ -5402,11 +5423,14 @@ pub async fn purchase_shop_combo(
         "price_paid_mlc": if outcome.duplicate { 0 } else { eff_mlc },
         "price_paid_mld": if outcome.duplicate { 0 } else { eff_mld },
         "granted_items": unowned_ids,
+        "receipt": receipt,
         "balance": updated.balance,
         "mld_balance": updated.mld_balance,
         "owned_items": updated.owned_items,
+        "inventory": updated.inventory,
         "inventoryDelta": delta,
         "equipped": updated.equipped,
+        "exam_equipped": updated.exam_equipped,
         "cosmetic_tiers": updated.cosmetic_tiers,
         "wallet": updated,
     })))

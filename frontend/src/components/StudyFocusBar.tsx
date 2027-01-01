@@ -1,8 +1,11 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
   ChevronUp,
+  Clock,
   CloudRain,
+  Lock,
   Maximize2,
   Music2,
   Pause,
@@ -24,7 +27,7 @@ import { useAudioOptional } from '@/contexts/AudioContext';
 import { AMBIENT_MODES_META, getFocusBgmCatalog16, type AmbientDspMode } from '@/effects/bgmEngine';
 import { playSfx } from '@/effects/soundEngine';
 import { formatDurationSeconds } from '@/lib/format';
-import { getWasmSync } from '@/lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 
 type AmbientTrack = 'off' | 'rain' | 'forest' | 'lofi';
 
@@ -120,6 +123,7 @@ interface StudyFocusPanelBodyProps {
   onToggleZen?: () => void;
   onSelectTrack: (track: AmbientTrack) => void;
   onVolumeChange: (val: number) => void;
+  onLaunchStrictLockdown: (mode: 'pomodoro_strict' | 'direct_clock') => void;
 }
 
 const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
@@ -145,6 +149,7 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
   onToggleZen,
   onSelectTrack,
   onVolumeChange,
+  onLaunchStrictLockdown,
 }: StudyFocusPanelBodyProps) {
   const audio = useAudioOptional();
   const { isOwned } = useEconomy();
@@ -205,6 +210,28 @@ const StudyFocusPanelBody = memo(function StudyFocusPanelBody({
           className="h-3.5 w-3.5 rounded accent-accent-600"
         />
       </label>
+
+      {/* 1-Tap Launchers for Strict Pomodoro Lockdown & Direct Study Clock */}
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={() => onLaunchStrictLockdown('pomodoro_strict')}
+          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-accent-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-sm transition-colors hover:bg-accent-700"
+          title="Khóa toàn màn hình Pomodoro Nghiêm ngặt chống xao nhãng"
+        >
+          <Lock className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Nghiêm ngặt</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onLaunchStrictLockdown('direct_clock')}
+          className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-[11px] font-bold text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-300"
+          title="Đồng hồ Học Trực Tiếp cỡ lớn để trên bàn học"
+        >
+          <Clock className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">Đồng hồ bàn</span>
+        </button>
+      </div>
 
       {/* Pomodoro Co-Study Room (Solo or Friends Group) */}
       <div className="space-y-2 rounded-xl border border-accent-500/30 bg-accent-500/5 p-2.5">
@@ -490,6 +517,7 @@ export const StudyFocusBar = memo(function StudyFocusBar({
   className = '',
 }: StudyFocusBarProps) {
   const toast = useToast();
+  const navigate = useNavigate();
   const saved = useRef(loadSavedState()).current;
 
   const [expanded, setExpanded] = useState(false);
@@ -712,7 +740,26 @@ export const StudyFocusBar = memo(function StudyFocusBar({
           const sampleRate = ctx.sampleRate;
           const length = sampleRate * 3;
           const buffer = ctx.createBuffer(1, length, sampleRate);
-          buffer.getChannelData(0).set(getWasmSync().audio_generate_noise_bed_f32('rain_soft', length, sampleRate, 13n));
+          const channel = buffer.getChannelData(0);
+          if (isWasmMainReady()) {
+            try {
+              channel.set(
+                getWasmSync().audio_generate_noise_bed_f32('rain_soft', length, sampleRate, 13n),
+              );
+            } catch {
+              let last = 0;
+              for (let i = 0; i < length; i += 1) {
+                last = (last + 0.04 * (Math.random() * 2 - 1)) / 1.04;
+                channel[i] = last * 2.2;
+              }
+            }
+          } else {
+            let last = 0;
+            for (let i = 0; i < length; i += 1) {
+              last = (last + 0.04 * (Math.random() * 2 - 1)) / 1.04;
+              channel[i] = last * 2.2;
+            }
+          }
           const src = ctx.createBufferSource();
           src.buffer = buffer;
           src.loop = true;
@@ -731,7 +778,26 @@ export const StudyFocusBar = memo(function StudyFocusBar({
           const sampleRate = ctx.sampleRate;
           const length = sampleRate * 4;
           const buffer = ctx.createBuffer(1, length, sampleRate);
-          buffer.getChannelData(0).set(getWasmSync().audio_generate_noise_bed_f32('forest_breeze', length, sampleRate, 29n));
+          const channel = buffer.getChannelData(0);
+          if (isWasmMainReady()) {
+            try {
+              channel.set(
+                getWasmSync().audio_generate_noise_bed_f32('forest_breeze', length, sampleRate, 29n),
+              );
+            } catch {
+              let last = 0;
+              for (let i = 0; i < length; i += 1) {
+                last = (last + 0.025 * (Math.random() * 2 - 1)) / 1.025;
+                channel[i] = last * 1.9;
+              }
+            }
+          } else {
+            let last = 0;
+            for (let i = 0; i < length; i += 1) {
+              last = (last + 0.025 * (Math.random() * 2 - 1)) / 1.025;
+              channel[i] = last * 1.9;
+            }
+          }
           const src = ctx.createBufferSource();
           src.buffer = buffer;
           src.loop = true;
@@ -1090,6 +1156,16 @@ export const StudyFocusBar = memo(function StudyFocusBar({
       onToggleZen={onToggleZen}
       onSelectTrack={selectTrack}
       onVolumeChange={setVolume}
+      onLaunchStrictLockdown={(targetMode) => {
+        setExpanded(false);
+        const params = new URLSearchParams({
+          mode: targetMode,
+          minutes: String(focusMinutes),
+          autostart: '1',
+        });
+        if (goalTopic.trim()) params.set('goal', goalTopic.trim());
+        navigate(`/focus?${params.toString()}`);
+      }}
     />
   );
 

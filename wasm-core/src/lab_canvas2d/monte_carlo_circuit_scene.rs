@@ -37,6 +37,7 @@ fn binomial_pmf(n: usize, p: f64) -> Vec<f64> {
     let q = 1.0 - p;
     let mut val = q.powi(n as i32);
     out[0] = val;
+    #[allow(clippy::needless_range_loop)]
     for k in 1..=n {
         val *= ((n - k + 1) as f64 / (k as f64)) * (p / q);
         out[k] = val;

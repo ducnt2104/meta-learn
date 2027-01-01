@@ -23,14 +23,18 @@ import {
 } from '@/effects/beatSyncEngine';
 import {
   ensureAudioUnlocked,
+  playAlertSfx as triggerAlertSfx,
   playSfx as triggerSoundEngineSfx,
+  setAudioMixerSettings,
   setSoundMasterVolume,
   setSoundMuted as setEngineSoundMuted,
+  type AlertSfxEventName,
   type SfxEventName,
 } from '@/effects/soundEngine';
 import {
   youtubePlayerBridge,
   type YouTubePlayerStateSnapshot,
+  type YouTubeQueueItem,
 } from '@/components/audio/YouTubePlayerBridge';
 import { api, getAuthToken } from '@/lib/api';
 import {
@@ -130,11 +134,13 @@ export interface ResolvedAudioUriResult {
 }
 
 export interface AudioContextValue {
-  // Audio Mixer v2 — 5 independent channels + Voice channel
+  // Audio Mixer v2 + v8 4-Channel Core — Âm lượng tổng, Hiệu ứng, Cảnh báo kỷ luật, Nhạc nền + Môi trường & Giọng đọc
   masterVolume: number;
   masterMuted: boolean;
   bgmVolume: number;
   sfxVolume: number;
+  alertsVolume: number;
+  alertsMuted: boolean;
   ambientVolume: number;
   voiceVolume: number;
   pomodoroBellVolume: number;
@@ -149,6 +155,8 @@ export interface AudioContextValue {
   setMasterMuted: (muted: boolean) => void;
   setBgmVolume: (vol: number) => void;
   setSfxVolume: (vol: number) => void;
+  setAlertsVolume: (vol: number) => void;
+  setAlertsMuted: (muted: boolean) => void;
   setAmbientVolume: (vol: number) => void;
   setVoiceVolume: (vol: number) => void;
   setPomodoroBellVolume: (vol: number) => void;
@@ -161,6 +169,7 @@ export interface AudioContextValue {
   setAmbientLayerEnabled: (layer: AmbientLayerId, enabled: boolean) => void;
   setAmbientLayerVolume: (layer: AmbientLayerId, volume: number) => void;
   playPomodoroBell: (kind?: 'start' | 'end') => void;
+  playAlertSfx: (event: AlertSfxEventName) => void;
 
   // Audio Mixer Presets (save / load / delete)
   mixerPresets: AudioMixerPreset[];
@@ -168,9 +177,15 @@ export interface AudioContextValue {
   applyAudioPreset: (presetId: string) => boolean;
   deleteAudioPreset: (presetId: string) => void;
 
-  // YouTube IFrame Player Controls
+  // YouTube IFrame Player Controls & Focus Queue
   youtubeState: YouTubePlayerStateSnapshot;
+  youtubeQueue: YouTubeQueueItem[];
+  youtubeQueueIndex: number;
   playYouTubeUrl: (url: string, titleHint?: string) => Promise<{ ok: boolean; error?: string }>;
+  enqueueYouTubeUrl: (url: string, titleHint?: string) => { ok: boolean; item?: YouTubeQueueItem; error?: string };
+  removeYouTubeQueueItem: (id: string) => void;
+  playYouTubeQueueIndex: (index: number) => Promise<{ ok: boolean; error?: string }>;
+  clearYouTubeQueue: () => void;
   stopYouTube: () => void;
 
   // Global transport & active source
@@ -487,12 +502,28 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
-  // Sync SFX volume & mute to soundEngine (scaled by Master Volume)
+  // Sync 4-channel AudioFXEngine settings (master, sfx, alerts, music, mutedAll)
   useEffect(() => {
     const masterGain = prefs.masterMuted ? 0 : prefs.masterVolume;
     setSoundMasterVolume(prefs.sfxVolume * masterGain);
     setEngineSoundMuted(prefs.masterMuted || prefs.sfxMuted);
-  }, [prefs.masterVolume, prefs.masterMuted, prefs.sfxVolume, prefs.sfxMuted]);
+    setAudioMixerSettings({
+      masterVolume: prefs.masterVolume,
+      sfxVolume: prefs.sfxMuted ? 0 : prefs.sfxVolume,
+      alertsVolume: prefs.pomodoroBellMuted ? 0 : prefs.pomodoroBellVolume,
+      musicVolume: prefs.bgmMuted ? 0 : prefs.bgmVolume,
+      mutedAll: prefs.masterMuted,
+    });
+  }, [
+    prefs.masterVolume,
+    prefs.masterMuted,
+    prefs.sfxVolume,
+    prefs.sfxMuted,
+    prefs.pomodoroBellVolume,
+    prefs.pomodoroBellMuted,
+    prefs.bgmVolume,
+    prefs.bgmMuted,
+  ]);
 
   // Sync BGM, HTMLAudio & YouTube volume + mute (scaled by Master Volume)
   useEffect(() => {
@@ -673,6 +704,41 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [stopHtmlAudio],
   );
 
+  const enqueueYouTubeUrl = useCallback((rawUrl: string, titleHint?: string) => {
+    return youtubePlayerBridge.enqueueUrl(rawUrl, titleHint);
+  }, []);
+
+  const removeYouTubeQueueItem = useCallback((id: string) => {
+    youtubePlayerBridge.removeFromQueue(id);
+  }, []);
+
+  const playYouTubeQueueIndex = useCallback(
+    async (index: number): Promise<{ ok: boolean; error?: string }> => {
+      focusBgmEngine.stop(0.2);
+      stopHtmlAudio();
+      setErrorMessage(null);
+      setIsLoadingStream(true);
+      setPrefs((prev) => ({ ...prev, sourceMode: 'youtube' }));
+      const masterGain = prefsRef.current.masterMuted ? 0 : prefsRef.current.masterVolume;
+      youtubePlayerBridge.setVolume01(
+        prefsRef.current.bgmVolume * masterGain,
+        prefsRef.current.masterMuted || prefsRef.current.bgmMuted,
+      );
+      const res = await youtubePlayerBridge.playQueueIndex(index);
+      if (!res.ok) {
+        setIsLoadingStream(false);
+        setIsPlaying(false);
+        setErrorMessage(res.error || 'Không thể phát video YouTube này.');
+      }
+      return res;
+    },
+    [stopHtmlAudio],
+  );
+
+  const clearYouTubeQueue = useCallback(() => {
+    youtubePlayerBridge.clearQueue();
+  }, []);
+
   const stopYouTube = useCallback(() => {
     youtubePlayerBridge.pause();
     if (prefsRef.current.sourceMode === 'youtube') {
@@ -714,14 +780,14 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const playPomodoroBell = useCallback((kind: 'start' | 'end' = 'end') => {
     if (prefsRef.current.masterMuted || prefsRef.current.pomodoroBellMuted) return;
-    const effVol = clamp01(
-      prefsRef.current.pomodoroBellVolume * prefsRef.current.masterVolume,
-      0.7,
-    );
-    if (effVol <= 0.005) return;
-    triggerSoundEngineSfx(kind === 'start' ? 'pomodoro_start' : 'pomodoro_end', {
-      volume: effVol,
+    triggerAlertSfx(kind === 'start' ? 'focus_start' : 'focus_end', {
+      volume: prefsRef.current.pomodoroBellVolume,
     });
+  }, []);
+
+  const playAlertSfx = useCallback((event: AlertSfxEventName) => {
+    if (prefsRef.current.masterMuted || prefsRef.current.pomodoroBellMuted) return;
+    triggerAlertSfx(event, { volume: prefsRef.current.pomodoroBellVolume });
   }, []);
 
   const saveAudioPreset = useCallback((name: string) => {
@@ -1538,6 +1604,8 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       masterMuted: prefs.masterMuted,
       bgmVolume: prefs.bgmVolume,
       sfxVolume: prefs.sfxVolume,
+      alertsVolume: prefs.pomodoroBellVolume,
+      alertsMuted: prefs.pomodoroBellMuted,
       ambientVolume: prefs.ambientVolume,
       voiceVolume: prefs.voiceVolume,
       pomodoroBellVolume: prefs.pomodoroBellVolume,
@@ -1553,6 +1621,10 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setMasterMuted: (muted) => setPrefs((p) => ({ ...p, masterMuted: Boolean(muted) })),
       setBgmVolume: (vol) => setPrefs((p) => ({ ...p, bgmVolume: clamp01(vol, p.bgmVolume) })),
       setSfxVolume: (vol) => setPrefs((p) => ({ ...p, sfxVolume: clamp01(vol, p.sfxVolume) })),
+      setAlertsVolume: (vol) =>
+        setPrefs((p) => ({ ...p, pomodoroBellVolume: clamp01(vol, p.pomodoroBellVolume) })),
+      setAlertsMuted: (muted) =>
+        setPrefs((p) => ({ ...p, pomodoroBellMuted: Boolean(muted) })),
       setAmbientVolume: (vol) =>
         setPrefs((p) => ({ ...p, ambientVolume: clamp01(vol, p.ambientVolume) })),
       setVoiceVolume: (vol) => setPrefs((p) => ({ ...p, voiceVolume: clamp01(vol, p.voiceVolume) })),
@@ -1571,12 +1643,19 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setAmbientLayerEnabled,
       setAmbientLayerVolume,
       playPomodoroBell,
+      playAlertSfx,
       mixerPresets: prefs.mixerPresets,
       saveAudioPreset,
       applyAudioPreset,
       deleteAudioPreset,
       youtubeState,
+      youtubeQueue: youtubeState.queue,
+      youtubeQueueIndex: youtubeState.queueIndex,
       playYouTubeUrl,
+      enqueueYouTubeUrl,
+      removeYouTubeQueueItem,
+      playYouTubeQueueIndex,
+      clearYouTubeQueue,
       stopYouTube,
       sourceMode: prefs.sourceMode,
       isPlaying,
@@ -1640,11 +1719,16 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setAmbientLayerEnabled,
       setAmbientLayerVolume,
       playPomodoroBell,
+      playAlertSfx,
       saveAudioPreset,
       applyAudioPreset,
       deleteAudioPreset,
       youtubeState,
       playYouTubeUrl,
+      enqueueYouTubeUrl,
+      removeYouTubeQueueItem,
+      playYouTubeQueueIndex,
+      clearYouTubeQueue,
       stopYouTube,
       playBgm,
       pauseAudio,

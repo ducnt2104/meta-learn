@@ -17,6 +17,7 @@ const AUDIT_FLUSH_INTERVAL_SECS: u64 = 2;
 const AUDIT_MAX_BATCH_SIZE: usize = 64;
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum AuditBatchEvent {
     AdminAudit(AdminAuditLogDoc),
     TelemetrySample(Document),

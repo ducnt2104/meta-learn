@@ -18,6 +18,13 @@ import { useToast } from '@/contexts/ToastContext';
 import { CategoryPreviewRenderer } from '@/effects/CategoryPreviewRenderer';
 import { UserAvatarWithFrame } from '@/effects/AvatarRenderer';
 import {
+  getTierBadgeClasses,
+  getTierFeatureBulletsVi,
+  getTierMotifLabelVi,
+  resolveTierVisualSpec,
+  resolveTranscendentMotif,
+} from '@/effects/tierEvolutionEngine';
+import {
   computeCumulativeUpgradeCostV7,
   getTierDisplayMetaV7,
   V7_MAX_TIER,
@@ -76,14 +83,27 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
 
   const safeCurTier = Math.max(1, Math.min(V7_MAX_TIER, Math.floor(currentTier || 1)));
   const [targetTier, setTargetTier] = useState<number>(Math.min(V7_MAX_TIER, safeCurTier + 1));
+  const [previewTier, setPreviewTier] = useState<number>(Math.min(V7_MAX_TIER, safeCurTier + 1));
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
-      setTargetTier(Math.min(V7_MAX_TIER, safeCurTier + 1));
+      const next = Math.min(V7_MAX_TIER, safeCurTier + 1);
+      setTargetTier(next);
+      setPreviewTier(next);
       setBusy(false);
     }
   }, [open, safeCurTier, itemId]);
+
+  const previewTierSpec = useMemo(
+    () => resolveTierVisualSpec(itemId, previewTier),
+    [itemId, previewTier],
+  );
+  const previewBullets = useMemo(() => getTierFeatureBulletsVi(previewTier), [previewTier]);
+  const previewMotif = useMemo(
+    () => resolveTranscendentMotif({ id: itemId, name: itemName, category: resolvedCategory }),
+    [itemId, itemName, resolvedCategory],
+  );
 
   const userMlc = wallet.balance ?? 0;
   const userMld = wallet.mld_balance ?? wallet.mlg_balance ?? 0;
@@ -114,8 +134,8 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
     selectableTiers.push(t);
   }
 
-  const curMeta = getTierDisplayMetaV7(safeCurTier);
   const tgtMeta = getTierDisplayMetaV7(targetTier);
+  void tgtMeta;
 
   const handleConfirm = async () => {
     const cleanItemId = (itemId || '').trim();
@@ -192,8 +212,8 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
               <div className="space-y-2.5 rounded-2xl border border-line bg-surface-muted/40 p-3.5">
                 <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
                   <div className="flex flex-col items-center gap-2 rounded-xl border border-line/80 bg-surface p-2.5">
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${curMeta.badgeClass}`}>
-                      Trước · Bậc {safeCurTier}
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${getTierBadgeClasses(safeCurTier)}`}>
+                      Bậc hiện tại · Bậc {safeCurTier}
                     </span>
                     {resolvedCategory === 'avatar_frames' ? (
                       <div className="flex h-24 items-center justify-center">
@@ -227,13 +247,13 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                   <div className="flex flex-col items-center justify-center gap-1 text-fuchsia-500">
                     <ArrowRight className="h-5 w-5" />
                     <span className="font-mono text-[10px] font-extrabold">
-                      +{targetTier - safeCurTier}
+                      {previewTier > safeCurTier ? `+${previewTier - safeCurTier}` : `Bậc ${previewTier}`}
                     </span>
                   </div>
 
                   <div className="flex flex-col items-center gap-2 rounded-xl border border-fuchsia-500/45 bg-surface p-2.5 shadow-sm">
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${tgtMeta.badgeClass}`}>
-                      Sau · Bậc {targetTier}
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${getTierBadgeClasses(previewTier)}`}>
+                      {previewTier === targetTier ? 'Bậc mục tiêu' : 'Xem trước'} · {previewTierSpec.shortLabel}
                     </span>
                     {resolvedCategory === 'avatar_frames' ? (
                       <div className="flex h-24 items-center justify-center">
@@ -241,7 +261,7 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                           avatarId={wallet.equipped.avatar}
                           customAvatarUrl={wallet.equipped.custom_avatar_url}
                           frameId={itemId}
-                          frameTier={targetTier}
+                          frameTier={previewTier}
                           name={user?.full_name || user?.username || itemName}
                           size={68}
                           showFrame
@@ -254,7 +274,7 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                           name={itemName}
                           category={resolvedCategory}
                           colors={colors}
-                          tier={targetTier}
+                          tier={previewTier}
                           active
                           currentUserAvatarId={wallet.equipped.avatar}
                           currentUserCustomAvatarUrl={wallet.equipped.custom_avatar_url}
@@ -265,13 +285,68 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                   </div>
                 </div>
 
-                {TIER_VISUAL_UNLOCKS_VI[targetTier] && (
-                  <p className="rounded-lg border border-fuchsia-500/20 bg-fuchsia-500/5 px-2.5 py-1.5 text-[11px] text-ink-secondary">
-                    <strong className="text-fuchsia-700 dark:text-fuchsia-300">
-                      {TIER_VISUAL_UNLOCKS_VI[targetTier].title}:
-                    </strong>{' '}
-                    {TIER_VISUAL_UNLOCKS_VI[targetTier].summary}
-                  </p>
+                {/* Interactive Tier 1 -> 7 Preview Slider */}
+                <div className="space-y-1.5 rounded-xl border border-line/70 bg-surface p-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <label htmlFor="tier-preview-slider" className="font-bold text-ink">
+                      Thanh trượt xem trước Bậc 1 → Bậc 7
+                    </label>
+                    <span className="font-mono font-extrabold text-fuchsia-600 dark:text-fuchsia-300">
+                      {previewTierSpec.badgeText}
+                    </span>
+                  </div>
+                  <input
+                    id="tier-preview-slider"
+                    type="range"
+                    min={1}
+                    max={V7_MAX_TIER}
+                    step={1}
+                    value={previewTier}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setPreviewTier(next);
+                      if (next > safeCurTier) setTargetTier(next);
+                    }}
+                    className="h-2 w-full cursor-pointer accent-fuchsia-600"
+                  />
+                  <div className="flex justify-between font-mono text-[10px] text-ink-muted">
+                    {[1, 2, 3, 4, 5, 6, 7].map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => {
+                          setPreviewTier(t);
+                          if (t > safeCurTier) setTargetTier(t);
+                        }}
+                        className={`rounded px-1 ${
+                          previewTier === t ? 'font-extrabold text-fuchsia-600 dark:text-fuchsia-300' : ''
+                        }`}
+                      >
+                        B{t}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {TIER_VISUAL_UNLOCKS_VI[previewTier] && (
+                  <div className="space-y-1 rounded-lg border border-fuchsia-500/20 bg-fuchsia-500/5 px-2.5 py-2 text-[11px] text-ink-secondary">
+                    <p>
+                      <strong className="text-fuchsia-700 dark:text-fuchsia-300">
+                        {TIER_VISUAL_UNLOCKS_VI[previewTier].title}:
+                      </strong>{' '}
+                      {TIER_VISUAL_UNLOCKS_VI[previewTier].summary}
+                    </p>
+                    {previewTierSpec.hasTranscendentMotif && (
+                      <p className="font-semibold text-amber-600 dark:text-amber-300">
+                        ✦ Ấn ký Siêu Việt mở khóa: {getTierMotifLabelVi(previewMotif)}
+                      </p>
+                    )}
+                    <ul className="list-inside list-disc space-y-0.5 text-[10.5px] text-ink-muted">
+                      {previewBullets.map((b, i) => (
+                        <li key={i}>{b}</li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
               </div>
 
@@ -280,7 +355,10 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                   <label className="text-xs font-bold text-ink">Chọn bậc mục tiêu</label>
                   <button
                     type="button"
-                    onClick={() => setTargetTier(V7_MAX_TIER)}
+                    onClick={() => {
+                      setTargetTier(V7_MAX_TIER);
+                      setPreviewTier(V7_MAX_TIER);
+                    }}
                     className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
                   >
                     <Zap className="h-3.5 w-3.5" /> Nâng tối đa Bậc 7
@@ -294,7 +372,10 @@ export const DirectUpgradeModal: React.FC<DirectUpgradeModalProps> = ({
                       <button
                         key={t}
                         type="button"
-                        onClick={() => setTargetTier(t)}
+                        onClick={() => {
+                          setTargetTier(t);
+                          setPreviewTier(t);
+                        }}
                         className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl border px-2 py-1.5 text-center transition-all ${
                           active
                             ? 'border-fuchsia-500 bg-fuchsia-600 text-white shadow-sm'

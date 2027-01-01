@@ -107,12 +107,12 @@ export function LearnSectionTabs({ rightSlot }: LearnSectionTabsProps) {
   ];
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3">
-      {/* Primary 4 Learning Modes */}
-      <div className="relative min-w-0 max-w-full flex-1">
+    <div className="flex min-w-0 max-w-full flex-col gap-2.5 border-b border-line pb-3 md:flex-row md:items-center md:justify-between">
+      {/* Primary 4 Learning Modes — dedicated full-width horizontal scroll rail on mobile so labels NEVER squash */}
+      <div className="relative w-full min-w-0 max-w-full md:w-auto md:flex-1">
         <nav
           aria-label="4 chế độ học tập"
-          className="no-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border border-line bg-surface-muted/60 p-1 text-xs font-semibold sm:flex-wrap"
+          className="no-scrollbar flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto whitespace-nowrap snap-x snap-mandatory rounded-2xl border border-line bg-surface-muted/60 p-1 text-xs font-semibold md:w-fit md:flex-wrap"
         >
           {modeTabs.map((t) => {
             const Icon = t.icon;
@@ -123,7 +123,7 @@ export function LearnSectionTabs({ rightSlot }: LearnSectionTabsProps) {
                 onPointerEnter={() => prefetchRoute(t.to.split('?')[0])}
                 onTouchStart={() => prefetchRoute(t.to.split('?')[0])}
                 onFocus={() => prefetchRoute(t.to.split('?')[0])}
-                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 transition-colors md:min-h-[36px] ${
+                className={`inline-flex min-h-[44px] shrink-0 snap-start items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 transition-colors md:min-h-[36px] ${
                   t.active
                     ? 'bg-accent-600 text-white shadow-sm'
                     : 'text-ink-secondary hover:bg-surface hover:text-ink'
@@ -138,12 +138,12 @@ export function LearnSectionTabs({ rightSlot }: LearnSectionTabsProps) {
         </nav>
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-1 right-1 w-5 rounded-r-xl bg-gradient-to-l from-surface-muted to-transparent sm:hidden"
+          className="pointer-events-none absolute inset-y-1 right-1 w-6 rounded-r-xl bg-gradient-to-l from-surface-muted to-transparent md:hidden"
         />
       </div>
 
-      {/* Compact Secondary Learning Tools (Virtual Labs + Lesson Studio + Optional Right Slot) */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      {/* Compact Secondary Learning Tools (cleanly below primary mode rail on mobile, right-aligned on desktop) */}
+      <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 md:w-auto md:shrink-0">
         {utilityLinks
           .filter((item) => !item.hidden)
           .map((item) => {
@@ -155,7 +155,7 @@ export function LearnSectionTabs({ rightSlot }: LearnSectionTabsProps) {
                 onPointerEnter={() => prefetchRoute(item.to)}
                 onTouchStart={() => prefetchRoute(item.to)}
                 onFocus={() => prefetchRoute(item.to)}
-                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors md:min-h-[36px] ${
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition-colors md:min-h-[36px] ${
                   item.active
                     ? 'border-accent-600 bg-accent-600 text-white shadow-sm'
                     : 'border-line bg-surface text-ink-secondary hover:border-line-strong hover:text-ink'

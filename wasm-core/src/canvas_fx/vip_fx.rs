@@ -149,7 +149,7 @@ pub fn vip_fx_step_particles_f32_impl(
                     2 => pack_rgb(168, 85, 247),
                     _ => if tier_c >= 4 { pack_rgb(254, 240, 138) } else { pack_rgb(45, 212, 191) },
                 };
-                let shp = if tier_c >= 3 && idx % 5 == 0 {
+                let shp = if tier_c >= 3 && idx.is_multiple_of(5) {
                     SHAPE_STAR
                 } else {
                     SHAPE_RIBBON_SEG
@@ -162,10 +162,10 @@ pub fn vip_fx_step_particles_f32_impl(
                 // Concentric Keplerian orbital rings + coronal flare ejections
                 let ring = (idx % 3) as f32;
                 let radius = 0.14 + ring * 0.11 + u2 * 0.05;
-                let angular_vel = (0.55 - ring * 0.12) * if idx % 2 == 0 { 1.0 } else { -0.8 };
+                let angular_vel = (0.55 - ring * 0.12) * if idx.is_multiple_of(2) { 1.0 } else { -0.8 };
                 let angle = u0 * TAU + t * angular_vel;
                 let tilt_y = 0.58 + ring * 0.12;
-                let flare = if idx % 6 == 0 {
+                let flare = if idx.is_multiple_of(6) {
                     1.0 + 0.22 * (t * 2.3 + u1 * TAU).sin().abs()
                 } else {
                     1.0
@@ -177,9 +177,9 @@ pub fn vip_fx_step_particles_f32_impl(
                     1 => pack_rgb(245, 158, 11),
                     _ => if tier_c >= 4 { pack_rgb(255, 255, 255) } else { pack_rgb(234, 88, 12) },
                 };
-                let shp = if idx % 7 == 0 {
+                let shp = if idx.is_multiple_of(7) {
                     SHAPE_RING
-                } else if idx % 3 == 0 {
+                } else if idx.is_multiple_of(3) {
                     SHAPE_STAR
                 } else {
                     SHAPE_DOT
@@ -193,7 +193,7 @@ pub fn vip_fx_step_particles_f32_impl(
                 let speed = 0.16 + u2 * 0.22;
                 let life = (u1 + t * speed).fract();
                 let by = 1.0 - life;
-                let wing_side = if idx % 2 == 0 { 1.0 } else { -1.0 };
+                let wing_side = if idx.is_multiple_of(2) { 1.0 } else { -1.0 };
                 let wing_spread = (1.0 - by) * 0.36 * wing_side;
                 let curl = (life * TAU * 2.0 + u0 * TAU).sin() * 0.06;
                 let bx = (0.5 + wing_spread * (0.35 + u0 * 0.75) + curl).clamp(0.02, 0.98);
@@ -203,9 +203,9 @@ pub fn vip_fx_step_particles_f32_impl(
                     2 => pack_rgb(239, 68, 68),
                     _ => if tier_c >= 3 { pack_rgb(255, 255, 255) } else { pack_rgb(251, 146, 60) },
                 };
-                let shp = if idx % 4 == 0 {
+                let shp = if idx.is_multiple_of(4) {
                     SHAPE_FEATHER
-                } else if idx % 3 == 0 {
+                } else if idx.is_multiple_of(3) {
                     SHAPE_PETAL
                 } else {
                     SHAPE_RIBBON_SEG
@@ -229,9 +229,9 @@ pub fn vip_fx_step_particles_f32_impl(
                     2 => pack_rgb(236, 72, 153),
                     _ => pack_rgb(255, 255, 255),
                 };
-                let shp = if idx % 5 == 0 {
+                let shp = if idx.is_multiple_of(5) {
                     SHAPE_HEX
-                } else if tier_c >= 3 && idx % 3 == 0 {
+                } else if tier_c >= 3 && idx.is_multiple_of(3) {
                     SHAPE_STAR
                 } else {
                     SHAPE_DOT
@@ -256,7 +256,7 @@ pub fn vip_fx_step_particles_f32_impl(
                     3 => pack_rgb(244, 114, 182),
                     _ => pack_rgb(254, 240, 138),
                 };
-                let shp = if idx % 3 == 0 {
+                let shp = if idx.is_multiple_of(3) {
                     SHAPE_STAR
                 } else {
                     SHAPE_CRYSTAL

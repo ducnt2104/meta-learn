@@ -214,11 +214,11 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = React.mem
               badgeLabel={ENGINE_LABELS[item.engine]}
               onPlayAudioSample={isAudio && onPlayAudio ? () => onPlayAudio(item) : undefined}
             />
-            {!owned && (item.price > 0 || (item.price_mld && item.price_mld > 0)) && (
+            {!owned && (item.price > 0 || Number(item.price_mld) > 0) ? (
               <span className="pointer-events-none absolute right-2 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white">
                 <Lock className="h-3 w-3" />
               </span>
-            )}
+            ) : null}
           </div>
 
           <div>
@@ -232,7 +232,7 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = React.mem
         </div>
 
         <div className="relative z-10 mt-3 space-y-1.5">
-          <div className="flex items-center gap-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
             {isAudio && onPlayAudio ? (
               <button
                 type="button"
@@ -246,7 +246,7 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = React.mem
               <button
                 type="button"
                 onClick={() => onPreview(item)}
-                className={`inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-semibold transition-colors ${
+                className={`inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border px-2 text-[11px] font-semibold transition-colors ${
                   isPreviewing
                     ? 'border-accent-500 bg-accent-600/15 text-accent-600'
                     : 'border-line bg-surface-muted/70 text-ink-secondary hover:bg-surface-muted hover:text-ink'
@@ -254,12 +254,12 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = React.mem
               >
                 {isPreviewing ? (
                   <>
-                    <EyeOff className="h-3.5 w-3.5" />
+                    <EyeOff className="h-3.5 w-3.5 shrink-0" />
                     <span>Đang thử</span>
                   </>
                 ) : (
                   <>
-                    <Eye className="h-3.5 w-3.5" />
+                    <Eye className="h-3.5 w-3.5 shrink-0" />
                     <span>Xem thử</span>
                   </>
                 )}
@@ -267,42 +267,49 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = React.mem
             )}
 
             {equipped ? (
-              <span className="inline-flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2.5 text-xs font-bold text-status-success">
-                <Check className="h-3.5 w-3.5" />
-                Đang dùng
+              <span className="inline-flex min-h-[38px] min-w-0 flex-1 items-center justify-center gap-1 rounded-xl border border-status-success/35 bg-status-success/10 px-2 text-xs font-bold text-status-success">
+                <Check className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Đang dùng</span>
               </span>
             ) : owned ? (
               <button
                 type="button"
                 onClick={() => onEquip(item)}
-                className="btn-secondary min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold"
+                className="btn-secondary min-h-[38px] min-w-0 flex-1 px-2 py-1.5 text-xs font-semibold"
               >
-                Trang bị
+                <span className="truncate">Trang bị</span>
               </button>
             ) : (
               <button
                 type="button"
                 disabled={isSoldOut}
                 onClick={() => onBuy(item)}
-                className="btn-accent min-h-[38px] flex-1 px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                title={
+                  Number(item.price_mld) > 0
+                    ? item.price > 0
+                      ? `${formatNumber(item.price)} MLC + ${formatNumber(Number(item.price_mld))} MLD`
+                      : `${formatNumber(Number(item.price_mld))} MLD`
+                    : `${formatNumber(item.price)} MLC`
+                }
+                className="btn-accent min-h-[38px] min-w-0 flex-1 overflow-hidden px-2 py-1.5 text-[11px] font-semibold disabled:opacity-50"
               >
                 {isSoldOut ? (
-                  <span>Đã hết bản</span>
-                ) : item.price_mld && item.price_mld > 0 ? (
+                  <span className="truncate">Đã hết bản</span>
+                ) : Number(item.price_mld) > 0 ? (
                   <>
                     <Gem className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate tabular-nums">
                       {item.price > 0
-                        ? `${formatNumber(item.price)} MLC + ${formatNumber(item.price_mld)} MLD`
-                        : `${formatNumber(item.price_mld)} MLD`}
+                        ? `${formatNumber(item.price)} + ${formatNumber(Number(item.price_mld))} MLD`
+                        : `${formatNumber(Number(item.price_mld))} MLD`}
                     </span>
                   </>
                 ) : item.price === 0 ? (
-                  <span>Nhận miễn phí</span>
+                  <span className="truncate">Nhận miễn phí</span>
                 ) : (
                   <>
                     <Coins className="h-3.5 w-3.5 shrink-0" />
-                    <span className="tabular-nums">{formatNumber(item.price)} MLC</span>
+                    <span className="truncate tabular-nums">{formatNumber(item.price)} MLC</span>
                   </>
                 )}
               </button>

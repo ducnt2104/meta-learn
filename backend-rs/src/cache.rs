@@ -605,6 +605,8 @@ pub struct AppCache {
     pub lab_progress_swr: Cache<String, SwrValue<serde_json::Value>>,
     /// Per-teacher SWR stats cache (soft 60s, hard 300s) cutting `GET /api/teacher/stats` to <2ms!
     pub teacher_stats_swr: Cache<String, SwrValue<serde_json::Value>>,
+    /// Per-user AI Mastery Roadmap v8 list cache (invalidated on writes).
+    pub roadmaps_v8_cache: Cache<String, serde_json::Value>,
     /// Idempotent Submit response JSON cache keyed by `attempt_id` (2 MB cap, TTL 10 min).
     pub submit_idempotency: Cache<String, Arc<Bytes>>,
     /// Freshly submitted Submission cache keyed by `submission_id` (2 MB cap, TTL 5 min) for instant review.
@@ -801,6 +803,10 @@ impl AppCache {
             teacher_stats_swr: Cache::builder()
                 .max_capacity(512)
                 .time_to_live(Duration::from_secs(360))
+                .build(),
+            roadmaps_v8_cache: Cache::builder()
+                .max_capacity(512)
+                .time_to_live(Duration::from_secs(180))
                 .build(),
             submit_idempotency: Cache::builder()
                 .max_capacity(SUBMIT_IDEMP_CAP)
@@ -1614,12 +1620,20 @@ impl AppCache {
         self.swr_refreshing.remove(&format!("swr:bootstrap_user:{uid}"));
     }
 
+    pub async fn invalidate_user_roadmaps(&self, user_id: &str) {
+        let uid = user_id.trim();
+        if !uid.is_empty() {
+            self.roadmaps_v8_cache.invalidate(uid).await;
+        }
+    }
+
     pub async fn invalidate_user(&self, user_id: &str) {
         let uid = user_id.trim();
         self.user_sessions.invalidate(uid).await;
         self.user_chat_mutes.invalidate(uid).await;
         self.user_exam_bookmarks.invalidate(uid).await;
         self.wallet_hot_cache.invalidate(uid).await;
+        self.roadmaps_v8_cache.invalidate(uid).await;
         self.invalidate_user_bootstrap(uid).await;
         self.invalidate_user_profile(uid).await;
         self.invalidate_user_quests(uid).await;

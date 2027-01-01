@@ -18,55 +18,29 @@ import type { Rarity } from '@/catalog/types';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { useToast } from '@/contexts/ToastContext';
+import { ChestRevealModal, type ChestRewardEntry } from '@/effects/ChestRevealModal';
 import { dispatchTaskEffect } from '@/effects/canvasEngine';
+import { playSfx } from '@/effects/soundEngine';
 import { api } from '@/lib/api';
+import { buyMysteryChestV7, openMysteryChestV7 } from '@/lib/apiV7ShopSocial';
 import { formatNumber } from '@/lib/format';
+import { UNIFIED_MYSTERY_CHESTS, type UnifiedChestSpec } from '@/types/v8';
 
-const PITY_STORAGE_KEY = 'metalearn_mystery_pity_v3';
+const PITY_STORAGE_KEY = 'metalearn_mystery_pity_v8';
 
-export interface MysteryBoxTier {
-  id: 'standard' | 'epic' | 'mythic';
-  name: string;
-  description: string;
+export interface MysteryBoxTier extends UnifiedChestSpec {
+  /** Backward-compatible numeric price alias (`price_mlc` or `price_mld`) for legacy tests/helpers. */
   price: number;
+  /** Backward-compatible alias for `pity_threshold`. */
   pityThreshold: number;
-  guaranteedRarity: Rarity;
-  accent: string;
-  rates: string;
 }
 
-export const MYSTERY_BOX_TIERS: MysteryBoxTier[] = [
-  {
-    id: 'standard',
-    name: 'Rương Tri Thức',
-    description: 'Cơ hội nhận danh hiệu, huy hiệu, khung chat, nhãn dán và hiệu ứng tương tác.',
-    price: 150,
-    pityThreshold: 10,
-    guaranteedRarity: 'epic',
-    accent: '#0EA5E9',
-    rates: 'Phổ thông 55% · Hiếm 30% · Sử thi 12% · Huyền thoại 3%',
-  },
-  {
-    id: 'epic',
-    name: 'Rương Tinh Vân',
-    description: 'Tập trung vật phẩm Hiếm trở lên cùng cơ hội mở khóa thú cưng và nền động.',
-    price: 380,
-    pityThreshold: 8,
-    guaranteedRarity: 'legendary',
-    accent: '#A855F7',
-    rates: 'Hiếm 48% · Sử thi 34% · Huyền thoại 14% · Thần thoại 4%',
-  },
-  {
-    id: 'mythic',
-    name: 'Rương Thần Thoại',
-    description: 'Bộ sưu tập đỉnh cao với tỷ lệ Huyền thoại & Thần thoại vượt trội.',
-    price: 780,
-    pityThreshold: 5,
-    guaranteedRarity: 'mythic',
-    accent: '#EC4899',
-    rates: 'Sử thi 45% · Huyền thoại 38% · Thần thoại 17%',
-  },
-];
+/** Single Source of Truth — mirrors the 5 canonical chests from `@/types/v8` & Rust Backend. */
+export const MYSTERY_BOX_TIERS: readonly MysteryBoxTier[] = UNIFIED_MYSTERY_CHESTS.map((chest) => ({
+  ...chest,
+  price: chest.price_mlc > 0 ? chest.price_mlc : chest.price_mld,
+  pityThreshold: chest.pity_threshold,
+}));
 
 export interface UtilityOffer {
   id: 'streak_freeze' | 'double_mlc_24h' | 'ai_pro_pack' | 'extra_playlist_slots' | 'arena_ticket';
@@ -129,7 +103,13 @@ function loadPityMap(): Record<string, number> {
   } catch {
     // ignore
   }
-  return { standard: 0, epic: 0, mythic: 0 };
+  return {
+    chest_tri_thuc: 0,
+    chest_tinh_van: 0,
+    chest_than_thoai: 0,
+    chest_doc_ban: 0,
+    chest_su_kien_mua: 0,
+  };
 }
 
 export interface ShopExtrasPanelProps {
@@ -137,7 +117,7 @@ export interface ShopExtrasPanelProps {
 }
 
 export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
-  const { wallet, isOwned, refreshWallet } = useEconomy();
+  const { wallet, isOwned, getItemQuantity, applyWalletReconciliation, refreshWallet } = useEconomy();
   const audio = useAudioOptional();
   const toast = useToast();
 
@@ -149,6 +129,11 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
     rarity: Rarity;
     duplicateRefundMlc?: number;
   } | null>(null);
+  const [revealState, setRevealState] = useState<{
+    open: boolean;
+    chestName: string;
+    rewards: ChestRewardEntry[];
+  }>({ open: false, chestName: '', rewards: [] });
 
   const [buyingUtility, setBuyingUtility] = useState<string | null>(null);
   const [giftcode, setGiftcode] = useState('');
@@ -166,51 +151,80 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
     }
   };
 
-  const handleOpenMysteryBox = async (tier: MysteryBoxTier) => {
+  const handleOpenMysteryBox = async (chest: UnifiedChestSpec) => {
     if (openingTier) return;
-    if (wallet.balance < tier.price) {
-      toast.error(`Cần ${formatNumber(tier.price)} MLC để mở ${tier.name}.`);
-      return;
+    const ownedQty = getItemQuantity(chest.id);
+    const userMld = wallet.mld_balance ?? wallet.mlg_balance ?? 0;
+    if (ownedQty <= 0) {
+      if (chest.price_mlc > 0 && wallet.balance < chest.price_mlc) {
+        toast.error(`Cần ${formatNumber(chest.price_mlc)} MLC để mở ${chest.name}.`);
+        return;
+      }
+      if (chest.price_mld > 0 && userMld < chest.price_mld) {
+        toast.error(`Cần ${formatNumber(chest.price_mld)} MLD để mở ${chest.name}.`);
+        return;
+      }
     }
 
-    setOpeningTier(tier.id);
+    setOpeningTier(chest.id);
     setLastDrop(null);
     try {
-      const res = await api.post<{
-        item_id?: string;
-        item_name?: string;
-        rarity?: Rarity;
-        pity_count?: number;
-        duplicate_refund_mlc?: number;
-        reward?: { item_id?: string; name?: string; rarity?: Rarity };
-      }>('/api/economy/mystery-box', { tier: tier.id, box_id: tier.id });
+      if (ownedQty <= 0) {
+        const buyRes = await buyMysteryChestV7(chest.id, 1);
+        applyWalletReconciliation(buyRes);
+      }
+      const openRes = await openMysteryChestV7(chest.id, 1);
+      applyWalletReconciliation(openRes);
 
-      const itemId = res.item_id || res.reward?.item_id || '';
+      const firstReward = openRes.rewards?.[0];
+      const itemId = firstReward?.item_id || '';
       const catalogItem = getAnyCatalogItemById(itemId);
-      const rarity: Rarity = res.rarity || res.reward?.rarity || catalogItem?.rarity || 'rare';
-      const itemName = res.item_name || res.reward?.name || catalogItem?.name || 'Phần thưởng đặc biệt';
+      const rarity: Rarity = (firstReward?.rarity as Rarity) || catalogItem?.rarity || chest.rarity;
+      const itemName = firstReward?.name || catalogItem?.name || 'Phần thưởng đặc biệt';
+      const dupRefund = Number(firstReward?.duplicate_refund_mlc ?? firstReward?.mlc ?? 0);
 
       setLastDrop({
         itemId,
         itemName,
         rarity,
-        duplicateRefundMlc: res.duplicate_refund_mlc,
+        duplicateRefundMlc: firstReward?.is_duplicate ? dupRefund : 0,
+      });
+
+      const mappedRewards: ChestRewardEntry[] = (openRes.rewards || []).map((r) => ({
+        item_id: r.item_id,
+        name: r.name,
+        rarity: r.rarity || chest.rarity,
+        quantity: r.quantity ?? 1,
+        mlc: r.mlc ?? r.duplicate_refund_mlc,
+        mld: r.mld,
+      }));
+      setRevealState({
+        open: true,
+        chestName: openRes.chest_name || chest.name,
+        rewards:
+          mappedRewards.length > 0
+            ? mappedRewards
+            : [{ item_id: itemId, name: itemName, rarity, quantity: 1 }],
       });
 
       const nextPity =
-        typeof res.pity_count === 'number'
-          ? res.pity_count
-          : rarity === tier.guaranteedRarity || rarity === 'mythic'
+        typeof openRes.pity_count === 'number'
+          ? openRes.pity_count
+          : rarity === chest.guaranteed_rarity || rarity === 'supreme' || rarity === 'mythic'
           ? 0
-          : (pityMap[tier.id] || 0) + 1;
-      savePity({ ...pityMap, [tier.id]: nextPity });
+          : (pityMap[chest.id] || 0) + 1;
+      savePity({ ...pityMap, [chest.id]: nextPity });
 
+      playSfx(
+        rarity === 'supreme' || rarity === 'mythic' || rarity === 'legendary'
+          ? 'unlock_s_ss_sss'
+          : 'chest_unlock',
+      );
       audio?.playSfx(rarity === 'mythic' || rarity === 'legendary' ? 'levelup' : 'gift');
       dispatchTaskEffect();
       await refreshWallet();
       toast.success(`Chúc mừng! Bạn mở được "${itemName}"!`);
     } catch (err) {
-      // Surface real server error if balance/auth failed; otherwise inform cleanly
       const msg = err instanceof Error ? err.message : 'Chưa thể mở rương lúc này. Vui lòng đăng nhập và thử lại.';
       toast.error(msg);
     } finally {
@@ -287,16 +301,16 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
               <PackageOpen className="h-5 w-5" />
             </span>
             <div>
-              <h3 className="text-sm font-bold text-ink">Rương Kho Báu & Bảo Hiểm Pity</h3>
+              <h3 className="text-sm font-bold text-ink">Rương Kho Báu & Bảo Hiểm Trúng Hiếm</h3>
               <p className="text-xs text-ink-muted">
-                Tích lũy điểm bảo hiểm mỗi lần mở — đảm bảo nhận vật phẩm bậc cao khi đạt mốc. Vật phẩm trùng hoàn lại MLC.
+                Tích lũy điểm Bảo hiểm trúng hiếm mỗi lần mở — đảm bảo nhận vật phẩm bậc cao khi đạt mốc. Vật phẩm trùng tự động hoàn lại MLC.
               </p>
             </div>
           </div>
           <span className="badge-neutral text-xs">Đã sưu tầm: {ownedCatalogCount} vật phẩm trả phí</span>
         </div>
 
-        {lastDrop && (
+        {lastDrop ? (
           <div
             key={`${lastDrop.itemId}_${Date.now()}`}
             className="ml-mystery-reveal-3d card relative overflow-hidden border-2 p-5"
@@ -326,35 +340,46 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
                     Vừa mở khóa · {RARITY_META[lastDrop.rarity].label}
                   </p>
                   <p className="text-base font-extrabold text-ink">{lastDrop.itemName}</p>
-                  {lastDrop.duplicateRefundMlc && lastDrop.duplicateRefundMlc > 0 && (
+                  {Number(lastDrop.duplicateRefundMlc) > 0 ? (
                     <p className="text-xs text-ink-secondary">
-                      Vật phẩm đã sở hữu — đã hoàn lại +{lastDrop.duplicateRefundMlc} MLC vào ví.
+                      Vật phẩm đã sở hữu — đã hoàn lại +{formatNumber(Number(lastDrop.duplicateRefundMlc))} MLC vào ví.
                     </p>
-                  )}
+                  ) : null}
                 </div>
               </div>
               <CheckCircle2 className="h-6 w-6 text-status-success" />
             </div>
           </div>
-        )}
+        ) : null}
 
-        <div className="grid gap-4 md:grid-cols-3">
-          {MYSTERY_BOX_TIERS.map((tier) => {
-            const pity = pityMap[tier.id] || 0;
-            const pityPct = Math.min(100, Math.round((pity / tier.pityThreshold) * 100));
-            const guaranteeMeta = RARITY_META[tier.guaranteedRarity];
-            const isOpening = openingTier === tier.id;
+        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+          {UNIFIED_MYSTERY_CHESTS.map((chest) => {
+            const ownedQty = getItemQuantity(chest.id);
+            const pity = pityMap[chest.id] || 0;
+            const pityPct = Math.min(100, Math.round((pity / chest.pity_threshold) * 100));
+            const guaranteeMeta = RARITY_META[chest.guaranteed_rarity];
+            const accent = chest.colors[1];
+            const isOpening = openingTier === chest.id;
+            const priceLabel =
+              ownedQty > 0
+                ? `Mở từ Kho đồ (còn x${ownedQty})`
+                : [
+                    chest.price_mlc > 0 ? `${formatNumber(chest.price_mlc)} MLC` : '',
+                    chest.price_mld > 0 ? `${formatNumber(chest.price_mld)} MLD` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' + ');
             return (
               <article
-                key={tier.id}
-                className="card flex flex-col justify-between gap-4 p-4 border-2 transition-transform hover:-translate-y-0.5"
-                style={{ borderColor: `${tier.accent}66` }}
+                key={chest.id}
+                className="card flex flex-col justify-between gap-4 border-2 p-4 transition-transform hover:-translate-y-0.5"
+                style={{ borderColor: `${accent}66` }}
               >
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span
                       className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-white shadow-md"
-                      style={{ backgroundColor: tier.accent }}
+                      style={{ background: `linear-gradient(135deg, ${chest.colors[0]}, ${chest.colors[1]})` }}
                     >
                       <Gift className="h-5 w-5" />
                     </span>
@@ -362,31 +387,31 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
                       className="rounded-full px-2 py-0.5 text-[10px] font-bold"
                       style={{ backgroundColor: guaranteeMeta.bgTint, color: guaranteeMeta.color }}
                     >
-                      Bảo hiểm: {guaranteeMeta.label}
+                      Bảo hiểm: {chest.guaranteed_label}
                     </span>
                   </div>
 
                   <div>
-                    <h4 className="text-base font-bold text-ink">{tier.name}</h4>
-                    <p className="mt-1 text-xs text-ink-muted">{tier.description}</p>
+                    <h4 className="text-base font-bold text-ink">{chest.name}</h4>
+                    <p className="mt-1 text-xs text-ink-muted">{chest.description}</p>
                   </div>
 
                   <p className="rounded-lg bg-surface-muted/60 px-2.5 py-1.5 text-[11px] text-ink-secondary">
-                    {tier.rates}
+                    {chest.drop_rates.map((r) => `${r.label} ${r.pct}%`).join(' · ')}
                   </p>
 
-                  {/* Pity Counter Bar */}
+                  {/* Protection Counter Bar */}
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-ink-secondary">Bộ đếm Pity</span>
+                      <span className="font-medium text-ink-secondary">Bảo hiểm trúng hiếm</span>
                       <span className="font-mono font-bold text-ink">
-                        {pity} / {tier.pityThreshold}
+                        {pity} / {chest.pity_threshold}
                       </span>
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
                       <div
                         className="h-full rounded-full transition-all"
-                        style={{ width: `${pityPct}%`, backgroundColor: tier.accent }}
+                        style={{ width: `${pityPct}%`, backgroundColor: accent }}
                       />
                     </div>
                   </div>
@@ -395,7 +420,7 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
                 <button
                   type="button"
                   disabled={Boolean(openingTier)}
-                  onClick={() => void handleOpenMysteryBox(tier)}
+                  onClick={() => void handleOpenMysteryBox(chest)}
                   className="btn-accent w-full justify-center py-2.5 text-xs font-bold"
                 >
                   {isOpening ? (
@@ -406,7 +431,7 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
                   ) : (
                     <>
                       <Coins className="h-4 w-4" />
-                      Mở Rương · {formatNumber(tier.price)} MLC
+                      {ownedQty > 0 ? priceLabel : `Mở Rương · ${priceLabel}`}
                     </>
                   )}
                 </button>
@@ -414,6 +439,13 @@ export const ShopExtrasPanel: React.FC<ShopExtrasPanelProps> = ({ mode }) => {
             );
           })}
         </div>
+
+        <ChestRevealModal
+          open={revealState.open}
+          chestName={revealState.chestName}
+          rewards={revealState.rewards}
+          onClose={() => setRevealState((prev) => ({ ...prev, open: false }))}
+        />
       </section>
     );
   }

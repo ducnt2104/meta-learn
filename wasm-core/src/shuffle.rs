@@ -14,6 +14,7 @@ impl Blake3Rng {
         let hash = blake3::hash(seed_input.as_bytes());
         let bytes = hash.as_bytes();
         let mut s = [0u64; 4];
+        #[allow(clippy::needless_range_loop)]
         for i in 0..4 {
             let off = i * 8;
             s[i] = u64::from_le_bytes([
@@ -348,7 +349,7 @@ fn shuffle_with_rng(
                         }
                     }
                     rng.shuffle(&mut movable_vals);
-                    for (slot, val) in movable_slots.into_iter().zip(movable_vals.into_iter()) {
+                    for (slot, val) in movable_slots.into_iter().zip(movable_vals) {
                         option_order[slot] = val;
                     }
                 }

@@ -163,7 +163,7 @@ fn build_single_center(
         molecule_id: id.to_string(),
         formula,
         iupac_name: iupac,
-        name_vi: name_vi,
+        name_vi,
         steric_number: bp + lp,
         bonding_pairs: bp,
         lone_pairs: lp,
@@ -982,6 +982,7 @@ pub fn lab_3d_cross_section_json_impl(
     let y_max = h * 0.5;
     let norm_id = solid_id.trim().to_ascii_lowercase();
 
+    #[allow(clippy::type_complexity)]
     let (canonical_id, title_vi, vertices, edges, faces, solid_volume): (
         &str,
         &'static str,

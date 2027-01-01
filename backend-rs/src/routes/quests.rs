@@ -1182,7 +1182,8 @@ pub async fn get_motivation_summary(
                     let pet_stage = if pet_id.is_some() { pet_buffs.stage } else { 0 };
 
                     let all_catalog = catalog_registry::all_items();
-                    let total_catalog_count = all_catalog.len();
+                    let total_catalog_count =
+                        all_catalog.len() + crate::bounty::all_exam_shop_items().len();
                     let owned_items_count = match wallet_opt.as_ref() {
                         Some(w) => all_catalog
                             .iter()
@@ -1589,7 +1590,7 @@ async fn build_study_pass_payload(
             let (prem_item_id, prem_item_name) = if t.tier == 10 {
                 (Some(theme.premium_capstone_item_id), Some(theme.premium_capstone_item_name))
             } else if t.tier == 5 {
-                (Some("chest_tinh_anh_lam"), Some("Rương Tinh Anh Lam Ngọc"))
+                (Some("chest_tinh_van"), Some("Rương Tinh Vân"))
             } else {
                 (None, None)
             };
@@ -1904,8 +1905,8 @@ pub async fn claim_study_pass_tier(
         } else if tier_def.tier == 5 {
             (
                 Vec::new(),
-                vec![("chest_tinh_anh_lam".to_string(), 1, "pass".to_string())],
-                Some("Rương Tinh Anh Lam Ngọc"),
+                vec![("chest_tinh_van".to_string(), 1, "pass".to_string())],
+                Some("Rương Tinh Vân"),
             )
         } else {
             (Vec::new(), Vec::new(), None)

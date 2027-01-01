@@ -159,7 +159,7 @@ pub fn build_option_permutation_with_rng(
         }
     }
     rng.shuffle(&mut movable_vals);
-    for (slot, val) in movable_slots.into_iter().zip(movable_vals.into_iter()) {
+    for (slot, val) in movable_slots.into_iter().zip(movable_vals) {
         order[slot] = val;
     }
     order
@@ -668,7 +668,7 @@ pub fn build_attempt_snapshot_seeded(
                     }
                 }
                 movable_vals.shuffle(&mut rng);
-                for (slot, val) in movable_slots.into_iter().zip(movable_vals.into_iter()) {
+                for (slot, val) in movable_slots.into_iter().zip(movable_vals) {
                     order[slot] = val;
                 }
             }

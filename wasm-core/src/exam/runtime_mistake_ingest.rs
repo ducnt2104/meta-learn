@@ -352,13 +352,13 @@ pub fn exam_filter_review_items_json_impl(details_json: &str, filter: &str) -> S
 fn parse_legacy_tf_from_summary(raw: &str) -> HashMap<String, bool> {
     let mut map = HashMap::new();
     let lower = raw.to_lowercase();
-    let tokens: Vec<&str> = lower.split(|c: char| matches!(c, '•' | ';' | '\n' | ',')).collect();
+    let tokens: Vec<&str> = lower.split(['•', ';', '\n', ',']).collect();
     for seg in tokens {
         let s = seg.trim();
         let bytes = s.as_bytes();
         if bytes.len() >= 3 && (b'a'..=b'd').contains(&bytes[0]) {
             let letter = (bytes[0] as char).to_string();
-            let rest = s[1..].trim_start_matches(|c: char| matches!(c, ')' | '.' | ':' | ' '));
+            let rest = s[1..].trim_start_matches([')', '.', ':', ' ']);
             if rest.starts_with("đúng") || rest.starts_with("true") || rest == "đ" {
                 map.insert(letter, true);
             } else if rest.starts_with("sai") || rest.starts_with("false") || rest == "s" {
@@ -727,7 +727,7 @@ pub fn mistake_grade_retry_json_impl(entry_json: &str, draft_json: &str) -> Stri
 
 /// Neutralizes Excel/Calc formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`).
 pub fn export_sanitize_cell_wasm_impl(raw: &str) -> String {
-    if raw.starts_with(|c: char| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r')) {
+    if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{raw}")
     } else {
         raw.to_string()

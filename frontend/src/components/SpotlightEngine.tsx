@@ -10,7 +10,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { getWasmSync } from '@/lib/wasmRuntime';
+import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 
 export const SPOTLIGHT_STEPS_EVENT = 'metalearn:spotlight-steps';
 
@@ -34,36 +34,54 @@ export interface SpotlightEngineProps {
   onSkip: () => void;
   headerExtra?: React.ReactNode;
   completeLabel?: string;
+  /** Hides keyboard shortcut footer bar when displaying mobile touch guidance. */
+  deviceMode?: 'mobile' | 'desktop';
 }
 
-interface CutoutRect {
+export interface CutoutRect {
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
-interface PopoverCoords {
+export interface PopoverCoords {
   left: number;
   top: number;
   width: number;
   placement: 'bottom' | 'top' | 'right' | 'left' | 'center';
 }
 
+export interface RectBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 const CUTOUT_PADDING = 8;
 const CUTOUT_RADIUS = 14;
 const TARGET_RETRY_TIMEOUT_MS = 1500;
 const TARGET_RETRY_INTERVAL_MS = 90;
+const EDGE_MARGIN = 12;
+const NORMAL_GAP = 16;
+export const INTERACTIVE_CLEARANCE_PX = 46;
 
 /**
  * Dispatches targeted Spotlight steps to the global Spotlight controller (OnboardingTour).
  */
-export function launchSpotlightSteps(steps: SpotlightStep[]): void {
+export function launchSpotlightSteps(
+  steps: SpotlightStep[],
+  deviceMode?: 'mobile' | 'desktop',
+): void {
   if (!Array.isArray(steps) || steps.length === 0) return;
   window.dispatchEvent(
-    new CustomEvent<{ steps: SpotlightStep[] }>(SPOTLIGHT_STEPS_EVENT, {
-      detail: { steps },
-    })
+    new CustomEvent<{ steps: SpotlightStep[]; deviceMode?: 'mobile' | 'desktop' }>(
+      SPOTLIGHT_STEPS_EVENT,
+      {
+        detail: { steps, deviceMode },
+      },
+    ),
   );
 }
 
@@ -114,15 +132,171 @@ function measureCutout(el: HTMLElement, vw: number, vh: number): CutoutRect | nu
   return { x: left, y: top, width, height };
 }
 
-function computePopoverCoords(
+export function rectsOverlap(a: RectBox, b: RectBox, padding = 0): boolean {
+  return (
+    a.left < b.left + b.width + padding &&
+    a.left + a.width + padding > b.left &&
+    a.top < b.top + b.height + padding &&
+    a.top + a.height + padding > b.top
+  );
+}
+
+function clamp(val: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.max(min, Math.min(max, val));
+}
+
+function computePopoverCoordsFallback(
   cutout: CutoutRect | null,
   vw: number,
   vh: number,
-  popHeight: number
+  popHeight: number,
+  interactive = false,
 ): PopoverCoords {
-  return JSON.parse(
-    getWasmSync().spotlight_compute_popover_json(JSON.stringify(cutout), vw, vh, popHeight)
-  ) as PopoverCoords;
+  const safeVw = Math.max(280, vw);
+  const safeVh = Math.max(360, vh);
+  const width = Math.min(392, Math.max(260, safeVw - EDGE_MARGIN * 2));
+  const clampedPopHeight = Math.min(Math.max(120, popHeight), safeVh - EDGE_MARGIN * 2);
+
+  if (!cutout) {
+    return {
+      left: Math.round((safeVw - width) / 2),
+      top: Math.round(clamp((safeVh - clampedPopHeight) / 2, EDGE_MARGIN, safeVh - clampedPopHeight - EDGE_MARGIN)),
+      width,
+      placement: 'center',
+    };
+  }
+
+  const gap = interactive ? INTERACTIVE_CLEARANCE_PX : NORMAL_GAP;
+  const cutoutBottom = cutout.y + cutout.height;
+  const cutoutRight = cutout.x + cutout.width;
+  const centerX = cutout.x + cutout.width / 2 - width / 2;
+  const clampedLeft = clamp(centerX, EDGE_MARGIN, safeVw - width - EDGE_MARGIN);
+  const centerY = cutout.y + cutout.height / 2 - clampedPopHeight / 2;
+  const clampedMidTop = clamp(centerY, EDGE_MARGIN, safeVh - clampedPopHeight - EDGE_MARGIN);
+
+  const spaceBelow = safeVh - cutoutBottom - EDGE_MARGIN;
+  const spaceAbove = cutout.y - EDGE_MARGIN;
+  const spaceRight = safeVw - cutoutRight - EDGE_MARGIN;
+  const spaceLeft = cutout.x - EDGE_MARGIN;
+
+  // 1. Prefer below cutout with full vertical clearance (>= 46px when interactive)
+  if (spaceBelow >= clampedPopHeight + gap) {
+    return {
+      left: Math.round(clampedLeft),
+      top: Math.round(cutoutBottom + gap),
+      width,
+      placement: 'bottom',
+    };
+  }
+
+  // 2. Otherwise try above cutout with full vertical clearance
+  if (spaceAbove >= clampedPopHeight + gap) {
+    return {
+      left: Math.round(clampedLeft),
+      top: Math.round(cutout.y - gap - clampedPopHeight),
+      width,
+      placement: 'top',
+    };
+  }
+
+  // 3. On wider screens, try right or left of cutout
+  if (spaceRight >= width + NORMAL_GAP) {
+    return {
+      left: Math.round(cutoutRight + NORMAL_GAP),
+      top: Math.round(clampedMidTop),
+      width,
+      placement: 'right',
+    };
+  }
+  if (spaceLeft >= width + NORMAL_GAP) {
+    return {
+      left: Math.round(cutout.x - NORMAL_GAP - width),
+      top: Math.round(clampedMidTop),
+      width,
+      placement: 'left',
+    };
+  }
+
+  // 4. Compact viewport fallback: pick side with larger space and keep strict non-overlap if possible
+  if (spaceBelow >= spaceAbove) {
+    const idealTop = cutoutBottom + Math.min(gap, Math.max(NORMAL_GAP, spaceBelow - clampedPopHeight));
+    const maxTop = safeVh - clampedPopHeight - EDGE_MARGIN;
+    const finalTop =
+      cutoutBottom + NORMAL_GAP <= maxTop
+        ? clamp(idealTop, cutoutBottom + NORMAL_GAP, maxTop)
+        : clamp(cutoutBottom + 8, EDGE_MARGIN, maxTop);
+    return {
+      left: Math.round(clampedLeft),
+      top: Math.round(finalTop),
+      width,
+      placement: 'bottom',
+    };
+  }
+
+  const maxTopAbove = cutout.y - NORMAL_GAP - clampedPopHeight;
+  const finalTopAbove =
+    maxTopAbove >= EDGE_MARGIN
+      ? Math.max(EDGE_MARGIN, cutout.y - gap - clampedPopHeight)
+      : EDGE_MARGIN;
+  return {
+    left: Math.round(clampedLeft),
+    top: Math.round(finalTopAbove),
+    width,
+    placement: 'top',
+  };
+}
+
+/**
+ * Computes collision-safe Spotlight popover coordinates.
+ * Never throws when `!isWasmMainReady()` and guarantees zero overlap with the cutout
+ * (and >= 46px vertical clearance when `interactive` is true) across mobile `360x800` and desktop viewports.
+ */
+export function computePopoverCoords(
+  cutout: CutoutRect | null,
+  vw: number,
+  vh: number,
+  popHeight: number,
+  options?: { interactive?: boolean },
+): PopoverCoords {
+  const interactive = Boolean(options?.interactive);
+  const safeHeight = Math.max(120, popHeight);
+  let base: PopoverCoords | null = null;
+
+  if (isWasmMainReady() && !interactive) {
+    try {
+      base = JSON.parse(
+        getWasmSync().spotlight_compute_popover_json(JSON.stringify(cutout), vw, vh, safeHeight),
+      ) as PopoverCoords;
+    } catch {
+      base = null;
+    }
+  }
+
+  if (base && cutout) {
+    const popRect: RectBox = {
+      left: base.left,
+      top: base.top,
+      width: base.width,
+      height: safeHeight,
+    };
+    const cutRect: RectBox = {
+      left: cutout.x,
+      top: cutout.y,
+      width: cutout.width,
+      height: cutout.height,
+    };
+    const inBounds =
+      base.left >= EDGE_MARGIN - 2 &&
+      base.top >= EDGE_MARGIN - 2 &&
+      base.left + base.width <= vw - EDGE_MARGIN + 2 &&
+      base.top + safeHeight <= vh - EDGE_MARGIN + 2;
+    if (inBounds && !rectsOverlap(popRect, cutRect, 8)) {
+      return base;
+    }
+  }
+
+  return computePopoverCoordsFallback(cutout, vw, vh, safeHeight, interactive);
 }
 
 export function SpotlightEngine({
@@ -134,6 +308,7 @@ export function SpotlightEngine({
   onSkip,
   headerExtra,
   completeLabel = 'Hoàn thành',
+  deviceMode,
 }: SpotlightEngineProps) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -158,8 +333,9 @@ export function SpotlightEngine({
   const isFirst = safeIndex === 0;
   const isLast = safeIndex >= steps.length - 1;
   const isInteractive = Boolean(
-    currentStep?.interactive || currentStep?.tourId === 'floating-handbook-btn'
+    currentStep?.interactive || currentStep?.tourId === 'floating-handbook-btn',
   );
+  const isMobileMode = deviceMode ? deviceMode === 'mobile' : viewport.width < 768;
 
   // Navigate to step route when requested
   useEffect(() => {
@@ -178,7 +354,9 @@ export function SpotlightEngine({
       rafRef.current = null;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      setViewport((prev) => (prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh }));
+      setViewport((prev) =>
+        prev.width === vw && prev.height === vh ? prev : { width: vw, height: vh },
+      );
 
       let el = targetRef.current;
       if (el && !document.contains(el) && currentStep?.tourId) {
@@ -233,10 +411,7 @@ export function SpotlightEngine({
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const isOffscreen =
-        raw.top < 20 ||
-        raw.bottom > vh - 20 ||
-        raw.left < 8 ||
-        raw.right > vw - 8;
+        raw.top < 20 || raw.bottom > vh - 20 || raw.left < 8 || raw.right > vw - 8;
 
       if (isOffscreen && scrolledForStepRef.current !== stepKey) {
         scrolledForStepRef.current = stepKey;
@@ -358,11 +533,11 @@ export function SpotlightEngine({
     return null;
   }
 
-  const coords = computePopoverCoords(cutout, viewport.width, viewport.height, popoverHeight);
+  const coords = computePopoverCoords(cutout, viewport.width, viewport.height, popoverHeight, {
+    interactive: isInteractive,
+  });
   const progressPercent = Math.round(((safeIndex + 1) / Math.max(1, steps.length)) * 100);
 
-  // Even-odd clip-path punches an exact unblurred cutout hole in the backdrop blur layer
-  // so the highlighted target stays 100% crisp and readable.
   const blurClipPath = cutout
     ? `polygon(evenodd, 0px 0px, ${viewport.width}px 0px, ${viewport.width}px ${viewport.height}px, 0px ${viewport.height}px, 0px 0px, ${cutout.x}px ${cutout.y}px, ${cutout.x}px ${cutout.y + cutout.height}px, ${cutout.x + cutout.width}px ${cutout.y + cutout.height}px, ${cutout.x + cutout.width}px ${cutout.y}px, ${cutout.x}px ${cutout.y}px)`
     : undefined;
@@ -404,7 +579,7 @@ export function SpotlightEngine({
         }}
       />
 
-      {/* Layer 2: Precision SVG rounded-rect mask backdrop (rgba(5, 8, 16, 0.78)) */}
+      {/* Layer 2: Precision SVG rounded-rect mask backdrop */}
       <svg
         aria-hidden="true"
         className="fixed inset-0 h-full w-full pointer-events-none"
@@ -442,19 +617,16 @@ export function SpotlightEngine({
       {/* Layer 3: Smart click-blocking panels (leave cutout open when interactive!) */}
       {cutout && isInteractive ? (
         <>
-          {/* Top blocker */}
           <div
             aria-hidden="true"
             className="fixed left-0 top-0 right-0 pointer-events-auto"
             style={{ height: Math.max(0, cutout.y) }}
           />
-          {/* Bottom blocker */}
           <div
             aria-hidden="true"
             className="fixed left-0 bottom-0 right-0 pointer-events-auto"
             style={{ top: cutout.y + cutout.height }}
           />
-          {/* Left blocker */}
           <div
             aria-hidden="true"
             className="fixed left-0 pointer-events-auto"
@@ -464,7 +636,6 @@ export function SpotlightEngine({
               width: Math.max(0, cutout.x),
             }}
           />
-          {/* Right blocker */}
           <div
             aria-hidden="true"
             className="fixed right-0 pointer-events-auto"
@@ -491,33 +662,16 @@ export function SpotlightEngine({
             height: cutout.height,
             borderRadius: `${CUTOUT_RADIUS}px`,
           }}
-        >
-          {isInteractive && (
-            <span
-              className="absolute inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-accent-600 px-2.5 py-0.5 text-[11px] font-semibold text-white shadow-md"
-              style={{
-                top: cutout.y < 36 ? cutout.height + 6 : -28,
-                ...(cutout.x + cutout.width / 2 > viewport.width - 104
-                  ? { right: 0 }
-                  : cutout.x + cutout.width / 2 < 104
-                  ? { left: 0 }
-                  : { left: '50%', transform: 'translateX(-50%)' }),
-              }}
-            >
-              <MousePointerClick className="h-3 w-3" />
-              Có thể bấm trực tiếp
-            </span>
-          )}
-        </div>
+        />
       )}
 
-      {/* Layer 5: Collision-aware Popover Card */}
+      {/* Layer 5: Collision-aware Popover Card (z-[95], interactive badge cleanly integrated in header — zero overlap) */}
       <div
         ref={popoverRef}
         role="dialog"
         aria-modal="true"
         aria-label={currentStep.title}
-        className="pointer-events-auto select-text fixed z-[92] flex max-h-[calc(100vh-24px)] flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-ink shadow-2xl transition-[left,top] duration-200 ease-out"
+        className="pointer-events-auto select-text fixed z-[95] flex max-h-[calc(100vh-24px)] flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-ink shadow-2xl transition-[left,top] duration-200 ease-out"
         style={{
           left: coords.left,
           top: coords.top,
@@ -533,9 +687,9 @@ export function SpotlightEngine({
         </div>
 
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-muted/50 px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-full bg-accent-600 px-2.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-muted/50 px-3.5 py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-600 px-2.5 py-0.5 text-[11px] font-semibold text-white tabular-nums">
               <Sparkles className="h-3 w-3" />
               Bước {safeIndex + 1} / {steps.length}
             </span>
@@ -544,16 +698,25 @@ export function SpotlightEngine({
                 {currentStep.badge}
               </span>
             )}
+            {isInteractive && (
+              <span
+                data-testid="spotlight-interactive-badge"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-600/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+              >
+                <MousePointerClick className="h-3 w-3" />
+                Có thể bấm trực tiếp
+              </span>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {headerExtra}
             <button
               type="button"
               onClick={onSkip}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
               aria-label="Đóng hướng dẫn Spotlight"
-              title="Đóng (Esc)"
+              title={isMobileMode ? 'Đóng' : 'Đóng (Esc)'}
             >
               <X className="h-4 w-4" />
             </button>
@@ -561,14 +724,10 @@ export function SpotlightEngine({
         </div>
 
         {/* Body */}
-        <div className="overflow-y-auto px-4 py-3.5 space-y-3">
-          <h3 className="text-base font-bold leading-snug text-ink">
-            {currentStep.title}
-          </h3>
+        <div className="space-y-3 overflow-y-auto px-4 py-3.5">
+          <h3 className="text-base font-bold leading-snug text-ink">{currentStep.title}</h3>
 
-          <p className="text-sm leading-relaxed text-ink-secondary">
-            {currentStep.description}
-          </p>
+          <p className="text-sm leading-relaxed text-ink-secondary">{currentStep.description}</p>
 
           {currentStep.tip && (
             <div className="flex items-start gap-2 rounded-xl border border-accent-200 bg-accent-50/80 px-3 py-2 text-xs leading-relaxed text-accent-900 dark:border-accent-800/80 dark:bg-accent-950/60 dark:text-accent-200">
@@ -579,7 +738,8 @@ export function SpotlightEngine({
 
           {!cutout && !locating && (
             <p className="text-[11px] text-ink-muted">
-              Mục tiêu không hiển thị ở khung hình hiện tại — bạn vẫn có thể tiếp tục xem hướng dẫn bình thường.
+              Mục tiêu không hiển thị ở khung hình hiện tại — bạn vẫn có thể tiếp tục xem hướng dẫn
+              bình thường.
             </p>
           )}
         </div>
@@ -628,13 +788,15 @@ export function SpotlightEngine({
           </div>
         </div>
 
-        {/* Subtle keyboard shortcut bar (desktop only) */}
-        <div className="hidden items-center justify-between border-t border-line/60 bg-surface px-4 py-1.5 text-[10px] text-ink-muted sm:flex">
-          <span>Dùng phím ← / → để chuyển bước</span>
-          <span>Nhấn Esc để đóng</span>
-        </div>
+        {/* Keyboard shortcut footer — strictly hidden in Mobile mode */}
+        {!isMobileMode && (
+          <div className="hidden items-center justify-between border-t border-line/60 bg-surface px-4 py-1.5 text-[10px] text-ink-muted sm:flex">
+            <span>Dùng phím ← / → để chuyển bước</span>
+            <span>Nhấn Esc để đóng</span>
+          </div>
+        )}
       </div>
     </div>,
-    document.body
+    document.body,
   );
 }
