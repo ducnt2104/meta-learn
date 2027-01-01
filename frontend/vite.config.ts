@@ -43,9 +43,11 @@ function precompressStaticPlugin(): Plugin {
           scanned += 1;
           const raw = fs.readFileSync(fullPath);
 
+          const brQuality = raw.length >= 512 * 1024 ? 4 : 6;
           const br = zlib.brotliCompressSync(raw, {
             params: {
-              [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+              [zlib.constants.BROTLI_PARAM_QUALITY]: brQuality,
+              [zlib.constants.BROTLI_PARAM_LGWIN]: 20,
             },
           });
           if (br.length < raw.length) {
@@ -53,7 +55,7 @@ function precompressStaticPlugin(): Plugin {
             brCount += 1;
           }
 
-          const gz = zlib.gzipSync(raw, { level: 9 });
+          const gz = zlib.gzipSync(raw, { level: 6 });
           if (gz.length < raw.length) {
             fs.writeFileSync(`${fullPath}.gz`, gz);
             gzCount += 1;
@@ -63,7 +65,7 @@ function precompressStaticPlugin(): Plugin {
 
       walk(outDir);
       console.log(
-        `[precompress] Processed ${scanned} assets -> ${brCount} .br (q=11), ${gzCount} .gz (level=9)`
+        `[precompress] Processed ${scanned} assets -> ${brCount} .br (q=4/6), ${gzCount} .gz (level=6)`
       );
     },
   };
@@ -173,6 +175,7 @@ export default defineConfig({
           }
           if (normalized.includes('/src/catalog/')) return 'shop-catalog';
           if (normalized.includes('/src/effects/')) return 'effects-engine';
+          if (normalized.includes('/src/curriculum/')) return 'curriculum-data';
         },
       },
     },

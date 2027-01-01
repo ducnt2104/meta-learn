@@ -50,7 +50,7 @@ RUN touch src/lib.rs \
 FROM node:22-alpine AS frontend-builder
 
 WORKDIR /app/frontend
-ENV NODE_OPTIONS="--max-old-space-size=2048"
+ENV NODE_OPTIONS="--max-old-space-size=1536"
 
 COPY frontend/package*.json ./
 RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
@@ -67,7 +67,8 @@ RUN test -n "$(find dist -name '*.wasm' -print -quit)" && test -n "$(find dist -
 # ------------------------------------------------------------------------------
 FROM rust:1-slim-bookworm AS backend-builder
 
-ENV CARGO_BUILD_JOBS=2
+ENV CARGO_BUILD_JOBS=2 \
+    RUSTFLAGS="-C debuginfo=0"
 
 WORKDIR /app/backend-rs
 

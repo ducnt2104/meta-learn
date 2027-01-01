@@ -4543,6 +4543,7 @@ pub async fn unified_shop_purchase(
 
 /// Validates and merges an incoming `ExamLoadoutPatch` against unified ownership (`inventory`, `owned_items`, free/overrides, equipped).
 /// Strictly rejects any unowned paid or unknown Exam Room item with HTTP `403 ITEM_NOT_OWNED`.
+#[allow(dead_code)]
 pub fn validate_exam_loadout_ownership(
     wallet: &UserWalletDoc,
     patch: &ExamLoadoutPatch,
@@ -4613,6 +4614,7 @@ pub fn validate_exam_loadout_ownership_with_overrides(
 
 /// Validates a 1-click single-item equip across both Exam Room and Main Shop catalogs.
 /// Strictly returns `403 ITEM_NOT_OWNED` if the item is paid/unknown and not owned.
+#[allow(dead_code)]
 pub fn validate_single_item_equip(
     wallet: &UserWalletDoc,
     raw_item_id: &str,
