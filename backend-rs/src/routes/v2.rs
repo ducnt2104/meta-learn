@@ -25,7 +25,8 @@ use crate::http_cache::{json_response_with_etag, CachePolicy};
 use crate::leaderboard::{build_azota_leaderboard_v3, AzotaLeaderboardResponse};
 use crate::matrix::{generate_static_sub_exams, sample_questions_by_matrix};
 use crate::media::{
-    decode_exam_media_data_url, load_media, save_media, validate_exam_image_bytes,
+    decode_exam_media_data_url, resolve_media_for_serve, save_media, validate_exam_image_bytes,
+    MediaServeResult,
 };
 use crate::models::{
     compute_sm2_next, default_exam_theme_id, now_iso, AnswerEntry, AttemptSnapshot, CheatLogEntry,
@@ -1696,24 +1697,38 @@ pub async fn get_media(
     Path(id): Path<String>,
 ) -> AppResult<Response> {
     let db = state.db.get().await?;
-    let loaded = load_media(&db, &state.config, &id).await?;
-    let safe_mime = match loaded.mime_type.as_str() {
-        "image/png" | "image/jpeg" | "image/webp" | "image/gif" => loaded.mime_type,
-        _ => "application/octet-stream".to_string(),
-    };
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, safe_mime),
-            (
-                header::CACHE_CONTROL,
-                "public, max-age=31536000, immutable".to_string(),
-            ),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-        ],
-        loaded.bytes,
-    )
-        .into_response())
+    match resolve_media_for_serve(&db, &state.config, &id).await? {
+        MediaServeResult::Redirect { location } => Ok((
+            StatusCode::FOUND,
+            [
+                (header::LOCATION, location),
+                (
+                    header::CACHE_CONTROL,
+                    "public, max-age=31536000, immutable".to_string(),
+                ),
+            ],
+        )
+            .into_response()),
+        MediaServeResult::Bytes(loaded) => {
+            let safe_mime = match loaded.mime_type.as_str() {
+                "image/png" | "image/jpeg" | "image/webp" | "image/gif" => loaded.mime_type,
+                _ => "application/octet-stream".to_string(),
+            };
+            Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, safe_mime),
+                    (
+                        header::CACHE_CONTROL,
+                        "public, max-age=31536000, immutable".to_string(),
+                    ),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                loaded.bytes,
+            )
+                .into_response())
+        }
+    }
 }
 
 // =========================================================================

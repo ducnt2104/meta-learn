@@ -391,6 +391,7 @@ pub fn parse_docx_smart(bytes: &[u8], owner_id: Option<String>) -> AppResult<Imp
                 data_base64: STANDARD.encode(&buf),
                 storage_path: None,
                 external_url: None,
+                cloudinary_public_id: None,
                 created_at: now_iso(),
             });
             rel_to_url.insert(rel_id.clone(), url);

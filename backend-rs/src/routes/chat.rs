@@ -35,14 +35,38 @@ use mongodb::bson::doc;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
-const WS_HEARTBEAT_INTERVAL_SECS: u64 = 20;
-const WS_HEARTBEAT_TIMEOUT_SECS: u64 = 55;
+const WS_HEARTBEAT_INTERVAL_SECS: u64 = 48;
+const WS_HEARTBEAT_TIMEOUT_SECS: u64 = 115;
+const WS_OUTBOUND_CHANNEL_CAP: usize = 64;
+const WS_MAX_LAGGED_DROPS: u32 = 8;
+
+/// Non-blocking bounded WS send with backpressure protection:
+/// resets consecutive drops on success; returns `false` once `lagged_drops >= WS_MAX_LAGGED_DROPS`
+/// or the socket writer has closed so slow/stalled clients are disconnected instead of bloating RAM.
+#[inline]
+fn try_send_ws_backpressure(
+    tx: &mpsc::Sender<WsOutbound>,
+    msg: WsOutbound,
+    lagged_drops: &AtomicU32,
+) -> bool {
+    match tx.try_send(msg) {
+        Ok(()) => {
+            lagged_drops.store(0, Ordering::Relaxed);
+            true
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            let drops = lagged_drops.fetch_add(1, Ordering::Relaxed) + 1;
+            drops < WS_MAX_LAGGED_DROPS
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
 
 // =========================================================================
 // AHO-CORASICK O(N) PROFANITY / SPAM FILTER & SLIDING WINDOW RATE LIMITER
@@ -1179,7 +1203,9 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let online_count = hub.mark_online(&user_id);
 
-    let (out_tx, mut out_rx) = mpsc::channel::<WsOutbound>(128);
+    let (out_tx, mut out_rx) = mpsc::channel::<WsOutbound>(WS_OUTBOUND_CHANNEL_CAP);
+    let lagged_drops = Arc::new(AtomicU32::new(0));
+    let slow_kill = Arc::new(Notify::new());
 
     // Send initial connected + presence snapshot (including presence:update so ChatPage populates online dots immediately)
     let online_ids = hub.online_user_ids();
@@ -1223,13 +1249,16 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
         }
     });
 
-    // Forward personal user push events
+    // Forward personal user push events (bounded backpressure: disconnects stalled clients instead of bloating RAM)
     let mut user_rx = hub.subscribe_user(&user.id);
     let out_user = out_tx.clone();
+    let user_drops = lagged_drops.clone();
+    let user_kill = slow_kill.clone();
     let user_fwd = tokio::spawn(async move {
         while let Ok(ev) = user_rx.recv().await {
             if let Ok(txt) = serde_json::to_string(&ev) {
-                if out_user.send(WsOutbound::Text(txt)).await.is_err() {
+                if !try_send_ws_backpressure(&out_user, WsOutbound::Text(txt), &user_drops) {
+                    user_kill.notify_one();
                     break;
                 }
             }
@@ -1239,10 +1268,13 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
     // Forward global events (global mail broadcasts & presence updates)
     let mut global_rx = hub.subscribe_global();
     let out_global = out_tx.clone();
+    let global_drops = lagged_drops.clone();
+    let global_kill = slow_kill.clone();
     let global_fwd = tokio::spawn(async move {
         while let Ok(ev) = global_rx.recv().await {
             if let Ok(txt) = serde_json::to_string(&ev) {
-                if out_global.send(WsOutbound::Text(txt)).await.is_err() {
+                if !try_send_ws_backpressure(&out_global, WsOutbound::Text(txt), &global_drops) {
+                    global_kill.notify_one();
                     break;
                 }
             }
@@ -1252,7 +1284,7 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
     // Track per-channel room forwarding tasks (ONLY for channels verified by `check_channel_access`)
     let mut room_tasks: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
 
-    // Server-side 20s Ping / 55s timeout heartbeat timer (keeps Render proxy alive & prevents half-open sockets)
+    // Server-side 48s Ping / 115s timeout heartbeat timer (tuned for 0.1 vCPU & 512MB Render proxy)
     let mut heartbeat = tokio::time::interval(Duration::from_secs(WS_HEARTBEAT_INTERVAL_SECS));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     heartbeat.tick().await; // consume immediate first tick
@@ -1260,18 +1292,24 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
 
     loop {
         tokio::select! {
+            _ = slow_kill.notified() => {
+                tracing::warn!(user_id = %user.id, "Closing slow Realtime WebSocket client (outbound backpressure >= 8 drops)");
+                break;
+            }
             _ = heartbeat.tick() => {
                 if last_activity.elapsed() > Duration::from_secs(WS_HEARTBEAT_TIMEOUT_SECS) {
                     tracing::debug!(user_id = %user.id, "Closing stale Realtime WebSocket (heartbeat timeout)");
                     break;
                 }
-                if out_tx.try_send(WsOutbound::Ping).is_err() {
+                if !try_send_ws_backpressure(&out_tx, WsOutbound::Ping, &lagged_drops) {
                     break;
                 }
                 // Also send lightweight JSON ping frame so browser JS updates `lastPongAtMs` cleanly
                 let ping_ev = RealtimeEvent::new("ping", None, json!({ "ts_ms": chrono::Utc::now().timestamp_millis() }));
                 if let Ok(s) = serde_json::to_string(&ping_ev) {
-                    let _ = out_tx.try_send(WsOutbound::Text(s));
+                    if !try_send_ws_backpressure(&out_tx, WsOutbound::Text(s), &lagged_drops) {
+                        break;
+                    }
                 }
             }
             incoming = ws_rx.next() => {
@@ -1374,6 +1412,8 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                         }
                                         let mut rrx = hub.subscribe_room(cid);
                                         let otx = out_tx.clone();
+                                        let r_drops = lagged_drops.clone();
+                                        let r_kill = slow_kill.clone();
                                         let task_uid = user_id.clone();
                                         let task = tokio::spawn(async move {
                                             while let Ok(ev) = rrx.recv().await {
@@ -1386,7 +1426,8 @@ async fn handle_realtime_ws(socket: WebSocket, state: AppState, user: User) {
                                                     "chat:room_disbanded" | "community:disbanded"
                                                 );
                                                 if let Ok(s) = serde_json::to_string(&ev) {
-                                                    if otx.send(WsOutbound::Text(s)).await.is_err() {
+                                                    if !try_send_ws_backpressure(&otx, WsOutbound::Text(s), &r_drops) {
+                                                        r_kill.notify_one();
                                                         break;
                                                     }
                                                 }

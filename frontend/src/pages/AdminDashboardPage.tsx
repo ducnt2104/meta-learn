@@ -44,6 +44,7 @@ import {
 import {
   AdminEconomyHealthPanel,
   AdminEventsManagerPanel,
+  AdminInfrastructureHud,
   AdminLiveTelemetryPanel,
   AdminModerationPanel,
   AdminShopCrudPanel,
@@ -650,6 +651,9 @@ export function AdminDashboardPage() {
 
             {opsSubTab === 'telemetry' && (
               <div className="space-y-5">
+                {/* 5 Real-Time Infrastructure HUD Cards at Top of Ops */}
+                <AdminInfrastructureHud />
+
                 {/* KPI Cards */}
                 {stats && (
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -846,7 +850,12 @@ export function AdminDashboardPage() {
               })}
             </div>
 
-            {shopSubTab === 'shop_crud' && <AdminShopCrudPanel />}
+            {shopSubTab === 'shop_crud' && (
+              <div className="space-y-4">
+                <AdminInfrastructureHud compact />
+                <AdminShopCrudPanel />
+              </div>
+            )}
             {shopSubTab === 'economy' && <AdminEconomyHealthPanel />}
             {shopSubTab === 'events' && <AdminEventsManagerPanel />}
             {shopSubTab === 'giftcodes' && <AdminGiftcodesPanel />}

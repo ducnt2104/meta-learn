@@ -1087,6 +1087,8 @@ pub struct ExamMedia {
     pub storage_path: Option<String>,
     #[serde(default)]
     pub external_url: Option<String>,
+    #[serde(default)]
+    pub cloudinary_public_id: Option<String>,
     pub created_at: String,
 }
 

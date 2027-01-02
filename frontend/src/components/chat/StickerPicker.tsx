@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Search, ShoppingBag, Sparkles, X } from 'lucide-react';
 import { STICKERS_CATALOG } from '@/catalog/stickers';
+import { V9_STICKERS_CATALOG } from '@/catalog/v9CuratedCatalog';
 import {
   getCachedPhase2ExpansionItems,
   loadPhase2ExpansionItems,
@@ -50,11 +51,15 @@ export function StickerPicker({
 
   const packs = useMemo<StickerPackGroup[]>(() => {
     const groups: StickerPackGroup[] = [];
+    const seen = new Set<string>();
 
-    // 1. Starter free & owned legacy packs (10 packs)
-    for (const pack of STICKERS_CATALOG) {
+    // 1. Starter free & owned v9 dark/glassmorphic packs (16 packs, 96 expressive stickers)
+    const combinedPacks = [...V9_STICKERS_CATALOG, ...(Array.isArray(STICKERS_CATALOG) ? STICKERS_CATALOG : [])];
+    for (const pack of combinedPacks) {
+      if (!pack?.id || seen.has(pack.id)) continue;
       const unlocked = pack.price === 0 || ownedSet.has(pack.id);
       if (!unlocked) continue;
+      seen.add(pack.id);
       groups.push({
         packId: pack.id,
         name: pack.name,
@@ -179,27 +184,36 @@ export function StickerPicker({
             Không tìm thấy nhãn dán phù hợp.
           </p>
         ) : (
-          visibleStickers.map((stk) => (
-            <button
-              key={stk.id}
-              type="button"
-              onClick={() => {
-                onSelect(stk);
-                onClose();
-              }}
-              style={{ backgroundColor: stk.bg, borderColor: `${stk.accent}44` }}
-              className="flex flex-col items-center justify-center gap-1 rounded-xl border p-2 text-center transition-transform hover:scale-[1.04] active:scale-95"
-              title={`${stk.label} (${stk.packName})`}
-            >
-              <span className="text-2xl leading-none">{stk.glyph}</span>
-              <span
-                className="line-clamp-1 text-[10px] font-semibold"
-                style={{ color: stk.accent }}
+          visibleStickers.map((stk) => {
+            const packTier = wallet.cosmetic_tiers?.[stk.packId] ?? 1;
+            return (
+              <button
+                key={stk.id}
+                type="button"
+                onClick={() => {
+                  onSelect(stk);
+                  onClose();
+                }}
+                style={{
+                  background: `linear-gradient(145deg, ${stk.bg}f0, rgba(11, 15, 29, 0.92))`,
+                  borderColor: packTier >= 3 ? '#FACC15aa' : `${stk.accent}55`,
+                  boxShadow: packTier >= 2 ? `0 0 12px -4px ${stk.accent}80` : undefined,
+                }}
+                className="group ml-sticker-tile flex flex-col items-center justify-center gap-1 rounded-xl border p-2 text-center backdrop-blur-sm transition-transform hover:scale-[1.06] active:scale-95"
+                title={`${stk.label} (${stk.packName}${packTier > 1 ? ` · Bậc ${packTier}` : ''})`}
               >
-                {stk.label}
-              </span>
-            </button>
-          ))
+                <span className="text-2xl leading-none transition-transform duration-200 group-hover:scale-125 group-hover:-rotate-6">
+                  {stk.glyph}
+                </span>
+                <span
+                  className="line-clamp-1 text-[10px] font-semibold text-slate-100"
+                  style={{ color: stk.accent }}
+                >
+                  {stk.label}
+                </span>
+              </button>
+            );
+          })
         )}
       </div>
 

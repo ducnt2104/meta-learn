@@ -1612,7 +1612,7 @@ export function ExamRoomPage() {
           setPhase('submitted');
           playSfx('exam_submit');
           toast.warning(
-            'Mất kết nối sau 3 lần thử — bài làm đã được lưu an toàn trên thiết bị và sẽ tự nộp khi có mạng.',
+            'Mạng đang chập chờn — bài làm của bạn đã được lưu an toàn trên thiết bị và sẽ tự động nộp khi có mạng trở lại.',
             { id: 'exam-submit-offline' }
           );
         } else {
@@ -2676,7 +2676,7 @@ export function ExamRoomPage() {
             {queuedOfflineMeta && (
               <div className="mt-3 inline-flex items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
                 <WifiOff className="h-4 w-4 shrink-0" />
-                Bài làm đã được lưu an toàn trên thiết bị và sẽ tự đồng bộ khi có mạng.
+                Mạng đang chập chờn — bài làm của bạn đã được lưu an toàn trên thiết bị và sẽ tự động nộp khi có mạng trở lại.
               </div>
             )}
 
@@ -3532,8 +3532,8 @@ export function ExamRoomPage() {
                 );
               })()}
               {!isOnline ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                  <WifiOff className="h-3 w-3 shrink-0" /> Đang lưu cục bộ trên máy — Tự đồng bộ khi có mạng
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                  <WifiOff className="h-3 w-3 shrink-0" /> Mạng đang chập chờn — bài làm của bạn đã được lưu an toàn trên thiết bị và sẽ tự động nộp khi có mạng trở lại.
                 </span>
               ) : lastSavedAt ? (
                 <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">

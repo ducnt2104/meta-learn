@@ -1461,6 +1461,8 @@ pub async fn get_or_init_wallet(db: &Database, user_id: &str) -> AppResult<UserW
             equipped: EquippedLoadout::default(),
             exam_equipped: Default::default(),
             presets: Vec::new(),
+            max_preset_slots: 3,
+            pet_breakthrough_ranks: HashMap::new(),
             onboarding_completed_v1: false,
             read_handbook_chapters: Vec::new(),
             claimed_milestones: Vec::new(),
@@ -2697,6 +2699,27 @@ pub struct UpsertPresetRequest {
     pub equipped: Option<EquippedLoadout>,
 }
 
+/// Computes effective preset slot capacity (3 free default; unlockable up to 5 with MLD;
+/// preserves backward compatibility if an existing user already owns 4 or 5 presets).
+pub fn effective_max_preset_slots(wallet: &UserWalletDoc) -> usize {
+    (wallet.max_preset_slots as usize)
+        .max(3)
+        .max(wallet.presets.len())
+        .min(MAX_NEW_PRESETS)
+}
+
+/// MLD cost to unlock the next Loadout Preset Slot (`3 -> 4`: 45 MLD, `4 -> 5`: 95 MLD).
+pub fn preset_slot_unlock_cost_mld(current_max_slots: usize) -> AppResult<(usize, i64)> {
+    match current_max_slots.max(3) {
+        3 => Ok((4, 45)),
+        4 => Ok((5, 95)),
+        _ => Err(AppError::validation(
+            "MAX_PRESET_SLOTS_UNLOCKED",
+            "Bạn đã mở khóa tối đa 5 vị trí Bộ trang bị nhanh.",
+        )),
+    }
+}
+
 /// `GET /api/economy/presets`
 pub async fn list_presets(
     State(state): State<AppState>,
@@ -2705,15 +2728,100 @@ pub async fn list_presets(
     let db = state.db.get().await?;
     let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
     let legacy_count = wallet.presets.len();
+    let max_slots = effective_max_preset_slots(&wallet);
+    let next_unlock_cost_mld = preset_slot_unlock_cost_mld(max_slots).ok().map(|(_, c)| c);
     Ok(Json(json!({
         "presets": wallet.presets,
-        "max_presets": MAX_NEW_PRESETS,
-        "maxPresets": MAX_NEW_PRESETS,
+        "max_presets": max_slots,
+        "maxPresets": max_slots,
+        "hard_cap_presets": MAX_NEW_PRESETS,
+        "next_unlock_cost_mld": next_unlock_cost_mld,
         "legacy_count": legacy_count,
     })))
 }
 
-/// `POST /api/economy/presets` — Save current (or provided) loadout as a named preset (cap 5 new presets).
+/// `POST /api/economy/presets/unlock-slot` — Atomic MLD Sink to expand Loadout Preset Slots (3 -> 4: 45 MLD, 4 -> 5: 95 MLD).
+pub async fn unlock_preset_slot(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let _guard = state.lock_user(&auth.user.id).await;
+    let db = state.db.get().await?;
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
+    let current_slots = effective_max_preset_slots(&wallet);
+    let (next_slots, cost_mld) = preset_slot_unlock_cost_mld(current_slots)?;
+
+    if wallet.mld_balance < cost_mld {
+        return Err(AppError::payment_required(
+            "INSUFFICIENT_MLD",
+            format!(
+                "Số dư Kim Cương Tri Thức không đủ để mở khóa vị trí thứ {next_slots} (cần {cost_mld} MLD, hiện có {} MLD).",
+                wallet.mld_balance
+            ),
+        ));
+    }
+
+    let idemp = format!("preset_slot_unlock:{}:s{}", auth.user.id, next_slots);
+    let outcome = run_mlc_transaction_with_wallet_cached(
+        &state,
+        &db,
+        wallet,
+        MlcTxSpec {
+            user_id: auth.user.id.clone(),
+            idempotency_key: idemp,
+            kind: "preset_slot_unlock".to_string(),
+            delta_mld: -cost_mld,
+            flow_type: Some("sink".to_string()),
+            metadata: json!({
+                "from_slots": current_slots,
+                "to_slots": next_slots,
+                "title_vi": format!("Mở khóa vị trí Bộ trang bị nhanh thứ {next_slots}"),
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    let updated = db
+        .col::<UserWalletDoc>("user_wallets")
+        .find_one_and_update(
+            doc! { "user_id": &auth.user.id },
+            doc! {
+                "$set": {
+                    "max_preset_slots": next_slots as i64,
+                    "updated_at": now_iso(),
+                    "updated_at_ms": chrono::Utc::now().timestamp_millis(),
+                }
+            },
+        )
+        .return_document(ReturnDocument::After)
+        .await?
+        .unwrap_or(outcome.wallet);
+
+    state.cache.put_wallet_hot(&updated).await;
+    if !outcome.duplicate {
+        state.cache.invalidate_admin_caches().await;
+        state.realtime.push_user(
+            &auth.user.id,
+            crate::realtime::RealtimeEvent::new(
+                "wallet:updated",
+                None,
+                build_wallet_ws_patch(&updated, "preset_slot_unlock", &[]),
+            ),
+        );
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "max_presets": effective_max_preset_slots(&updated),
+        "maxPresets": effective_max_preset_slots(&updated),
+        "cost_mld": if outcome.duplicate { 0 } else { cost_mld },
+        "mld_balance": updated.mld_balance,
+        "wallet": updated,
+    })))
+}
+
+/// `POST /api/economy/presets` — Save current (or provided) loadout as a named preset (cap `effective_max_preset_slots`).
 pub async fn create_preset(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -2721,11 +2829,14 @@ pub async fn create_preset(
 ) -> AppResult<Json<serde_json::Value>> {
     let db = state.db.get().await?;
     let wallet = get_or_init_wallet(&db, &auth.user.id).await?;
-    if wallet.presets.len() >= MAX_NEW_PRESETS {
-        return Err(AppError::validation(
-            "MAX_PRESETS_REACHED",
-            format!("Bạn chỉ có thể lưu tối đa {MAX_NEW_PRESETS} bộ phối. Hãy cập nhật hoặc xóa bớt một bộ cũ."),
-        ));
+    let max_slots = effective_max_preset_slots(&wallet);
+    if wallet.presets.len() >= max_slots {
+        let hint = if max_slots < MAX_NEW_PRESETS {
+            format!("Bạn đang có {max_slots}/{MAX_NEW_PRESETS} vị trí Bộ trang bị. Hãy mở thêm vị trí bằng MLD hoặc xóa bớt bộ cũ.")
+        } else {
+            format!("Bạn chỉ có thể lưu tối đa {MAX_NEW_PRESETS} bộ phối. Hãy cập nhật hoặc xóa bớt một bộ cũ.")
+        };
+        return Err(AppError::validation("MAX_PRESETS_REACHED", hint));
     }
     let clean_eq = sanitize_equipped_loadout(req.equipped.as_ref().unwrap_or(&wallet.equipped))?;
     validate_loadout_ownership(&wallet, &clean_eq)?;
@@ -2767,7 +2878,7 @@ pub async fn create_preset(
         "ok": true,
         "preset": preset,
         "presets": updated.presets,
-        "max_presets": MAX_NEW_PRESETS,
+        "max_presets": effective_max_preset_slots(&updated),
     })))
 }
 
@@ -4397,7 +4508,8 @@ pub async fn unified_shop_purchase(
         }
     }
 
-    let is_streak_shield = item_id.eq_ignore_ascii_case("perk_streak_shield");
+    let is_streak_shield = item_id.eq_ignore_ascii_case("perk_streak_shield")
+        || item_id.eq_ignore_ascii_case("perk_streak_shield_mld");
     let month_key = utc7_month_from_ms(now_ms);
     if is_streak_shield {
         // Atomic monthly cap reservation (`max 3/month`) before debiting MLD!
@@ -4867,23 +4979,23 @@ pub struct UpgradeCosmeticRequest {
 
 pub const V7_MAX_COSMETIC_TIER: u8 = 7;
 
-/// Pure v7.0 Evolution Tier 1 -> 7 Siêu Việt (SSS) cost schedule (Frozen Contract v7.0):
-/// - `1 -> 2`: `600 MLC + 8 MLD` ("Bậc 2 · Tinh Anh")
-/// - `2 -> 3`: `1600 MLC + 20 MLD` ("Bậc 3 · Sử Thi")
-/// - `3 -> 4`: `3800 MLC + 45 MLD` ("Bậc 4 · Tối Thượng")
-/// - `4 -> 5`: `8500 MLC + 95 MLD` ("Bậc 5 · Huyền Thoại (S)")
-/// - `5 -> 6`: `18000 MLC + 180 MLD` ("Bậc 6 · Thần Thoại (SS)")
-/// - `6 -> 7`: `36000 MLC + 340 MLD` ("Bậc 7 · Siêu Việt (SSS)")
+/// Pure v9.0 Anti-Inflation Evolution Tier 1 -> 7 Siêu Việt (SSS) cost schedule:
+/// - `1 -> 2`: `800 MLC + 0 MLD` ("Bậc 2 · Tinh Anh")
+/// - `2 -> 3`: `2400 MLC + 10 MLD` ("Bậc 3 · Sử Thi")
+/// - `3 -> 4`: `6500 MLC + 35 MLD` ("Bậc 4 · Tối Thượng")
+/// - `4 -> 5`: `16000 MLC + 95 MLD` ("Bậc 5 · Huyền Thoại")
+/// - `5 -> 6`: `38000 MLC + 240 MLD` ("Bậc 6 · Thần Thoại")
+/// - `6 -> 7`: `85000 MLC + 520 MLD` ("Bậc 7 · Siêu Việt")
 /// - `>= 7`: rejected with `400 MAX_TIER_REACHED`.
 pub fn cosmetic_upgrade_cost(current_tier: u8) -> AppResult<(u8, i64, i64, &'static str)> {
     let cur = current_tier.max(1);
     match cur {
-        1 => Ok((2, 600, 8, "Bậc 2 · Tinh Anh")),
-        2 => Ok((3, 1600, 20, "Bậc 3 · Sử Thi")),
-        3 => Ok((4, 3800, 45, "Bậc 4 · Tối Thượng")),
-        4 => Ok((5, 8500, 95, "Bậc 5 · Huyền Thoại (S)")),
-        5 => Ok((6, 18000, 180, "Bậc 6 · Thần Thoại (SS)")),
-        6 => Ok((7, 36000, 340, "Bậc 7 · Siêu Việt (SSS)")),
+        1 => Ok((2, 800, 0, "Bậc 2 · Tinh Anh")),
+        2 => Ok((3, 2400, 10, "Bậc 3 · Sử Thi")),
+        3 => Ok((4, 6500, 35, "Bậc 4 · Tối Thượng")),
+        4 => Ok((5, 16000, 95, "Bậc 5 · Huyền Thoại")),
+        5 => Ok((6, 38000, 240, "Bậc 6 · Thần Thoại")),
+        6 => Ok((7, 85000, 520, "Bậc 7 · Siêu Việt")),
         _ => Err(AppError::validation(
             "MAX_TIER_REACHED",
             "Vật phẩm này đã đạt bậc tiến hóa Siêu Việt tối đa (Bậc 7 · SSS).",
@@ -5572,6 +5684,8 @@ mod tests {
             equipped: EquippedLoadout::default(),
             exam_equipped: Default::default(),
             presets: Vec::new(),
+            max_preset_slots: 3,
+            pet_breakthrough_ranks: HashMap::new(),
             onboarding_completed_v1: false,
             read_handbook_chapters: vec!["ch_intro".to_string()],
             claimed_milestones: Vec::new(),
@@ -5806,12 +5920,21 @@ mod tests {
             }
         );
 
-        // New v3.0 shop categories (pets, banners, animated_themes)
+        // New v3.0/v9.0 shop categories (pets, banners, animated_themes)
+        // v9 anti-inflation raised pet_cao_bac_cuc to 540 MLC -> 500 MLC wallet is rejected, 600 MLC wallet proceeds
         assert_eq!(
             validate_purchase(&wallet, "pet_cao_bac_cuc", "pets", 380).unwrap(),
+            PurchaseValidation::InsufficientCoins {
+                balance: 500,
+                price: 540,
+            }
+        );
+        let wallet_600 = sample_wallet(600, vec![]);
+        assert_eq!(
+            validate_purchase(&wallet_600, "pet_cao_bac_cuc", "pets", 380).unwrap(),
             PurchaseValidation::Proceed {
                 item_keys: vec!["pet_cao_bac_cuc".to_string()],
-                authoritative_price: 380,
+                authoritative_price: 540,
             }
         );
         assert_eq!(
@@ -6218,7 +6341,7 @@ mod tests {
         let (cur, next, c_mlc, c_mld, _) =
             validate_cosmetic_upgrade(&wallet, "v6_frame_ngan_ha_vo_cuc")
                 .expect("equipped item must pass P0.2 upgrade check");
-        assert_eq!((cur, next, c_mlc, c_mld), (1, 2, 600, 8));
+        assert_eq!((cur, next, c_mlc, c_mld), (1, 2, 800, 0));
 
         // Free item absent from owned_items also passes upgrade check
         assert!(validate_cosmetic_upgrade(&wallet, "title_hoc_gia_tre").is_ok());
@@ -6354,14 +6477,14 @@ mod tests {
 
     #[test]
     fn v8_direct_multi_tier_upgrade_cost_validation_and_rejections() {
-        // 1. Exact cumulative Tier 1 -> Tier 7 cost matches UI (68.500 MLC + 688 MLD)
+        // 1. Exact cumulative Tier 1 -> Tier 7 cost matches v9.0 UI (148.700 MLC + 900 MLD)
         let (target_t, cost_mlc, cost_mld, label) =
             cosmetic_upgrade_direct_cost(1, 7).expect("1->7 direct cost");
         assert_eq!(target_t, 7);
-        assert_eq!(cost_mlc, 600 + 1600 + 3800 + 8500 + 18000 + 36000);
-        assert_eq!(cost_mlc, 68_500);
-        assert_eq!(cost_mld, 8 + 20 + 45 + 95 + 180 + 340);
-        assert_eq!(cost_mld, 688);
+        assert_eq!(cost_mlc, 800 + 2400 + 6500 + 16000 + 38000 + 85000);
+        assert_eq!(cost_mlc, 148_700);
+        assert_eq!(cost_mld, 0 + 10 + 35 + 95 + 240 + 520);
+        assert_eq!(cost_mld, 900);
         assert!(label.contains("Bậc 7"));
 
         // 2. Owned item (mixed case / whitespace) validates straight to Tier 7 cleanly
@@ -6374,7 +6497,7 @@ mod tests {
             &[],
         )
         .expect("owned item with ample balance must pass 1->7 direct upgrade");
-        assert_eq!((cur, next, mlc, mld), (1, 7, 68_500, 688));
+        assert_eq!((cur, next, mlc, mld), (1, 7, 148_700, 900));
 
         // 3. Partial jump Tier 2 -> Tier 5
         rich_wallet
@@ -6387,7 +6510,7 @@ mod tests {
             &[],
         )
         .expect("2->5 direct upgrade");
-        assert_eq!((cur2, next2, mlc2, mld2), (2, 5, 1600 + 3800 + 8500, 20 + 45 + 95));
+        assert_eq!((cur2, next2, mlc2, mld2), (2, 5, 2400 + 6500 + 16000, 10 + 35 + 95));
 
         // 4. Rejects genuinely unowned item with ITEM_NOT_OWNED
         let err_unowned = validate_cosmetic_upgrade_target(
@@ -6412,7 +6535,7 @@ mod tests {
         assert_eq!(err_mlc.code_str(), "INSUFFICIENT_COINS");
 
         // 6. Rejects insufficient MLD with INSUFFICIENT_MLD
-        let mut low_mld = sample_wallet(100_000, vec!["frame_hoang_kim_de_vuong"]);
+        let mut low_mld = sample_wallet(200_000, vec!["frame_hoang_kim_de_vuong"]);
         low_mld.mld_balance = 10;
         let err_mld = validate_cosmetic_upgrade_target(
             &low_mld,

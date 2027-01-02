@@ -7,11 +7,16 @@ import {
   V8_TASK_EFFECTS_CATALOG,
   V8_UI_EFFECTS_CATALOG,
 } from './v8VisualCatalog';
+import {
+  V9_AVATARS_CATALOG,
+  V9_PETS_CATALOG,
+  V9_STICKERS_CATALOG,
+} from './v9CuratedCatalog';
 
 // =========================================================================
-// MetaLearn AI v8.0 — Curated High-Craft Shop Catalog & Legacy Migration Map
+// MetaLearn AI v9.0 — Curated High-Craft Shop Catalog & Legacy Migration Map
 // Zero AI-slop clones · Every single item has a bespoke silhouette, finish,
-// and unmistakable visual progression from Tier 1 to Tier 7.
+// progressive anti-inflation pricing, and unmistakable Tier 1 -> Tier 7 progression.
 // =========================================================================
 
 export type CuratedFrameGeometry =
@@ -34,7 +39,15 @@ export type CuratedFrameGeometry =
   | 'still_aurora_halo'
   | 'comet_arc_trail'
   | 'mechanical_clockwork'
-  | 'primordial_galaxy';
+  | 'primordial_galaxy'
+  | 'crystal_ice_wings'
+  | 'counter_rune_rings'
+  | 'tactical_hud_polygon'
+  | 'falling_sakura_wreath'
+  | 'phoenix_flame_crest'
+  | 'twin_dragon_sun'
+  | 'galaxy_emperor_crown'
+  | 'quantum_prism_sovereign';
 
 export type CuratedFrameMotion =
   | 'sheen'
@@ -56,7 +69,15 @@ export type CuratedFrameMotion =
   | 'aurora_glide'
   | 'comet_sweep'
   | 'clockwork_tick'
-  | 'galaxy_spiral';
+  | 'galaxy_spiral'
+  | 'ice_wing_shimmer'
+  | 'counter_rune_orbit'
+  | 'hud_lock_pulse'
+  | 'sakura_petal_drift'
+  | 'phoenix_ember_rise'
+  | 'dragon_sun_orbit'
+  | 'emperor_star_radiance'
+  | 'quantum_prism_shift';
 
 export interface CuratedAvatarFrameSpec {
   id: string;
@@ -87,7 +108,17 @@ export type CuratedTitlePillStyle =
   | 'solar_ember'
   | 'quantum_prism'
   | 'diamond_foil'
-  | 'sovereign_eclipse';
+  | 'sovereign_eclipse'
+  | 'knowledge_hunter'
+  | 'steady_rhythm'
+  | 'mind_painter'
+  | 'logic_blade'
+  | 'sakura_envoy'
+  | 'star_captain'
+  | 'golden_paladin'
+  | 'exam_warlord'
+  | 'wisdom_dragon_lord'
+  | 'transcendent_entity';
 
 export interface CuratedTitleSpec {
   id: string;
@@ -171,7 +202,21 @@ export type CuratedBannerSceneId =
   | 'polar_aurora'
   | 'gilded_observatory'
   | 'solar_eclipse_horizon'
-  | 'primordial_galaxy_vista';
+  | 'primordial_galaxy_vista'
+  | 'dawn_clouds_drift'
+  | 'jade_crystal_spring'
+  | 'lofi_night_street'
+  | 'moonlit_lotus_lake'
+  | 'autumn_maple_woods'
+  | 'neon_energy_waves'
+  | 'emerald_cascade'
+  | 'lavender_breeze_ridge'
+  | 'sovereign_meteor_rain'
+  | 'bioluminescent_coral'
+  | 'phoenix_rebirth_sky'
+  | 'quantum_horizon_grid'
+  | 'obsidian_dragon_domain'
+  | 'transcendent_cosmos_vista';
 
 export interface CuratedBannerSpec {
   id: string;
@@ -380,7 +425,8 @@ export const CURATED_V8_AVATAR_FRAMES: readonly CuratedAvatarFrameSpec[] = [
     description: 'Dòng bụi sao hổ phách ấm áp xoay nhẹ cùng cặp sao đôi rực sáng.',
     category: 'avatar_frames',
     rarity: 'legendary',
-    price: 1480,
+    price: 5800,
+    priceMld: 16,
     geometry: 'amber_nebula_swirl',
     material: 'Hổ phách tinh vân',
     motion: 'nebula_drift',
@@ -393,7 +439,8 @@ export const CURATED_V8_AVATAR_FRAMES: readonly CuratedAvatarFrameSpec[] = [
     description: 'Ngôi sao chổi dẫn đầu vệt bụi tinh tú lướt gọn quanh quỹ đạo tròn.',
     category: 'avatar_frames',
     rarity: 'legendary',
-    price: 1550,
+    price: 6200,
+    priceMld: 18,
     geometry: 'comet_arc_trail',
     material: 'Tinh thể sao chổi',
     motion: 'comet_sweep',
@@ -406,7 +453,8 @@ export const CURATED_V8_AVATAR_FRAMES: readonly CuratedAvatarFrameSpec[] = [
     description: 'Vương miện năm đỉnh đính sao tinh xảo tỏa ánh sáng bạch kim thanh lịch.',
     category: 'avatar_frames',
     rarity: 'legendary',
-    price: 1650,
+    price: 7200,
+    priceMld: 24,
     geometry: 'starlight_crown',
     material: 'Bạch kim & vàng sao',
     motion: 'crown_sparkle',
@@ -419,7 +467,8 @@ export const CURATED_V8_AVATAR_FRAMES: readonly CuratedAvatarFrameSpec[] = [
     description: 'Mặt số đồng hồ cơ khí với 12 vạch chia giờ và bánh răng đồng chuyển động mượt.',
     category: 'avatar_frames',
     rarity: 'legendary',
-    price: 1720,
+    price: 7800,
+    priceMld: 26,
     geometry: 'mechanical_clockwork',
     material: 'Đồng cơ khí Thụy Sĩ',
     motion: 'clockwork_tick',
@@ -432,8 +481,8 @@ export const CURATED_V8_AVATAR_FRAMES: readonly CuratedAvatarFrameSpec[] = [
     description: 'Vầng nhật thực hắc diện sắc nét bừng sáng điểm nhẫn kim cương hoàng kim.',
     category: 'avatar_frames',
     rarity: 'mythic',
-    price: 2400,
-    priceMld: 12,
+    price: 16500,
+    priceMld: 72,
     geometry: 'black_gold_eclipse',
     material: 'Hắc diện & vàng nhật thực',
     motion: 'eclipse_flare',
@@ -446,13 +495,122 @@ export const CURATED_V8_AVATAR_FRAMES: readonly CuratedAvatarFrameSpec[] = [
     description: 'Hai nhánh xoắn ốc thiên hà đồng tâm cùng quỹ đạo tinh tú nguyên bản đẳng cấp.',
     category: 'avatar_frames',
     rarity: 'supreme',
-    price: 2800,
-    priceMld: 18,
+    price: 45000,
+    priceMld: 220,
     geometry: 'primordial_galaxy',
     material: 'Tinh thể thiên hà',
     motion: 'galaxy_spiral',
     colors: ['#090D1F', '#6366F1', '#38BDF8'],
     accent: '#FACC15',
+  },
+  // --- 8 New MetaLearn v9.0 Bespoke Sculpted Avatar Frames (Total 28) ---
+  {
+    id: 'v9_frame_canh_pha_le_bang',
+    name: 'Cánh Pha Lê Băng',
+    description: 'Đôi cánh tinh thể băng giá cắt giác đối xứng tỏa sương lạnh thanh khiết phương Bắc.',
+    category: 'avatar_frames',
+    rarity: 'rare',
+    price: 680,
+    geometry: 'crystal_ice_wings',
+    material: 'Pha lê băng điêu khắc',
+    motion: 'ice_wing_shimmer',
+    colors: ['#082F49', '#38BDF8', '#E0F2FE'],
+    accent: '#67E8F9',
+  },
+  {
+    id: 'v9_frame_vong_rune_co_ngu',
+    name: 'Vòng Cổ Ngữ Học Thuật',
+    description: 'Hai vòng cổ ngữ xoay ngược chiều khắc ký tự thiên văn cổ điển đầy huyền bí.',
+    category: 'avatar_frames',
+    rarity: 'epic',
+    price: 1850,
+    geometry: 'counter_rune_rings',
+    material: 'Đồng cổ ngữ khắc chạm',
+    motion: 'counter_rune_orbit',
+    colors: ['#1E1B4B', '#818CF8', '#FDE68A'],
+    accent: '#A78BFA',
+  },
+  {
+    id: 'v9_frame_da_giac_hud',
+    name: 'Đa Giác HUD Chiến Thuật',
+    description: 'Khung đa giác định vị quang học tương lai với vạch khóa mục tiêu xanh điện quang.',
+    category: 'avatar_frames',
+    rarity: 'epic',
+    price: 2150,
+    geometry: 'tactical_hud_polygon',
+    material: 'Quang học HUD điện tử',
+    motion: 'hud_lock_pulse',
+    colors: ['#09061A', '#06B6D4', '#EC4899'],
+    accent: '#22D3EE',
+  },
+  {
+    id: 'v9_frame_canh_anh_dao_roi',
+    name: 'Vòng Hoa Anh Đào Rơi',
+    description: 'Nhành anh đào thanh tú uốn quanh chân dung cùng cánh hoa hồng phấn thả trôi nhẹ.',
+    category: 'avatar_frames',
+    rarity: 'epic',
+    price: 2450,
+    geometry: 'falling_sakura_wreath',
+    material: 'Ngọc hồng anh đào',
+    motion: 'sakura_petal_drift',
+    colors: ['#500724', '#F472B6', '#FFF1F2'],
+    accent: '#FBCFE8',
+  },
+  {
+    id: 'v9_frame_ngon_lua_phuong_hoang',
+    name: 'Ngọn Lửa Phượng Hoàng',
+    description: 'Đôi cánh lửa hoàng kim ôm lấy khung chân dung và bừng sáng ấn ký mặt trời ở đỉnh.',
+    category: 'avatar_frames',
+    rarity: 'legendary',
+    price: 6800,
+    priceMld: 22,
+    geometry: 'phoenix_flame_crest',
+    material: 'Vàng rực phượng hoàng',
+    motion: 'phoenix_ember_rise',
+    colors: ['#450A0A', '#F97316', '#FEF08A'],
+    accent: '#FACC15',
+  },
+  {
+    id: 'v9_frame_song_long_chau_nhat',
+    name: 'Song Long Chầu Nhật',
+    description: 'Hai linh long đá hắc diện nạm vàng hoàng kim uốn lượn hướng về vầng thái dương rực rỡ.',
+    category: 'avatar_frames',
+    rarity: 'mythic',
+    price: 16800,
+    priceMld: 75,
+    geometry: 'twin_dragon_sun',
+    material: 'Hắc diện & vàng rồng',
+    motion: 'dragon_sun_orbit',
+    colors: ['#07070A', '#D4AF37', '#F59E0B'],
+    accent: '#FEF08A',
+  },
+  {
+    id: 'v9_frame_vuong_mien_thien_ha',
+    name: 'Vương Miện Thiên Hà',
+    description: 'Vương miện tinh tú đa tầng bao bọc bởi vòng xoắn ngân hà tím lam lấp lánh vô cực.',
+    category: 'avatar_frames',
+    rarity: 'supreme',
+    price: 42000,
+    priceMld: 210,
+    geometry: 'galaxy_emperor_crown',
+    material: 'Tinh vân thiên hà SSS',
+    motion: 'emperor_star_radiance',
+    colors: ['#0A0720', '#8B5CF6', '#22D3EE'],
+    accent: '#FACC15',
+  },
+  {
+    id: 'v9_frame_lang_kinh_luong_tu',
+    name: 'Lăng Kính Lượng Tử SSS',
+    description: 'Khối lăng kính đa chiều tán sắc quang phổ cầu vồng cùng nút năng lượng lượng tử siêu việt.',
+    category: 'avatar_frames',
+    rarity: 'supreme',
+    price: 52000,
+    priceMld: 265,
+    geometry: 'quantum_prism_sovereign',
+    material: 'Lăng kính lượng tử SSS',
+    motion: 'quantum_prism_shift',
+    colors: ['#070A1A', '#22D3EE', '#F472B6'],
+    accent: '#FDE047',
   },
 ];
 
@@ -584,7 +742,8 @@ export const CURATED_V8_TITLES: readonly CuratedTitleSpec[] = [
     description: 'Ánh vàng hoàng kim sắc nét tôn vinh người dẫn đầu trên bảng xếp hạng.',
     category: 'titles',
     rarity: 'legendary',
-    price: 1480,
+    price: 5800,
+    priceMld: 16,
     pillStyle: 'gilded_gold',
     glyph: '♛',
     colors: ['#78350F', '#F59E0B', '#FEF08A'],
@@ -597,7 +756,8 @@ export const CURATED_V8_TITLES: readonly CuratedTitleSpec[] = [
     description: 'Sắc cam hổ phách và vàng rực tỏa khí chất bứt phá bền bỉ sau mỗi kỳ thi.',
     category: 'titles',
     rarity: 'legendary',
-    price: 1620,
+    price: 6900,
+    priceMld: 22,
     pillStyle: 'solar_ember',
     glyph: '✹',
     colors: ['#7C2D12', '#F97316', '#FDE047'],
@@ -610,8 +770,8 @@ export const CURATED_V8_TITLES: readonly CuratedTitleSpec[] = [
     description: 'Hiệu ứng lăng kính ánh sáng thanh thoát cho học giả yêu khoa học hiện đại.',
     category: 'titles',
     rarity: 'mythic',
-    price: 2200,
-    priceMld: 8,
+    price: 15800,
+    priceMld: 68,
     pillStyle: 'quantum_prism',
     glyph: '◇',
     colors: ['#0F172A', '#38BDF8', '#C084FC'],
@@ -624,8 +784,8 @@ export const CURATED_V8_TITLES: readonly CuratedTitleSpec[] = [
     description: 'Ánh phản xạ kim cương bạch kim tinh khiết dành riêng cho bộ sưu tập đỉnh cao.',
     category: 'titles',
     rarity: 'mythic',
-    price: 2450,
-    priceMld: 12,
+    price: 18500,
+    priceMld: 84,
     pillStyle: 'diamond_foil',
     glyph: '◆',
     colors: ['#0F172A', '#E0F2FE', '#FACC15'],
@@ -638,13 +798,148 @@ export const CURATED_V8_TITLES: readonly CuratedTitleSpec[] = [
     description: 'Danh xưng tối thượng đen-vàng nhật thực khắc dấu ấn riêng trên toàn hệ thống.',
     category: 'titles',
     rarity: 'supreme',
-    price: 2900,
-    priceMld: 16,
+    price: 46000,
+    priceMld: 230,
     pillStyle: 'sovereign_eclipse',
     glyph: '♚',
     colors: ['#09090B', '#F59E0B', '#FEF9C3'],
     textColor: '#FEF08A',
     glowColor: 'rgba(250, 204, 21, 0.7)',
+  },
+  // --- 10 New MetaLearn v9.0 Prestige Titles (Total 24) ---
+  {
+    id: 'v9_title_nguoi_san_tri_thuc',
+    name: 'Người Săn Tri Thức',
+    description: 'Danh hiệu sắc lam mực dành cho học giả miệt mài khám phá đề mới mỗi ngày.',
+    category: 'titles',
+    rarity: 'common',
+    price: 160,
+    pillStyle: 'knowledge_hunter',
+    glyph: '⊹',
+    colors: ['#0F172A', '#0284C7', '#BAE6FD'],
+    textColor: '#F0F9FF',
+    glowColor: 'rgba(14, 165, 233, 0.38)',
+  },
+  {
+    id: 'v9_title_nhip_hoc_ben_bi',
+    name: 'Nhịp Học Bền Bỉ',
+    description: 'Sắc xanh ngọc dịu tôn vinh chuỗi ngày học đều đặn không bỏ lỡ phiên nào.',
+    category: 'titles',
+    rarity: 'common',
+    price: 210,
+    pillStyle: 'steady_rhythm',
+    glyph: '∿',
+    colors: ['#064E3B', '#0D9488', '#99F6E4'],
+    textColor: '#F0FDFA',
+    glowColor: 'rgba(20, 184, 166, 0.4)',
+  },
+  {
+    id: 'v9_title_hoa_si_tu_duy',
+    name: 'Họa Sĩ Tư Duy',
+    description: 'Chuyển sắc tím hồng nghệ thuật cho người biến sơ đồ kiến thức thành kiệt tác.',
+    category: 'titles',
+    rarity: 'rare',
+    price: 540,
+    pillStyle: 'mind_painter',
+    glyph: '✧',
+    colors: ['#4C1D95', '#C026D3', '#F5D0FE'],
+    textColor: '#FDF4FF',
+    glowColor: 'rgba(192, 38, 211, 0.46)',
+  },
+  {
+    id: 'v9_title_kiem_khach_logic',
+    name: 'Kiếm Khách Logic',
+    description: 'Sắc lam thép sắc bén ghi dấu tốc độ suy luận và phá giải câu vận dụng cao.',
+    category: 'titles',
+    rarity: 'rare',
+    price: 680,
+    pillStyle: 'logic_blade',
+    glyph: '⚔',
+    colors: ['#0C4A6E', '#06B6D4', '#A5F3FC'],
+    textColor: '#ECFEFF',
+    glowColor: 'rgba(6, 182, 212, 0.5)',
+  },
+  {
+    id: 'v9_title_su_gia_anh_dao',
+    name: 'Sứ Giả Anh Đào',
+    description: 'Sắc hồng đào tinh khôi mang lại cảm hứng tươi mới xuyên suốt mùa thi.',
+    category: 'titles',
+    rarity: 'epic',
+    price: 1850,
+    pillStyle: 'sakura_envoy',
+    glyph: '❀',
+    colors: ['#831843', '#EC4899', '#FBCFE8'],
+    textColor: '#FFF1F2',
+    glowColor: 'rgba(236, 72, 153, 0.52)',
+  },
+  {
+    id: 'v9_title_thuyen_truong_sao',
+    name: 'Thuyền Trưởng Tinh Tú',
+    description: 'Dải chàm ngân hà điểm ánh vàng thiên văn cho người dẫn dắt nhóm học bứt phá.',
+    category: 'titles',
+    rarity: 'epic',
+    price: 2350,
+    pillStyle: 'star_captain',
+    glyph: '✦',
+    colors: ['#1E1B4B', '#4F46E5', '#FDE047'],
+    textColor: '#EEF2FF',
+    glowColor: 'rgba(99, 102, 241, 0.56)',
+  },
+  {
+    id: 'v9_title_hoang_kim_hiep_si',
+    name: 'Hoàng Kim Hiệp Sĩ',
+    description: 'Ánh giáp vàng rèn tinh xảo biểu tượng cho bản lĩnh vững vàng ở mọi bảng xếp hạng.',
+    category: 'titles',
+    rarity: 'legendary',
+    price: 6400,
+    priceMld: 18,
+    pillStyle: 'golden_paladin',
+    glyph: '⚜',
+    colors: ['#451A03', '#D97706', '#FEF08A'],
+    textColor: '#FEFCE8',
+    glowColor: 'rgba(217, 119, 6, 0.6)',
+  },
+  {
+    id: 'v9_title_chien_than_phong_thi',
+    name: 'Chiến Thần Phòng Thi',
+    description: 'Sắc đỏ ruby cháy sáng cùng ánh vàng vinh quang dành cho cao thủ bách chiến bách thắng.',
+    category: 'titles',
+    rarity: 'legendary',
+    price: 7800,
+    priceMld: 26,
+    pillStyle: 'exam_warlord',
+    glyph: '❖',
+    colors: ['#450A0A', '#DC2626', '#FACC15'],
+    textColor: '#FEF2F2',
+    glowColor: 'rgba(220, 38, 38, 0.62)',
+  },
+  {
+    id: 'v9_title_long_vuong_tri_tue',
+    name: 'Long Vương Trí Tuệ',
+    description: 'Khí thế rồng ngọc kết hợp vàng hoàng kim tỏa hào quang uy nghi bậc thần thoại.',
+    category: 'titles',
+    rarity: 'mythic',
+    price: 17500,
+    priceMld: 80,
+    pillStyle: 'wisdom_dragon_lord',
+    glyph: '◈',
+    colors: ['#022C22', '#059669', '#FACC15'],
+    textColor: '#ECFDF5',
+    glowColor: 'rgba(16, 185, 129, 0.66)',
+  },
+  {
+    id: 'v9_title_thuc_the_sieu_viet',
+    name: 'Thực Thể Siêu Việt SSS',
+    description: 'Danh hiệu chí tôn đa sắc lăng kính với đôi cánh tinh tú dành cho đỉnh cao MetaLearn.',
+    category: 'titles',
+    rarity: 'supreme',
+    price: 48000,
+    priceMld: 245,
+    pillStyle: 'transcendent_entity',
+    glyph: '♛',
+    colors: ['#060818', '#6366F1', '#22D3EE'],
+    textColor: '#FFFFFF',
+    glowColor: 'rgba(34, 211, 238, 0.78)',
   },
 ];
 
@@ -758,7 +1053,8 @@ export const CURATED_V8_BADGES: readonly CuratedBadgeSpec[] = [
     description: 'Vòng nguyệt quế vàng ôm lấy ngọn đuốc học thuật rực sáng.',
     category: 'badges',
     rarity: 'legendary',
-    price: 1420,
+    price: 5600,
+    priceMld: 16,
     emblemId: 'golden_laurel',
     colors: ['#713F12', '#EAB308', '#FEF9C3'],
     accent: '#FACC15',
@@ -769,7 +1065,8 @@ export const CURATED_V8_BADGES: readonly CuratedBadgeSpec[] = [
     description: 'Hành tinh có vành đai nghiêng đặt trong tấm khiên lam ngọc sâu thẳm.',
     category: 'badges',
     rarity: 'legendary',
-    price: 1580,
+    price: 6400,
+    priceMld: 20,
     emblemId: 'ringed_planet',
     colors: ['#1E1B4B', '#4F46E5', '#67E8F9'],
     accent: '#FDE047',
@@ -780,8 +1077,8 @@ export const CURATED_V8_BADGES: readonly CuratedBadgeSpec[] = [
     description: 'Đôi cánh phượng hoàng chạm vàng biểu tượng cho tinh thần vươn lên mạnh mẽ.',
     category: 'badges',
     rarity: 'mythic',
-    price: 2150,
-    priceMld: 8,
+    price: 15200,
+    priceMld: 65,
     emblemId: 'phoenix_wings',
     colors: ['#7F1D1D', '#F97316', '#FEF08A'],
     accent: '#FACC15',
@@ -792,8 +1089,8 @@ export const CURATED_V8_BADGES: readonly CuratedBadgeSpec[] = [
     description: 'Đồng hồ cát khắc vàng lồng trong ấn chương bát giác tinh xảo.',
     category: 'badges',
     rarity: 'mythic',
-    price: 2350,
-    priceMld: 10,
+    price: 17800,
+    priceMld: 78,
     emblemId: 'astral_hourglass',
     colors: ['#18181B', '#D97706', '#38BDF8'],
     accent: '#FDE68A',
@@ -804,8 +1101,8 @@ export const CURATED_V8_BADGES: readonly CuratedBadgeSpec[] = [
     description: 'Vương miện kim cương đa tầng dành cho học giả chinh phục đỉnh cao.',
     category: 'badges',
     rarity: 'supreme',
-    price: 2800,
-    priceMld: 15,
+    price: 42000,
+    priceMld: 210,
     emblemId: 'sovereign_crown',
     colors: ['#09090B', '#F59E0B', '#E0F2FE'],
     accent: '#FACC15',
@@ -918,7 +1215,8 @@ export const CURATED_V8_CHAT_BUBBLES: readonly CuratedChatBubbleSpec[] = [
     description: 'Khung satin nâu trầm viền chỉ vàng kép chạm góc cổ điển đẳng cấp.',
     category: 'chat_bubbles',
     rarity: 'legendary',
-    price: 1380,
+    price: 5600,
+    priceMld: 15,
     surfaceStyle: 'royal_gilded',
     bgGradient: ['#291D0E', '#78350F'],
     borderColor: '#FBBF24',
@@ -932,8 +1230,8 @@ export const CURATED_V8_CHAT_BUBBLES: readonly CuratedChatBubbleSpec[] = [
     description: 'Bầu trời tinh vân sâu thẳm điểm những đốm sao nhỏ sắc nét.',
     category: 'chat_bubbles',
     rarity: 'mythic',
-    price: 2050,
-    priceMld: 8,
+    price: 15000,
+    priceMld: 64,
     surfaceStyle: 'cosmic_starfield',
     bgGradient: ['#1E1B4B', '#4C1D95'],
     borderColor: '#A78BFA',
@@ -947,8 +1245,8 @@ export const CURATED_V8_CHAT_BUBBLES: readonly CuratedChatBubbleSpec[] = [
     description: 'Nền obsidian sâu thẳm cùng ánh quét vàng nhật thực sắc sảo.',
     category: 'chat_bubbles',
     rarity: 'supreme',
-    price: 2600,
-    priceMld: 14,
+    price: 39000,
+    priceMld: 195,
     surfaceStyle: 'eclipse_foil',
     bgGradient: ['#09090B', '#27272A'],
     borderColor: '#FACC15',
@@ -1053,7 +1351,8 @@ export const CURATED_V8_BANNERS: readonly CuratedBannerSpec[] = [
     description: 'Vòng thiên cầu hoàng kim, bản đồ chòm sao và quỹ đạo hành tinh cổ điển.',
     category: 'banners',
     rarity: 'legendary',
-    price: 1480,
+    price: 6200,
+    priceMld: 18,
     sceneId: 'gilded_observatory',
     colors: ['#0F172A', '#312E81', '#F59E0B'],
     accent: '#FDE047',
@@ -1065,8 +1364,8 @@ export const CURATED_V8_BANNERS: readonly CuratedBannerSpec[] = [
     description: 'Vầng nhật thực toàn phần tỏa hào quang vàng rực trên nền trời obsidian.',
     category: 'banners',
     rarity: 'mythic',
-    price: 2150,
-    priceMld: 10,
+    price: 16500,
+    priceMld: 72,
     sceneId: 'solar_eclipse_horizon',
     colors: ['#09090B', '#451A03', '#FACC15'],
     accent: '#FEF08A',
@@ -1078,53 +1377,205 @@ export const CURATED_V8_BANNERS: readonly CuratedBannerSpec[] = [
     description: 'Toàn cảnh dải ngân hà xoắn ốc đa tầng kết hợp quỹ đạo tinh tú và sao băng.',
     category: 'banners',
     rarity: 'supreme',
-    price: 2750,
-    priceMld: 16,
+    price: 46000,
+    priceMld: 235,
     sceneId: 'primordial_galaxy_vista',
     colors: ['#050816', '#4F46E5', '#22D3EE'],
     accent: '#FACC15',
     textColor: '#F8FAFC',
   },
+  // --- 14 New MetaLearn v9.0 Multi-Layer Animated Profile Banners (Total 24) ---
+  {
+    id: 'v9_banner_may_troi_binh_minh',
+    name: 'Mây Trôi Bình Minh',
+    description: 'Lớp mây hồng phấn và ánh nắng sớm lững lờ trôi ngang chân trời học thuật.',
+    category: 'banners',
+    rarity: 'common',
+    price: 180,
+    sceneId: 'dawn_clouds_drift',
+    colors: ['#1E3A8A', '#F97316', '#FDE68A'],
+    accent: '#FFFBEB',
+    textColor: '#FFFFFF',
+  },
+  {
+    id: 'v9_banner_suoi_nguon_ngoc',
+    name: 'Suối Nguồn Ngọc Bích',
+    description: 'Dòng suối pha lê xanh ngọc trong vắt gợn sóng nhẹ qua những phiến đá mịn.',
+    category: 'banners',
+    rarity: 'common',
+    price: 220,
+    sceneId: 'jade_crystal_spring',
+    colors: ['#042F2E', '#0D9488', '#5EEAD4'],
+    accent: '#CCFBF1',
+    textColor: '#F0FDFA',
+  },
+  {
+    id: 'v9_banner_pho_dem_lofi',
+    name: 'Phố Đêm Lo-Fi Ấm Áp',
+    description: 'Ánh đèn cửa sổ ấm áp trên con phố đêm mưa bụi tạo không gian ôn bài sâu lắng.',
+    category: 'banners',
+    rarity: 'rare',
+    price: 520,
+    sceneId: 'lofi_night_street',
+    colors: ['#0F172A', '#312E81', '#F59E0B'],
+    accent: '#FDE68A',
+    textColor: '#F8FAFC',
+  },
+  {
+    id: 'v9_banner_ho_sen_anh_trang',
+    name: 'Hồ Sen Ánh Trăng',
+    description: 'Ánh trăng rằm phản chiếu xuống mặt hồ sen thanh tịnh cùng đom đóm lấp lánh.',
+    category: 'banners',
+    rarity: 'rare',
+    price: 580,
+    sceneId: 'moonlit_lotus_lake',
+    colors: ['#0B1528', '#1E3A8A', '#F472B6'],
+    accent: '#FEF08A',
+    textColor: '#FFF1F2',
+  },
+  {
+    id: 'v9_banner_rung_phong_thu',
+    name: 'Rừng Phong Mùa Thu',
+    description: 'Tán lá phong đỏ hổ phách chao nghiêng theo gió chiều thu vàng rực rỡ.',
+    category: 'banners',
+    rarity: 'rare',
+    price: 640,
+    sceneId: 'autumn_maple_woods',
+    colors: ['#2E1008', '#C2410C', '#FBBF24'],
+    accent: '#FEF3C7',
+    textColor: '#FFF7ED',
+  },
+  {
+    id: 'v9_banner_song_nang_luong_neon',
+    name: 'Sóng Năng Lượng Neon',
+    description: 'Dải sóng điện quang hồng neon và xanh cyan cuộn trào đậm chất Cyberpunk 2099.',
+    category: 'banners',
+    rarity: 'epic',
+    price: 1850,
+    sceneId: 'neon_energy_waves',
+    colors: ['#090314', '#EC4899', '#00F5D4'],
+    accent: '#67E8F9',
+    textColor: '#FDF4FF',
+  },
+  {
+    id: 'v9_banner_thac_ngoc_luc_bao',
+    name: 'Thác Ngọc Lục Bảo',
+    description: 'Dòng thác ngọc lục bảo nhiều tầng đổ xuống màn sương sáng mát lành.',
+    category: 'banners',
+    rarity: 'epic',
+    price: 2050,
+    sceneId: 'emerald_cascade',
+    colors: ['#022C22', '#059669', '#6EE7B7'],
+    accent: '#A7F3D0',
+    textColor: '#ECFDF5',
+  },
+  {
+    id: 'v9_banner_doi_oai_huong',
+    name: 'Đồi Oải Hương Gió Mát',
+    description: 'Sóng hoa oải hương tím dịu uốn lượn dưới bầu trời hoàng hôn thanh bình.',
+    category: 'banners',
+    rarity: 'epic',
+    price: 2250,
+    sceneId: 'lavender_breeze_ridge',
+    colors: ['#1E1038', '#7C3AED', '#E9D5FF'],
+    accent: '#F5D0FE',
+    textColor: '#FAF5FF',
+  },
+  {
+    id: 'v9_banner_mua_sao_bang_chi_ton',
+    name: 'Mưa Sao Băng Chí Tôn',
+    description: 'Những vệt sao băng hoàng kim băng chéo bầu trời đêm rực sáng trên hồ sơ.',
+    category: 'banners',
+    rarity: 'legendary',
+    price: 6200,
+    priceMld: 18,
+    sceneId: 'sovereign_meteor_rain',
+    colors: ['#070A1F', '#312E81', '#FACC15'],
+    accent: '#FEF08A',
+    textColor: '#F8FAFC',
+  },
+  {
+    id: 'v9_banner_dai_duong_san_ho',
+    name: 'Đại Dương San Hô Sâu',
+    description: 'Rạn san hô phát quang huyền ảo cùng tia sáng khúc xạ và bọt biển lung linh.',
+    category: 'banners',
+    rarity: 'legendary',
+    price: 6900,
+    priceMld: 22,
+    sceneId: 'bioluminescent_coral',
+    colors: ['#041B2D', '#0284C7', '#2DD4BF'],
+    accent: '#FB7185',
+    textColor: '#F0F9FF',
+  },
+  {
+    id: 'v9_banner_phuong_hoang_tai_sinh',
+    name: 'Phượng Hoàng Tái Sinh',
+    description: 'Đôi cánh phượng hoàng lửa vươn cao giữa bầu trời hoàng hôn và tàn lửa hoàng kim.',
+    category: 'banners',
+    rarity: 'mythic',
+    price: 16200,
+    priceMld: 70,
+    sceneId: 'phoenix_rebirth_sky',
+    colors: ['#2B080A', '#EA580C', '#FDE047'],
+    accent: '#FEF08A',
+    textColor: '#FFF7ED',
+  },
+  {
+    id: 'v9_banner_chan_troi_luong_tu',
+    name: 'Chân Trời Lượng Tử',
+    description: 'Lưới chân trời lượng tử đa chiều tỏa ánh cầu vồng khoa học công nghệ tương lai.',
+    category: 'banners',
+    rarity: 'mythic',
+    price: 18900,
+    priceMld: 86,
+    sceneId: 'quantum_horizon_grid',
+    colors: ['#070A1F', '#8B5CF6', '#22D3EE'],
+    accent: '#F472B6',
+    textColor: '#F0F9FF',
+  },
+  {
+    id: 'v9_banner_lanh_dia_hac_long',
+    name: 'Lãnh Địa Hắc Long SSS',
+    description: 'Đỉnh núi đá hắc diện phủ mây vàng hoàng kim cùng hào quang Hắc Long uy nghiêm.',
+    category: 'banners',
+    rarity: 'supreme',
+    price: 42000,
+    priceMld: 210,
+    sceneId: 'obsidian_dragon_domain',
+    colors: ['#07070A', '#78350F', '#D4AF37'],
+    accent: '#FEF08A',
+    textColor: '#FAF6E8',
+  },
+  {
+    id: 'v9_banner_vu_tru_sieu_viet',
+    name: 'Vũ Trụ Siêu Việt SSS',
+    description: 'Tuyệt tác thiên hà xoắn ốc, cực quang đa sắc và mưa sao băng ở đẳng cấp tối thượng.',
+    category: 'banners',
+    rarity: 'supreme',
+    price: 54000,
+    priceMld: 280,
+    sceneId: 'transcendent_cosmos_vista',
+    colors: ['#050714', '#6366F1', '#22D3EE'],
+    accent: '#FACC15',
+    textColor: '#FFFFFF',
+  },
 ];
 
 // =========================================================================
-// 6. CURATED KEEP-LISTS FOR SUPPORTING CATEGORIES (Zero Clones / Zero No-Ops)
+// 6. CURATED KEEP-LISTS FOR SUPPORTING CATEGORIES (v9.0 Full Coverage)
 // =========================================================================
 
-export const CURATED_AVATAR_KEEP_IDS: ReadonlySet<string> = new Set([
-  'avatar_hoc_gia_lam',
-  'avatar_chibi_nang_dong',
-  'avatar_hinh_hoc_tinh_te',
-  'avatar_linh_vat_cu_meo',
-  'avatar_phi_hanh_gia_ngan_ha',
-  'avatar_cyber_hacker_lam',
-  'avatar_hoc_gia_thien_van',
-  'avatar_linh_vat_rong_con',
-  'avatar_cyber_samurai',
-  'avatar_than_thoai_phuong_hoang',
-  'avatar_hoc_gia_hoang_gia',
-  'avatar_thuong_ton_vu_tru',
-]);
+export const CURATED_AVATAR_KEEP_IDS: ReadonlySet<string> = new Set(
+  V9_AVATARS_CATALOG.map((item) => item.id)
+);
 
-export const CURATED_PET_KEEP_IDS: ReadonlySet<string> = new Set([
-  'pet_cu_tri_thuc',
-  'pet_meo_sach',
-  'pet_soc_ghi_chep',
-  'pet_cao_bac_cuc',
-  'pet_rua_pha_le',
-  'pet_robot_mini',
-  'pet_phuong_hoang_lua',
-  'pet_rong_ngoc_bich',
-]);
+export const CURATED_PET_KEEP_IDS: ReadonlySet<string> = new Set(
+  V9_PETS_CATALOG.map((item) => item.id)
+);
 
-export const CURATED_STICKER_KEEP_IDS: ReadonlySet<string> = new Set([
-  'sticker_hoc_tap_co_ban',
-  'sticker_cam_xuc_vui',
-  'sticker_toan_ly_hoa',
-  'sticker_meo_on_thi',
-  'sticker_cu_dem_tri_thuc',
-  'sticker_chien_binh_diem_10',
-]);
+export const CURATED_STICKER_KEEP_IDS: ReadonlySet<string> = new Set(
+  V9_STICKERS_CATALOG.map((item) => item.id)
+);
 
 export const CURATED_FX_KEEP_IDS: ReadonlySet<string> = new Set([
   // 25 curated v8 animated backgrounds (matching Track 1 Rust Backend IDs)
@@ -1548,6 +1999,7 @@ export function resolveCuratedItemId(
     lower.startsWith('v6_frame_') ||
     lower.startsWith('v7_frm_') ||
     lower.startsWith('v7_frame_') ||
+    lower.startsWith('v9_frame_') ||
     lower.includes('_frame_');
   if (isFrame) return pickSemanticCuratedFrame(lower);
 
@@ -1557,6 +2009,7 @@ export function resolveCuratedItemId(
     lower.startsWith('v6_title_') ||
     lower.startsWith('v7_ttl_') ||
     lower.startsWith('v7_title_') ||
+    lower.startsWith('v9_title_') ||
     lower.includes('_title_');
   if (isTitle) return pickSemanticCuratedTitle(lower);
 
@@ -1566,6 +2019,7 @@ export function resolveCuratedItemId(
     lower.startsWith('v6_badge_') ||
     lower.startsWith('v7_bdg_') ||
     lower.startsWith('v7_badge_') ||
+    lower.startsWith('v9_badge_') ||
     lower.includes('_badge_');
   if (isBadge) return pickSemanticCuratedBadge(lower);
 
@@ -1584,6 +2038,7 @@ export function resolveCuratedItemId(
     lower.startsWith('ban_p2_') ||
     lower.startsWith('v6_ban_') ||
     lower.startsWith('v7_bnr_') ||
+    lower.startsWith('v9_banner_') ||
     lower.includes('_banner_');
   if (isBanner) return pickSemanticCuratedBanner(lower);
 

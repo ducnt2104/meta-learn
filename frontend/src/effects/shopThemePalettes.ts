@@ -254,21 +254,21 @@ export const SHOP_THEME_CATALOG: readonly ShopThemePaletteSpec[] = [
     shortLabel: 'Hắc Long Chí Tôn',
     description: 'Nền đá obsidian huyền bí #07070A điểm xuyết đường chỉ vàng kim hoàng gia #D4AF37 quyền uy.',
     rarity: 'supreme',
-    priceMlc: 2950,
-    priceMld: 10,
+    priceMlc: 48000,
+    priceMld: 250,
     isDark: true,
     swatches: ['#07070A', '#D4AF37', '#F59E0B'],
     overrides: {
       surfaceHex: '#101016',
       surfaceMutedHex: '#18161F',
       surfaceElevatedHex: '#201D28',
-      borderHex: '#3B311B',
-      borderStrongHex: '#6E5826',
+      borderHex: '#4A3C1E',
+      borderStrongHex: '#8C6E2E',
       textHex: '#FAF6E8',
       textSecondaryHex: '#E5DCC2',
       textMutedHex: '#A79B7C',
       accent600Hex: '#D4AF37',
-      glowColor: 'rgba(212, 175, 55, 0.48)',
+      glowColor: 'rgba(212, 175, 55, 0.54)',
     },
   }),
   defineShopTheme({
@@ -277,20 +277,20 @@ export const SHOP_THEME_CATALOG: readonly ShopThemePaletteSpec[] = [
     shortLabel: 'Ngân Hà Vô Cực',
     description: 'Bảng màu tím chàm vũ trụ sâu lắng cùng viền sáng tinh tú cực quang.',
     rarity: 'supreme',
-    priceMlc: 2800,
-    priceMld: 9,
+    priceMlc: 44000,
+    priceMld: 220,
     isDark: true,
     swatches: ['#060818', '#6366F1', '#22D3EE'],
     overrides: {
       surfaceHex: '#0F142B',
       surfaceMutedHex: '#161D3D',
       surfaceElevatedHex: '#1E2752',
-      borderHex: '#2F3972',
-      borderStrongHex: '#4E5CB0',
+      borderHex: '#354387',
+      borderStrongHex: '#5B6ED1',
       textHex: '#F1F5FF',
       textSecondaryHex: '#CBD8FF',
       textMutedHex: '#90A2D4',
-      glowColor: 'rgba(99, 102, 241, 0.45)',
+      glowColor: 'rgba(99, 102, 241, 0.52)',
     },
   }),
   defineShopTheme({
@@ -299,20 +299,20 @@ export const SHOP_THEME_CATALOG: readonly ShopThemePaletteSpec[] = [
     shortLabel: 'Cyberpunk 2099',
     description: 'Độ tương phản sắc nét với điểm nhấn xanh điện quang và hồng neon tương lai.',
     rarity: 'supreme',
-    priceMlc: 2750,
-    priceMld: 9,
+    priceMlc: 42000,
+    priceMld: 210,
     isDark: true,
     swatches: ['#070512', '#EC4899', '#00F5D4'],
     overrides: {
       surfaceHex: '#120C24',
       surfaceMutedHex: '#1B1336',
       surfaceElevatedHex: '#261A4A',
-      borderHex: '#4C2470',
-      borderStrongHex: '#8733B8',
+      borderHex: '#5C2985',
+      borderStrongHex: '#9E3AD4',
       textHex: '#FDF4FF',
       textSecondaryHex: '#E5CEF5',
       textMutedHex: '#A78CC7',
-      glowColor: 'rgba(236, 72, 153, 0.46)',
+      glowColor: 'rgba(236, 72, 153, 0.52)',
     },
   }),
   defineShopTheme({
@@ -321,19 +321,20 @@ export const SHOP_THEME_CATALOG: readonly ShopThemePaletteSpec[] = [
     shortLabel: 'Thư Viện Hoàng Gia',
     description: 'Tông gỗ trầm ấm và sắc vàng cổ điển quý phái bảo vệ mắt khi đọc lâu.',
     rarity: 'legendary',
-    priceMlc: 1350,
+    priceMlc: 6200,
+    priceMld: 18,
     isDark: true,
     swatches: ['#15110E', '#D97706', '#FDE68A'],
     overrides: {
       surfaceHex: '#1F1915',
       surfaceMutedHex: '#2A221C',
       surfaceElevatedHex: '#352B23',
-      borderHex: '#4E3B2B',
-      borderStrongHex: '#7A5B3E',
+      borderHex: '#5C442E',
+      borderStrongHex: '#8C6843',
       textHex: '#FBF5EA',
       textSecondaryHex: '#E4D5BE',
       textMutedHex: '#AD9980',
-      glowColor: 'rgba(217, 119, 6, 0.42)',
+      glowColor: 'rgba(217, 119, 6, 0.46)',
     },
   }),
   defineShopTheme({
@@ -725,6 +726,35 @@ export interface CssVarTarget {
   };
 }
 
+const SHOP_THEME_COMPANION_BG: Readonly<Record<string, string>> = {
+  v6_ngan_ha_vo_cuc: 'bg_vu_tru_sieu_viet_sss',
+  v6_hac_long_chi_ton: 'bg_hac_long_chi_ton',
+  v6_cyberpunk_2099: 'bg_chan_troi_quang_hoc',
+  v6_thu_vien_hoang_gia: 'bg_thu_vien_anh_nen',
+  v6_anh_dao_mua_thi: 'bg_vuon_anh_dao_kyoto',
+  v6_cuc_quang_bac_cuc: 'bg_cuc_quang_bac_au',
+  v6_dai_duong_sau_tham: 'bg_dai_duong_san_ho',
+  v6_rung_suong_mai: 'bg_dom_dom_dai_ngan',
+  v6_lofi_90s: 'bg_mua_pho_dem_lofi',
+  v6_hoang_hon_hoc_duong: 'bg_hoang_hon_phuong_hoang',
+  lim_v6_theme_ngan_ha_khoi_nguyen: 'bg_thien_ha_xoay_vo_tan',
+  v8_thanh_long_ngoc: 'bg_loi_dien_thanh_long',
+  v8_phuong_hoang_binh_minh: 'bg_hoang_hon_phuong_hoang',
+  v8_thach_anh_kyoto: 'bg_doi_oai_huong_gio',
+};
+
+/**
+ * Resolves the built-in companion ambient background for any premium/SSS Shop Theme
+ * so equipping an SSS theme produces an immediate living visual transformation even
+ * when the user has not separately equipped a background item.
+ */
+export function resolveCompanionBackgroundForShopTheme(themeId?: string | null): string | null {
+  if (!themeId) return null;
+  const key = normalizeLookupKey(themeId);
+  const aliased = THEME_ALIASES[key] ?? key;
+  return SHOP_THEME_COMPANION_BG[aliased] ?? null;
+}
+
 const MANAGED_SHOP_THEME_VARS: readonly string[] = [
   '--color-canvas',
   '--color-surface',
@@ -758,6 +788,12 @@ const MANAGED_SHOP_THEME_VARS: readonly string[] = [
   '--border-subtle',
   '--accent-primary',
   '--ml-theme-glow',
+  '--bg-base',
+  '--surface-glass',
+  '--surface-card',
+  '--border-accent',
+  '--accent-glow',
+  '--sidebar-tint',
 ];
 
 export function applyShopThemeCssVars(root: CssVarTarget, palette: ShopThemePaletteSpec): void {
@@ -795,6 +831,13 @@ export function applyShopThemeCssVars(root: CssVarTarget, palette: ShopThemePale
   root.style.setProperty('--border-subtle', `rgb(${t.border})`);
   root.style.setProperty('--accent-primary', `rgb(${t.accent600})`);
   root.style.setProperty('--ml-theme-glow', t.glowColor);
+  // v9.0 Extended Semantic Tokens (unified across root, cards, sidebar, scrollbars, and glow accents)
+  root.style.setProperty('--bg-base', t.bgPrimaryHex);
+  root.style.setProperty('--surface-glass', `rgb(${t.surface} / var(--ml-glass-alpha, 0.78))`);
+  root.style.setProperty('--surface-card', `rgb(${t.surface} / var(--ml-glass-alpha, 0.82))`);
+  root.style.setProperty('--border-accent', `rgb(${t.borderStrong})`);
+  root.style.setProperty('--accent-glow', t.glowColor);
+  root.style.setProperty('--sidebar-tint', `rgb(${t.surface} / var(--ml-sidebar-alpha, 0.82))`);
 }
 
 export function clearShopThemeCssVars(root: CssVarTarget): void {

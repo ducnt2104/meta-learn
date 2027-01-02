@@ -2,12 +2,11 @@
 //! Manages per-user push channels, chat room subscriptions, typing indicators, online presence,
 //! and a bounded non-blocking async MongoDB persistence channel for chat messages.
 
-use crate::db::DbManager;
+use crate::db::{fast_log_write_concern, DbManager};
 use crate::db_collections::ConsolidatedDbExt;
 use crate::models_v3::{ChatChannelDoc, ChatMessageDoc};
 use dashmap::DashMap;
 use mongodb::bson::doc;
-use mongodb::options::{Acknowledgment, WriteConcern};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -17,10 +16,10 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-const USER_CHANNEL_CAPACITY: usize = 128;
-const ROOM_CHANNEL_CAPACITY: usize = 256;
+const USER_CHANNEL_CAPACITY: usize = 64;
+const ROOM_CHANNEL_CAPACITY: usize = 128;
 pub const CHAT_PERSIST_QUEUE_CAPACITY: usize = 2048;
-const CHANNEL_PREVIEW_FLUSH_SECS: u64 = 3;
+const CHANNEL_PREVIEW_FLUSH_SECS: u64 = 15;
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -154,9 +153,7 @@ async fn flush_debounced_channel_previews(
         return;
     };
     let keys: Vec<String> = pending.iter().map(|e| e.key().clone()).collect();
-    let wc = WriteConcern::builder()
-        .w(Acknowledgment::Nodes(1))
-        .build();
+    let wc = fast_log_write_concern();
     let col = database.col::<ChatChannelDoc>("chat_channels");
     for channel_id in keys {
         if let Some((_, (preview, ts_ms))) = pending.remove(&channel_id) {
@@ -188,9 +185,7 @@ async fn persist_chat_message(
         tracing::warn!(msg_id = %msg.id, "Skipping chat persist: MongoDB unavailable");
         return;
     };
-    let wc = WriteConcern::builder()
-        .w(Acknowledgment::Nodes(1))
-        .build();
+    let wc = fast_log_write_concern();
     if let Err(err) = database
         .col::<ChatMessageDoc>("chat_messages")
         .insert_one(&msg)

@@ -66,6 +66,8 @@ fn make_v8_test_wallet(balance: i64, mld: i64, owned: Vec<&str>) -> UserWalletDo
         equipped: EquippedLoadout::default(),
         exam_equipped: ExamEquippedLoadout::default(),
         presets: Vec::new(),
+        max_preset_slots: 3,
+        pet_breakthrough_ranks: HashMap::new(),
         onboarding_completed_v1: true,
         read_handbook_chapters: Vec::new(),
         claimed_milestones: Vec::new(),

@@ -591,6 +591,10 @@ export interface AppearanceSettings {
   reduceMotion: boolean;
   lowSpecMode: boolean;
   showFocusBar: boolean;
+  /** v9.0 Live dynamic background visibility opacity (0.35 .. 1.0, default 0.82). */
+  liveBgOpacity: number;
+  /** v9.0 Glass surface readability opacity (0.55 .. 0.95, default 0.78). */
+  glassScrimStrength: number;
   /** Backwards-compatible derived fields */
   colorMode: ColorMode;
   themePack: ThemePack;
@@ -762,6 +766,14 @@ export function normalizeSettings(raw: Partial<AppearanceSettings>): AppearanceS
   const lowSpecMode = Boolean(raw.lowSpecMode);
   const reduceMotion = lowSpecMode || (typeof raw.reduceMotion === 'boolean' ? raw.reduceMotion : sysReduce);
   const themePack: ThemePack = theme === 'tet' ? 'tet' : theme === 'xmas' ? 'xmas' : 'default';
+  const liveBgOpacity =
+    typeof raw.liveBgOpacity === 'number' && Number.isFinite(raw.liveBgOpacity)
+      ? Math.max(0.35, Math.min(1, Math.round(raw.liveBgOpacity * 100) / 100))
+      : 0.82;
+  const glassScrimStrength =
+    typeof raw.glassScrimStrength === 'number' && Number.isFinite(raw.glassScrimStrength)
+      ? Math.max(0.55, Math.min(0.95, Math.round(raw.glassScrimStrength * 100) / 100))
+      : 0.78;
 
   return {
     theme,
@@ -778,6 +790,8 @@ export function normalizeSettings(raw: Partial<AppearanceSettings>): AppearanceS
     reduceMotion,
     lowSpecMode,
     showFocusBar: Boolean(raw.showFocusBar),
+    liveBgOpacity,
+    glassScrimStrength,
     colorMode,
     themePack,
     fontSize: SCALE_TO_PX[fontScale],
@@ -855,6 +869,8 @@ export interface ApplyThemeDomOptions {
   lowSpecMode?: boolean;
   effectiveReducedMotion?: boolean;
   isPreview?: boolean;
+  liveBgOpacity?: number;
+  glassScrimStrength?: number;
   customPalette?: { id: string; colors: [string, string, string]; isDark: boolean } | null;
 }
 
@@ -939,6 +955,15 @@ export function applyThemeToDom(
   if (typeof opts.effectiveReducedMotion === 'boolean') {
     root.setAttribute('data-reduce-motion', opts.effectiveReducedMotion ? 'true' : 'false');
   }
+  if (typeof opts.liveBgOpacity === 'number' && Number.isFinite(opts.liveBgOpacity)) {
+    root.style.setProperty('--ml-live-bg-opacity', String(Math.max(0.35, Math.min(1, opts.liveBgOpacity))));
+  }
+  if (typeof opts.glassScrimStrength === 'number' && Number.isFinite(opts.glassScrimStrength)) {
+    const g = Math.max(0.55, Math.min(0.95, opts.glassScrimStrength));
+    root.style.setProperty('--ml-glass-alpha', String(g));
+    root.style.setProperty('--ml-sidebar-alpha', String(Math.min(0.95, Math.round((g + 0.04) * 100) / 100)));
+    root.style.setProperty('--ml-scrim-alpha', String(Math.max(0.12, Math.round((g - 0.5) * 0.72 * 100) / 100)));
+  }
   root.style.removeProperty('font-size');
   if (opts.fontFamily && FONT_MAP[opts.fontFamily]) {
     root.style.setProperty('--app-font-family', FONT_MAP[opts.fontFamily]);
@@ -980,6 +1005,8 @@ export function applyInitialPersistedThemeSync(): { activeTheme: CanonicalThemeI
     fontFamily: initial.fontFamily,
     lowSpecMode: initial.lowSpecMode,
     effectiveReducedMotion: initial.reduceMotion || initial.lowSpecMode,
+    liveBgOpacity: initial.liveBgOpacity,
+    glassScrimStrength: initial.glassScrimStrength,
     customPalette: customSpec
       ? { id: initial.customThemeId!, colors: customSpec.swatches, isDark: customSpec.isDark }
       : null,
@@ -1269,6 +1296,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       lowSpecMode: settings.lowSpecMode,
       effectiveReducedMotion,
       isPreview: Boolean(previewTheme || previewCustomTheme),
+      liveBgOpacity: settings.liveBgOpacity,
+      glassScrimStrength: settings.glassScrimStrength,
       customPalette: activeCustomPalette,
     });
   }, [

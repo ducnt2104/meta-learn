@@ -240,14 +240,14 @@ describe('Local-First Outbox Sync — Backoff, Optimistic Apply & Idempotency', 
     vi.unstubAllGlobals();
   });
 
-  it('computes exponential backoff within safe jitter bounds (1s -> 2s -> 4s -> 8s -> 30s)', () => {
-    expect(BACKOFF_STEPS_MS).toEqual([1000, 2000, 4000, 8000, 30000]);
+  it('computes exponential backoff within safe jitter bounds (1s -> 2s -> 4s -> 8s -> 16s -> 30s -> 60s)', () => {
+    expect(BACKOFF_STEPS_MS).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 60000]);
 
     for (let retry = 0; retry < BACKOFF_STEPS_MS.length; retry += 1) {
       const base = BACKOFF_STEPS_MS[retry];
-      expect(computeBackoffDelayMs(retry, () => 0)).toBe(base);
-      expect(computeBackoffDelayMs(retry, () => 0.5)).toBe(Math.round(base * 1.125));
-      expect(computeBackoffDelayMs(retry, () => 1)).toBe(Math.round(base * 1.25));
+      expect(computeBackoffDelayMs(retry, () => 0)).toBe(Math.min(60_000, base));
+      expect(computeBackoffDelayMs(retry, () => 0.5)).toBe(Math.min(60_000, Math.round(base * 1.125)));
+      expect(computeBackoffDelayMs(retry, () => 1)).toBe(Math.min(60_000, Math.round(base * 1.25)));
     }
 
     // Strict exponential growth across steps at constant jitter
@@ -258,7 +258,7 @@ describe('Local-First Outbox Sync — Backoff, Optimistic Apply & Idempotency', 
 
     // Clamps safely for negative and very large retry counts
     expect(computeBackoffDelayMs(-5, () => 0)).toBe(1000);
-    expect(computeBackoffDelayMs(99, () => 1)).toBe(37500);
+    expect(computeBackoffDelayMs(99, () => 1)).toBe(60000);
     expect(computeBackoffDelayMs(0, () => 999)).toBe(1250);
     expect(computeBackoffDelayMs(0, () => -5)).toBe(1000);
   });

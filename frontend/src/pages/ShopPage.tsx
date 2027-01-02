@@ -56,6 +56,7 @@ import {
   V8_UI_EFFECTS_CATALOG,
   isCuratedStorefrontItem,
   resolveCuratedItemId,
+  subscribeCatalogHydration,
   type AnyV3ExtensionItem,
   type LimitedShopShowcaseItem,
   type V3ExtensionCategoryId,
@@ -75,6 +76,17 @@ import {
 import { loadPhase2ExpansionItems } from '@/catalog/phase2ExpansionLoader';
 import { V7_LEAN_SHOP_ITEMS } from '@/catalog/v7CatalogData';
 import { getRarityMeta, type AnyShopItem, type Rarity, type ShopCategoryId } from '@/catalog/types';
+import {
+  safeNormalizeShopItem,
+  sanitizeShopDescription,
+} from '@/catalog/safeItemMapper';
+import {
+  V9_AVATARS_CATALOG,
+  V9_PETS_CATALOG,
+  V9_PET_PRICE_MLD_MAP,
+  V9_STICKERS_CATALOG,
+} from '@/catalog/v9CuratedCatalog';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Layout } from '@/components/Layout';
 import { GlobalAudioPlayer } from '@/components/audio/GlobalAudioPlayer';
 import { ComboPacksPanel } from '@/components/shop/ComboPacksPanel';
@@ -82,9 +94,13 @@ import { CompendiumPanel } from '@/components/shop/CompendiumPanel';
 import { DirectUpgradeModal } from '@/components/shop/DirectUpgradeModal';
 import { EventsHubContent } from '@/components/shop/EventsHubContent';
 import { GachaAndChestsPanel } from '@/components/shop/GachaAndChestsPanel';
+import { LiveTryOnStudioModal } from '@/components/shop/LiveTryOnStudioModal';
 import { MarketplacePanel } from '@/components/shop/MarketplacePanel';
 import { ShopExtrasPanel } from '@/components/shop/ShopExtrasPanel';
-import { ShopPaginationBar } from '@/components/shop/ShopPaginationBar';
+import {
+  ShopPaginationBar,
+  computeAntiOrphanPagination,
+} from '@/components/shop/ShopPaginationBar';
 import { ShopPresetsBar } from '@/components/shop/ShopPresetsBar';
 import { StudyPetWidget } from '@/components/shop/StudyPetWidget';
 import { V3ShopItemCard } from '@/components/shop/V3ShopItemCard';
@@ -99,6 +115,8 @@ import {
   type ShopOwnershipFilter,
   type ShopSortOption,
 } from '@/components/shop/ShopFilterBottomSheet';
+import { subscribeWasmMainReady } from '@/lib/wasmRuntime';
+import type { LiveTryOnLoadout } from '@/types/v9';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { MAX_NEW_LOADOUT_PRESETS, useEconomy } from '@/contexts/EconomyContext';
@@ -1079,20 +1097,94 @@ const CoreShopCard: React.FC<{
           )}
         </div>
         {upgradeCost && onUpgradeTier && (
-          <button
-            type="button"
-            disabled={upgradingTier}
+          <TwoTierUpgradeButton
+            upgradeCost={upgradeCost}
+            upgrading={Boolean(upgradingTier)}
             onClick={onUpgradeTier}
-            className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-fuchsia-500/35 bg-fuchsia-500/10 px-2 text-[10.5px] font-semibold text-fuchsia-700 transition-colors hover:bg-fuchsia-500/20 disabled:opacity-50 dark:text-fuchsia-300"
-          >
-            <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{upgradingTier ? 'Đang nâng cấp...' : upgradeCost.label}</span>
-          </button>
+          />
         )}
       </div>
     </article>
   );
 });
+
+function formatRemainingCountdown(saleEndsAt?: string | null, nowMs = Date.now()): string | null {
+  if (!saleEndsAt) return null;
+  const endMs = Date.parse(saleEndsAt);
+  if (!Number.isFinite(endMs)) return null;
+  const diffSec = Math.max(0, Math.floor((endMs - nowMs) / 1000));
+  if (diffSec <= 0) return 'Đã kết thúc';
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  const secs = diffSec % 60;
+  if (days > 0) return `Còn ${days} ngày ${hours}g ${mins}p`;
+  if (hours > 0) return `Còn ${hours}g ${mins}p ${secs}s`;
+  return `Còn ${mins}p ${secs}s`;
+}
+
+function buildTryOnPatchForEntry(entry: UnifiedEntry): Partial<LiveTryOnLoadout> {
+  switch (entry.category) {
+    case 'avatars':
+      return { avatarId: entry.id };
+    case 'avatar_frames':
+      return { avatarFrameId: entry.id };
+    case 'banners':
+      return { bannerId: entry.id };
+    case 'titles':
+      return { titleId: entry.id };
+    case 'badges':
+      return { badgeId: entry.id };
+    case 'themes':
+      return { themeId: entry.id };
+    case 'backgrounds':
+      return { backgroundId: entry.id };
+    case 'pets':
+      return { petId: entry.id };
+    default:
+      return {};
+  }
+}
+
+const TwoTierUpgradeButton: React.FC<{
+  upgradeCost: NonNullable<ReturnType<typeof computeUpgradeTierCost>>;
+  upgrading: boolean;
+  onClick: () => void;
+}> = ({ upgradeCost, upgrading, onClick }) => {
+  const shortTierName =
+    upgradeCost.badgeLabel.split('·')[1]?.trim() || `Bậc ${upgradeCost.toTier}`;
+  return (
+    <button
+      type="button"
+      disabled={upgrading}
+      onClick={onClick}
+      className="flex min-h-[46px] w-full flex-col items-center justify-center gap-0.5 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 px-2.5 py-1.5 text-center transition-colors hover:bg-fuchsia-500/20 disabled:opacity-50"
+    >
+      <span className="inline-flex items-center gap-1 text-[11px] font-bold leading-tight text-fuchsia-700 dark:text-fuchsia-300">
+        {upgrading ? (
+          <Sparkles className="h-3.5 w-3.5 shrink-0 animate-spin" />
+        ) : (
+          <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+        )}
+        <span>
+          {upgrading
+            ? 'Đang nâng bậc...'
+            : `Nâng Bậc ${upgradeCost.toTier} · ${shortTierName}`}
+        </span>
+      </span>
+      <span className="flex flex-wrap items-center justify-center gap-1 font-mono text-[10px] font-bold tabular-nums">
+        <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
+          🪙 {formatNumber(upgradeCost.mlc)} MLC
+        </span>
+        {upgradeCost.mld > 0 && (
+          <span className="rounded-full bg-sky-500/15 px-1.5 py-0.5 text-sky-700 dark:text-cyan-300">
+            💎 {formatNumber(upgradeCost.mld)} MLD
+          </span>
+        )}
+      </span>
+    </button>
+  );
+};
 
 export function ShopPage() {
   const { isAuthenticated, user } = useAuth();
@@ -1170,11 +1262,32 @@ export function ShopPage() {
   const [busyExamItemId, setBusyExamItemId] = useState<string | null>(null);
   const [livePreviewExamItem, setLivePreviewExamItem] = useState<ExamShopItem | null>(null);
 
-  // Full-Screen Live Preview Overlay
+  // Full-Screen Live Preview Overlay + Live Try-On Studio + WASM Catalog Hydration Rev + Live Countdown Clock
   const [livePreviewSpec, setLivePreviewSpec] = useState<{
     entry: UnifiedEntry;
     spec: LivePreviewItemSpec;
   } | null>(null);
+  const [tryOnOpen, setTryOnOpen] = useState(false);
+  const [tryOnInitialPatch, setTryOnInitialPatch] = useState<Partial<LiveTryOnLoadout> | null>(null);
+  const [catalogHydrationRev, setCatalogHydrationRev] = useState(0);
+  const [countdownNowMs, setCountdownNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const unsubWasm = subscribeWasmMainReady(() => setCatalogHydrationRev((r) => r + 1));
+    const unsubCat = subscribeCatalogHydration(() => setCatalogHydrationRev((r) => r + 1));
+    return () => {
+      unsubWasm();
+      unsubCat();
+    };
+  }, []);
+
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setCountdownNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, []);
 
   // Weekly Rotation + Expansion Items + Live Server v6 Catalog Hydrations
   const [rotation, setRotation] = useState<ShopRotationData | null>(null);
@@ -1653,7 +1766,100 @@ export function ShopPage() {
     const seenIds = new Set<string>();
     const seenBgNames = new Set<string>();
 
-    // 0. Curated v8 High-Craft Collection (20 Frames + 14 Titles + 14 Badges + 10 Chat Frames + 10 Banners = 68 signature items)
+    // 0. Curated v8 High-Craft Collection + v9 Synchronous Avatars, Stickers & Pets (NEVER empty before WASM boots)
+    for (const av of V9_AVATARS_CATALOG) {
+      if (seenIds.has(av.id)) continue;
+      seenIds.add(av.id);
+      out.push({
+        kind: 'server_v6',
+        id: av.id,
+        section: 'profile_prestige',
+        category: 'avatars',
+        name: av.name,
+        description: sanitizeShopDescription(av.description, av.name, 'avatars'),
+        rarity: av.rarity,
+        price: av.price,
+        priceMld: av.price_mld,
+        style: inferStyleTagFromText(`${av.name} ${av.description}`),
+        colors: av.colors,
+        item: {
+          id: av.id,
+          name: av.name,
+          description: sanitizeShopDescription(av.description, av.name, 'avatars'),
+          category: 'avatars',
+          rarity: av.rarity,
+          price: av.price,
+          price_mlc: av.price,
+          price_mld: av.price_mld ?? 0,
+          colors: av.colors,
+          free: av.price === 0 && !av.price_mld,
+        },
+      });
+    }
+
+    for (const pet of V9_PETS_CATALOG) {
+      if (seenIds.has(pet.id)) continue;
+      seenIds.add(pet.id);
+      const petMld = V9_PET_PRICE_MLD_MAP[pet.id] ?? 0;
+      out.push({
+        kind: 'v3',
+        id: pet.id,
+        section: 'profile_prestige',
+        category: 'pets',
+        name: pet.name,
+        description: sanitizeShopDescription(pet.description, pet.name, 'pets'),
+        rarity: pet.rarity,
+        price: pet.price,
+        priceMld: petMld > 0 ? petMld : undefined,
+        style: inferStyleTagFromText(`${pet.name} ${pet.description}`),
+        colors: [pet.config.primaryColor, pet.config.accentColor, pet.config.secondaryColor],
+        item: pet,
+      });
+    }
+
+    for (const sp of V9_STICKERS_CATALOG) {
+      if (seenIds.has(sp.id)) continue;
+      seenIds.add(sp.id);
+      out.push({
+        kind: 'v3',
+        id: sp.id,
+        section: 'profile_prestige',
+        category: 'stickers',
+        name: sp.name,
+        description: sanitizeShopDescription(sp.description, sp.name, 'stickers'),
+        rarity: sp.rarity,
+        price: sp.price,
+        style: inferStyleTagFromText(`${sp.name} ${sp.description}`),
+        colors: [sp.config.themeColor || '#4F46E5', '#0EA5E9', '#F59E0B'],
+        item: sp,
+      });
+    }
+
+    for (const lim of V6_LIMITED_SHOWCASE) {
+      if (!lim?.id || seenIds.has(lim.id)) continue;
+      seenIds.add(lim.id);
+      const liveOverride = liveStockMap[lim.id];
+      out.push({
+        kind: 'limited',
+        id: lim.id,
+        section: 'mld_vault',
+        category: 'limited',
+        name: lim.name,
+        description: sanitizeShopDescription(lim.description, lim.name, 'limited'),
+        rarity: lim.rarity,
+        price: lim.price,
+        priceMld: lim.price_mld,
+        style: inferStyleTagFromText(`${lim.name} ${lim.description}`),
+        colors: lim.colors,
+        item: {
+          ...lim,
+          stock_remaining: liveOverride?.stock_remaining ?? lim.stock_remaining,
+          stock_total: liveOverride?.stock_total ?? lim.stock_total,
+          sale_ends_at: liveOverride?.sale_ends_at ?? lim.sale_ends_at,
+        },
+      });
+    }
+
     for (const curated of CURATED_V8_ALL_ITEMS) {
       if (seenIds.has(curated.id)) continue;
       seenIds.add(curated.id);
@@ -1970,36 +2176,48 @@ export function ShopPage() {
       });
     }
 
-    // 9. Server-curated live Admin / Limited items (filtered through curated storefront policy)
+    // 9. Server-curated live Admin / Limited items (filtered & normalized safely via Zod safeNormalizeShopItem)
     for (const srv of serverV6Items) {
-      if (!srv?.id || seenIds.has(srv.id)) continue;
-      const normCat = normalizeCanonicalShopCategory(srv.category || 'backgrounds');
-      if (!isCuratedStorefrontItem(srv.id, normCat)) continue;
-      if (isLeakedKhongGianClone(srv.name || '', normCat)) continue;
-      seenIds.add(srv.id);
-      const rawColors = Array.isArray(srv.colors) && srv.colors.length >= 3
-        ? ([String(srv.colors[0]), String(srv.colors[1]), String(srv.colors[2])] as [string, string, string])
-        : (['#1E1B4B', '#6366F1', '#38BDF8'] as [string, string, string]);
-      const priceMlc = typeof srv.price_mlc === 'number' ? srv.price_mlc : typeof srv.price === 'number' ? srv.price : 0;
-      const priceMld = typeof srv.price_mld === 'number' ? srv.price_mld : 0;
+      const safe = safeNormalizeShopItem(srv);
+      if (!safe || seenIds.has(safe.id)) continue;
+      const normCat = normalizeCanonicalShopCategory(safe.category || 'backgrounds');
+      if (!isCuratedStorefrontItem(safe.id, normCat)) continue;
+      if (isLeakedKhongGianClone(safe.name, normCat)) continue;
+      seenIds.add(safe.id);
+      const cleanDesc = sanitizeShopDescription(safe.description, safe.name, normCat);
+      const liveOverride = liveStockMap[safe.id];
       out.push({
         kind: 'server_v6',
-        id: srv.id,
+        id: safe.id,
         section: categoryToV5Section(normCat),
         category: normCat,
-        name: srv.name || srv.id,
-        description: srv.description || 'Vật phẩm tinh tuyển với hiệu ứng chuyển động mượt mà.',
-        rarity: normalizeRarity(srv.rarity),
-        price: priceMlc,
-        priceMld: priceMld > 0 ? priceMld : undefined,
-        style: inferStyleTagFromText(`${srv.name || ''} ${srv.description || ''}`),
-        colors: rawColors,
-        item: srv,
+        name: safe.name,
+        description: cleanDesc,
+        rarity: safe.rarity,
+        price: safe.price,
+        priceMld: safe.price_mld > 0 ? safe.price_mld : undefined,
+        style: inferStyleTagFromText(`${safe.name} ${cleanDesc}`),
+        colors: safe.colors,
+        item: {
+          ...srv,
+          id: safe.id,
+          name: safe.name,
+          description: cleanDesc,
+          category: normCat,
+          rarity: safe.rarity,
+          price: safe.price,
+          price_mlc: safe.price,
+          price_mld: safe.price_mld,
+          colors: safe.colors,
+          stock_remaining: liveOverride?.stock_remaining ?? srv.stock_remaining,
+          stock_total: liveOverride?.stock_total ?? srv.stock_total,
+          sale_ends_at: liveOverride?.sale_ends_at ?? srv.sale_ends_at,
+        },
       });
     }
 
     return out;
-  }, [examItems, serverV6Items]);
+  }, [examItems, serverV6Items, liveStockMap, catalogHydrationRev]);
 
   const checkExamOwned = useCallback(
     (item: ExamShopItem): boolean => {
@@ -2200,14 +2418,17 @@ export function ShopPage() {
 
   const totalMatchingCount = filteredItems.length;
 
-  const totalPages = Math.max(1, Math.ceil(totalMatchingCount / SHOP_PAGE_SIZE));
-  const safeCurrentPage = Math.max(1, Math.min(totalPages, currentPage));
+  // Anti-Orphan Tail Coalescing (24 items/page; folds 1–2 orphan tail items into preceding page)
+  const paginationMeta = useMemo(
+    () => computeAntiOrphanPagination(totalMatchingCount, SHOP_PAGE_SIZE, currentPage),
+    [totalMatchingCount, currentPage]
+  );
+  const totalPages = paginationMeta.totalPages;
+  const safeCurrentPage = paginationMeta.currentPage;
 
-  // Strict Scientific Page Slice (ALWAYS <= 24 curated items mounted in DOM)
   const visiblePaginatedItems = useMemo<UnifiedEntry[]>(() => {
-    const startIdx = (safeCurrentPage - 1) * SHOP_PAGE_SIZE;
-    return filteredItems.slice(startIdx, startIdx + SHOP_PAGE_SIZE);
-  }, [filteredItems, safeCurrentPage]);
+    return filteredItems.slice(paginationMeta.sliceStart, paginationMeta.sliceEnd);
+  }, [filteredItems, paginationMeta.sliceStart, paginationMeta.sliceEnd]);
 
   const handleBuyStreakFreezeMlc = useCallback(async () => {
     if (!isAuthenticated) {
@@ -2878,6 +3099,57 @@ export function ShopPage() {
                 {entry.description}
               </p>
             </div>
+
+            {/* Live Limited Stock Progress Bar & Countdown */}
+            {(typeof stockRemaining === 'number' || saleEndsAt) && (() => {
+              const safeTotal =
+                typeof stockTotal === 'number' && stockTotal > 0
+                  ? stockTotal
+                  : typeof stockRemaining === 'number'
+                  ? Math.max(stockRemaining, 1)
+                  : 0;
+              const stockPct =
+                safeTotal > 0 && typeof stockRemaining === 'number'
+                  ? Math.max(0, Math.min(100, Math.round((stockRemaining / safeTotal) * 100)))
+                  : null;
+              const countdownText = formatRemainingCountdown(saleEndsAt, countdownNowMs);
+              const barColor =
+                stockPct !== null && stockPct <= 20
+                  ? 'bg-gradient-to-r from-rose-500 to-orange-500'
+                  : stockPct !== null && stockPct <= 50
+                  ? 'bg-gradient-to-r from-amber-500 to-yellow-400'
+                  : 'bg-gradient-to-r from-emerald-500 to-cyan-400';
+
+              return (
+                <div className="space-y-1.5 rounded-xl border border-rose-500/25 bg-rose-500/[0.06] p-2 text-[10.5px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-mono tabular-nums">
+                    {typeof stockRemaining === 'number' && safeTotal > 0 && (
+                      <span className="font-bold text-ink">
+                        Còn{' '}
+                        <strong className={stockRemaining <= 5 ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'}>
+                          {formatNumber(stockRemaining)}
+                        </strong>
+                        /{formatNumber(safeTotal)} bản
+                      </span>
+                    )}
+                    {countdownText && (
+                      <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-300">
+                        <Clock className="h-3 w-3 shrink-0" />
+                        {countdownText}
+                      </span>
+                    )}
+                  </div>
+                  {stockPct !== null && (
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                        style={{ width: `${Math.max(4, stockPct)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="relative z-10 mt-3 space-y-1.5">
@@ -2929,17 +3201,13 @@ export function ShopPage() {
               )}
             </div>
             {upgradeCost && (
-              <button
-                type="button"
-                disabled={upgradingItemId === entry.id}
-                onClick={() => void handleUpgradeCosmetic(entry.id, entry.name, entry.colors, entry.category)}
-                className="inline-flex min-h-[32px] w-full items-center justify-center gap-1.5 rounded-lg border border-fuchsia-500/35 bg-fuchsia-500/10 px-2 text-[10.5px] font-bold text-fuchsia-700 hover:bg-fuchsia-500/20 disabled:opacity-50 dark:text-fuchsia-300"
-              >
-                <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">
-                  {upgradingItemId === entry.id ? 'Đang nâng cấp...' : upgradeCost.label}
-                </span>
-              </button>
+              <TwoTierUpgradeButton
+                upgradeCost={upgradeCost}
+                upgrading={upgradingItemId === entry.id}
+                onClick={() =>
+                  void handleUpgradeCosmetic(entry.id, entry.name, entry.colors, entry.category)
+                }
+              />
             )}
           </div>
         </article>
@@ -3411,6 +3679,17 @@ export function ShopPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTryOnInitialPatch(null);
+                setTryOnOpen(true);
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-fuchsia-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition-all hover:brightness-110"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              ✨ Phòng Thử Đồ
+            </button>
             {!checkedInToday && (
               <button
                 type="button"
@@ -3449,7 +3728,7 @@ export function ShopPage() {
         {/* Prominent 3-5 Bộ Setup (Preset Loadouts) Strip right in Shop Header */}
         <ShopPresetsBar
           presets={wallet.presets}
-          maxPresets={MAX_SHOP_PRESETS}
+          maxPresets={Math.max(3, Math.min(MAX_SHOP_PRESETS, (wallet as unknown as { max_presets?: number })?.max_presets ?? 3))}
           onSavePreset={savePreset}
           onApplyPreset={applyPreset}
           onRenamePreset={renamePreset}
@@ -3880,34 +4159,52 @@ export function ShopPage() {
 
         {/* Active Content: Bundles / Gacha & Chests / Compendium / P2P Market / Events / Audio Studio / Paginated Grid */}
         {viewMode === 'combos' ? (
-          <ComboPacksPanel />
+          <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+            <ComboPacksPanel />
+          </ErrorBoundary>
         ) : viewMode === 'gacha' || viewMode === 'chests' ? (
-          <GachaAndChestsPanel initialSubView={viewMode === 'chests' ? 'chests' : 'gacha'} />
+          <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+            <GachaAndChestsPanel initialSubView={viewMode === 'chests' ? 'chests' : 'gacha'} />
+          </ErrorBoundary>
         ) : viewMode === 'compendium' ? (
-          <CompendiumPanel />
+          <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+            <CompendiumPanel />
+          </ErrorBoundary>
         ) : viewMode === 'market' ? (
-          <MarketplacePanel />
+          <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+            <MarketplacePanel />
+          </ErrorBoundary>
         ) : viewMode === 'events' ? (
-          <EventsHubContent
-            compact
-            onOpenLimitedShop={() => {
-              setViewMode('catalog');
-              setActiveSection('mld_vault');
-              setSubChip('limited');
-              setCurrentPage(1);
-              syncQueryParams({ tab: 'limited', page: '1' });
-            }}
-          />
+          <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+            <EventsHubContent
+              compact
+              onOpenLimitedShop={() => {
+                setViewMode('catalog');
+                setActiveSection('mld_vault');
+                setSubChip('limited');
+                setCurrentPage(1);
+                syncQueryParams({ tab: 'limited', page: '1' });
+              }}
+            />
+          </ErrorBoundary>
         ) : !inventoryOnly && subChip === 'audio_studio' ? (
-          <GlobalAudioPlayer onNavigateToShopBgm={() => handleSelectSubChip('bgm_packs')} />
+          <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+            <GlobalAudioPlayer onNavigateToShopBgm={() => handleSelectSubChip('bgm_packs')} />
+          </ErrorBoundary>
         ) : !inventoryOnly && subChip === 'mystery' ? (
-          <ShopExtrasPanel mode="mystery" />
+          <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+            <ShopExtrasPanel mode="mystery" />
+          </ErrorBoundary>
         ) : !inventoryOnly && subChip === 'giftcode' ? (
-          <ShopExtrasPanel mode="giftcode" />
+          <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+            <ShopExtrasPanel mode="giftcode" />
+          </ErrorBoundary>
         ) : (
           <div className="space-y-4">
             {!inventoryOnly && activeSection === 'profile_prestige' && subChip === 'pets' && (
-              <StudyPetWidget variant="full" />
+              <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+                <StudyPetWidget variant="full" />
+              </ErrorBoundary>
             )}
 
             {!inventoryOnly && activeSection === 'audio_bgm' && subChip === 'all' && (
@@ -4024,31 +4321,35 @@ export function ShopPage() {
                 </button>
               </div>
             ) : (
-              <div className="w-full space-y-5 pt-2">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {visiblePaginatedItems.map((entry) => (
-                    <div key={entry.id} className="ml-shop-card-anchor ml-virtual-card">
-                      {renderUnifiedCard(entry)}
-                    </div>
-                  ))}
-                </div>
+              <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+                <div className="w-full min-w-0 space-y-5 pt-2">
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3 xl:grid-cols-4">
+                    {visiblePaginatedItems.map((entry) => (
+                      <div key={entry.id} className="ml-shop-card-anchor ml-virtual-card min-w-0">
+                        {renderUnifiedCard(entry)}
+                      </div>
+                    ))}
+                  </div>
 
-                {/* Phase 2.1 Scientific Pagination Bar (24 items/page · ZERO Load More!) */}
-                <ShopPaginationBar
-                  currentPage={safeCurrentPage}
-                  totalPages={totalPages}
-                  totalItems={totalMatchingCount}
-                  pageSize={SHOP_PAGE_SIZE}
-                  loading={loadingPage}
-                  onPageChange={handlePageChange}
-                  onPrefetchPage={(targetPage) =>
-                    prefetchShopCatalogPage({
-                      ...catalogQueryParams,
-                      page: Math.max(1, targetPage - 1),
-                    })
-                  }
-                />
-              </div>
+                  {/* Anti-Orphan Scientific Pagination Bar (24 items/page) */}
+                  <ShopPaginationBar
+                    currentPage={safeCurrentPage}
+                    totalPages={totalPages}
+                    totalItems={totalMatchingCount}
+                    pageSize={SHOP_PAGE_SIZE}
+                    displayStart={paginationMeta.displayStart}
+                    displayEnd={paginationMeta.displayEnd}
+                    loading={loadingPage}
+                    onPageChange={handlePageChange}
+                    onPrefetchPage={(targetPage) =>
+                      prefetchShopCatalogPage({
+                        ...catalogQueryParams,
+                        page: Math.max(1, targetPage - 1),
+                      })
+                    }
+                  />
+                </div>
+              </ErrorBoundary>
             )}
           </div>
         )}
@@ -4167,6 +4468,14 @@ export function ShopPage() {
         onEquip={() => {
           if (livePreviewSpec) handleEquipEntry(livePreviewSpec.entry);
         }}
+        onTryOnStudio={
+          livePreviewSpec
+            ? () => {
+                setTryOnInitialPatch(buildTryOnPatchForEntry(livePreviewSpec.entry));
+                setTryOnOpen(true);
+              }
+            : undefined
+        }
         onUpgradeTier={
           livePreviewSpec
             ? () =>
@@ -4179,6 +4488,15 @@ export function ShopPage() {
             : undefined
         }
       />
+
+      {/* Live Try-On Studio Modal */}
+      <ErrorBoundary compact fallbackTitle="Khu vực này đang tạm gián đoạn hiển thị">
+        <LiveTryOnStudioModal
+          open={tryOnOpen}
+          initialPatch={tryOnInitialPatch}
+          onClose={() => setTryOnOpen(false)}
+        />
+      </ErrorBoundary>
 
       {/* Interactive Exam Theme Live Preview Modal */}
       <ExamThemeLivePreviewModal

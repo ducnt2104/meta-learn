@@ -1,8 +1,8 @@
 //! Write-Behind Async Audit & Telemetry Batcher (Phase 2 Performance).
 //!
 //! Buffers audit & lightweight telemetry log entries in a bounded `tokio::sync::mpsc` channel
-//! (capacity `2048`) and flushes them in batches every `2` seconds via MongoDB `insert_many`,
-//! so audit & telemetry persistence NEVER blocks HTTP API response latency.
+//! (capacity `2048`) and flushes them in batches every `15` seconds via MongoDB `insert_many`
+//! using `fast_log_write_concern()`, so audit & telemetry persistence NEVER blocks HTTP API latency.
 
 use crate::db::DbManager;
 use crate::db_collections::ConsolidatedDbExt;
@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 pub const AUDIT_BATCH_CHANNEL_CAPACITY: usize = 2048;
-const AUDIT_FLUSH_INTERVAL_SECS: u64 = 2;
+const AUDIT_FLUSH_INTERVAL_SECS: u64 = 15;
 const AUDIT_MAX_BATCH_SIZE: usize = 64;
 
 #[derive(Debug, Clone)]

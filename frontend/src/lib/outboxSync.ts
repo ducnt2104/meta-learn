@@ -15,6 +15,7 @@ import type {
 import { api, ApiError, getAuthToken, syncEconomyOutbox } from './api';
 import {
   clearSyncOutbox,
+  flushOfflinePomodoroSessions,
   getAllExamSessionSnapshots,
   getSyncOutboxMutations,
   loadExamSessionSnapshot,
@@ -27,8 +28,8 @@ import { flushSubmissionQueue } from './offlineQueue';
 import { generateUuidV7 } from './uuidv7';
 import { getWasmSync } from './wasmRuntime';
 
-/** Exponential backoff schedule: 1s -> 2s -> 4s -> 8s -> 30s (+ up to 25% jitter). */
-export const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 30000] as const;
+/** Exponential backoff schedule: 1s -> 2s -> 4s -> 8s -> 16s -> 30s -> 60s max (+ up to 25% jitter). */
+export const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000, 60000] as const;
 const MAX_BATCH_SIZE = 50;
 const MAX_RETRY_ATTEMPTS = 12;
 
@@ -156,10 +157,13 @@ function scheduleRetry(delayMs: number): void {
 }
 
 /**
- * Computes exponential backoff delay (1s -> 2s -> 4s -> 8s -> 30s) with 0..25% positive jitter.
+ * Computes exponential backoff delay (1s -> 2s -> 4s -> 8s -> 16s -> 30s -> 60s max) with 0..25% positive jitter.
  */
 export function computeBackoffDelayMs(retryCount: number, rng: () => number = Math.random): number {
-  return getWasmSync().outbox_compute_backoff_ms_wasm(retryCount, rng());
+  const safeRetry = Math.max(0, Math.floor(retryCount || 0));
+  const base = BACKOFF_STEPS_MS[Math.min(safeRetry, BACKOFF_STEPS_MS.length - 1)];
+  const jitter = Math.round(base * 0.25 * Math.max(0, Math.min(1, rng())));
+  return Math.min(60_000, base + jitter);
 }
 
 export function getOutboxSnapshot(): OutboxSyncSnapshot {
@@ -551,7 +555,7 @@ export async function flushExamSessionOutbox(
     }
   }
 
-  const subRes = await flushSubmissionQueue();
+  const subRes = await flushSubmissionQueue(undefined, { force: false });
   failed += subRes.failed;
 
   if (failed > 0 && readNavigatorOnline()) {
@@ -591,6 +595,8 @@ export function initOutboxAutoSync(): () => void {
     emitSnapshot({ isOnline: true });
     void flushOutbox({ force: true });
     void flushExamSessionOutbox();
+    void flushSubmissionQueue(undefined, { force: true });
+    void flushOfflinePomodoroSessions({ force: true });
   };
 
   const handleOffline = () => {
@@ -602,6 +608,7 @@ export function initOutboxAutoSync(): () => void {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible' && readNavigatorOnline()) {
       void flushOutbox();
       void flushExamSessionOutbox();
+      void flushOfflinePomodoroSessions();
     }
   };
 
@@ -612,8 +619,12 @@ export function initOutboxAutoSync(): () => void {
   }
 
   void refreshOutboxStatus().then((snap) => {
-    if (snap.isOnline && snap.pendingCount > 0 && getAuthToken()) {
-      void flushOutbox();
+    if (snap.isOnline && getAuthToken()) {
+      if (snap.pendingCount > 0) {
+        void flushOutbox();
+      }
+      void flushExamSessionOutbox();
+      void flushOfflinePomodoroSessions();
     }
   });
 

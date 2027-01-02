@@ -795,3 +795,253 @@ export async function deleteSwrIdbByPrefix(prefix: string): Promise<void> {
     }
   }
 }
+
+// ============================================================
+// v9.0 Offline Pomodoro Vault (Active Running Draft & Pending Sessions)
+// ============================================================
+
+const POMO_ACTIVE_DRAFT_KEY = 'pomo_vault:active_draft';
+const POMO_SESSION_QUEUE_KEY = 'pomo_vault:session_queue';
+const LS_POMO_ACTIVE_DRAFT_KEY = 'ml_v9_pomo_active_draft';
+const LS_POMO_SESSION_QUEUE_KEY = 'ml_v9_pomo_session_queue';
+
+export interface OfflinePomodoroActiveDraft {
+  mode: 'focus' | 'break';
+  presetId: string;
+  focusMinutes: number;
+  breakMinutes: number;
+  goalTopic: string;
+  secondsLeft: number;
+  endTimeMs: number | null;
+  running: boolean;
+  effectiveFocusSec: number;
+  totalElapsedSec: number;
+  startedAtIso: string;
+  updatedAtMs: number;
+}
+
+export interface OfflinePomodoroSessionRecord {
+  id: string;
+  topic: string;
+  preset: string;
+  planned_seconds: number;
+  total_session_seconds: number;
+  effective_focus_seconds: number;
+  distraction_count: number;
+  distraction_seconds: number;
+  ambient_track: string;
+  distraction_events: Array<{
+    reason: string;
+    started_at: string;
+    duration_seconds: number;
+  }>;
+  completed: boolean;
+  duration_minutes: number;
+  room_code?: string;
+  started_at: string;
+  ended_at: string;
+  created_at_ms: number;
+  retry_count: number;
+  next_retry_at_ms?: number;
+  last_error?: string;
+}
+
+interface MetaBlobRecord<T> {
+  key: string;
+  value: T;
+  updated_at_ms: number;
+}
+
+export async function saveOfflinePomodoroDraft(draft: OfflinePomodoroActiveDraft): Promise<void> {
+  const enriched: OfflinePomodoroActiveDraft = {
+    ...draft,
+    updatedAtMs: draft.updatedAtMs || Date.now(),
+  };
+  lsSet(LS_POMO_ACTIVE_DRAFT_KEY, enriched);
+  await idbPut<MetaBlobRecord<OfflinePomodoroActiveDraft>>(STORE_META, {
+    key: POMO_ACTIVE_DRAFT_KEY,
+    value: enriched,
+    updated_at_ms: enriched.updatedAtMs,
+  });
+}
+
+export async function loadOfflinePomodoroDraft(): Promise<OfflinePomodoroActiveDraft | null> {
+  const lsDraft = lsGet<OfflinePomodoroActiveDraft | null>(LS_POMO_ACTIVE_DRAFT_KEY, null);
+  const idbRec = await idbGet<MetaBlobRecord<OfflinePomodoroActiveDraft>>(
+    STORE_META,
+    POMO_ACTIVE_DRAFT_KEY
+  );
+  const idbDraft = idbRec?.value ?? null;
+  if (!idbDraft) return lsDraft;
+  if (!lsDraft) return idbDraft;
+  return idbDraft.updatedAtMs >= lsDraft.updatedAtMs ? idbDraft : lsDraft;
+}
+
+export async function clearOfflinePomodoroDraft(): Promise<void> {
+  lsRemove(LS_POMO_ACTIVE_DRAFT_KEY);
+  await idbDelete(STORE_META, POMO_ACTIVE_DRAFT_KEY);
+}
+
+export async function getOfflinePomodoroSessions(): Promise<OfflinePomodoroSessionRecord[]> {
+  const lsList = lsGet<OfflinePomodoroSessionRecord[]>(LS_POMO_SESSION_QUEUE_KEY, []);
+  const idbRec = await idbGet<MetaBlobRecord<OfflinePomodoroSessionRecord[]>>(
+    STORE_META,
+    POMO_SESSION_QUEUE_KEY
+  );
+  const idbList = Array.isArray(idbRec?.value) ? idbRec.value : [];
+  const byId = new Map<string, OfflinePomodoroSessionRecord>();
+  for (const item of [...lsList, ...idbList]) {
+    if (!item?.id) continue;
+    const prev = byId.get(item.id);
+    if (!prev || (item.retry_count ?? 0) >= (prev.retry_count ?? 0)) {
+      byId.set(item.id, item);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => a.created_at_ms - b.created_at_ms);
+}
+
+async function writeOfflinePomodoroSessions(list: OfflinePomodoroSessionRecord[]): Promise<void> {
+  const sorted = [...list].sort((a, b) => a.created_at_ms - b.created_at_ms);
+  lsSet(LS_POMO_SESSION_QUEUE_KEY, sorted);
+  await idbPut<MetaBlobRecord<OfflinePomodoroSessionRecord[]>>(STORE_META, {
+    key: POMO_SESSION_QUEUE_KEY,
+    value: sorted,
+    updated_at_ms: Date.now(),
+  });
+}
+
+export async function putOfflinePomodoroSession(
+  record: OfflinePomodoroSessionRecord
+): Promise<void> {
+  const existing = await getOfflinePomodoroSessions();
+  const next = existing.filter((r) => r.id !== record.id);
+  next.push(record);
+  await writeOfflinePomodoroSessions(next);
+}
+
+export async function removeOfflinePomodoroSession(id: string): Promise<void> {
+  const existing = await getOfflinePomodoroSessions();
+  await writeOfflinePomodoroSessions(existing.filter((r) => r.id !== id));
+}
+
+const POMO_BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000, 60000] as const;
+
+let pomoFlushing = false;
+let pomoRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+export async function flushOfflinePomodoroSessions(options?: {
+  force?: boolean;
+  onSynced?: (rec: OfflinePomodoroSessionRecord) => void;
+}): Promise<{ synced: number; failed: number; remaining: number }> {
+  if (pomoFlushing) {
+    const rem = await getOfflinePomodoroSessions();
+    return { synced: 0, failed: 0, remaining: rem.length };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const rem = await getOfflinePomodoroSessions();
+    return { synced: 0, failed: 0, remaining: rem.length };
+  }
+
+  const all = await getOfflinePomodoroSessions();
+  if (all.length === 0) {
+    if (pomoRetryTimer !== null) {
+      clearTimeout(pomoRetryTimer);
+      pomoRetryTimer = null;
+    }
+    return { synced: 0, failed: 0, remaining: 0 };
+  }
+
+  const apiMod = await import('./api');
+  if (!apiMod.getAuthToken()) {
+    return { synced: 0, failed: 0, remaining: all.length };
+  }
+
+  const nowMs = Date.now();
+  const ready = options?.force
+    ? all
+    : all.filter((r) => !r.next_retry_at_ms || r.next_retry_at_ms <= nowMs);
+
+  if (ready.length === 0) {
+    const soonest = all.reduce(
+      (min, r) => (r.next_retry_at_ms && r.next_retry_at_ms > nowMs ? Math.min(min, r.next_retry_at_ms) : min),
+      Number.POSITIVE_INFINITY
+    );
+    if (Number.isFinite(soonest) && pomoRetryTimer === null) {
+      pomoRetryTimer = setTimeout(() => {
+        pomoRetryTimer = null;
+        void flushOfflinePomodoroSessions();
+      }, Math.max(500, Math.min(60_000, soonest - nowMs)));
+    }
+    return { synced: 0, failed: 0, remaining: all.length };
+  }
+
+  pomoFlushing = true;
+  let synced = 0;
+  let failed = 0;
+  let nextDelayMs = Number.POSITIVE_INFINITY;
+
+  try {
+    for (const rec of ready) {
+      try {
+        await apiMod.api.post('/api/focus/sessions', {
+          topic: rec.topic,
+          preset: rec.preset,
+          planned_seconds: rec.planned_seconds,
+          total_session_seconds: rec.total_session_seconds,
+          effective_focus_seconds: rec.effective_focus_seconds,
+          distraction_count: rec.distraction_count,
+          distraction_seconds: rec.distraction_seconds,
+          strict_mode: false,
+          broken_focus: false,
+          ambient_track: rec.ambient_track,
+          distraction_events: rec.distraction_events,
+          completed: rec.completed,
+          started_at: rec.started_at,
+          ended_at: rec.ended_at,
+        });
+        if (rec.completed) {
+          await apiMod.api.post('/api/focus/complete', {
+            duration_minutes: rec.duration_minutes,
+            room_code: rec.room_code,
+            topic: rec.topic || undefined,
+            idempotency_key: rec.id,
+          });
+        }
+        await removeOfflinePomodoroSession(rec.id);
+        synced += 1;
+        options?.onSynced?.(rec);
+      } catch (err) {
+        if (err instanceof apiMod.ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) {
+          // Terminal 4xx validation/duplicate -> drop cleanly
+          await removeOfflinePomodoroSession(rec.id);
+        } else {
+          const nextRetryCount = (rec.retry_count || 0) + 1;
+          const base =
+            POMO_BACKOFF_STEPS_MS[Math.min(rec.retry_count || 0, POMO_BACKOFF_STEPS_MS.length - 1)];
+          const delay = Math.min(60_000, Math.round(base * (1 + Math.random() * 0.25)));
+          nextDelayMs = Math.min(nextDelayMs, delay);
+          await putOfflinePomodoroSession({
+            ...rec,
+            retry_count: nextRetryCount,
+            next_retry_at_ms: Date.now() + delay,
+            last_error: err instanceof Error ? err.message : 'Network error',
+          });
+          failed += 1;
+        }
+      }
+    }
+  } finally {
+    pomoFlushing = false;
+  }
+
+  const remainingList = await getOfflinePomodoroSessions();
+  if (remainingList.length > 0 && Number.isFinite(nextDelayMs)) {
+    if (pomoRetryTimer !== null) clearTimeout(pomoRetryTimer);
+    pomoRetryTimer = setTimeout(() => {
+      pomoRetryTimer = null;
+      void flushOfflinePomodoroSessions();
+    }, Math.max(500, Math.min(60_000, nextDelayMs)));
+  }
+
+  return { synced, failed, remaining: remainingList.length };
+}

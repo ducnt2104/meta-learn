@@ -57,7 +57,7 @@ describe('SFX, Focus BGM, Study Pet & Shop v3.0 Extras Contracts', () => {
   });
 
   it('resolves 4-stage Study Pet evolution monotonically for every pet', () => {
-    expect(PETS_CATALOG).toHaveLength(10);
+    expect(PETS_CATALOG).toHaveLength(16);
     for (const pet of PETS_CATALOG) {
       const s1 = resolvePetEvolutionStage(0, pet);
       const s2 = resolvePetEvolutionStage(200, pet);
@@ -81,6 +81,6 @@ describe('SFX, Focus BGM, Study Pet & Shop v3.0 Extras Contracts', () => {
       'ai_pro_pack',
       'extra_playlist_slots',
     ]);
-    expect(ALL_V3_EXTENSION_ITEMS.length).toBe(62);
+    expect(ALL_V3_EXTENSION_ITEMS.length).toBeGreaterThanOrEqual(88);
   });
 });

@@ -93,42 +93,42 @@ describe('MetaLearn AI v5.0 — Shop Separation, Clean Vietnamese UI, MLD & Audi
     expect(modalSrc).toContain('Giá trị & Cách kiếm MLD');
   });
 
-  it('computes Evolution Tier 1 -> 7 Siêu Việt (SSS) upgrade costs in MLC + MLD per Frozen Contract v7.0', () => {
+  it('computes Evolution Tier 1 -> 7 Siêu Việt (SSS) upgrade costs in MLC + MLD per v9.0 Anti-Inflation Curve', () => {
     const t2 = computeUpgradeTierCost(1, 'mythic');
     expect(t2).not.toBeNull();
     expect(t2?.toTier).toBe(2);
-    expect(t2?.mlc).toBe(600);
-    expect(t2?.mld).toBe(8);
+    expect(t2?.mlc).toBe(800);
+    expect(t2?.mld).toBe(0);
 
     const t3 = computeUpgradeTierCost(2, 'mythic');
     expect(t3).not.toBeNull();
     expect(t3?.toTier).toBe(3);
-    expect(t3?.mlc).toBe(1600);
-    expect(t3?.mld).toBe(20);
+    expect(t3?.mlc).toBe(2400);
+    expect(t3?.mld).toBe(10);
 
     const t4 = computeUpgradeTierCost(3, 'mythic');
     expect(t4).not.toBeNull();
     expect(t4?.toTier).toBe(4);
-    expect(t4?.mlc).toBe(3800);
-    expect(t4?.mld).toBe(45);
+    expect(t4?.mlc).toBe(6500);
+    expect(t4?.mld).toBe(35);
 
     const t5 = computeUpgradeTierCost(4, 'mythic');
     expect(t5).not.toBeNull();
     expect(t5?.toTier).toBe(5);
-    expect(t5?.mlc).toBe(8500);
+    expect(t5?.mlc).toBe(16000);
     expect(t5?.mld).toBe(95);
 
     const t6 = computeUpgradeTierCost(5, 'mythic');
     expect(t6).not.toBeNull();
     expect(t6?.toTier).toBe(6);
-    expect(t6?.mlc).toBe(18000);
-    expect(t6?.mld).toBe(180);
+    expect(t6?.mlc).toBe(38000);
+    expect(t6?.mld).toBe(240);
 
     const t7 = computeUpgradeTierCost(6, 'mythic');
     expect(t7).not.toBeNull();
     expect(t7?.toTier).toBe(7);
-    expect(t7?.mlc).toBe(36000);
-    expect(t7?.mld).toBe(340);
+    expect(t7?.mlc).toBe(85000);
+    expect(t7?.mld).toBe(520);
 
     const max = computeUpgradeTierCost(7, 'mythic');
     expect(max).toBeNull();

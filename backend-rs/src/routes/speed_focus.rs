@@ -1458,7 +1458,7 @@ pub const LOCKDOWN_MAX_VIOLATIONS: u32 = 3;
 pub const LOCKDOWN_MAX_TOTAL_AWAY_MS: u64 = 15_000;
 pub const LOCKDOWN_MIN_SURRENDER_HOLD_MS: u64 = 4_800;
 pub const LOCKDOWN_STOPWATCH_MIN_MS: i64 = 300_000; // 5 minutes
-pub const FOCUS_TELEMETRY_FLUSH_SECS: u64 = 3;
+pub const FOCUS_TELEMETRY_FLUSH_SECS: u64 = 15;
 const FOCUS_TELEMETRY_CHANNEL_CAP: usize = 2048;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1471,7 +1471,7 @@ pub struct FocusTelemetryEvent {
 }
 
 /// Lightweight async write-behind batcher flushing non-critical focus telemetry/heartbeat
-/// events every 3 seconds via `mpsc` + `fast_log_write_concern()` so the UI never blocks on Atlas.
+/// events every 15 seconds via `mpsc` + `fast_log_write_concern()` so the UI never blocks on Atlas.
 #[derive(Clone)]
 pub struct FocusTelemetryBatcherHandle {
     tx: mpsc::Sender<FocusTelemetryEvent>,
@@ -2014,7 +2014,7 @@ pub struct FocusHeartbeatRequest {
     pub elapsed_ms: u64,
 }
 
-/// `POST /api/focus/lockdown/{id}/heartbeat` — Non-blocking telemetry heartbeat (< 1ms, flushed every 3s).
+/// `POST /api/focus/lockdown/{id}/heartbeat` — Non-blocking telemetry heartbeat (< 1ms, flushed every 15s).
 pub async fn focus_lockdown_heartbeat(
     State(state): State<AppState>,
     auth: AuthUser,

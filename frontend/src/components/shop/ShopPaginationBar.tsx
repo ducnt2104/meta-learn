@@ -13,9 +13,51 @@ export interface ShopPaginationBarProps {
   totalPages: number;
   totalItems: number;
   pageSize: number;
+  /** Optional explicit displayed start/end item indices (supports Anti-Orphan Tail Coalescing). */
+  displayStart?: number;
+  displayEnd?: number;
   loading?: boolean;
   onPageChange: (page: number) => void;
   onPrefetchPage?: (page: number) => void;
+}
+
+/**
+ * Anti-Orphan Tail Coalescing pagination math:
+ * If the final page would contain only 1 or 2 orphan items (e.g. 25 or 26 items at pageSize=24),
+ * fold them into the preceding page so users never see "Hiển thị 25–25 / 25 · Trang 2/2".
+ */
+export function computeAntiOrphanPagination(totalItems: number, pageSize: number, requestedPage: number) {
+  const safeTotalItems = Math.max(0, Math.floor(totalItems || 0));
+  const safePageSize = Math.max(1, Math.floor(pageSize || 24));
+  if (safeTotalItems <= safePageSize + 2) {
+    return {
+      totalPages: 1,
+      currentPage: 1,
+      sliceStart: 0,
+      sliceEnd: safeTotalItems,
+      displayStart: safeTotalItems === 0 ? 0 : 1,
+      displayEnd: safeTotalItems,
+    };
+  }
+  const rawPages = Math.ceil(safeTotalItems / safePageSize);
+  const tailRemainder = safeTotalItems % safePageSize;
+  const coalescedTail = tailRemainder > 0 && tailRemainder <= 2 && rawPages > 1;
+  const totalPages = coalescedTail ? rawPages - 1 : rawPages;
+  const currentPage = Math.max(1, Math.min(totalPages, Math.floor(requestedPage || 1)));
+  const sliceStart = (currentPage - 1) * safePageSize;
+  const sliceEnd =
+    currentPage === totalPages
+      ? safeTotalItems
+      : Math.min(safeTotalItems, sliceStart + safePageSize);
+
+  return {
+    totalPages,
+    currentPage,
+    sliceStart,
+    sliceEnd,
+    displayStart: safeTotalItems === 0 ? 0 : sliceStart + 1,
+    displayEnd: sliceEnd,
+  };
 }
 
 function buildPageNumbers(current: number, total: number): Array<number | 'ellipsis-left' | 'ellipsis-right'> {
@@ -41,15 +83,28 @@ export const ShopPaginationBar: React.FC<ShopPaginationBarProps> = React.memo(
     totalPages,
     totalItems,
     pageSize,
+    displayStart,
+    displayEnd,
     loading = false,
     onPageChange,
     onPrefetchPage,
   }) => {
     const [jumpValue, setJumpValue] = useState('');
-    const safeTotal = Math.max(1, totalPages);
+    const computed = computeAntiOrphanPagination(totalItems, pageSize, currentPage);
+    const safeTotal = Math.max(1, Math.min(totalPages, computed.totalPages));
     const safeCurrent = Math.max(1, Math.min(safeTotal, currentPage));
-    const startItem = totalItems === 0 ? 0 : (safeCurrent - 1) * pageSize + 1;
-    const endItem = Math.min(totalItems, safeCurrent * pageSize);
+    const startItem =
+      typeof displayStart === 'number'
+        ? displayStart
+        : totalItems === 0
+        ? 0
+        : (safeCurrent - 1) * pageSize + 1;
+    const endItem =
+      typeof displayEnd === 'number'
+        ? displayEnd
+        : safeCurrent === safeTotal
+        ? totalItems
+        : Math.min(totalItems, safeCurrent * pageSize);
 
     const pageTokens = useMemo(
       () => buildPageNumbers(safeCurrent, safeTotal),

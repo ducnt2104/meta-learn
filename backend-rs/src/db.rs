@@ -25,19 +25,19 @@ pub struct DbManager {
     healthy: Arc<AtomicBool>,
 }
 
-/// Resolves MongoDB connection pool bounds tuned for Atlas M0 + 256 MB RAM + warm TLS pool:
-/// defaults to `min_pool_size = 6`, `max_pool_size = 32`
+/// Resolves MongoDB connection pool bounds tuned for Atlas M0 + 512 MB RAM + 0.1 vCPU:
+/// defaults to `min_pool_size = 2`, `max_pool_size = 16`
 /// (overridable via `MONGODB_MIN_POOL_SIZE` / `MONGODB_MAX_POOL_SIZE`).
 pub fn resolve_mongo_pool_bounds() -> (u32, u32) {
     let min_pool = std::env::var("MONGODB_MIN_POOL_SIZE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(6)
+        .unwrap_or(2)
         .clamp(1, 50);
     let max_pool = std::env::var("MONGODB_MAX_POOL_SIZE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(32)
+        .unwrap_or(16)
         .clamp(min_pool, 200);
     (min_pool, max_pool)
 }
@@ -300,6 +300,9 @@ pub fn build_hot_compound_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "user_id": 1, "exam_id": 1, "created_at": -1 })
                     .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "size_bytes": -1, "created_at": -1 })
+                    .build(),
             ],
         ),
         (
@@ -377,6 +380,9 @@ pub fn build_hot_compound_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                     .build(),
                 IndexModel::builder()
                     .keys(doc! { "doc_kind": 1, "category": 1, "status": 1, "created_at_ms": -1 })
+                    .build(),
+                IndexModel::builder()
+                    .keys(doc! { "doc_kind": 1, "created_at_ms": -1, "flow_type": 1 })
                     .build(),
             ],
         ),

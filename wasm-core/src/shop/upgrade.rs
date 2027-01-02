@@ -8,14 +8,17 @@
 
 use crate::shop::schema::{MldVaultItem, UpgradeCostResult};
 
-pub const MAX_EVOLUTION_TIER: u8 = 4;
+pub const MAX_EVOLUTION_TIER: u8 = 7;
 
 pub fn tier_label_vi(tier: u8) -> &'static str {
     match tier {
-        0 | 1 => "Bậc 1 Nguyên Bản",
-        2 => "Bậc 2 Ánh Kim",
-        3 => "Bậc 3 Tương Tác VIP",
-        _ => "Bậc 4 Tối Thượng",
+        0 | 1 => "Bậc 1 · Nguyên Bản",
+        2 => "Bậc 2 · Tinh Anh",
+        3 => "Bậc 3 · Sử Thi",
+        4 => "Bậc 4 · Tối Thượng",
+        5 => "Bậc 5 · Huyền Thoại",
+        6 => "Bậc 6 · Thần Thoại",
+        _ => "Bậc 7 · Siêu Việt",
     }
 }
 
@@ -94,8 +97,8 @@ pub fn compute_upgrade_cost(item_id: &str, current_tier: u8, rarity: &str) -> Up
             current_tier: 1,
             next_tier: 2,
             max_tier: MAX_EVOLUTION_TIER,
-            cost_mlc: 350,
-            cost_mld: 2,
+            cost_mlc: 800,
+            cost_mld: 0,
             tier_label: tier_label_vi(2).to_string(),
             current_tier_label: current_label,
             next_tier_label: tier_label_vi(2).to_string(),
@@ -109,8 +112,8 @@ pub fn compute_upgrade_cost(item_id: &str, current_tier: u8, rarity: &str) -> Up
             current_tier: 2,
             next_tier: 3,
             max_tier: MAX_EVOLUTION_TIER,
-            cost_mlc: 800,
-            cost_mld: 5,
+            cost_mlc: 2400,
+            cost_mld: 10,
             tier_label: tier_label_vi(3).to_string(),
             current_tier_label: current_label,
             next_tier_label: tier_label_vi(3).to_string(),
@@ -124,11 +127,56 @@ pub fn compute_upgrade_cost(item_id: &str, current_tier: u8, rarity: &str) -> Up
             current_tier: 3,
             next_tier: 4,
             max_tier: MAX_EVOLUTION_TIER,
-            cost_mlc: 1800,
-            cost_mld: 12,
+            cost_mlc: 6500,
+            cost_mld: 35,
             tier_label: tier_label_vi(4).to_string(),
             current_tier_label: current_label,
             next_tier_label: tier_label_vi(4).to_string(),
+            stone_item_id: Some("stone_tier4_sovereign".to_string()),
+            perks_vi: tier_perks_vi(4, &clean_rarity),
+        },
+        4 => UpgradeCostResult {
+            item_id: clean_id,
+            rarity: clean_rarity.clone(),
+            can_upgrade: true,
+            current_tier: 4,
+            next_tier: 5,
+            max_tier: MAX_EVOLUTION_TIER,
+            cost_mlc: 16000,
+            cost_mld: 95,
+            tier_label: tier_label_vi(5).to_string(),
+            current_tier_label: current_label,
+            next_tier_label: tier_label_vi(5).to_string(),
+            stone_item_id: Some("stone_tier4_sovereign".to_string()),
+            perks_vi: tier_perks_vi(4, &clean_rarity),
+        },
+        5 => UpgradeCostResult {
+            item_id: clean_id,
+            rarity: clean_rarity.clone(),
+            can_upgrade: true,
+            current_tier: 5,
+            next_tier: 6,
+            max_tier: MAX_EVOLUTION_TIER,
+            cost_mlc: 38000,
+            cost_mld: 240,
+            tier_label: tier_label_vi(6).to_string(),
+            current_tier_label: current_label,
+            next_tier_label: tier_label_vi(6).to_string(),
+            stone_item_id: Some("stone_tier4_sovereign".to_string()),
+            perks_vi: tier_perks_vi(4, &clean_rarity),
+        },
+        6 => UpgradeCostResult {
+            item_id: clean_id,
+            rarity: clean_rarity.clone(),
+            can_upgrade: true,
+            current_tier: 6,
+            next_tier: 7,
+            max_tier: MAX_EVOLUTION_TIER,
+            cost_mlc: 85000,
+            cost_mld: 520,
+            tier_label: tier_label_vi(7).to_string(),
+            current_tier_label: current_label,
+            next_tier_label: tier_label_vi(7).to_string(),
             stone_item_id: Some("stone_tier4_sovereign".to_string()),
             perks_vi: tier_perks_vi(4, &clean_rarity),
         },
@@ -141,11 +189,11 @@ pub fn compute_upgrade_cost(item_id: &str, current_tier: u8, rarity: &str) -> Up
             max_tier: MAX_EVOLUTION_TIER,
             cost_mlc: 0,
             cost_mld: 0,
-            tier_label: tier_label_vi(4).to_string(),
+            tier_label: tier_label_vi(7).to_string(),
             current_tier_label: current_label,
-            next_tier_label: tier_label_vi(4).to_string(),
+            next_tier_label: tier_label_vi(7).to_string(),
             stone_item_id: None,
-            perks_vi: vec!["Vật phẩm đã đạt đỉnh cao Bậc 4 Tối Thượng.".to_string()],
+            perks_vi: vec!["Vật phẩm đã đạt đỉnh cao Bậc 7 · Siêu Việt (SSS).".to_string()],
         },
     }
 }
@@ -420,28 +468,43 @@ mod tests {
         let t1 = compute_upgrade_cost("ava_hoc_gia_tre", 1, "common");
         assert!(t1.can_upgrade);
         assert_eq!(t1.next_tier, 2);
-        assert_eq!(t1.cost_mlc, 350);
-        assert_eq!(t1.cost_mld, 2);
-        assert_eq!(t1.tier_label, "Bậc 2 Ánh Kim");
+        assert_eq!(t1.cost_mlc, 800);
+        assert_eq!(t1.cost_mld, 0);
 
         let t2 = compute_upgrade_cost("ava_hoc_gia_tre", 2, "epic");
         assert!(t2.can_upgrade);
         assert_eq!(t2.next_tier, 3);
-        assert_eq!(t2.cost_mlc, 800);
-        assert_eq!(t2.cost_mld, 5);
-        assert_eq!(t2.tier_label, "Bậc 3 Tương Tác VIP");
+        assert_eq!(t2.cost_mlc, 2400);
+        assert_eq!(t2.cost_mld, 10);
 
         let t3 = compute_upgrade_cost("ava_hoc_gia_tre", 3, "mythic");
         assert!(t3.can_upgrade);
         assert_eq!(t3.next_tier, 4);
-        assert_eq!(t3.cost_mlc, 1800);
-        assert_eq!(t3.cost_mld, 12);
-        assert_eq!(t3.tier_label, "Bậc 4 Tối Thượng");
+        assert_eq!(t3.cost_mlc, 6500);
+        assert_eq!(t3.cost_mld, 35);
 
         let t4 = compute_upgrade_cost("ava_hoc_gia_tre", 4, "mythic");
-        assert!(!t4.can_upgrade);
-        assert_eq!(t4.cost_mlc, 0);
-        assert_eq!(t4.cost_mld, 0);
+        assert!(t4.can_upgrade);
+        assert_eq!(t4.next_tier, 5);
+        assert_eq!(t4.cost_mlc, 16000);
+        assert_eq!(t4.cost_mld, 95);
+
+        let t5 = compute_upgrade_cost("ava_hoc_gia_tre", 5, "mythic");
+        assert!(t5.can_upgrade);
+        assert_eq!(t5.next_tier, 6);
+        assert_eq!(t5.cost_mlc, 38000);
+        assert_eq!(t5.cost_mld, 240);
+
+        let t6 = compute_upgrade_cost("ava_hoc_gia_tre", 6, "mythic");
+        assert!(t6.can_upgrade);
+        assert_eq!(t6.next_tier, 7);
+        assert_eq!(t6.cost_mlc, 85000);
+        assert_eq!(t6.cost_mld, 520);
+
+        let t7 = compute_upgrade_cost("ava_hoc_gia_tre", 7, "mythic");
+        assert!(!t7.can_upgrade);
+        assert_eq!(t7.cost_mlc, 0);
+        assert_eq!(t7.cost_mld, 0);
 
         let vault = default_mld_vault_items();
         assert!(vault.len() >= 13);

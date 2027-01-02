@@ -2374,6 +2374,31 @@ pub async fn delete_exam(
                 .col::<mongodb::bson::Document>("exam_ratings")
                 .delete_many(doc! { "exam_id": &id })
                 .await;
+            // Best-effort cleanup of orphaned Cloudinary / disk media referenced solely by this hard-deleted exam
+            if let Ok(serialized) = serde_json::to_string(&existing.questions) {
+                let mut media_ids: Vec<String> = Vec::new();
+                let mut rest = serialized.as_str();
+                while let Some(pos) = rest.find("/api/media/") {
+                    let after = &rest[pos + "/api/media/".len()..];
+                    let end = after
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                        .unwrap_or(after.len());
+                    let candidate = &after[..end];
+                    if candidate.len() >= 8 && !media_ids.iter().any(|m| m == candidate) {
+                        media_ids.push(candidate.to_string());
+                    }
+                    rest = &after[end..];
+                }
+                if !media_ids.is_empty() {
+                    let bg_db = db.clone();
+                    let bg_cfg = state.config.clone();
+                    tokio::spawn(async move {
+                        for mid in media_ids.into_iter().take(64) {
+                            let _ = crate::media::delete_media_asset(&bg_db, &bg_cfg, &mid).await;
+                        }
+                    });
+                }
+            }
             state
                 .cache
                 .invalidate_exam(&existing.share_code, &existing.id)
@@ -5961,9 +5986,21 @@ async fn handle_teacher_proctor_ws(
     hub: std::sync::Arc<crate::state::ProctorHub>,
     exam_id: String,
 ) {
+    const PROCTOR_OUTBOUND_CAP: usize = 64;
+    const PROCTOR_MAX_LAGGED_DROPS: u32 = 8;
+
     let (mut sender, mut receiver) = socket.split();
     let mut rx = hub.subscribe(&exam_id);
     let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<WsMessage>(PROCTOR_OUTBOUND_CAP);
+    let writer = tokio::spawn(async move {
+        while let Some(frame) = out_rx.recv().await {
+            if sender.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
 
     // Send initial participant roster snapshot immediately
     let snap = ProctorEvent {
@@ -5977,20 +6014,33 @@ async fn handle_teacher_proctor_ws(
         timestamp_ms: now_ms,
     };
     if let Ok(txt) = serde_json::to_string(&snap) {
-        if sender.send(WsMessage::Text(txt.into())).await.is_err() {
+        if out_tx.try_send(WsMessage::Text(txt.into())).is_err() {
+            writer.abort();
             return;
         }
     }
 
-    let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
+    let mut lagged_drops: u32 = 0;
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(48));
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ping_interval.tick().await;
+
     loop {
         tokio::select! {
             recv = rx.recv() => {
                 match recv {
                     Ok(ev) => {
                         if let Ok(txt) = serde_json::to_string(&ev) {
-                            if sender.send(WsMessage::Text(txt.into())).await.is_err() {
-                                break;
+                            match out_tx.try_send(WsMessage::Text(txt.into())) {
+                                Ok(()) => lagged_drops = 0,
+                                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                                    lagged_drops += 1;
+                                    if lagged_drops >= PROCTOR_MAX_LAGGED_DROPS {
+                                        tracing::warn!(exam_id = %exam_id, "Closing slow teacher proctor WS (backpressure >= 8 drops)");
+                                        break;
+                                    }
+                                }
+                                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
                             }
                         }
                     }
@@ -6006,8 +6056,15 @@ async fn handle_teacher_proctor_ws(
                             timestamp_ms: chrono::Utc::now().timestamp_millis(),
                         };
                         if let Ok(txt) = serde_json::to_string(&resync) {
-                            if sender.send(WsMessage::Text(txt.into())).await.is_err() {
-                                break;
+                            match out_tx.try_send(WsMessage::Text(txt.into())) {
+                                Ok(()) => lagged_drops = 0,
+                                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                                    lagged_drops += 1;
+                                    if lagged_drops >= PROCTOR_MAX_LAGGED_DROPS {
+                                        break;
+                                    }
+                                }
+                                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
                             }
                         }
                     }
@@ -6015,21 +6072,30 @@ async fn handle_teacher_proctor_ws(
                 }
             }
             _ = ping_interval.tick() => {
-                if sender.send(WsMessage::Ping(vec![].into())).await.is_err() {
-                    break;
+                match out_tx.try_send(WsMessage::Ping(vec![].into())) {
+                    Ok(()) => lagged_drops = 0,
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                        lagged_drops += 1;
+                        if lagged_drops >= PROCTOR_MAX_LAGGED_DROPS {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
                 }
             }
             incoming = receiver.next() => {
                 match incoming {
                     Some(Ok(WsMessage::Close(_))) | None => break,
                     Some(Ok(WsMessage::Ping(p))) => {
-                        let _ = sender.send(WsMessage::Pong(p)).await;
+                        let _ = out_tx.try_send(WsMessage::Pong(p));
                     }
                     _ => {}
                 }
             }
         }
     }
+    drop(out_tx);
+    writer.abort();
     hub.cleanup_if_empty(&exam_id);
 }
 

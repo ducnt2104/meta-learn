@@ -1,5 +1,11 @@
 import { api, getAuthToken } from '@/lib/api';
 import type { AdminTelemetryResponse, UserWallet } from '@/types';
+import type {
+  AdminEconomyHealthV9,
+  AdminInfraCloudinaryStatus,
+  EconomyWindowDays,
+  RebaseSimulationComparison,
+} from '@/types/v9';
 
 // =========================================================================
 // 1. ADMIN REALTIME TELEMETRY (WS + HTTP FALLBACK) & LIVE AUDIT STREAM
@@ -22,6 +28,11 @@ export interface AdminTelemetryV6Snapshot extends AdminTelemetryResponse {
   error_rate_pct?: number;
   active_exam_takers?: number;
   active_pomodoro_users?: number;
+  mongodb_storage_mb?: number | null;
+  mongodb_data_mb?: number | null;
+  mongodb_index_mb?: number | null;
+  mongodb_limit_mb?: number;
+  cloudinary?: AdminInfraCloudinaryStatus;
   recent_audit_logs?: LiveAuditEntry[];
   counters?: {
     total_requests: number;
@@ -35,6 +46,40 @@ export interface AdminTelemetryV6Snapshot extends AdminTelemetryResponse {
 
 export async function getAdminTelemetryV6(): Promise<AdminTelemetryV6Snapshot> {
   return api.get<AdminTelemetryV6Snapshot>('/api/admin/telemetry');
+}
+
+export async function getAdminEconomyHealth(
+  days: EconomyWindowDays = 14
+): Promise<AdminEconomyHealthV9> {
+  const safeDays: EconomyWindowDays = days === 7 || days === 30 ? days : 14;
+  return api.get<AdminEconomyHealthV9>(`/api/admin/economy/health?days=${safeDays}`);
+}
+
+export async function runAdminEconomyRebaseV9(payload: {
+  threshold_mlc: number;
+  scale_ratio: number;
+  hard_cap_mlc?: number | null;
+  dry_run: boolean;
+  reason: string;
+}): Promise<RebaseSimulationComparison & { ok: boolean; dry_run: boolean }> {
+  return api.post<RebaseSimulationComparison & { ok: boolean; dry_run: boolean }>(
+    '/api/admin/economy/rebase',
+    payload
+  );
+}
+
+export async function triggerAdminCleanupBase64(): Promise<{
+  ok: boolean;
+  cleaned_count?: number;
+  freed_mb?: number;
+  message?: string;
+}> {
+  return api.post<{
+    ok: boolean;
+    cleaned_count?: number;
+    freed_mb?: number;
+    message?: string;
+  }>('/api/admin/storage/cleanup-base64', {});
 }
 
 export interface AdminTelemetryWsHandlers {

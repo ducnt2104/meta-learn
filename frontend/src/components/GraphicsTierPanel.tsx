@@ -5,6 +5,7 @@ import {
   useGraphics,
 } from '@/contexts/GraphicsContext';
 import { useToast } from '@/contexts/ToastContext';
+import { vfxScheduler } from '@/effects/vfxScheduler';
 import type { GraphicsTier } from '@/types';
 
 const TIERS: GraphicsTier[] = [1, 2, 3, 4, 5];
@@ -32,19 +33,16 @@ export function GraphicsTierPanel() {
   const [frameMs, setFrameMs] = useState<number>(16.6);
   const [savedToastTick, setSavedToastTick] = useState(0);
 
-  // Real-time FPS meter & visual preview stage (auto-pauses on document.hidden, zero leak on unmount)
+  // Real-time FPS meter & visual preview stage driven by Unified vfxScheduler (single global rAF)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let rafId = 0;
-    let running = true;
-    let lastTs = performance.now();
     let fpsAccum = 0;
     let fpsFrames = 0;
-    let lastFpsFlush = lastTs;
+    let lastFpsFlush = performance.now();
 
     const particleCount =
       tier === 1 ? 0 : tier === 2 ? 0 : tier === 3 ? 16 : tier === 4 ? 36 : 72;
@@ -67,39 +65,35 @@ export function GraphicsTierPanel() {
       ctx.font = '600 12px Inter, system-ui, sans-serif';
       ctx.fillText(
         tier === 1
-          ? 'Mức 1 — Tắt toàn bộ hiệu ứng động & kính mờ (Siêu nhẹ)'
-          : 'Mức 2 — Chuyển động nút cơ bản 150ms (Tắt hạt nền)',
+          ? 'Thấp — Tắt toàn bộ hiệu ứng động & kính mờ (Siêu nhẹ)'
+          : 'Gọn nhẹ — Chuyển động mượt 60FPS (Tắt hạt nền)',
         14,
         h / 2 + 4
       );
     };
 
-    const tick = (now: number) => {
-      if (!running) return;
-      if (document.hidden) {
-        lastTs = now;
-        rafId = window.requestAnimationFrame(tick);
-        return;
-      }
+    const unsub = vfxScheduler.subscribe(
+      'graphics-tier-preview-stage',
+      (dtSec, now) => {
+        const dtMs = Math.max(0.5, dtSec * 1000);
+        fpsAccum += dtMs;
+        fpsFrames += 1;
+        if (now - lastFpsFlush >= 400 && fpsFrames > 0) {
+          const avgMs = fpsAccum / fpsFrames;
+          setFrameMs(Math.round(avgMs * 10) / 10);
+          setLiveFps(Math.min(240, Math.max(1, Math.round(1000 / avgMs))));
+          fpsAccum = 0;
+          fpsFrames = 0;
+          lastFpsFlush = now;
+        }
 
-      const dt = Math.max(0.5, now - lastTs);
-      lastTs = now;
-      fpsAccum += dt;
-      fpsFrames += 1;
-      if (now - lastFpsFlush >= 400 && fpsFrames > 0) {
-        const avgMs = fpsAccum / fpsFrames;
-        setFrameMs(Math.round(avgMs * 10) / 10);
-        setLiveFps(Math.min(240, Math.max(1, Math.round(1000 / avgMs))));
-        fpsAccum = 0;
-        fpsFrames = 0;
-        lastFpsFlush = now;
-      }
+        const w = canvas.width;
+        const h = canvas.height;
+        if (tier <= 2) {
+          drawStaticFrame();
+          return;
+        }
 
-      const w = canvas.width;
-      const h = canvas.height;
-      if (tier <= 2) {
-        drawStaticFrame();
-      } else {
         const grad = ctx.createLinearGradient(0, 0, w, h);
         grad.addColorStop(0, tier >= 5 ? '#09061a' : '#0f172a');
         grad.addColorStop(1, tier >= 4 ? '#1e1b4b' : '#172554');
@@ -115,7 +109,7 @@ export function GraphicsTierPanel() {
           ctx.fillRect(0, 0, w, h);
         }
 
-        const scale = dt / 16.67;
+        const scale = dtMs / 16.67;
         for (const p of particles) {
           p.x += p.vx * scale;
           p.y += p.vy * scale;
@@ -126,24 +120,11 @@ export function GraphicsTierPanel() {
           ctx.fillStyle = `hsla(${p.hue}, 88%, 70%, ${tier >= 5 ? 0.9 : 0.65})`;
           ctx.fill();
         }
-      }
+      },
+      { minIntervalMs: 16, priority: 20 }
+    );
 
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    const onVisibility = () => {
-      if (!document.hidden) {
-        lastTs = performance.now();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    rafId = window.requestAnimationFrame(tick);
-
-    return () => {
-      running = false;
-      window.cancelAnimationFrame(rafId);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+    return unsub;
   }, [tier]);
 
   const handleSaveDefault = async () => {

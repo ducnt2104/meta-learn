@@ -2750,7 +2750,7 @@ function GlobalEffectsOverlayInner({ isExamRoute }: { isExamRoute: boolean }): R
     soundMuted,
     previewOverride,
   } = useEconomy();
-  const { settings, effectiveReducedMotion } = useTheme();
+  const { settings, activeCustomThemeId, effectiveReducedMotion } = useTheme();
   const { tier: graphicsTier } = useGraphics();
 
   const stageToggles = useMemo<EffectToggles>(
@@ -2771,6 +2771,7 @@ function GlobalEffectsOverlayInner({ isExamRoute }: { isExamRoute: boolean }): R
     <VisualFXProvider
       backgroundId={wallet.equipped.background ?? null}
       animatedThemeId={wallet.equipped.animated_theme ?? null}
+      activeCustomThemeId={activeCustomThemeId}
       cursorTrailId={wallet.equipped.cursor_trail ?? null}
       clickEffectId={wallet.equipped.click_effect ?? null}
       uiEffectId={wallet.equipped.ui_effect ?? null}

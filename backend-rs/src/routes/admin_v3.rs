@@ -950,16 +950,251 @@ fn read_bson_i64_safe(doc: &Document, key: &str) -> i64 {
     }
 }
 
-/// `GET /api/admin/economy/health` — Total supply MLC/MLD, 14-day Faucet vs Sink series, Top rich & inflation alerts.
-/// Powered by resilient MongoDB Aggregation Pipelines + 45s L1 Moka TTL cache (handles empty collections,
-/// legacy `mlg_*` keys, BSON DateTime vs ISO String vs epoch ms, and Int32/Int64/Double numbers safely).
+#[derive(Deserialize, Default)]
+pub struct EconomyHealthQuery {
+    #[serde(default)]
+    pub days: Option<i64>,
+}
+
+/// Computes exact Gini coefficient (`0.0..=1.0`), Top 10% wealth share (`0.0..=100.0%`),
+/// and median balance over non-negative balances.
+pub fn compute_gini_and_top10(raw_balances: &[i64]) -> (f64, f64, i64) {
+    let mut vals: Vec<i64> = raw_balances.iter().map(|&v| v.max(0)).collect();
+    if vals.is_empty() {
+        return (0.0, 0.0, 0);
+    }
+    vals.sort_unstable();
+    let n = vals.len();
+    let median = if n % 2 == 1 {
+        vals[n / 2]
+    } else {
+        (vals[n / 2 - 1].saturating_add(vals[n / 2])) / 2
+    };
+    let total: f64 = vals.iter().map(|&v| v as f64).sum();
+    if total <= 0.0 {
+        return (0.0, 0.0, median);
+    }
+    // Standard sorted-vector Gini: G = sum_{i=1..n} (2i - n - 1) * x_i / (n * sum x_i)
+    let mut weighted_sum = 0.0_f64;
+    let nf = n as f64;
+    for (idx, &v) in vals.iter().enumerate() {
+        let i = (idx + 1) as f64;
+        weighted_sum += (2.0 * i - nf - 1.0) * (v as f64);
+    }
+    let gini = (weighted_sum / (nf * total)).clamp(0.0, 1.0);
+    let top_k = ((n as f64 * 0.1).ceil() as usize).max(1).min(n);
+    let top_sum: f64 = vals[n - top_k..].iter().map(|&v| v as f64).sum();
+    let top10_pct = ((top_sum / total) * 1000.0).round() / 10.0;
+    (((gini * 1000.0).round() / 1000.0), top10_pct, median)
+}
+
+fn classify_faucet_source(kind: &str) -> (&'static str, &'static str) {
+    let k = kind.trim().to_ascii_lowercase();
+    if k.contains("exam") || k.contains("bounty") || k.contains("duel") || k.contains("score") {
+        ("exam_rewards", "Thi thử & Đấu trường")
+    } else if k.contains("quest") || k.contains("milestone") || k.contains("achievement") || k.contains("compendium") || k.contains("pass") {
+        ("quests_milestones", "Nhiệm vụ & Thành tựu")
+    } else if k.contains("checkin") || k.contains("streak") || k.contains("pomodoro") || k.contains("focus") || k.contains("lesson") {
+        ("checkin_focus", "Điểm danh, Bài học & Tập trung")
+    } else if k.contains("giftcode") || k.contains("event") || k.contains("mail") || k.contains("boss") {
+        ("giftcode_events", "Giftcode, Hòm thư & Sự kiện")
+    } else if k.contains("admin") || k.contains("grant") || k.contains("refund") {
+        ("admin_grants", "Quản trị cấp & Hoàn trả")
+    } else {
+        ("other_faucet", "Nguồn tạo khác")
+    }
+}
+
+fn classify_sink_source(kind: &str) -> (&'static str, &'static str) {
+    let k = kind.trim().to_ascii_lowercase();
+    if k.contains("upgrade") || k.contains("tier") || k.contains("evolve") {
+        ("cosmetic_upgrade", "Nâng bậc Hiệu ứng (Bậc 2–7)")
+    } else if k.contains("chest") || k.contains("mystery") || k.contains("gacha") || k.contains("limited") {
+        ("chests_limited", "Rương Kho báu & Vật phẩm Hữu hạn")
+    } else if k.contains("pet") {
+        ("pet_care_breakthrough", "Thú cưng & Đột phá Linh thú")
+    } else if k.contains("preset") || k.contains("utility") || k.contains("streak") || k.contains("perk") || k.contains("shield") || k.contains("audio") {
+        ("utilities_perks", "Slot Bộ phối & Đặc quyền học tập")
+    } else if k.contains("shop") || k.contains("purchase") || k.contains("combo") || k.contains("bundle") || k.contains("market") {
+        ("shop_purchase", "Mua vật phẩm Cửa hàng")
+    } else if k.contains("rebase") {
+        ("admin_rebase", "Chuẩn hóa kinh tế (Rebase)")
+    } else {
+        ("other_sink", "Nguồn tiêu khác")
+    }
+}
+
+pub fn compute_economy_health_score(
+    mlc_burn_ratio: f64,
+    mld_burn_ratio: f64,
+    gini_mlc: f64,
+    anomaly_count: usize,
+    wallet_count: usize,
+    net_inflation_7d_pct: f64,
+) -> (u32, &'static str, &'static str) {
+    let mut score: f64 = 100.0;
+    // 1. MLC burn balance (ideal 0.65..=1.15)
+    if mlc_burn_ratio < 0.65 {
+        score -= ((0.65 - mlc_burn_ratio) / 0.65) * 32.0;
+    } else if mlc_burn_ratio > 1.35 {
+        score -= ((mlc_burn_ratio - 1.35).min(0.8) / 0.8) * 14.0;
+    }
+    // 2. MLD burn balance (ideal 0.35..=1.10)
+    if mld_burn_ratio < 0.35 {
+        score -= ((0.35 - mld_burn_ratio) / 0.35) * 20.0;
+    }
+    // 3. Wealth concentration (Gini > 0.62 starts warning)
+    if gini_mlc > 0.62 {
+        score -= ((gini_mlc - 0.62) / 0.38).min(1.0) * 22.0;
+    }
+    // 4. Anomaly wallet ratio
+    if wallet_count > 0 && anomaly_count > 0 {
+        let ratio = (anomaly_count as f64 / wallet_count as f64).min(1.0);
+        score -= (ratio * 28.0).min(18.0);
+    }
+    // 5. 7-day net inflation spike
+    if net_inflation_7d_pct > 15.0 {
+        score -= ((net_inflation_7d_pct - 15.0) / 45.0).min(1.0) * 15.0;
+    }
+
+    let final_score = score.round().clamp(0.0, 100.0) as u32;
+    if final_score >= 72 {
+        (final_score, "healthy", "Khỏe mạnh")
+    } else if final_score >= 45 {
+        (final_score, "inflation_warning", "Cảnh báo lạm phát")
+    } else {
+        (final_score, "critical_imbalance", "Mất cân bằng nghiêm trọng")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_economy_policy_recommendations(
+    mlc_burn_ratio: f64,
+    mld_burn_ratio: f64,
+    gini_mlc: f64,
+    top10_pct_mlc: f64,
+    anomaly_count: usize,
+    threshold_mlc: i64,
+    admin_gift_faucet_share_pct: f64,
+    total_mld_supply: i64,
+    outlier_days_count: usize,
+) -> Vec<serde_json::Value> {
+    let mut recs: Vec<serde_json::Value> = Vec::new();
+
+    if mlc_burn_ratio < 0.65 {
+        let pct = (mlc_burn_ratio * 100.0).round() as i64;
+        let sev = if mlc_burn_ratio < 0.4 { "critical" } else { "warning" };
+        recs.push(json!({
+            "id": "policy_mlc_sink_deficit",
+            "severity": sev,
+            "title": "Tỷ lệ tiêu hủy Xu Học tập (MLC) đang thấp hơn ngưỡng cân bằng",
+            "evidence": format!("Tỷ lệ tiêu hủy/tạo mới MLC hiện chỉ đạt {pct}% (mục tiêu an toàn: 65% – 105%)."),
+            "suggested_actions": [
+                "Áp dụng bảng giá phân tầng cao cho nhóm vật phẩm S, SS, SSS để hấp thụ lượng Xu dư thừa.",
+                "Khuyến khích học sinh nâng bậc hiệu ứng (Bậc 2–7) và mở Rương Tinh Vân / Thần Thoại.",
+                "Rà soát giới hạn thưởng lặp bài thi hằng ngày để giữ sức mua ổn định."
+            ],
+            "dry_run_preset": {
+                "threshold_mlc": threshold_mlc,
+                "scale_ratio": 0.05,
+                "hard_cap_mlc": threshold_mlc.saturating_mul(2),
+                "price_multiplier_high_rarity": 1.5,
+                "reason_template": format!("Cân bằng cung cầu Xu Học tập khi tỷ lệ tiêu hủy ở mức {pct}%")
+            }
+        }));
+    }
+
+    if mld_burn_ratio < 0.40 && total_mld_supply > 0 {
+        let pct = (mld_burn_ratio * 100.0).round() as i64;
+        recs.push(json!({
+            "id": "policy_mld_sink_expansion",
+            "severity": if mld_burn_ratio < 0.15 { "critical" } else { "warning" },
+            "title": "Kim Cương Tri Thức (MLD) tích trữ cao, cần đẩy mạnh kênh tiêu hủy",
+            "evidence": format!("Tổng cung đạt {total_mld_supply} MLD nhưng tỷ lệ tiêu hủy MLD mới đạt {pct}% (mục tiêu >= 40%)."),
+            "suggested_actions": [
+                "Mở đợt vật phẩm Hữu hạn (Limited SSS) giới hạn số lượng toàn server định giá bằng MLD trong 72 giờ.",
+                "Đẩy mạnh kênh tiêu MLD qua Đột phá Linh thú (Cấp 2–5), Nâng bậc Bậc 4–7 và Mở khóa Slot Bộ trang bị nhanh (Slot 4–5).",
+                "Kích hoạt ưu đãi Rương Độc Bản và Khiên bảo vệ chuỗi học bằng MLD."
+            ]
+        }));
+    }
+
+    if gini_mlc >= 0.70 || top10_pct_mlc >= 65.0 || anomaly_count > 0 {
+        recs.push(json!({
+            "id": "policy_wealth_concentration",
+            "severity": if gini_mlc >= 0.80 || anomaly_count >= 5 { "critical" } else { "warning" },
+            "title": "Tài sản tập trung mạnh ở nhóm ví dẫn đầu",
+            "evidence": format!(
+                "Chỉ số Gini MLC = {:.2}, Top 10% ví nắm giữ {:.1}% tổng cung và có {anomaly_count} tài khoản vượt ngưỡng cảnh báo.",
+                gini_mlc, top10_pct_mlc
+            ),
+            "suggested_actions": [
+                "Chạy Mô phỏng Chuẩn hóa (Dry Run Rebase) cho các ví vượt ngưỡng lạm phát cũ để xem tác động tới Gini trước khi áp dụng.",
+                "Ưu tiên tạo vật phẩm sưu tầm Chí tôn SSS đắt giá để nhóm ví giàu tự nguyện tiêu Xu thay vì can thiệp đột ngột."
+            ],
+            "dry_run_preset": {
+                "threshold_mlc": threshold_mlc,
+                "scale_ratio": 0.01,
+                "hard_cap_mlc": threshold_mlc.saturating_mul(2),
+                "reason_template": "Chuẩn hóa số dư vượt ngưỡng nhằm thu hẹp chênh lệch tài sản và bảo vệ giá trị Xu Học tập"
+            }
+        }));
+    }
+
+    if admin_gift_faucet_share_pct >= 35.0 || outlier_days_count > 0 {
+        recs.push(json!({
+            "id": "policy_faucet_spike_guard",
+            "severity": "warning",
+            "title": "Phát hiện ngày đột biến phát hành tiền tệ từ Giftcode / Cấp phát",
+            "evidence": format!(
+                "Có {outlier_days_count} ngày đột biến trong chu kỳ và nhóm Giftcode/Admin chiếm {:.1}% tổng nguồn tạo mới.",
+                admin_gift_faucet_share_pct
+            ),
+            "suggested_actions": [
+                "Bật thang đo Logarit (Symlog) trên biểu đồ để quan sát chính xác xu hướng của các ngày học bình thường.",
+                "Chuyển phần thưởng Giftcode/Sự kiện từ tiền mặt MLC lớn sang vật phẩm độc quyền hoặc đá nâng bậc không gây lạm phát."
+            ]
+        }));
+    }
+
+    if recs.is_empty() {
+        recs.push(json!({
+            "id": "policy_healthy_status",
+            "severity": "info",
+            "title": "Nền kinh tế MLC & MLD đang vận hành ổn định",
+            "evidence": format!(
+                "Tỷ lệ tiêu hủy MLC đạt {}%, MLD đạt {}%, chỉ số Gini = {:.2}.",
+                (mlc_burn_ratio * 100.0).round() as i64,
+                (mld_burn_ratio * 100.0).round() as i64,
+                gini_mlc
+            ),
+            "suggested_actions": [
+                "Duy trì chu kỳ xoay vòng vật phẩm Hữu hạn hằng tuần để giữ nhịp tiêu thụ tự nhiên.",
+                "Tiếp tục theo dõi tỷ lệ lạm phát ròng 7 ngày và 30 ngày trong các đợt sự kiện lớn."
+            ]
+        }));
+    }
+
+    recs
+}
+
+/// `GET /api/admin/economy/health?days=7|14|30` — Deep Dual-Currency Economy Health (MLC + MLD),
+/// Gini & Top 10% share, Velocity, Net Inflation 7d/30d, Faucet/Sink Breakdowns, Outlier Flags & Policy Advisor.
+/// Backed by MongoDB Aggregation + 60s L1 Moka TTL cache per `days` window.
 pub async fn get_economy_health(
     State(state): State<AppState>,
     auth: AuthUser,
+    Query(query): Query<EconomyHealthQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     auth.require_admin()?;
 
-    if let Some(cached) = state.cache.admin_economy_health.get("global").await {
+    let window_days: i64 = match query.days.unwrap_or(14) {
+        7 => 7,
+        30 => 30,
+        _ => 14,
+    };
+    let cache_key = format!("v9_days_{window_days}");
+    if let Some(cached) = state.cache.admin_economy_health.get(&cache_key).await {
         state.cache.record_hit();
         return Ok(Json(cached));
     }
@@ -971,389 +1206,168 @@ pub async fn get_economy_health(
     let wallets_col = db.col::<Document>("user_wallets");
     let ledger_col = db.col::<Document>("reward_ledger");
 
-    let supply_pipeline = vec![
-        doc! {
-            "$project": {
-                "bal": {
-                    "$convert": {
-                        "input": { "$ifNull": ["$balance", 0_i64] },
-                        "to": "long",
-                        "onError": 0_i64,
-                        "onNull": 0_i64
-                    }
-                },
-                "mld": {
-                    "$convert": {
-                        "input": { "$ifNull": ["$mld_balance", { "$ifNull": ["$mlg_balance", 0_i64] }] },
-                        "to": "long",
-                        "onError": 0_i64,
-                        "onNull": 0_i64
-                    }
-                }
-            }
-        },
-        doc! {
-            "$group": {
-                "_id": null,
-                "wallet_count": { "$sum": 1_i64 },
-                "total_mlc_supply": { "$sum": "$bal" },
-                "total_mld_supply": { "$sum": "$mld" },
-                "anomaly_count": {
-                    "$sum": { "$cond": [{ "$gte": ["$bal", threshold] }, 1_i64, 0_i64] }
-                }
-            }
-        },
-    ];
-
-    let top_pipeline = vec![
-        doc! { "$sort": { "balance": -1 } },
-        doc! { "$limit": 15_i64 },
-        doc! {
-            "$project": {
-                "_id": 0,
-                "user_id": { "$ifNull": ["$user_id", ""] },
-                "balance": {
-                    "$convert": {
-                        "input": { "$ifNull": ["$balance", 0_i64] },
-                        "to": "long",
-                        "onError": 0_i64,
-                        "onNull": 0_i64
-                    }
-                },
-                "mld_balance": {
-                    "$convert": {
-                        "input": { "$ifNull": ["$mld_balance", { "$ifNull": ["$mlg_balance", 0_i64] }] },
-                        "to": "long",
-                        "onError": 0_i64,
-                        "onNull": 0_i64
-                    }
-                },
-                "total_earned": {
-                    "$convert": {
-                        "input": { "$ifNull": ["$total_earned", 0_i64] },
-                        "to": "long",
-                        "onError": 0_i64,
-                        "onNull": 0_i64
-                    }
-                }
-            }
-        },
-    ];
-
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let fourteen_days_ago_ms = now_ms - 14 * 24 * 60 * 60 * 1000;
-    let fourteen_days_ago_dt = mongodb::bson::DateTime::from_millis(fourteen_days_ago_ms);
-    let fourteen_days_ago_iso = chrono::DateTime::from_timestamp_millis(fourteen_days_ago_ms)
+    let lookback_days = window_days.max(30);
+    let lookback_ago_ms = now_ms - lookback_days * 24 * 60 * 60 * 1000;
+    let lookback_ago_dt = mongodb::bson::DateTime::from_millis(lookback_ago_ms);
+    let lookback_ago_iso = chrono::DateTime::from_timestamp_millis(lookback_ago_ms)
         .map(|d| d.to_rfc3339())
         .unwrap_or_default();
+    let window_start_ms = now_ms - window_days * 24 * 60 * 60 * 1000;
+    let seven_days_ago_ms = now_ms - 7 * 24 * 60 * 60 * 1000;
+    let thirty_days_ago_ms = now_ms - 30 * 24 * 60 * 60 * 1000;
 
-    let ledger_pipeline = vec![
-        doc! {
-            "$match": {
-                "$or": [
-                    { "created_at_ms": { "$gte": fourteen_days_ago_ms } },
-                    { "created_at": { "$gte": fourteen_days_ago_dt } },
-                    { "created_at": { "$gte": &fourteen_days_ago_iso } }
-                ]
-            }
-        },
-        doc! {
-            "$addFields": {
-                "__ms_num": {
-                    "$convert": {
-                        "input": "$created_at_ms",
-                        "to": "long",
-                        "onError": 0_i64,
-                        "onNull": 0_i64
-                    }
-                },
-                "__delta_mlc": {
-                    "$convert": {
-                        "input": { "$ifNull": ["$delta_mlc", 0_i64] },
-                        "to": "long",
-                        "onError": 0_i64,
-                        "onNull": 0_i64
-                    }
-                },
-                "__delta_mld": {
-                    "$convert": {
-                        "input": { "$ifNull": ["$delta_mld", { "$ifNull": ["$delta_mlg", 0_i64] }] },
-                        "to": "long",
-                        "onError": 0_i64,
-                        "onNull": 0_i64
-                    }
-                }
-            }
-        },
-        doc! {
-            "$addFields": {
-                "__event_date": {
-                    "$cond": [
-                        { "$gt": ["$__ms_num", 0_i64] },
-                        { "$toDate": "$__ms_num" },
-                        {
-                            "$cond": [
-                                { "$eq": [{ "$type": "$created_at" }, "date"] },
-                                "$created_at",
-                                {
-                                    "$dateFromString": {
-                                        "dateString": {
-                                            "$convert": {
-                                                "input": "$created_at",
-                                                "to": "string",
-                                                "onError": "",
-                                                "onNull": ""
-                                            }
-                                        },
-                                        "onError": null,
-                                        "onNull": null
-                                    }
-                                }
-                            ]
-                        }
-                    ]
-                }
-            }
-        },
-        doc! {
-            "$match": {
-                "__event_date": { "$gte": fourteen_days_ago_dt }
-            }
-        },
-        doc! {
-            "$group": {
-                "_id": {
-                    "$dateToString": {
-                        "format": "%Y-%m-%d",
-                        "date": "$__event_date",
-                        "timezone": "+07:00"
-                    }
-                },
-                "faucet_mlc": {
-                    "$sum": { "$cond": [{ "$gt": ["$__delta_mlc", 0_i64] }, "$__delta_mlc", 0_i64] }
-                },
-                "sink_mlc": {
-                    "$sum": { "$cond": [{ "$lt": ["$__delta_mlc", 0_i64] }, { "$abs": "$__delta_mlc" }, 0_i64] }
-                },
-                "mld_minted": {
-                    "$sum": { "$cond": [{ "$gt": ["$__delta_mld", 0_i64] }, "$__delta_mld", 0_i64] }
-                }
-            }
-        },
-    ];
-
-    let (supply_res, top_res, ledger_res) = tokio::join!(
-        async {
-            match wallets_col.aggregate(supply_pipeline).await {
-                Ok(cur) => cur.try_collect::<Vec<Document>>().await,
-                Err(e) => Err(e),
-            }
-        },
-        async {
-            match wallets_col.aggregate(top_pipeline).await {
-                Ok(cur) => cur.try_collect::<Vec<Document>>().await,
-                Err(e) => Err(e),
-            }
-        },
-        async {
-            match ledger_col.aggregate(ledger_pipeline).await {
-                Ok(cur) => cur.try_collect::<Vec<Document>>().await,
-                Err(e) => Err(e),
-            }
-        },
-    );
-
-    let (supply_rows, top_docs) = match (supply_res, top_res) {
-        (Ok(sr), Ok(td)) => (sr, td),
-        (sr_res, td_res) => {
-            if let Err(ref e) = sr_res {
-                tracing::error!(
-                    endpoint = "/api/admin/economy/health",
-                    collection = "users(wallet)",
-                    operation = "aggregate_supply",
-                    error = %e,
-                    "Supply aggregation failed; falling back to resilient projected scan"
-                );
-            }
-            if let Err(ref e) = td_res {
-                tracing::error!(
-                    endpoint = "/api/admin/economy/health",
-                    collection = "users(wallet)",
-                    operation = "aggregate_top",
-                    error = %e,
-                    "Top wallets aggregation failed; falling back to resilient projected scan"
-                );
-            }
-            let raw_wallets: Vec<Document> = wallets_col
-                .find(doc! {})
-                .projection(doc! {
-                    "_id": 0,
-                    "user_id": 1,
-                    "balance": 1,
-                    "mld_balance": 1,
-                    "mlg_balance": 1,
-                    "total_earned": 1
-                })
-                .await
-                .map_err(|e| {
-                    AppError::db_op_full("/api/admin/economy/health", "users(wallet)", "find_fallback", e)
-                })?
-                .try_collect()
-                .await
-                .map_err(|e| {
-                    AppError::db_op_full("/api/admin/economy/health", "users(wallet)", "collect_fallback", e)
-                })?;
-
-            let mut w_count = 0_i64;
-            let mut sum_mlc = 0_i64;
-            let mut sum_mld = 0_i64;
-            let mut anomalies = 0_i64;
-            let mut normalized_docs: Vec<(i64, Document)> = Vec::with_capacity(raw_wallets.len());
-
-            for w in raw_wallets {
-                let bal = read_bson_i64_safe(&w, "balance");
-                let mld = if w.contains_key("mld_balance") {
-                    read_bson_i64_safe(&w, "mld_balance")
-                } else {
-                    read_bson_i64_safe(&w, "mlg_balance")
-                };
-                let earned = read_bson_i64_safe(&w, "total_earned");
-                w_count += 1;
-                sum_mlc = sum_mlc.saturating_add(bal);
-                sum_mld = sum_mld.saturating_add(mld);
-                if bal >= threshold {
-                    anomalies += 1;
-                }
-                let uid = w.get_str("user_id").unwrap_or("").to_string();
-                normalized_docs.push((
-                    bal,
-                    doc! {
-                        "user_id": uid,
-                        "balance": bal,
-                        "mld_balance": mld,
-                        "total_earned": earned,
-                    },
-                ));
-            }
-            normalized_docs.sort_by_key(|a| std::cmp::Reverse(a.0));
-            normalized_docs.truncate(15);
-            let sr = vec![doc! {
-                "wallet_count": w_count,
-                "total_mlc_supply": sum_mlc,
-                "total_mld_supply": sum_mld,
-                "anomaly_count": anomalies,
-            }];
-            let td = normalized_docs.into_iter().map(|(_, d)| d).collect();
-            (sr, td)
+    // Fetch projected wallet balances (lightweight 4-field projection) for exact supply, Gini, Top 10%, Median, Top 15
+    let wallets_fut = async {
+        match wallets_col
+            .find(doc! {})
+            .projection(doc! {
+                "_id": 0,
+                "user_id": 1,
+                "balance": 1,
+                "mld_balance": 1,
+                "mlg_balance": 1,
+                "total_earned": 1
+            })
+            .await
+        {
+            Ok(cur) => cur.try_collect::<Vec<Document>>().await,
+            Err(e) => Err(e),
         }
     };
-    let mut ledger_rows = match ledger_res {
-        Ok(rows) => rows,
+
+    // Fetch projected 30d ledger records to compute exact dual-currency daily series, 7d/30d inflation,
+    // velocity, active wallets, and Faucet/Sink breakdowns in 1 single DB round-trip!
+    let ledger_fut = async {
+        match ledger_col
+            .find(doc! {
+                "$or": [
+                    { "created_at_ms": { "$gte": lookback_ago_ms } },
+                    { "created_at": { "$gte": lookback_ago_dt } },
+                    { "created_at": { "$gte": &lookback_ago_iso } }
+                ]
+            })
+            .projection(doc! {
+                "_id": 0,
+                "user_id": 1,
+                "kind": 1,
+                "flow_type": 1,
+                "delta_mlc": 1,
+                "delta_mld": 1,
+                "delta_mlg": 1,
+                "created_at_ms": 1,
+                "created_at": 1
+            })
+            .await
+        {
+            Ok(cur) => cur.try_collect::<Vec<Document>>().await,
+            Err(e) => Err(e),
+        }
+    };
+
+    let (wallets_res, ledger_res) = tokio::join!(wallets_fut, ledger_fut);
+    let raw_wallets = wallets_res.map_err(|e| {
+        AppError::db_op_full("/api/admin/economy/health", "users(wallet)", "find_projected", e)
+    })?;
+    let mut raw_ledger = match ledger_res {
+        Ok(docs) => docs,
         Err(e) => {
-            tracing::error!(
-                endpoint = "/api/admin/economy/health",
-                collection = "economy_ledger(reward_ledger)",
-                operation = "aggregate_14d",
-                error = %e,
-                "14-day Faucet vs Sink aggregation failed; trying resilient mlc_transactions fallback"
-            );
+            tracing::error!(endpoint = "/api/admin/economy/health", error = %e, "reward_ledger scan failed; trying mlc_transactions fallback");
             Vec::new()
         }
     };
 
-    // If reward_ledger had zero recent rows (e.g. legacy DB before reward_ledger backfill), supplement from mlc_transactions
-    if ledger_rows.is_empty() {
+    // Supplement from `mlc_transactions` if `reward_ledger` is empty on older DBs
+    if raw_ledger.is_empty() {
         if let Ok(cur) = db
             .col::<Document>("mlc_transactions")
-            .find(doc! { "created_at_ms": { "$gte": fourteen_days_ago_ms } })
-            .projection(doc! { "_id": 0, "amount": 1, "created_at_ms": 1 })
+            .find(doc! { "created_at_ms": { "$gte": lookback_ago_ms } })
+            .projection(doc! { "_id": 0, "user_id": 1, "kind": 1, "amount": 1, "delta_mld": 1, "created_at_ms": 1 })
             .await
         {
             if let Ok(txs) = cur.try_collect::<Vec<Document>>().await {
-                let mut by_day: BTreeMap<String, (i64, i64)> = BTreeMap::new();
                 for tx in txs {
-                    let ts = read_bson_i64_safe(&tx, "created_at_ms");
-                    if ts < fourteen_days_ago_ms {
-                        continue;
-                    }
                     let amt = read_bson_i64_safe(&tx, "amount");
-                    let dk = utc7_date_from_ms(ts);
-                    let entry = by_day.entry(dk).or_insert((0, 0));
-                    if amt > 0 {
-                        entry.0 = entry.0.saturating_add(amt);
-                    } else if amt < 0 {
-                        entry.1 = entry.1.saturating_add(amt.abs());
-                    }
-                }
-                for (dk, (faucet, sink)) in by_day {
-                    ledger_rows.push(doc! {
-                        "_id": dk,
-                        "faucet_mlc": faucet,
-                        "sink_mlc": sink,
-                        "mld_minted": 0_i64,
+                    let mld = read_bson_i64_safe(&tx, "delta_mld");
+                    let ts = read_bson_i64_safe(&tx, "created_at_ms");
+                    let kind = tx.get_str("kind").unwrap_or("tx").to_string();
+                    let uid = tx.get_str("user_id").unwrap_or("").to_string();
+                    raw_ledger.push(doc! {
+                        "user_id": uid,
+                        "kind": kind,
+                        "delta_mlc": amt,
+                        "delta_mld": mld,
+                        "created_at_ms": ts,
                     });
                 }
             }
         }
     }
 
-    let (wallet_count, total_mlc_supply, total_mld_supply, anomaly_count) =
-        match supply_rows.first() {
-            Some(row) => (
-                read_bson_i64_safe(row, "wallet_count").max(0) as usize,
-                read_bson_i64_safe(row, "total_mlc_supply"),
-                read_bson_i64_safe(row, "total_mld_supply"),
-                read_bson_i64_safe(row, "anomaly_count").max(0) as usize,
-            ),
-            None => (0, 0, 0, 0),
-        };
+    let wallet_count = raw_wallets.len();
+    let mut mlc_balances: Vec<i64> = Vec::with_capacity(wallet_count);
+    let mut mld_balances: Vec<i64> = Vec::with_capacity(wallet_count);
+    let mut total_mlc_supply: i64 = 0;
+    let mut total_mld_supply: i64 = 0;
+    let mut anomaly_count: usize = 0;
+    let mut normalized_wallets: Vec<(i64, String, i64, i64)> = Vec::with_capacity(wallet_count);
 
-    let uid_set: Vec<String> = top_docs
+    for w in &raw_wallets {
+        let bal = read_bson_i64_safe(w, "balance");
+        let mld = if w.contains_key("mld_balance") {
+            read_bson_i64_safe(w, "mld_balance")
+        } else {
+            read_bson_i64_safe(w, "mlg_balance")
+        };
+        let earned = read_bson_i64_safe(w, "total_earned");
+        let uid = w.get_str("user_id").unwrap_or("").to_string();
+        mlc_balances.push(bal);
+        mld_balances.push(mld);
+        total_mlc_supply = total_mlc_supply.saturating_add(bal);
+        total_mld_supply = total_mld_supply.saturating_add(mld);
+        if bal >= threshold {
+            anomaly_count += 1;
+        }
+        normalized_wallets.push((bal, uid, mld, earned));
+    }
+
+    let (gini_mlc, top10_pct_share_mlc, median_mlc) = compute_gini_and_top10(&mlc_balances);
+    let (gini_mld, top10_pct_share_mld, _) = compute_gini_and_top10(&mld_balances);
+
+    normalized_wallets.sort_by_key(|a| std::cmp::Reverse(a.0));
+    normalized_wallets.truncate(15);
+
+    let uid_set: Vec<String> = normalized_wallets
         .iter()
-        .filter_map(|d| d.get_str("user_id").ok().map(str::trim))
+        .map(|(_, uid, _, _)| uid.trim())
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
-
     let mut user_map: HashMap<String, (String, String, String)> = HashMap::with_capacity(uid_set.len());
     if !uid_set.is_empty() {
-        match db
+        if let Ok(cur) = db
             .col::<Document>("users")
             .find(doc! { "id": { "$in": &uid_set } })
             .projection(doc! { "_id": 0, "id": 1, "username": 1, "full_name": 1, "role": 1 })
             .await
         {
-            Ok(cur) => {
-                if let Ok(docs) = cur.try_collect::<Vec<Document>>().await {
-                    for u in docs {
-                        if let Ok(uid) = u.get_str("id") {
-                            let username = u.get_str("username").unwrap_or("unknown").to_string();
-                            let full_name = u.get_str("full_name").unwrap_or("Người dùng").to_string();
-                            let role = u.get_str("role").unwrap_or("STUDENT").to_string();
-                            user_map.insert(uid.to_string(), (username, full_name, role));
-                        }
+            if let Ok(docs) = cur.try_collect::<Vec<Document>>().await {
+                for u in docs {
+                    if let Ok(uid) = u.get_str("id") {
+                        let username = u.get_str("username").unwrap_or("unknown").to_string();
+                        let full_name = u.get_str("full_name").unwrap_or("Người dùng").to_string();
+                        let role = u.get_str("role").unwrap_or("STUDENT").to_string();
+                        user_map.insert(uid.to_string(), (username, full_name, role));
                     }
                 }
-            }
-            Err(e) => {
-                tracing::error!(
-                    endpoint = "/api/admin/economy/health",
-                    collection = "users",
-                    error = %e,
-                    "Failed to hydrate top_accounts user metadata"
-                );
             }
         }
     }
 
-    let top_accounts: Vec<serde_json::Value> = top_docs
+    let top_accounts: Vec<serde_json::Value> = normalized_wallets
         .iter()
-        .map(|w| {
-            let uid = w.get_str("user_id").unwrap_or("");
-            let bal = read_bson_i64_safe(w, "balance");
-            let mld = read_bson_i64_safe(w, "mld_balance");
-            let earned = read_bson_i64_safe(w, "total_earned");
-            let u = user_map.get(uid);
+        .map(|(bal, uid, mld, earned)| {
+            let u = user_map.get(uid.as_str());
             json!({
                 "user_id": uid,
                 "username": u.map(|x| x.0.as_str()).unwrap_or("unknown"),
@@ -1363,69 +1377,349 @@ pub async fn get_economy_health(
                 "mld_balance": mld,
                 "mlg_balance": mld,
                 "total_earned": earned,
-                "is_anomaly": bal >= threshold,
+                "is_anomaly": *bal >= threshold,
             })
         })
         .collect();
 
-    let mut daily_map: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
-    for day_offset in (0..14).rev() {
+    // Daily dual-currency series for requested window_days + 7d/30d net inflation + breakdowns
+    // Tuple: (faucet_mlc, sink_mlc, faucet_mld, sink_mld)
+    let mut daily_map: BTreeMap<String, (i64, i64, i64, i64)> = BTreeMap::new();
+    for day_offset in (0..window_days).rev() {
         let day_key = utc7_date_from_ms(now_ms - day_offset * 24 * 60 * 60 * 1000);
-        daily_map.entry(day_key).or_insert((0, 0, 0));
-    }
-    let mut total_faucet_14d: i64 = 0;
-    let mut total_sink_14d: i64 = 0;
-    for row in ledger_rows {
-        let Ok(day_key) = row.get_str("_id") else {
-            continue;
-        };
-        let faucet = read_bson_i64_safe(&row, "faucet_mlc").max(0);
-        let sink = read_bson_i64_safe(&row, "sink_mlc").max(0);
-        let mld_minted = read_bson_i64_safe(&row, "mld_minted").max(0);
-        let entry = daily_map.entry(day_key.to_string()).or_insert((0, 0, 0));
-        entry.0 = entry.0.saturating_add(faucet);
-        entry.1 = entry.1.saturating_add(sink);
-        entry.2 = entry.2.saturating_add(mld_minted);
-        total_faucet_14d = total_faucet_14d.saturating_add(faucet);
-        total_sink_14d = total_sink_14d.saturating_add(sink);
+        daily_map.entry(day_key).or_insert((0, 0, 0, 0));
     }
 
+    let mut total_faucet_window_mlc: i64 = 0;
+    let mut total_sink_window_mlc: i64 = 0;
+    let mut total_faucet_window_mld: i64 = 0;
+    let mut total_sink_window_mld: i64 = 0;
+    let mut net_mlc_7d: i64 = 0;
+    let mut net_mlc_30d: i64 = 0;
+    let mut active_wallets_set: HashSet<String> = HashSet::new();
+
+    // Breakdown maps: category -> (label, mlc, mld, tx_count)
+    let mut faucet_bd: HashMap<&'static str, (&'static str, i64, i64, u64)> = HashMap::new();
+    let mut sink_bd: HashMap<&'static str, (&'static str, i64, i64, u64)> = HashMap::new();
+
+    for row in &raw_ledger {
+        let ts_ms = {
+            let ms = read_bson_i64_safe(row, "created_at_ms");
+            if ms > 0 {
+                ms
+            } else if let Ok(dt) = row.get_datetime("created_at") {
+                dt.timestamp_millis()
+            } else if let Ok(iso) = row.get_str("created_at") {
+                chrono::DateTime::parse_from_rfc3339(iso)
+                    .map(|d| d.timestamp_millis())
+                    .unwrap_or(0)
+            } else {
+                0
+            }
+        };
+        if ts_ms < lookback_ago_ms {
+            continue;
+        }
+        let d_mlc = read_bson_i64_safe(row, "delta_mlc");
+        let d_mld = if row.contains_key("delta_mld") {
+            read_bson_i64_safe(row, "delta_mld")
+        } else {
+            read_bson_i64_safe(row, "delta_mlg")
+        };
+        let kind = row.get_str("kind").unwrap_or("");
+        let flow = row.get_str("flow_type").unwrap_or("");
+        let is_rebase = flow.eq_ignore_ascii_case("rebase") || kind.contains("rebase");
+
+        if ts_ms >= seven_days_ago_ms {
+            net_mlc_7d = net_mlc_7d.saturating_add(d_mlc);
+        }
+        if ts_ms >= thirty_days_ago_ms {
+            net_mlc_30d = net_mlc_30d.saturating_add(d_mlc);
+        }
+
+        if ts_ms < window_start_ms {
+            continue;
+        }
+        if let Ok(uid) = row.get_str("user_id") {
+            if !uid.trim().is_empty() {
+                active_wallets_set.insert(uid.to_string());
+            }
+        }
+
+        let dk = utc7_date_from_ms(ts_ms);
+        let entry = daily_map.entry(dk).or_insert((0, 0, 0, 0));
+
+        if d_mlc > 0 {
+            entry.0 = entry.0.saturating_add(d_mlc);
+            total_faucet_window_mlc = total_faucet_window_mlc.saturating_add(d_mlc);
+        } else if d_mlc < 0 {
+            let abs_v = d_mlc.abs();
+            entry.1 = entry.1.saturating_add(abs_v);
+            if !is_rebase {
+                total_sink_window_mlc = total_sink_window_mlc.saturating_add(abs_v);
+            }
+        }
+
+        if d_mld > 0 {
+            entry.2 = entry.2.saturating_add(d_mld);
+            total_faucet_window_mld = total_faucet_window_mld.saturating_add(d_mld);
+        } else if d_mld < 0 {
+            let abs_v = d_mld.abs();
+            entry.3 = entry.3.saturating_add(abs_v);
+            total_sink_window_mld = total_sink_window_mld.saturating_add(abs_v);
+        }
+
+        if d_mlc > 0 || d_mld > 0 {
+            let (cat, lbl) = classify_faucet_source(kind);
+            let b = faucet_bd.entry(cat).or_insert((lbl, 0, 0, 0));
+            b.1 = b.1.saturating_add(d_mlc.max(0));
+            b.2 = b.2.saturating_add(d_mld.max(0));
+            b.3 = b.3.saturating_add(1);
+        }
+        if d_mlc < 0 || d_mld < 0 {
+            let (cat, lbl) = classify_sink_source(kind);
+            let b = sink_bd.entry(cat).or_insert((lbl, 0, 0, 0));
+            b.1 = b.1.saturating_add(if d_mlc < 0 { d_mlc.abs() } else { 0 });
+            b.2 = b.2.saturating_add(if d_mld < 0 { d_mld.abs() } else { 0 });
+            b.3 = b.3.saturating_add(1);
+        }
+    }
+
+    // Outlier detection using median of non-zero daily peaks so 100M spikes are clearly flagged
+    let mut mlc_peaks: Vec<i64> = daily_map
+        .values()
+        .map(|&(f, s, _, _)| f.max(s))
+        .filter(|&v| v > 0)
+        .collect();
+    mlc_peaks.sort_unstable();
+    let median_daily_mlc = if mlc_peaks.is_empty() {
+        0
+    } else {
+        mlc_peaks[mlc_peaks.len() / 2]
+    };
+
+    let mut mld_peaks: Vec<i64> = daily_map
+        .values()
+        .map(|&(_, _, fm, sm)| fm.max(sm))
+        .filter(|&v| v > 0)
+        .collect();
+    mld_peaks.sort_unstable();
+    let median_daily_mld = if mld_peaks.is_empty() {
+        0
+    } else {
+        mld_peaks[mld_peaks.len() / 2]
+    };
+
+    let mut outlier_days_count = 0usize;
     let daily_series: Vec<serde_json::Value> = daily_map
         .into_iter()
-        .map(|(date, (faucet, sink, mld_minted))| {
+        .map(|(date, (faucet_mlc, sink_mlc, faucet_mld, sink_mld))| {
+            let peak_mlc = faucet_mlc.max(sink_mlc);
+            let peak_mld = faucet_mld.max(sink_mld);
+            let is_outlier_mlc = peak_mlc >= 10_000
+                && ((median_daily_mlc > 0 && peak_mlc as f64 >= (median_daily_mlc as f64) * 3.5)
+                    || (median_daily_mlc == 0 && peak_mlc >= 100_000));
+            let is_outlier_mld = peak_mld >= 50
+                && ((median_daily_mld > 0 && peak_mld as f64 >= (median_daily_mld as f64) * 3.5)
+                    || (median_daily_mld == 0 && peak_mld >= 200));
+            if is_outlier_mlc || is_outlier_mld {
+                outlier_days_count += 1;
+            }
+            let outlier_note = if is_outlier_mlc && is_outlier_mld {
+                Some("Đột biến đồng thời MLC & MLD")
+            } else if is_outlier_mlc {
+                Some("Đột biến dòng chảy MLC")
+            } else if is_outlier_mld {
+                Some("Đột biến dòng chảy MLD")
+            } else {
+                None
+            };
             json!({
                 "date": date,
-                "faucet_mlc": faucet,
-                "sink_mlc": sink,
-                "net_mlc": faucet - sink,
-                "mld_minted": mld_minted,
-                "mlg_minted": mld_minted,
+                "faucet_mlc": faucet_mlc,
+                "sink_mlc": sink_mlc,
+                "net_mlc": faucet_mlc - sink_mlc,
+                "faucet_mld": faucet_mld,
+                "sink_mld": sink_mld,
+                "net_mld": faucet_mld - sink_mld,
+                "mld_minted": faucet_mld,
+                "mlg_minted": faucet_mld,
+                "is_outlier_mlc": is_outlier_mlc,
+                "is_outlier_mld": is_outlier_mld,
+                "outlier_note": outlier_note,
             })
         })
         .collect();
 
+    let mlc_burn_ratio = if total_faucet_window_mlc > 0 {
+        ((total_sink_window_mlc as f64 / total_faucet_window_mlc as f64) * 100.0).round() / 100.0
+    } else if total_sink_window_mlc > 0 {
+        1.0
+    } else {
+        0.0
+    };
+    let mld_burn_ratio = if total_faucet_window_mld > 0 {
+        ((total_sink_window_mld as f64 / total_faucet_window_mld as f64) * 100.0).round() / 100.0
+    } else if total_sink_window_mld > 0 {
+        1.0
+    } else {
+        0.0
+    };
+
+    let velocity_mlc = if total_mlc_supply > 0 {
+        (((total_faucet_window_mlc + total_sink_window_mlc) as f64 / total_mlc_supply as f64)
+            * 100.0)
+            .round()
+            / 100.0
+    } else {
+        0.0
+    };
+    let velocity_mld = if total_mld_supply > 0 {
+        (((total_faucet_window_mld + total_sink_window_mld) as f64 / total_mld_supply as f64)
+            * 100.0)
+            .round()
+            / 100.0
+    } else {
+        0.0
+    };
+
+    let base_supply_7d = (total_mlc_supply - net_mlc_7d).max(1);
+    let net_inflation_7d_pct =
+        (((net_mlc_7d as f64 / base_supply_7d as f64) * 1000.0).round() / 10.0).clamp(-100.0, 999.9);
+    let base_supply_30d = (total_mlc_supply - net_mlc_30d).max(1);
+    let net_inflation_30d_pct = (((net_mlc_30d as f64 / base_supply_30d as f64) * 1000.0).round()
+        / 10.0)
+        .clamp(-100.0, 999.9);
+
+    let mut faucet_breakdown: Vec<serde_json::Value> = faucet_bd
+        .into_iter()
+        .map(|(cat, (lbl, mlc, mld, tx_count))| {
+            let share_mlc_pct = if total_faucet_window_mlc > 0 {
+                ((mlc as f64 / total_faucet_window_mlc as f64) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            let share_mld_pct = if total_faucet_window_mld > 0 {
+                ((mld as f64 / total_faucet_window_mld as f64) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            json!({
+                "category": cat,
+                "label": lbl,
+                "mlc": mlc,
+                "mld": mld,
+                "share_mlc_pct": share_mlc_pct,
+                "share_mld_pct": share_mld_pct,
+                "tx_count": tx_count,
+            })
+        })
+        .collect();
+    faucet_breakdown.sort_by(|a, b| {
+        b["mlc"].as_i64().unwrap_or(0).cmp(&a["mlc"].as_i64().unwrap_or(0))
+    });
+
+    let mut sink_breakdown: Vec<serde_json::Value> = sink_bd
+        .into_iter()
+        .map(|(cat, (lbl, mlc, mld, tx_count))| {
+            let share_mlc_pct = if total_sink_window_mlc > 0 {
+                ((mlc as f64 / total_sink_window_mlc as f64) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            let share_mld_pct = if total_sink_window_mld > 0 {
+                ((mld as f64 / total_sink_window_mld as f64) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            json!({
+                "category": cat,
+                "label": lbl,
+                "mlc": mlc,
+                "mld": mld,
+                "share_mlc_pct": share_mlc_pct,
+                "share_mld_pct": share_mld_pct,
+                "tx_count": tx_count,
+            })
+        })
+        .collect();
+    sink_breakdown.sort_by(|a, b| {
+        b["mlc"].as_i64().unwrap_or(0).cmp(&a["mlc"].as_i64().unwrap_or(0))
+    });
+
+    let admin_gift_share_pct: f64 = faucet_breakdown
+        .iter()
+        .filter(|item| {
+            matches!(
+                item["category"].as_str(),
+                Some("giftcode_events") | Some("admin_grants")
+            )
+        })
+        .map(|item| item["share_mlc_pct"].as_f64().unwrap_or(0.0))
+        .sum();
+
+    let (health_score, health_status, health_label_vi) = compute_economy_health_score(
+        mlc_burn_ratio,
+        mld_burn_ratio,
+        gini_mlc,
+        anomaly_count,
+        wallet_count,
+        net_inflation_7d_pct,
+    );
+
+    let policy_recommendations = build_economy_policy_recommendations(
+        mlc_burn_ratio,
+        mld_burn_ratio,
+        gini_mlc,
+        top10_pct_share_mlc,
+        anomaly_count,
+        threshold,
+        admin_gift_share_pct,
+        total_mld_supply,
+        outlier_days_count,
+    );
+
     let payload = json!({
+        "window_days": window_days,
         "wallet_count": wallet_count,
+        "active_wallets_window": active_wallets_set.len(),
         "total_mlc_supply": total_mlc_supply,
         "total_mld_supply": total_mld_supply,
         "total_mlg_supply": total_mld_supply,
-        "total_faucet_14d": total_faucet_14d,
-        "total_sink_14d": total_sink_14d,
-        "sink_to_faucet_ratio": if total_faucet_14d > 0 {
-            ((total_sink_14d as f64 / total_faucet_14d as f64) * 100.0).round() / 100.0
-        } else {
-            0.0
-        },
+        "total_faucet_window_mlc": total_faucet_window_mlc,
+        "total_sink_window_mlc": total_sink_window_mlc,
+        "total_faucet_window_mld": total_faucet_window_mld,
+        "total_sink_window_mld": total_sink_window_mld,
+        "total_faucet_14d": total_faucet_window_mlc,
+        "total_sink_14d": total_sink_window_mlc,
+        "sink_to_faucet_ratio": mlc_burn_ratio,
+        "mlc_burn_ratio": mlc_burn_ratio,
+        "mld_burn_ratio": mld_burn_ratio,
+        "health_score": health_score,
+        "health_status": health_status,
+        "health_label_vi": health_label_vi,
+        "gini_mlc": gini_mlc,
+        "gini_mld": gini_mld,
+        "top10_pct_share_mlc": top10_pct_share_mlc,
+        "top10_pct_share_mld": top10_pct_share_mld,
+        "median_mlc": median_mlc,
+        "velocity_mlc": velocity_mlc,
+        "velocity_mld": velocity_mld,
+        "net_inflation_7d_pct": net_inflation_7d_pct,
+        "net_inflation_30d_pct": net_inflation_30d_pct,
         "inflation_threshold_mlc": threshold,
         "anomaly_count": anomaly_count,
         "top_accounts": top_accounts,
         "daily_series": daily_series,
+        "faucet_breakdown": faucet_breakdown,
+        "sink_breakdown": sink_breakdown,
+        "policy_recommendations": policy_recommendations,
     });
 
     state
         .cache
         .admin_economy_health
-        .insert("global".to_string(), payload.clone())
+        .insert(cache_key, payload.clone())
         .await;
 
     Ok(Json(payload))
@@ -1474,6 +1768,33 @@ pub async fn rebase_economy(
     }
 
     let threshold = req.threshold_mlc.max(1_000);
+    let all_wallet_bals: Vec<Document> = db
+        .col::<Document>("user_wallets")
+        .find(doc! {})
+        .projection(doc! { "_id": 0, "user_id": 1, "balance": 1 })
+        .await?
+        .try_collect()
+        .await?;
+    let mut before_bals: Vec<i64> = Vec::with_capacity(all_wallet_bals.len());
+    let mut after_bals: Vec<i64> = Vec::with_capacity(all_wallet_bals.len());
+    let mut before_total_supply_mlc: i64 = 0;
+    let mut after_total_supply_mlc: i64 = 0;
+    for wd in &all_wallet_bals {
+        let b = read_bson_i64_safe(wd, "balance").max(0);
+        before_bals.push(b);
+        before_total_supply_mlc = before_total_supply_mlc.saturating_add(b);
+        let projected = if b > threshold {
+            compute_rebased_balance(b, threshold, req.scale_ratio, threshold, req.hard_cap_mlc)
+                .min(b)
+        } else {
+            b
+        };
+        after_bals.push(projected);
+        after_total_supply_mlc = after_total_supply_mlc.saturating_add(projected);
+    }
+    let (before_gini_mlc, _, _) = compute_gini_and_top10(&before_bals);
+    let (after_gini_mlc, _, _) = compute_gini_and_top10(&after_bals);
+
     let affected = db
         .col::<UserWalletDoc>("user_wallets")
         .find(doc! { "balance": { "$gt": threshold } })
@@ -1594,8 +1915,49 @@ pub async fn rebase_economy(
         "dry_run": req.dry_run,
         "affected_count": preview_rows.len(),
         "total_removed_mlc": total_removed_mlc,
+        "before_total_supply_mlc": before_total_supply_mlc,
+        "after_total_supply_mlc": after_total_supply_mlc,
+        "before_gini_mlc": before_gini_mlc,
+        "after_gini_mlc": after_gini_mlc,
+        "projected_burn_ratio_lift_pct": if before_total_supply_mlc > 0 {
+            ((total_removed_mlc as f64 / before_total_supply_mlc as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        },
         "preview": preview_rows,
     })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct CleanupBase64Request {
+    #[serde(default)]
+    pub max_batch: Option<usize>,
+}
+
+/// `POST /api/admin/storage/cleanup-base64` — Migrates legacy inline `data_base64` records in `exam_media`
+/// out of MongoDB Atlas M0 into Cloudinary (or persistent disk) to keep DB storage strictly `< 250 MB / 512 MB`.
+pub async fn cleanup_base64_media(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    body: Option<Json<CleanupBase64Request>>,
+) -> AppResult<Json<serde_json::Value>> {
+    auth.require_admin()?;
+    let db = state.db.get().await?;
+    let max_batch = body.and_then(|b| b.0.max_batch).unwrap_or(100);
+    let report = crate::media::cleanup_legacy_base64_media(&db, &state.config, max_batch).await?;
+    state.cache.infra_db_stats.invalidate_all();
+    state.cache.cloudinary_usage_cache.invalidate_all();
+    record_admin_audit(
+        &db,
+        &auth.user,
+        "CLEANUP_LEGACY_BASE64_MEDIA",
+        "storage",
+        None,
+        "Dọn dữ liệu ảnh base64 tồn đọng trong MongoDB sang Cloudinary/Đĩa",
+        report.clone(),
+    )
+    .await;
+    Ok(Json(report))
 }
 
 // =========================================================================
@@ -2268,6 +2630,136 @@ async fn fetch_recent_audit_entries(
         .collect()
 }
 
+async fn fetch_cached_infra_db_stats(state: &AppState) -> serde_json::Value {
+    if let Some(cached) = state.cache.infra_db_stats.get("db_stats").await {
+        return cached;
+    }
+    let fallback = json!({
+        "mongodb_storage_mb": serde_json::Value::Null,
+        "mongodb_data_mb": serde_json::Value::Null,
+        "mongodb_index_mb": serde_json::Value::Null,
+        "mongodb_limit_mb": 512,
+    });
+    let Ok(db) = state.db.get().await else {
+        return fallback;
+    };
+    let val = match tokio::time::timeout(
+        Duration::from_secs(3),
+        db.run_command(doc! { "dbStats": 1, "scale": 1 }),
+    )
+    .await
+    {
+        Ok(Ok(d)) => {
+            let read_f64 = |k: &str| -> f64 {
+                match d.get(k) {
+                    Some(mongodb::bson::Bson::Double(v)) if v.is_finite() => *v,
+                    Some(mongodb::bson::Bson::Int64(v)) => *v as f64,
+                    Some(mongodb::bson::Bson::Int32(v)) => *v as f64,
+                    _ => 0.0,
+                }
+            };
+            let data_bytes = read_f64("dataSize");
+            let storage_bytes = read_f64("storageSize");
+            let index_bytes = read_f64("indexSize");
+            let total_bytes = (storage_bytes + index_bytes).max(data_bytes);
+            let to_mb = |b: f64| ((b / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+            json!({
+                "mongodb_storage_mb": to_mb(total_bytes),
+                "mongodb_data_mb": to_mb(data_bytes),
+                "mongodb_index_mb": to_mb(index_bytes),
+                "mongodb_limit_mb": 512,
+            })
+        }
+        _ => fallback,
+    };
+    state
+        .cache
+        .infra_db_stats
+        .insert("db_stats".to_string(), val.clone())
+        .await;
+    val
+}
+
+async fn fetch_cached_cloudinary_usage(state: &AppState) -> serde_json::Value {
+    if let Some(cached) = state.cache.cloudinary_usage_cache.get("summary").await {
+        return cached;
+    }
+    let configured = state.config.cloudinary_url.is_some();
+    let fallback = json!({
+        "configured": configured,
+        "media_count": 0,
+        "used_mb": 0.0,
+        "limit_gb": 25,
+        "base64_legacy_count": 0,
+        "base64_legacy_mb": 0.0,
+    });
+    let Ok(db) = state.db.get().await else {
+        return fallback;
+    };
+    let pipeline = vec![doc! {
+        "$group": {
+            "_id": null,
+            "media_count": { "$sum": 1_i64 },
+            "total_bytes": {
+                "$sum": {
+                    "$convert": { "input": { "$ifNull": ["$size_bytes", 0_i64] }, "to": "long", "onError": 0_i64, "onNull": 0_i64 }
+                }
+            },
+            "base64_count": {
+                "$sum": {
+                    "$cond": [
+                        { "$gt": [{ "$strLenCP": { "$ifNull": ["$data_base64", ""] } }, 0_i64] },
+                        1_i64,
+                        0_i64
+                    ]
+                }
+            },
+            "base64_bytes": {
+                "$sum": {
+                    "$strLenCP": { "$ifNull": ["$data_base64", ""] }
+                }
+            }
+        }
+    }];
+    let val = match tokio::time::timeout(
+        Duration::from_secs(3),
+        async {
+            match db.col::<Document>("exam_media").aggregate(pipeline).await {
+                Ok(cur) => cur.try_collect::<Vec<Document>>().await,
+                Err(e) => Err(e),
+            }
+        },
+    )
+    .await
+    {
+        Ok(Ok(rows)) => {
+            if let Some(row) = rows.first() {
+                let media_count = read_bson_i64_safe(row, "media_count").max(0);
+                let total_bytes = read_bson_i64_safe(row, "total_bytes").max(0);
+                let base64_count = read_bson_i64_safe(row, "base64_count").max(0);
+                let base64_bytes = read_bson_i64_safe(row, "base64_bytes").max(0);
+                json!({
+                    "configured": configured,
+                    "media_count": media_count,
+                    "used_mb": ((total_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0,
+                    "limit_gb": 25,
+                    "base64_legacy_count": base64_count,
+                    "base64_legacy_mb": ((base64_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0,
+                })
+            } else {
+                fallback
+            }
+        }
+        _ => fallback,
+    };
+    state
+        .cache
+        .cloudinary_usage_cache
+        .insert("summary".to_string(), val.clone())
+        .await;
+    val
+}
+
 async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let rss_mb = read_process_rss_mb();
@@ -2286,6 +2778,10 @@ async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
     let online_ws_users = state.realtime.online_user_ids().len();
     let online_sse_clients = state.maintenance.online_sse_clients();
     let (active_exam_takers, active_pomodoro_users) = count_active_exam_and_pomodoro(state).await;
+    let (db_stats_hud, cloudinary_hud) = tokio::join!(
+        fetch_cached_infra_db_stats(state),
+        fetch_cached_cloudinary_usage(state),
+    );
     let gemini_pool = state.gemini.status_snapshot();
     let maintenance = state.maintenance.snapshot().to_public_json();
     let cache_hit_rate_pct = ((cache_stats.hit_rate * 100.0) * 10.0).round() / 10.0;
@@ -2309,7 +2805,12 @@ async fn build_admin_telemetry_snapshot(state: &AppState) -> serde_json::Value {
 
     json!({
         "rss_mb": rss_mb,
-        "memory_limit_mb": 256,
+        "memory_limit_mb": 512,
+        "mongodb_storage_mb": db_stats_hud["mongodb_storage_mb"],
+        "mongodb_data_mb": db_stats_hud["mongodb_data_mb"],
+        "mongodb_index_mb": db_stats_hud["mongodb_index_mb"],
+        "mongodb_limit_mb": 512,
+        "cloudinary": cloudinary_hud,
         "cpu_percent": cpu_percent,
         "uptime_seconds": uptime_seconds,
         "db_connected": state.db.is_connected_fast(),

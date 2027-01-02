@@ -127,6 +127,8 @@ fn make_v7_wallet(user_id: &str, balance: i64, mld: i64, owned: Vec<&str>) -> Us
         equipped: EquippedLoadout::default(),
         exam_equipped: ExamEquippedLoadout::default(),
         presets: Vec::new(),
+        max_preset_slots: 3,
+        pet_breakthrough_ranks: HashMap::new(),
         onboarding_completed_v1: true,
         read_handbook_chapters: Vec::new(),
         claimed_milestones: Vec::new(),
@@ -245,37 +247,37 @@ fn v7_legacy_wallet_migration_preserves_owned_tiers_equipped_and_exam_aliases() 
 
 #[test]
 fn v7_equip_and_upgrade_tier_1_to_4_to_7_preserves_ownership_and_equipped_across_clock_skew() {
-    // Frozen Contract v7.0 exact 7-tier schedule verification
-    assert_eq!(cosmetic_upgrade_cost(1).unwrap().1, 600);
-    assert_eq!(cosmetic_upgrade_cost(1).unwrap().2, 8);
-    assert_eq!(cosmetic_upgrade_cost(2).unwrap().1, 1600);
-    assert_eq!(cosmetic_upgrade_cost(2).unwrap().2, 20);
-    assert_eq!(cosmetic_upgrade_cost(3).unwrap().1, 3800);
-    assert_eq!(cosmetic_upgrade_cost(3).unwrap().2, 45);
-    assert_eq!(cosmetic_upgrade_cost(4).unwrap().1, 8500);
+    // v9.0 Anti-Inflation 7-tier schedule verification
+    assert_eq!(cosmetic_upgrade_cost(1).unwrap().1, 800);
+    assert_eq!(cosmetic_upgrade_cost(1).unwrap().2, 0);
+    assert_eq!(cosmetic_upgrade_cost(2).unwrap().1, 2400);
+    assert_eq!(cosmetic_upgrade_cost(2).unwrap().2, 10);
+    assert_eq!(cosmetic_upgrade_cost(3).unwrap().1, 6500);
+    assert_eq!(cosmetic_upgrade_cost(3).unwrap().2, 35);
+    assert_eq!(cosmetic_upgrade_cost(4).unwrap().1, 16000);
     assert_eq!(cosmetic_upgrade_cost(4).unwrap().2, 95);
-    assert_eq!(cosmetic_upgrade_cost(5).unwrap().1, 18000);
-    assert_eq!(cosmetic_upgrade_cost(5).unwrap().2, 180);
-    assert_eq!(cosmetic_upgrade_cost(6).unwrap().1, 36000);
-    assert_eq!(cosmetic_upgrade_cost(6).unwrap().2, 340);
+    assert_eq!(cosmetic_upgrade_cost(5).unwrap().1, 38000);
+    assert_eq!(cosmetic_upgrade_cost(5).unwrap().2, 240);
+    assert_eq!(cosmetic_upgrade_cost(6).unwrap().1, 85000);
+    assert_eq!(cosmetic_upgrade_cost(6).unwrap().2, 520);
     assert_eq!(cosmetic_upgrade_cost(7).unwrap_err().code_str(), "MAX_TIER_REACHED");
 
-    // Cumulative direct jump 1 -> 4 = (600+1600+3800=6000 MLC, 8+20+45=73 MLD)
+    // Cumulative direct jump 1 -> 4 = (800+2400+6500=9700 MLC, 0+10+35=45 MLD)
     let (to4, mlc14, mld14, _) = cosmetic_upgrade_direct_cost(1, 4).unwrap();
-    assert_eq!((to4, mlc14, mld14), (4, 6000, 73));
+    assert_eq!((to4, mlc14, mld14), (4, 9700, 45));
 
-    // Cumulative direct jump 4 -> 7 = (8500+18000+36000=62500 MLC, 95+180+340=615 MLD)
+    // Cumulative direct jump 4 -> 7 = (16000+38000+85000=139000 MLC, 95+240+520=855 MLD)
     let (to7, mlc47, mld47, _) = cosmetic_upgrade_direct_cost(4, 7).unwrap();
-    assert_eq!((to7, mlc47, mld47), (7, 62500, 615));
+    assert_eq!((to7, mlc47, mld47), (7, 139000, 855));
 
-    let mut wallet = make_v7_wallet("u-upg", 80_000, 800, vec!["v7_frm_cuc_quang_bac"]);
+    let mut wallet = make_v7_wallet("u-upg", 200_000, 1_000, vec!["v7_frm_cuc_quang_bac"]);
     wallet.equipped.avatar_frame = "v7_frm_cuc_quang_bac".to_string();
     wallet.updated_at_ms = 2_000_000_000_000;
 
     // Step 1: Upgrade 1 -> 4
     let (cur, next, c_mlc, c_mld, _) =
         validate_cosmetic_upgrade_target(&wallet, "v7_frm_cuc_quang_bac", Some(4), &[]).unwrap();
-    assert_eq!((cur, next, c_mlc, c_mld), (1, 4, 6000, 73));
+    assert_eq!((cur, next, c_mlc, c_mld), (1, 4, 9700, 45));
     wallet.balance -= c_mlc;
     wallet.mld_balance -= c_mld;
     wallet.cosmetic_tiers.insert("v7_frm_cuc_quang_bac".into(), 4);
@@ -300,7 +302,7 @@ fn v7_equip_and_upgrade_tier_1_to_4_to_7_preserves_ownership_and_equipped_across
     // Step 2: Upgrade 4 -> 7
     let (cur2, next2, c_mlc2, c_mld2, _) =
         validate_cosmetic_upgrade_target(&wallet, "v7_frm_cuc_quang_bac", Some(7), &[]).unwrap();
-    assert_eq!((cur2, next2, c_mlc2, c_mld2), (4, 7, 62500, 615));
+    assert_eq!((cur2, next2, c_mlc2, c_mld2), (4, 7, 139000, 855));
     wallet.cosmetic_tiers.insert("v7_frm_cuc_quang_bac".into(), 7);
     wallet.inventory.get_mut("v7_frm_cuc_quang_bac").unwrap().tier = 7;
 

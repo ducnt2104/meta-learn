@@ -55,7 +55,7 @@ RUN touch src/lib.rs \
 FROM node:22-alpine AS frontend-builder
 
 WORKDIR /app/frontend
-ENV NODE_OPTIONS="--max-old-space-size=4096"
+ENV NODE_OPTIONS="--max-old-space-size=3072"
 
 COPY frontend/package*.json ./
 RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi

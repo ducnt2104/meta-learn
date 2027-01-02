@@ -606,6 +606,10 @@ struct UserWalletDocRaw {
     exam_equipped: ExamEquippedLoadout,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     presets: Vec<LoadoutPreset>,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    max_preset_slots: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pet_breakthrough_ranks: HashMap<String, u8>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     onboarding_completed_v1: bool,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -707,6 +711,12 @@ pub struct UserWalletDoc {
     pub equipped: EquippedLoadout,
     pub exam_equipped: ExamEquippedLoadout,
     pub presets: Vec<LoadoutPreset>,
+    /// v9.0 Preset slot capacity (3 free by default; unlock slot 4 & 5 via MLD sink, max 5).
+    #[serde(default = "default_max_preset_slots")]
+    pub max_preset_slots: u32,
+    /// v9.0 Per-pet breakthrough ranks (`pet_id -> 1..=5`) unlocked via MLD + MLC sink.
+    #[serde(default)]
+    pub pet_breakthrough_ranks: HashMap<String, u8>,
     pub onboarding_completed_v1: bool,
     pub read_handbook_chapters: Vec<String>,
     pub claimed_milestones: Vec<String>,
@@ -769,7 +779,12 @@ impl From<UserWalletDocRaw> for UserWalletDoc {
             study_pass_premium_months: r.study_pass_premium_months,
             equipped: r.equipped,
             exam_equipped: r.exam_equipped,
+            max_preset_slots: (r.max_preset_slots as usize)
+                .max(3)
+                .max(r.presets.len())
+                .min(5) as u32,
             presets: r.presets,
+            pet_breakthrough_ranks: r.pet_breakthrough_ranks,
             onboarding_completed_v1: r.onboarding_completed_v1,
             read_handbook_chapters: r.read_handbook_chapters,
             claimed_milestones: r.claimed_milestones,
@@ -823,6 +838,10 @@ impl From<UserWalletDocRaw> for UserWalletDoc {
 }
 
 pub fn default_wallet_schema_version() -> u32 {
+    3
+}
+
+pub fn default_max_preset_slots() -> u32 {
     3
 }
 
@@ -1478,6 +1497,10 @@ struct ProfileSnapshotDocRaw {
     exam_equipped: ExamEquippedLoadout,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     presets: Vec<LoadoutPreset>,
+    #[serde(default, deserialize_with = "deserialize_u32_flex")]
+    max_preset_slots: u32,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pet_breakthrough_ranks: HashMap<String, u8>,
     #[serde(default, deserialize_with = "deserialize_u64_flex")]
     wallet_version: u64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -1507,6 +1530,12 @@ pub struct ProfileSnapshotDoc {
     pub equipped: EquippedLoadout,
     pub exam_equipped: ExamEquippedLoadout,
     pub presets: Vec<LoadoutPreset>,
+    /// v9.0 Preset slot capacity (3 free by default; unlock slot 4 & 5 via MLD sink, max 5).
+    #[serde(default = "default_max_preset_slots")]
+    pub max_preset_slots: u32,
+    /// v9.0 Per-pet breakthrough ranks (`pet_id -> 1..=5`) unlocked via MLD + MLC sink.
+    #[serde(default)]
+    pub pet_breakthrough_ranks: HashMap<String, u8>,
     pub wallet_version: u64,
     pub created_at: String,
     pub created_at_ms: i64,
@@ -1531,7 +1560,12 @@ impl From<ProfileSnapshotDocRaw> for ProfileSnapshotDoc {
             owned_items: r.owned_items,
             equipped: r.equipped,
             exam_equipped: r.exam_equipped,
+            max_preset_slots: (r.max_preset_slots as usize)
+                .max(3)
+                .max(r.presets.len())
+                .min(5) as u32,
             presets: r.presets,
+            pet_breakthrough_ranks: r.pet_breakthrough_ranks,
             wallet_version: r.wallet_version,
             created_at: r.created_at,
             created_at_ms: r.created_at_ms,

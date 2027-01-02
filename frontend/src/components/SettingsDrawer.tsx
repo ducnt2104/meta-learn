@@ -103,7 +103,16 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
     soundMuted,
     setSoundMuted,
   } = useEconomy();
-  const { ultraSmoothMode, setUltraSmoothMode, autoThrottled } = useGraphics();
+  const {
+    tier: graphicsTier,
+    isManualDefault,
+    setTierPreview,
+    saveAsDefaultTier,
+    reDetectDeviceTier,
+    ultraSmoothMode,
+    setUltraSmoothMode,
+    autoThrottled,
+  } = useGraphics();
 
   const [mixer, setMixer] = useState<LocalAudioMixerPrefs>(() => readAudioMixerPrefs());
   const [showShopThemes, setShowShopThemes] = useState(false);
@@ -490,11 +499,92 @@ export function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
             </div>
           </section>
 
-          {/* Performance Mode, Reduce Motion & Low-Spec */}
+          {/* Adaptive Graphics & Live Background Glass Controls */}
           <section className="space-y-3 border-t border-line pt-5">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
-              <Cpu className="h-3.5 w-3.5" /> Hiệu năng & Trợ năng
+              <Cpu className="h-3.5 w-3.5" /> Đồ họa thích ứng & Nền động
             </h3>
+
+            {/* 5-Mode Adaptive Graphics Selector: Tự động / Thấp / Trung bình / Cao / Siêu nét */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-ink-secondary">Chất lượng đồ họa</p>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[
+                  { id: 'auto', label: 'Tự động', tier: null as number | null },
+                  { id: 'low', label: 'Thấp', tier: 1 },
+                  { id: 'mid', label: 'Trung bình', tier: 3 },
+                  { id: 'high', label: 'Cao', tier: 4 },
+                  { id: 'ultra', label: 'Siêu nét', tier: 5 },
+                ].map((opt) => {
+                  const active =
+                    opt.tier === null
+                      ? !isManualDefault && !ultraSmoothMode
+                      : isManualDefault && !ultraSmoothMode && graphicsTier === opt.tier;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        if (ultraSmoothMode) setUltraSmoothMode(false);
+                        if (opt.tier === null) {
+                          reDetectDeviceTier();
+                        } else {
+                          setTierPreview(opt.tier as 1 | 2 | 3 | 4 | 5);
+                          void saveAsDefaultTier(opt.tier as 1 | 2 | 3 | 4 | 5);
+                        }
+                      }}
+                      className={`rounded-lg border px-1.5 py-2 text-center text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'border-accent-600 bg-accent-500/15 text-ink'
+                          : 'border-line text-ink-secondary hover:bg-surface-muted'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Live Background Visibility & Glass Opacity Sliders */}
+            <div className="space-y-2.5 rounded-xl border border-line bg-surface-muted/35 p-3 text-xs">
+              <div>
+                <div className="mb-1 flex justify-between">
+                  <span className="font-medium text-ink">Độ sáng hình nền động</span>
+                  <span className="font-mono text-ink-muted">
+                    {Math.round((settings.liveBgOpacity ?? 0.82) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.35}
+                  max={1}
+                  step={0.05}
+                  value={settings.liveBgOpacity ?? 0.82}
+                  onChange={(e) => updateSettings({ liveBgOpacity: Number(e.target.value) })}
+                  aria-label="Độ sáng hình nền động"
+                  className="w-full accent-accent-600"
+                />
+              </div>
+              <div>
+                <div className="mb-1 flex justify-between">
+                  <span className="font-medium text-ink">Độ đục thẻ kính (tăng độ dễ đọc)</span>
+                  <span className="font-mono text-ink-muted">
+                    {Math.round((settings.glassScrimStrength ?? 0.78) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.55}
+                  max={0.95}
+                  step={0.05}
+                  value={settings.glassScrimStrength ?? 0.78}
+                  onChange={(e) => updateSettings({ glassScrimStrength: Number(e.target.value) })}
+                  aria-label="Độ đục thẻ kính mờ"
+                  className="w-full accent-accent-600"
+                />
+              </div>
+            </div>
 
             <div className="space-y-1.5">
               <p className="text-[11px] font-semibold text-ink-secondary">Chế độ hiệu năng</p>
