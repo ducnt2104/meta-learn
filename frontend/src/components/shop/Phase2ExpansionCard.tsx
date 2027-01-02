@@ -316,21 +316,41 @@ export const Phase2ExpansionCard: React.FC<Phase2ExpansionCardProps> = React.mem
             )}
           </div>
 
-          {upgradeCost && onUpgradeTier && (
-            <button
-              type="button"
-              disabled={upgradingTier}
-              onClick={() => onUpgradeTier(item)}
-              className="inline-flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 px-2.5 text-[11px] font-bold text-fuchsia-700 transition-colors hover:bg-fuchsia-500/20 disabled:opacity-50 dark:text-fuchsia-300"
-            >
-              {upgradingTier ? (
-                <Sparkles className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="truncate">{upgradeCost.label}</span>
-            </button>
-          )}
+          {upgradeCost && onUpgradeTier && (() => {
+            const shortTierName =
+              upgradeCost.badgeLabel.split('·')[1]?.trim() || `Bậc ${upgradeCost.toTier}`;
+            return (
+              <button
+                type="button"
+                disabled={upgradingTier}
+                onClick={() => onUpgradeTier(item)}
+                className="flex min-h-[46px] w-full flex-col items-center justify-center gap-0.5 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 px-2.5 py-1.5 text-center transition-colors hover:bg-fuchsia-500/20 disabled:opacity-50"
+              >
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold leading-tight text-fuchsia-700 dark:text-fuchsia-300">
+                  {upgradingTier ? (
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {upgradingTier
+                      ? 'Đang nâng bậc...'
+                      : `Nâng Bậc ${upgradeCost.toTier} · ${shortTierName}`}
+                  </span>
+                </span>
+                <span className="flex flex-wrap items-center justify-center gap-1 font-mono text-[10px] font-bold tabular-nums">
+                  <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">
+                    🪙 {formatNumber(upgradeCost.mlc)} MLC
+                  </span>
+                  {upgradeCost.mld > 0 && (
+                    <span className="rounded-full bg-sky-500/15 px-1.5 py-0.5 text-sky-700 dark:text-cyan-300">
+                      💎 {formatNumber(upgradeCost.mld)} MLD
+                    </span>
+                  )}
+                </span>
+              </button>
+            );
+          })()}
         </div>
       </article>
     );

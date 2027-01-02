@@ -12,11 +12,11 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-pub const CATALOG_VERSION: &str = "8.0.0";
+pub const CATALOG_VERSION: &str = "9.0.0";
 
-/// Curated MetaLearn v8.0 High-Craft Collection:
-/// 20 genuinely distinct Avatar Frames + 14 Titles + 14 Badges + 10 Chat Frames + 10 Banners = 68 signature items.
-/// Zero repetitive clones, zero no-op items.
+/// Curated MetaLearn v9.0 High-Craft Collection:
+/// 28 genuinely distinct Avatar Frames + 24 Titles + 14 Badges + 10 Chat Frames + 24 Banners + 23 Dynamic Backgrounds.
+/// Zero repetitive clones, zero no-op items, progressive anti-inflation MLC + MLD pricing.
 #[derive(Debug, Clone, Copy)]
 pub struct CuratedV8ItemSpec {
     pub item: CatalogItem,
@@ -73,12 +73,21 @@ pub const CURATED_V8_ITEMS: &[CuratedV8ItemSpec] = &[
     v8_item("v8_frame_lang_kinh_thach_anh", "Lăng Kính Thạch Anh", "avatar_frames", "epic", 890, 0, "profile_identity", &["crystal", "galaxy"], "Mặt cắt thạch anh đa diện phản chiếu ánh sáng tán sắc tinh khiết.", "quartz_prism_facets"),
     v8_item("v8_frame_canh_buom_ngoc_lam", "Cánh Bướm Ngọc Lam", "avatar_frames", "epic", 920, 0, "profile_identity", &["nature", "ocean"], "Đôi cánh bướm kính màu ngọc lam đối xứng khẽ rung nhẹ đầy nghệ thuật.", "turquoise_butterfly_wings"),
     v8_item("v8_frame_quang_cuc_quang_tinh", "Quầng Cực Quang Tĩnh", "avatar_frames", "epic", 960, 0, "profile_identity", &["galaxy", "nature"], "Dải lụa cực quang phương Bắc chuyển sắc êm dịu giữa xanh lục và tím lam.", "still_aurora_halo"),
-    v8_item("v8_frame_tinh_van_ho_phach", "Tinh Vân Hổ Phách", "avatar_frames", "legendary", 1480, 0, "profile_identity", &["fire", "galaxy"], "Dòng bụi sao hổ phách ấm áp xoay nhẹ cùng cặp sao đôi rực sáng.", "amber_nebula_swirl"),
-    v8_item("v8_frame_khung_sao_choi", "Khung Sao Chổi", "avatar_frames", "legendary", 1550, 0, "profile_identity", &["galaxy", "ocean"], "Ngôi sao chổi dẫn đầu vệt bụi tinh tú lướt gọn quanh quỹ đạo tròn.", "comet_arc_trail"),
-    v8_item("v8_frame_vuong_mien_tinh_tu", "Vương Miện Tinh Tú", "avatar_frames", "legendary", 1650, 0, "profile_identity", &["classic", "crystal"], "Vương miện năm đỉnh đính sao tinh xảo tỏa ánh sáng bạch kim thanh lịch.", "starlight_crown"),
-    v8_item("v8_frame_vong_dong_ho_co_khi", "Vòng Đồng Hồ Cơ Khí", "avatar_frames", "legendary", 1720, 0, "profile_identity", &["retro", "classic"], "Mặt số đồng hồ cơ khí với 12 vạch chia giờ và bánh răng đồng chuyển động mượt.", "mechanical_clockwork"),
-    v8_item("v8_frame_nhat_thuc_vang_den", "Nhật Thực Vàng Đen", "avatar_frames", "mythic", 2400, 12, "profile_identity", &["fire", "classic"], "Vầng nhật thực hắc diện sắc nét bừng sáng điểm nhẫn kim cương hoàng kim.", "black_gold_eclipse"),
-    v8_item("v8_frame_thien_ha_nguyen_ban", "Thiên Hà Nguyên Bản", "avatar_frames", "supreme", 2800, 18, "profile_identity", &["galaxy", "crystal"], "Hai nhánh xoắn ốc thiên hà đồng tâm cùng quỹ đạo tinh tú nguyên bản đẳng cấp.", "primordial_galaxy"),
+    v8_item("v8_frame_tinh_van_ho_phach", "Tinh Vân Hổ Phách", "avatar_frames", "legendary", 5800, 16, "profile_identity", &["fire", "galaxy"], "Dòng bụi sao hổ phách ấm áp xoay nhẹ cùng cặp sao đôi rực sáng.", "amber_nebula_swirl"),
+    v8_item("v8_frame_khung_sao_choi", "Khung Sao Chổi", "avatar_frames", "legendary", 6200, 18, "profile_identity", &["galaxy", "ocean"], "Ngôi sao chổi dẫn đầu vệt bụi tinh tú lướt gọn quanh quỹ đạo tròn.", "comet_arc_trail"),
+    v8_item("v8_frame_vuong_mien_tinh_tu", "Vương Miện Tinh Tú", "avatar_frames", "legendary", 7200, 24, "profile_identity", &["classic", "crystal"], "Vương miện năm đỉnh đính sao tinh xảo tỏa ánh sáng bạch kim thanh lịch.", "starlight_crown"),
+    v8_item("v8_frame_vong_dong_ho_co_khi", "Vòng Đồng Hồ Cơ Khí", "avatar_frames", "legendary", 7800, 26, "profile_identity", &["retro", "classic"], "Mặt số đồng hồ cơ khí với 12 vạch chia giờ và bánh răng đồng chuyển động mượt.", "mechanical_clockwork"),
+    v8_item("v8_frame_nhat_thuc_vang_den", "Nhật Thực Vàng Đen", "avatar_frames", "mythic", 16500, 72, "profile_identity", &["fire", "classic"], "Vầng nhật thực hắc diện sắc nét bừng sáng điểm nhẫn kim cương hoàng kim.", "black_gold_eclipse"),
+    v8_item("v8_frame_thien_ha_nguyen_ban", "Thiên Hà Nguyên Bản", "avatar_frames", "supreme", 45000, 220, "profile_identity", &["galaxy", "crystal"], "Hai nhánh xoắn ốc thiên hà đồng tâm cùng quỹ đạo tinh tú nguyên bản đẳng cấp.", "primordial_galaxy"),
+    // --- 8 New MetaLearn v9.0 Bespoke Sculpted Avatar Frames (Total 28) ---
+    v8_item("v9_frame_canh_pha_le_bang", "Cánh Pha Lê Băng", "avatar_frames", "rare", 680, 0, "profile_identity", &["crystal", "ocean"], "Đôi cánh tinh thể băng giá cắt giác đối xứng tỏa sương lạnh thanh khiết phương Bắc.", "crystal_ice_wings"),
+    v8_item("v9_frame_vong_rune_co_ngu", "Vòng Cổ Ngữ Học Thuật", "avatar_frames", "epic", 1850, 0, "profile_identity", &["classic", "galaxy"], "Hai vòng cổ ngữ xoay ngược chiều khắc ký tự thiên văn cổ điển đầy huyền bí.", "counter_rune_rings"),
+    v8_item("v9_frame_da_giac_hud", "Đa Giác HUD Chiến Thuật", "avatar_frames", "epic", 2150, 0, "profile_identity", &["cyberpunk", "minimal"], "Khung đa giác định vị quang học tương lai với vạch khóa mục tiêu xanh điện quang.", "tactical_hud_polygon"),
+    v8_item("v9_frame_canh_anh_dao_roi", "Vòng Hoa Anh Đào Rơi", "avatar_frames", "epic", 2450, 0, "profile_identity", &["anime", "nature"], "Nhành anh đào thanh tú uốn quanh chân dung cùng cánh hoa hồng phấn thả trôi nhẹ.", "falling_sakura_wreath"),
+    v8_item("v9_frame_ngon_lua_phuong_hoang", "Ngọn Lửa Phượng Hoàng", "avatar_frames", "legendary", 6800, 22, "profile_identity", &["fire", "classic"], "Đôi cánh lửa hoàng kim ôm lấy khung chân dung và bừng sáng ấn ký mặt trời ở đỉnh.", "phoenix_flame_crest"),
+    v8_item("v9_frame_song_long_chau_nhat", "Song Long Chầu Nhật", "avatar_frames", "mythic", 16800, 75, "profile_identity", &["fire", "classic"], "Hai linh long đá hắc diện nạm vàng hoàng kim uốn lượn hướng về vầng thái dương rực rỡ.", "twin_dragon_sun"),
+    v8_item("v9_frame_vuong_mien_thien_ha", "Vương Miện Thiên Hà", "avatar_frames", "supreme", 42000, 210, "profile_identity", &["galaxy", "crystal"], "Vương miện tinh tú đa tầng bao bọc bởi vòng xoắn ngân hà tím lam lấp lánh vô cực.", "galaxy_emperor_crown"),
+    v8_item("v9_frame_lang_kinh_luong_tu", "Lăng Kính Lượng Tử SSS", "avatar_frames", "supreme", 52000, 265, "profile_identity", &["crystal", "cyberpunk"], "Khối lăng kính đa chiều tán sắc quang phổ cầu vồng cùng nút năng lượng lượng tử siêu việt.", "quantum_prism_sovereign"),
 
     // --- 14 Genuinely Distinct Titles ---
     v8_item("v8_title_hoc_gia_tre", "Học Giả Trẻ", "titles", "common", 0, 0, "profile_identity", &["minimal"], "Danh hiệu khởi đầu tinh gọn cho mọi thành viên bắt đầu hành trình học tập.", "editorial_slate"),
@@ -90,11 +99,22 @@ pub const CURATED_V8_ITEMS: &[CuratedV8ItemSpec] = &[
     v8_item("v8_title_nha_thien_van", "Nhà Thiên Văn Trẻ", "titles", "epic", 760, 0, "profile_identity", &["galaxy"], "Ánh sao đêm chàm sâu lấp lánh bên tên người dùng tại lớp học và hồ sơ.", "indigo_starlight"),
     v8_item("v8_title_nguyet_que_bac", "Nguyệt Quế Học Thuật", "titles", "epic", 840, 0, "profile_identity", &["classic", "minimal"], "Thẻ kim loại bạc chải xước với vệt ánh sáng trượt mượt đầy uy tín.", "brushed_silver"),
     v8_item("v8_title_cuc_quang_phuong_bac", "Cực Quang Phương Bắc", "titles", "epic", 920, 0, "profile_identity", &["galaxy", "nature"], "Dải chuyển sắc ngọc lam — tím oải hương dịu mắt lấy cảm hứng từ cực quang.", "aurora_ribbon"),
-    v8_item("v8_title_thu_khoa_tien_phong", "Thủ Khoa Tiên Phong", "titles", "legendary", 1480, 0, "profile_identity", &["classic"], "Ánh vàng hoàng kim sắc nét tôn vinh người dẫn đầu trên bảng xếp hạng.", "gilded_gold"),
-    v8_item("v8_title_phuong_hoang_tri_thuc", "Phượng Hoàng Tri Thức", "titles", "legendary", 1620, 0, "profile_identity", &["fire"], "Sắc cam hổ phách và vàng rực tỏa khí chất bứt phá bền bỉ sau mỗi kỳ thi.", "solar_ember"),
-    v8_item("v8_title_kien_truc_su_luong_tu", "Bậc Thầy Lượng Tử", "titles", "mythic", 2200, 8, "profile_identity", &["crystal", "cyberpunk"], "Hiệu ứng lăng kính ánh sáng thanh thoát cho học giả yêu khoa học hiện đại.", "quantum_prism"),
-    v8_item("v8_title_vuong_mien_kim_cuong", "Vương Miện Kim Cương", "titles", "mythic", 2450, 12, "profile_identity", &["crystal", "classic"], "Ánh phản xạ kim cương bạch kim tinh khiết dành riêng cho bộ sưu tập đỉnh cao.", "diamond_foil"),
-    v8_item("v8_title_huyen_thoai_metalearn", "Huyền Thoại MetaLearn", "titles", "supreme", 2900, 16, "profile_identity", &["classic", "fire"], "Danh xưng tối thượng đen-vàng nhật thực khắc dấu ấn riêng trên toàn hệ thống.", "sovereign_eclipse"),
+    v8_item("v8_title_thu_khoa_tien_phong", "Thủ Khoa Tiên Phong", "titles", "legendary", 5800, 16, "profile_identity", &["classic"], "Ánh vàng hoàng kim sắc nét tôn vinh người dẫn đầu trên bảng xếp hạng.", "gilded_gold"),
+    v8_item("v8_title_phuong_hoang_tri_thuc", "Phượng Hoàng Tri Thức", "titles", "legendary", 6900, 22, "profile_identity", &["fire"], "Sắc cam hổ phách và vàng rực tỏa khí chất bứt phá bền bỉ sau mỗi kỳ thi.", "solar_ember"),
+    v8_item("v8_title_kien_truc_su_luong_tu", "Bậc Thầy Lượng Tử", "titles", "mythic", 15800, 68, "profile_identity", &["crystal", "cyberpunk"], "Hiệu ứng lăng kính ánh sáng thanh thoát cho học giả yêu khoa học hiện đại.", "quantum_prism"),
+    v8_item("v8_title_vuong_mien_kim_cuong", "Vương Miện Kim Cương", "titles", "mythic", 18500, 84, "profile_identity", &["crystal", "classic"], "Ánh phản xạ kim cương bạch kim tinh khiết dành riêng cho bộ sưu tập đỉnh cao.", "diamond_foil"),
+    v8_item("v8_title_huyen_thoai_metalearn", "Huyền Thoại MetaLearn", "titles", "supreme", 46000, 230, "profile_identity", &["classic", "fire"], "Danh xưng tối thượng đen-vàng nhật thực khắc dấu ấn riêng trên toàn hệ thống.", "sovereign_eclipse"),
+    // --- 10 New MetaLearn v9.0 Prestige Titles (Total 24) ---
+    v8_item("v9_title_nguoi_san_tri_thuc", "Người Săn Tri Thức", "titles", "common", 160, 0, "profile_identity", &["minimal", "ocean"], "Danh hiệu sắc lam mực dành cho học giả miệt mài khám phá đề mới mỗi ngày.", "knowledge_hunter"),
+    v8_item("v9_title_nhip_hoc_ben_bi", "Nhịp Học Bền Bỉ", "titles", "common", 210, 0, "profile_identity", &["nature", "minimal"], "Sắc xanh ngọc dịu tôn vinh chuỗi ngày học đều đặn không bỏ lỡ phiên nào.", "steady_rhythm"),
+    v8_item("v9_title_hoa_si_tu_duy", "Họa Sĩ Tư Duy", "titles", "rare", 540, 0, "profile_identity", &["anime", "galaxy"], "Chuyển sắc tím hồng nghệ thuật cho người biến sơ đồ kiến thức thành kiệt tác.", "mind_painter"),
+    v8_item("v9_title_kiem_khach_logic", "Kiếm Khách Logic", "titles", "rare", 680, 0, "profile_identity", &["cyberpunk", "ocean"], "Sắc lam thép sắc bén ghi dấu tốc độ suy luận và phá giải câu vận dụng cao.", "logic_blade"),
+    v8_item("v9_title_su_gia_anh_dao", "Sứ Giả Anh Đào", "titles", "epic", 1850, 0, "profile_identity", &["anime", "nature"], "Sắc hồng đào tinh khôi mang lại cảm hứng tươi mới xuyên suốt mùa thi.", "sakura_envoy"),
+    v8_item("v9_title_thuyen_truong_sao", "Thuyền Trưởng Tinh Tú", "titles", "epic", 2350, 0, "profile_identity", &["galaxy", "classic"], "Dải chàm ngân hà điểm ánh vàng thiên văn cho người dẫn dắt nhóm học bứt phá.", "star_captain"),
+    v8_item("v9_title_hoang_kim_hiep_si", "Hoàng Kim Hiệp Sĩ", "titles", "legendary", 6400, 18, "profile_identity", &["classic", "fire"], "Ánh giáp vàng rèn tinh xảo biểu tượng cho bản lĩnh vững vàng ở mọi bảng xếp hạng.", "golden_paladin"),
+    v8_item("v9_title_chien_than_phong_thi", "Chiến Thần Phòng Thi", "titles", "legendary", 7800, 26, "profile_identity", &["fire", "classic"], "Sắc đỏ ruby cháy sáng cùng ánh vàng vinh quang dành cho cao thủ bách chiến bách thắng.", "exam_warlord"),
+    v8_item("v9_title_long_vuong_tri_tue", "Long Vương Trí Tuệ", "titles", "mythic", 17500, 80, "profile_identity", &["nature", "classic"], "Khí thế rồng ngọc kết hợp vàng hoàng kim tỏa hào quang uy nghi bậc thần thoại.", "wisdom_dragon_lord"),
+    v8_item("v9_title_thuc_the_sieu_viet", "Thực Thể Siêu Việt SSS", "titles", "supreme", 48000, 245, "profile_identity", &["galaxy", "crystal"], "Danh hiệu chí tôn đa sắc lăng kính với đôi cánh tinh tú dành cho đỉnh cao MetaLearn.", "transcendent_entity"),
 
     // --- 14 Genuinely Distinct Badges ---
     v8_item("v8_badge_khoi_hanh", "La Bàn Khởi Hành", "badges", "common", 0, 0, "profile_identity", &["minimal", "ocean"], "Biểu trưng la bàn định hướng mục tiêu học tập rõ ràng ngay từ ngày đầu.", "compass_rose"),
@@ -106,11 +126,11 @@ pub const CURATED_V8_ITEMS: &[CuratedV8ItemSpec] = &[
     v8_item("v8_badge_hoa_sen_ngoc", "Liên Hoa Bạch Ngọc", "badges", "epic", 740, 0, "profile_identity", &["nature", "crystal"], "Đóa sen chạm ngọc tĩnh tại giữ tâm trí vững vàng trước mọi kỳ thi.", "jade_lotus"),
     v8_item("v8_badge_khien_luc_bao", "Khiên Ngọc Lục Bảo", "badges", "epic", 820, 0, "profile_identity", &["nature", "classic"], "Chiếc khiên ngọc lục bảo đa giác bảo vệ chuỗi học tập bất bại.", "emerald_shield"),
     v8_item("v8_badge_lang_kinh_sang_tao", "Lăng Kính Sáng Tạo", "badges", "epic", 890, 0, "profile_identity", &["crystal", "galaxy"], "Lăng kính tam giác tách chùm ánh sáng tri thức thành nhiều góc nhìn sắc bén.", "optical_prism"),
-    v8_item("v8_badge_nguyet_que_vang", "Nguyệt Quế Hoàng Kim", "badges", "legendary", 1420, 0, "profile_identity", &["classic"], "Vòng nguyệt quế vàng ôm lấy ngọn đuốc học thuật rực sáng.", "golden_laurel"),
-    v8_item("v8_badge_tinh_cau_ngan_ha", "Tinh Cầu Ngân Hà", "badges", "legendary", 1580, 0, "profile_identity", &["galaxy"], "Hành tinh có vành đai nghiêng đặt trong tấm khiên lam ngọc sâu thẳm.", "ringed_planet"),
-    v8_item("v8_badge_canh_phuong_hoang", "Cánh Phượng Hoàng Kim", "badges", "mythic", 2150, 8, "profile_identity", &["fire", "classic"], "Đôi cánh phượng hoàng chạm vàng biểu tượng cho tinh thần vươn lên mạnh mẽ.", "phoenix_wings"),
-    v8_item("v8_badge_an_chuong_thoi_gian", "Đồng Hồ Thiên Văn", "badges", "mythic", 2350, 10, "profile_identity", &["retro", "classic"], "Đồng hồ cát khắc vàng lồng trong ấn chương bát giác tinh xảo.", "astral_hourglass"),
-    v8_item("v8_badge_vuong_quyen_tri_thuc", "Vương Quyền Tri Thức", "badges", "supreme", 2800, 15, "profile_identity", &["classic", "crystal"], "Vương miện kim cương đa tầng dành cho học giả chinh phục đỉnh cao.", "sovereign_crown"),
+    v8_item("v8_badge_nguyet_que_vang", "Nguyệt Quế Hoàng Kim", "badges", "legendary", 5600, 16, "profile_identity", &["classic"], "Vòng nguyệt quế vàng ôm lấy ngọn đuốc học thuật rực sáng.", "golden_laurel"),
+    v8_item("v8_badge_tinh_cau_ngan_ha", "Tinh Cầu Ngân Hà", "badges", "legendary", 6400, 20, "profile_identity", &["galaxy"], "Hành tinh có vành đai nghiêng đặt trong tấm khiên lam ngọc sâu thẳm.", "ringed_planet"),
+    v8_item("v8_badge_canh_phuong_hoang", "Cánh Phượng Hoàng Kim", "badges", "mythic", 15200, 65, "profile_identity", &["fire", "classic"], "Đôi cánh phượng hoàng chạm vàng biểu tượng cho tinh thần vươn lên mạnh mẽ.", "phoenix_wings"),
+    v8_item("v8_badge_an_chuong_thoi_gian", "Đồng Hồ Thiên Văn", "badges", "mythic", 17800, 78, "profile_identity", &["retro", "classic"], "Đồng hồ cát khắc vàng lồng trong ấn chương bát giác tinh xảo.", "astral_hourglass"),
+    v8_item("v8_badge_vuong_quyen_tri_thuc", "Vương Quyền Tri Thức", "badges", "supreme", 42000, 210, "profile_identity", &["classic", "crystal"], "Vương miện kim cương đa tầng dành cho học giả chinh phục đỉnh cao.", "sovereign_crown"),
 
     // --- 10 Genuinely Distinct Chat Frames ---
     v8_item("v8_bubble_tinh_gian_lam", "Tinh Giản Lam Ngọc", "chat_bubbles", "common", 0, 0, "social_chat", &["minimal", "ocean"], "Khung tin nhắn xanh lam tinh gọn, độ tương phản chuẩn và dễ đọc mọi lúc.", "clean_slate"),
@@ -120,11 +140,11 @@ pub const CURATED_V8_ITEMS: &[CuratedV8ItemSpec] = &[
     v8_item("v8_bubble_mach_dien_so", "Mạch Điện Tinh Gọn", "chat_bubbles", "rare", 420, 0, "social_chat", &["cyberpunk", "minimal"], "Nền tối hắc diện đi kèm ngoặc góc kỹ thuật ánh lam chính xác.", "circuit_hud"),
     v8_item("v8_bubble_hoa_dao_kyoto", "Sắc Đào Kyoto", "chat_bubbles", "epic", 740, 0, "social_chat", &["anime", "nature"], "Bề mặt lụa hồng trầm điểm cánh anh đào tinh tế cho phòng trò chuyện.", "sakura_silk"),
     v8_item("v8_bubble_cuc_quang_ngoc", "Cực Quang Ngọc Bích", "chat_bubbles", "epic", 860, 0, "social_chat", &["galaxy", "nature"], "Dải cực quang xanh lục và chàm lam trượt nhẹ dọc viền khung tin nhắn.", "aurora_ribbon"),
-    v8_item("v8_bubble_hoang_gia_vang", "Hoàng Gia Ánh Kim", "chat_bubbles", "legendary", 1380, 0, "social_chat", &["classic"], "Khung satin nâu trầm viền chỉ vàng kép chạm góc cổ điển đẳng cấp.", "royal_gilded"),
-    v8_item("v8_bubble_tinh_van_sau", "Tinh Vân Ngân Hà", "chat_bubbles", "mythic", 2050, 8, "social_chat", &["galaxy"], "Bầu trời tinh vân sâu thẳm điểm những đốm sao nhỏ sắc nét.", "cosmic_starfield"),
-    v8_item("v8_bubble_nhat_thuc_chi_ton", "Nhật Thực Chí Tôn", "chat_bubbles", "supreme", 2600, 14, "social_chat", &["fire", "classic"], "Nền obsidian sâu thẳm cùng ánh quét vàng nhật thực sắc sảo.", "eclipse_foil"),
+    v8_item("v8_bubble_hoang_gia_vang", "Hoàng Gia Ánh Kim", "chat_bubbles", "legendary", 5600, 16, "social_chat", &["classic"], "Khung satin nâu trầm viền chỉ vàng kép chạm góc cổ điển đẳng cấp.", "royal_gilded"),
+    v8_item("v8_bubble_tinh_van_sau", "Tinh Vân Ngân Hà", "chat_bubbles", "mythic", 15000, 64, "social_chat", &["galaxy"], "Bầu trời tinh vân sâu thẳm điểm những đốm sao nhỏ sắc nét.", "cosmic_starfield"),
+    v8_item("v8_bubble_nhat_thuc_chi_ton", "Nhật Thực Chí Tôn", "chat_bubbles", "supreme", 39000, 195, "social_chat", &["fire", "classic"], "Nền obsidian sâu thẳm cùng ánh quét vàng nhật thực sắc sảo.", "eclipse_foil"),
 
-    // --- 10 Genuinely Distinct Profile Banners ---
+    // --- 24 Genuinely Distinct Profile Banners (10 v8 + 14 v9 Multi-Layer Animated) ---
     v8_item("v8_banner_binh_minh_hoc_thuat", "Bình Minh Học Thuật", "banners", "common", 0, 0, "profile_identity", &["classic", "minimal"], "Đường chân trời bình minh ấm áp với các cung mặt trời hình học thanh lịch.", "academic_dawn"),
     v8_item("v8_banner_giay_luoi_toi_gian", "Bản Vẽ Kiến Trúc", "banners", "common", 0, 0, "profile_identity", &["minimal", "ocean"], "Nền giấy thiết kế kẻ lưới mảnh cùng đường compa toán học tối giản.", "blueprint_draft"),
     v8_item("v8_banner_song_bien_luu_ly", "Sóng Biển Lưu Ly", "banners", "common", 160, 0, "profile_identity", &["ocean"], "Lớp sóng đại dương lưu ly nhiều tầng ánh trăng thanh bình.", "lapis_waves"),
@@ -132,39 +152,132 @@ pub const CURATED_V8_ITEMS: &[CuratedV8ItemSpec] = &[
     v8_item("v8_banner_rung_thong_suong", "Rừng Thông Sương Sớm", "banners", "rare", 420, 0, "profile_identity", &["nature"], "Dãy núi rừng thông nhiều tầng trong sương sớm cùng ánh đom đóm dịu.", "misty_pine_ridge"),
     v8_item("v8_banner_vuon_anh_dao", "Vườn Anh Đào Mùa Thi", "banners", "epic", 780, 0, "profile_identity", &["anime", "nature"], "Bầu trời hoàng hôn tím hồng điểm cành hoa anh đào và cánh hoa bay nhẹ.", "kyoto_sakura"),
     v8_item("v8_banner_cuc_quang_bac_cuc", "Cực Quang Bắc Cực", "banners", "epic", 920, 0, "profile_identity", &["galaxy", "nature"], "Dải cực quang uốn lượn mềm mại phía trên rặng núi tuyết phương Bắc.", "polar_aurora"),
-    v8_item("v8_banner_tram_thien_van", "Đài Thiên Văn Hoàng Kim", "banners", "legendary", 1480, 0, "profile_identity", &["galaxy", "classic"], "Vòng thiên cầu hoàng kim, bản đồ chòm sao và quỹ đạo hành tinh cổ điển.", "gilded_observatory"),
-    v8_item("v8_banner_nhat_thuc_hoang_kim", "Nhật Thực Hoàng Kim", "banners", "mythic", 2150, 10, "profile_identity", &["fire", "classic"], "Vầng nhật thực toàn phần tỏa hào quang vàng rực trên nền trời obsidian.", "solar_eclipse_horizon"),
-    v8_item("v8_banner_thien_ha_nguyen_ban", "Thiên Hà Nguyên Bản", "banners", "supreme", 2750, 16, "profile_identity", &["galaxy", "crystal"], "Toàn cảnh dải ngân hà xoắn ốc đa tầng kết hợp quỹ đạo tinh tú và sao băng.", "primordial_galaxy_vista"),
+    v8_item("v8_banner_tram_thien_van", "Đài Thiên Văn Hoàng Kim", "banners", "legendary", 6200, 18, "profile_identity", &["galaxy", "classic"], "Vòng thiên cầu hoàng kim, bản đồ chòm sao và quỹ đạo hành tinh cổ điển.", "gilded_observatory"),
+    v8_item("v8_banner_nhat_thuc_hoang_kim", "Nhật Thực Hoàng Kim", "banners", "mythic", 16500, 72, "profile_identity", &["fire", "classic"], "Vầng nhật thực toàn phần tỏa hào quang vàng rực trên nền trời obsidian.", "solar_eclipse_horizon"),
+    v8_item("v8_banner_thien_ha_nguyen_ban", "Thiên Hà Nguyên Bản", "banners", "supreme", 46000, 235, "profile_identity", &["galaxy", "crystal"], "Toàn cảnh dải ngân hà xoắn ốc đa tầng kết hợp quỹ đạo tinh tú và sao băng.", "primordial_galaxy_vista"),
+    // --- 14 New MetaLearn v9.0 Multi-Layer Animated Profile Banners ---
+    v8_item("v9_banner_may_troi_binh_minh", "Mây Trôi Bình Minh", "banners", "common", 180, 0, "profile_identity", &["classic", "nature"], "Lớp mây hồng phấn và ánh nắng sớm lững lờ trôi ngang chân trời học thuật.", "dawn_clouds_drift"),
+    v8_item("v9_banner_suoi_nguon_ngoc", "Suối Nguồn Ngọc Bích", "banners", "common", 220, 0, "profile_identity", &["nature", "ocean"], "Dòng suối pha lê xanh ngọc trong vắt gợn sóng nhẹ qua những phiến đá mịn.", "jade_crystal_spring"),
+    v8_item("v9_banner_pho_dem_lofi", "Phố Đêm Lo-Fi Ấm Áp", "banners", "rare", 520, 0, "profile_identity", &["retro", "minimal"], "Ánh đèn cửa sổ ấm áp trên con phố đêm mưa bụi tạo không gian ôn bài sâu lắng.", "lofi_night_street"),
+    v8_item("v9_banner_ho_sen_anh_trang", "Hồ Sen Ánh Trăng", "banners", "rare", 580, 0, "profile_identity", &["nature", "classic"], "Ánh trăng rằm phản chiếu xuống mặt hồ sen thanh tịnh cùng đom đóm lấp lánh.", "moonlit_lotus_lake"),
+    v8_item("v9_banner_rung_phong_thu", "Rừng Phong Mùa Thu", "banners", "rare", 640, 0, "profile_identity", &["nature", "classic"], "Tán lá phong đỏ hổ phách chao nghiêng theo gió chiều thu vàng rực rỡ.", "autumn_maple_woods"),
+    v8_item("v9_banner_song_nang_luong_neon", "Sóng Năng Lượng Neon", "banners", "epic", 1850, 0, "profile_identity", &["cyberpunk", "galaxy"], "Dải sóng điện quang hồng neon và xanh cyan cuộn trào đậm chất Cyberpunk 2099.", "neon_energy_waves"),
+    v8_item("v9_banner_thac_ngoc_luc_bao", "Thác Ngọc Lục Bảo", "banners", "epic", 2050, 0, "profile_identity", &["nature", "ocean"], "Dòng thác ngọc lục bảo nhiều tầng đổ xuống màn sương sáng mát lành.", "emerald_cascade"),
+    v8_item("v9_banner_doi_oai_huong", "Đồi Oải Hương Gió Mát", "banners", "epic", 2250, 0, "profile_identity", &["nature", "anime"], "Sóng hoa oải hương tím dịu uốn lượn dưới bầu trời hoàng hôn thanh bình.", "lavender_breeze_ridge"),
+    v8_item("v9_banner_mua_sao_bang_chi_ton", "Mưa Sao Băng Chí Tôn", "banners", "legendary", 6200, 18, "profile_identity", &["galaxy", "classic"], "Những vệt sao băng hoàng kim băng chéo bầu trời đêm rực sáng trên hồ sơ.", "sovereign_meteor_rain"),
+    v8_item("v9_banner_dai_duong_san_ho", "Đại Dương San Hô Sâu", "banners", "legendary", 6900, 22, "profile_identity", &["ocean", "nature"], "Rạn san hô phát quang huyền ảo cùng tia sáng khúc xạ và bọt biển lung linh.", "bioluminescent_coral"),
+    v8_item("v9_banner_phuong_hoang_tai_sinh", "Phượng Hoàng Tái Sinh", "banners", "mythic", 16200, 70, "profile_identity", &["fire", "classic"], "Đôi cánh phượng hoàng lửa vươn cao giữa bầu trời hoàng hôn và tàn lửa hoàng kim.", "phoenix_rebirth_sky"),
+    v8_item("v9_banner_chan_troi_luong_tu", "Chân Trời Lượng Tử", "banners", "mythic", 18900, 86, "profile_identity", &["cyberpunk", "crystal"], "Lưới chân trời lượng tử đa chiều tỏa ánh cầu vồng khoa học công nghệ tương lai.", "quantum_horizon_grid"),
+    v8_item("v9_banner_lanh_dia_hac_long", "Lãnh Địa Hắc Long SSS", "banners", "supreme", 42000, 210, "profile_identity", &["fire", "classic"], "Đỉnh núi đá hắc diện phủ mây vàng hoàng kim cùng hào quang Hắc Long uy nghiêm.", "obsidian_dragon_domain"),
+    v8_item("v9_banner_vu_tru_sieu_viet", "Vũ Trụ Siêu Việt SSS", "banners", "supreme", 54000, 280, "profile_identity", &["galaxy", "crystal"], "Tuyệt tác thiên hà xoắn ốc, cực quang đa sắc và mưa sao băng ở đẳng cấp tối thượng.", "transcendent_cosmos_vista"),
 
     // --- 23 Additional Signature Dynamic Backgrounds (total 25 with `bg_luoi_suong_mai` & `bg_cuc_quang_bac_au`) ---
     v8_item("bg_dom_dom_dai_ngan", "Đom Đóm Đại Ngàn", "backgrounds", "common", 0, 0, "spaces_bg", &["nature"], "Đàn đom đóm ánh vàng dịu nhẹ bay lượn trong rừng đêm yên tĩnh.", "forest_fireflies"),
     v8_item("bg_song_bien_em_dem", "Sóng Biển Êm Đềm", "backgrounds", "common", 0, 0, "spaces_bg", &["ocean"], "Những dải sóng biển xanh ngọc gợn nhẹ mang lại cảm giác thư thái khi tự học.", "calm_ocean_waves"),
-    v8_item("bg_vuon_anh_dao_kyoto", "Vườn Anh Đào Kyoto", "backgrounds", "rare", 320, 0, "spaces_bg", &["anime", "nature"], "Cánh hoa anh đào hồng phấn thả trôi nhẹ nhàng trên nền hoàng hôn Kyoto.", "kyoto_sakura_garden"),
-    v8_item("bg_thien_ha_xoay_vo_tan", "Thiên Hà Xoáy Vô Tận", "backgrounds", "legendary", 1380, 0, "spaces_bg", &["galaxy"], "Nhánh xoắn ốc thiên hà xoay mượt mà cùng hàng nghìn tinh tú xa xăm.", "spiral_galaxy_endless"),
-    v8_item("bg_mua_sao_bang_chi_ton", "Mưa Sao Băng Chí Tôn", "backgrounds", "legendary", 1580, 0, "spaces_bg", &["galaxy", "classic"], "Những vệt sao băng hoàng kim rực sáng băng qua bầu trời đêm sâu thẳm.", "sovereign_meteor_shower"),
-    v8_item("bg_ho_sen_trang_ram", "Hồ Sen Trăng Rằm", "backgrounds", "rare", 380, 0, "spaces_bg", &["nature", "classic"], "Mặt hồ sen thanh tịnh phản chiếu ánh trăng rằm dịu mắt cho phiên ôn tập tối.", "moonlit_lotus_pond"),
-    v8_item("bg_rung_truc_suong_mu", "Rừng Trúc Sương Mù", "backgrounds", "rare", 420, 0, "spaces_bg", &["nature", "minimal"], "Rừng trúc xanh thẫm ẩn hiện trong làn sương sớm tĩnh lặng.", "misty_bamboo_grove"),
-    v8_item("bg_thu_vien_anh_nen", "Thư Viện Ánh Nến", "backgrounds", "rare", 460, 0, "spaces_bg", &["classic"], "Không gian thư viện học thuật cổ điển ấm áp ánh nến và hạt bụi vàng.", "candlelit_library_bg"),
-    v8_item("bg_dinh_tuyet_ngan_ha", "Đỉnh Tuyết Ngân Hà", "backgrounds", "epic", 760, 0, "spaces_bg", &["crystal", "galaxy"], "Đỉnh núi tuyết phủ sương dưới bầu trời ngân hà trong vắt.", "snowpeak_milkyway"),
-    v8_item("bg_dai_duong_san_ho", "Đại Dương San Hô", "backgrounds", "epic", 820, 0, "spaces_bg", &["ocean", "nature"], "Rạn san hô phát quang xanh lam dịu nhẹ cùng bọt khí chuyển động chậm.", "coral_reef_ocean"),
-    v8_item("bg_hoang_hon_phuong_hoang", "Hoàng Hôn Phượng Hoàng", "backgrounds", "epic", 880, 0, "spaces_bg", &["fire"], "Ánh hoàng hôn cam đỏ rực rỡ với đốm tàn lửa bay lên đầy cảm hứng.", "phoenix_sunset"),
-    v8_item("bg_mua_pho_dem_lofi", "Mưa Phố Đêm Lo-fi", "backgrounds", "epic", 920, 0, "spaces_bg", &["retro", "minimal"], "Hạt mưa lướt nhẹ trên khung cửa kính nhìn ra phố đêm ánh đèn ấm áp.", "lofi_rainy_night"),
-    v8_item("bg_tinh_van_ho_phach", "Tinh Vân Hổ Phách", "backgrounds", "legendary", 1420, 0, "spaces_bg", &["fire", "galaxy"], "Đám mây tinh vân hổ phách cuộn xoáy ấm áp cùng cụm sao đôi.", "amber_nebula_bg"),
-    v8_item("bg_nhat_thuc_hoang_kim", "Nhật Thực Hoàng Kim", "backgrounds", "mythic", 2150, 10, "spaces_bg", &["fire", "classic"], "Vầng nhật thực toàn phần tỏa hào quang vàng rực trên nền trời obsidian.", "golden_eclipse_bg"),
-    v8_item("bg_lang_kinh_pha_le", "Lăng Kính Pha Lê", "backgrounds", "epic", 960, 0, "spaces_bg", &["crystal"], "Các mặt cắt pha lê khúc xạ ánh sáng sắc nét chuyển động chậm.", "crystal_prism_bg"),
-    v8_item("bg_loi_dien_thanh_long", "Lôi Điện Thanh Long", "backgrounds", "legendary", 1640, 0, "spaces_bg", &["cyberpunk", "ocean"], "Tia lôi điện ngọc bích uốn lượn uy nghiêm xuyên qua tầng mây đêm.", "azure_dragon_lightning"),
-    v8_item("bg_hac_long_chi_ton", "Hắc Long Chí Tôn", "backgrounds", "mythic", 2380, 12, "spaces_bg", &["fire", "galaxy"], "Lãnh địa Hắc Long huyền bí với đường ánh kim và mây tro rực sáng.", "obsidian_dragon_realm"),
-    v8_item("bg_ban_do_sao_co", "Bản Đồ Sao Cổ", "backgrounds", "rare", 490, 0, "spaces_bg", &["classic", "galaxy"], "Bản đồ thiên văn cổ khắc đường chòm sao và quỹ đạo hoàng kim tinh tế.", "ancient_star_chart"),
-    v8_item("bg_doi_oai_huong_gio", "Đồi Oải Hương Gió", "backgrounds", "rare", 440, 0, "spaces_bg", &["nature", "anime"], "Đồi hoa oải hương tím dịu đung đưa theo làn gió hoàng hôn.", "lavender_breeze_hills"),
-    v8_item("bg_thac_ngoc_luc_bao", "Thác Ngọc Lục Bảo", "backgrounds", "epic", 860, 0, "spaces_bg", &["nature", "ocean"], "Dòng thác xanh ngọc bích đổ xuống màn sương mờ tươi mát.", "emerald_waterfall"),
-    v8_item("bg_chan_troi_quang_hoc", "Chân Trời Quang Học", "backgrounds", "epic", 980, 0, "spaces_bg", &["cyberpunk", "crystal"], "Lưới chân trời quang học tinh gọn phản chiếu dải ánh sáng lam tím.", "optical_horizon"),
-    v8_item("bg_rung_phong_mua_thu", "Rừng Phong Mùa Thu", "backgrounds", "rare", 470, 0, "spaces_bg", &["nature", "classic"], "Lá phong đỏ cam chầm chậm rơi giữa khu rừng thu nắng nhẹ.", "autumn_maple_forest"),
-    v8_item("bg_vu_tru_sieu_viet_sss", "Vũ Trụ Siêu Việt SSS", "backgrounds", "supreme", 2950, 18, "spaces_bg", &["galaxy", "crystal"], "Không gian vũ trụ đa chiều siêu việt kết hợp tinh vân, sao băng và vòng quang phổ.", "transcendent_universe_sss"),
+    v8_item("bg_vuon_anh_dao_kyoto", "Vườn Anh Đào Kyoto", "backgrounds", "rare", 520, 0, "spaces_bg", &["anime", "nature"], "Cánh hoa anh đào hồng phấn thả trôi nhẹ nhàng trên nền hoàng hôn Kyoto.", "kyoto_sakura_garden"),
+    v8_item("bg_thien_ha_xoay_vo_tan", "Thiên Hà Xoáy Vô Tận", "backgrounds", "legendary", 5800, 16, "spaces_bg", &["galaxy"], "Nhánh xoắn ốc thiên hà xoay mượt mà cùng hàng nghìn tinh tú xa xăm.", "spiral_galaxy_endless"),
+    v8_item("bg_mua_sao_bang_chi_ton", "Mưa Sao Băng Chí Tôn", "backgrounds", "legendary", 6400, 20, "spaces_bg", &["galaxy", "classic"], "Những vệt sao băng hoàng kim rực sáng băng qua bầu trời đêm sâu thẳm.", "sovereign_meteor_shower"),
+    v8_item("bg_ho_sen_trang_ram", "Hồ Sen Trăng Rằm", "backgrounds", "rare", 560, 0, "spaces_bg", &["nature", "classic"], "Mặt hồ sen thanh tịnh phản chiếu ánh trăng rằm dịu mắt cho phiên ôn tập tối.", "moonlit_lotus_pond"),
+    v8_item("bg_rung_truc_suong_mu", "Rừng Trúc Sương Mù", "backgrounds", "rare", 600, 0, "spaces_bg", &["nature", "minimal"], "Rừng trúc xanh thẫm ẩn hiện trong làn sương sớm tĩnh lặng.", "misty_bamboo_grove"),
+    v8_item("bg_thu_vien_anh_nen", "Thư Viện Ánh Nến", "backgrounds", "rare", 640, 0, "spaces_bg", &["classic"], "Không gian thư viện học thuật cổ điển ấm áp ánh nến và hạt bụi vàng.", "candlelit_library_bg"),
+    v8_item("bg_dinh_tuyet_ngan_ha", "Đỉnh Tuyết Ngân Hà", "backgrounds", "epic", 1750, 0, "spaces_bg", &["crystal", "galaxy"], "Đỉnh núi tuyết phủ sương dưới bầu trời ngân hà trong vắt.", "snowpeak_milkyway"),
+    v8_item("bg_dai_duong_san_ho", "Đại Dương San Hô", "backgrounds", "epic", 1900, 0, "spaces_bg", &["ocean", "nature"], "Rạn san hô phát quang xanh lam dịu nhẹ cùng bọt khí chuyển động chậm.", "coral_reef_ocean"),
+    v8_item("bg_hoang_hon_phuong_hoang", "Hoàng Hôn Phượng Hoàng", "backgrounds", "epic", 2100, 0, "spaces_bg", &["fire"], "Ánh hoàng hôn cam đỏ rực rỡ với đốm tàn lửa bay lên đầy cảm hứng.", "phoenix_sunset"),
+    v8_item("bg_mua_pho_dem_lofi", "Mưa Phố Đêm Lo-fi", "backgrounds", "epic", 2250, 0, "spaces_bg", &["retro", "minimal"], "Hạt mưa lướt nhẹ trên khung cửa kính nhìn ra phố đêm ánh đèn ấm áp.", "lofi_rainy_night"),
+    v8_item("bg_tinh_van_ho_phach", "Tinh Vân Hổ Phách", "backgrounds", "legendary", 6000, 18, "spaces_bg", &["fire", "galaxy"], "Đám mây tinh vân hổ phách cuộn xoáy ấm áp cùng cụm sao đôi.", "amber_nebula_bg"),
+    v8_item("bg_nhat_thuc_hoang_kim", "Nhật Thực Hoàng Kim", "backgrounds", "mythic", 16500, 74, "spaces_bg", &["fire", "classic"], "Vầng nhật thực toàn phần tỏa hào quang vàng rực trên nền trời obsidian.", "golden_eclipse_bg"),
+    v8_item("bg_lang_kinh_pha_le", "Lăng Kính Pha Lê", "backgrounds", "epic", 2400, 0, "spaces_bg", &["crystal"], "Các mặt cắt pha lê khúc xạ ánh sáng sắc nét chuyển động chậm.", "crystal_prism_bg"),
+    v8_item("bg_loi_dien_thanh_long", "Lôi Điện Thanh Long", "backgrounds", "legendary", 6800, 22, "spaces_bg", &["cyberpunk", "ocean"], "Tia lôi điện ngọc bích uốn lượn uy nghiêm xuyên qua tầng mây đêm.", "azure_dragon_lightning"),
+    v8_item("bg_hac_long_chi_ton", "Hắc Long Chí Tôn", "backgrounds", "mythic", 19500, 92, "spaces_bg", &["fire", "galaxy"], "Lãnh địa Hắc Long huyền bí với đường ánh kim và mây tro rực sáng.", "obsidian_dragon_realm"),
+    v8_item("bg_ban_do_sao_co", "Bản Đồ Sao Cổ", "backgrounds", "rare", 680, 0, "spaces_bg", &["classic", "galaxy"], "Bản đồ thiên văn cổ khắc đường chòm sao và quỹ đạo hoàng kim tinh tế.", "ancient_star_chart"),
+    v8_item("bg_doi_oai_huong_gio", "Đồi Oải Hương Gió", "backgrounds", "rare", 620, 0, "spaces_bg", &["nature", "anime"], "Đồi hoa oải hương tím dịu đung đưa theo làn gió hoàng hôn.", "lavender_breeze_hills"),
+    v8_item("bg_thac_ngoc_luc_bao", "Thác Ngọc Lục Bảo", "backgrounds", "epic", 2050, 0, "spaces_bg", &["nature", "ocean"], "Dòng thác xanh ngọc bích đổ xuống màn sương mờ tươi mát.", "emerald_waterfall"),
+    v8_item("bg_chan_troi_quang_hoc", "Chân Trời Quang Học", "backgrounds", "epic", 2450, 0, "spaces_bg", &["cyberpunk", "crystal"], "Lưới chân trời quang học tinh gọn phản chiếu dải ánh sáng lam tím.", "optical_horizon"),
+    v8_item("bg_rung_phong_mua_thu", "Rừng Phong Mùa Thu", "backgrounds", "rare", 660, 0, "spaces_bg", &["nature", "classic"], "Lá phong đỏ cam chầm chậm rơi giữa khu rừng thu nắng nhẹ.", "autumn_maple_forest"),
+    v8_item("bg_vu_tru_sieu_viet_sss", "Vũ Trụ Siêu Việt SSS", "backgrounds", "supreme", 48000, 250, "spaces_bg", &["galaxy", "crystal"], "Không gian vũ trụ đa chiều siêu việt kết hợp tinh vân, sao băng và vòng quang phổ.", "transcendent_universe_sss"),
+];
+
+/// MetaLearn v9.0 Expanded Curated Storefront Catalog (24 Bespoke Avatars + 16 Dark Sticker Packs + 16 Study Pets).
+/// Overrides matching legacy IDs with progressive anti-inflation prices + rich unique descriptions while appending all new v9 IDs.
+pub const CURATED_V9_EXPANDED_ITEMS: &[CuratedV8ItemSpec] = &[
+    // --- 24 Bespoke Avatars ---
+    v8_item("avatar_hoc_gia_lam_ngoc", "Học Giả Thư Viện Lam Ngọc", "avatars", "common", 0, 0, "profile_identity", &["classic", "minimal"], "Chân dung học giả đeo kính tròn cổ điển bên đèn bàn ấm và trang sổ ghi chép.", "scholar_glasses"),
+    v8_item("avatar_chibi_nang_dong", "Chibi Năng Động Mùa Thi", "avatars", "common", 0, 0, "profile_identity", &["anime"], "Nhân vật chibi đeo băng đô quyết tâm với đôi mắt sao lấp lánh tràn năng lượng.", "chibi_headband"),
+    v8_item("avatar_pha_le_toi_gian", "Lăng Kính Tối Giản Bắc Âu", "avatars", "common", 150, 0, "profile_identity", &["minimal", "crystal"], "Biểu tượng chân dung cắt giác pha lê hiện đại dành cho người yêu phong cách gọn gàng.", "minimal_prism"),
+    v8_item("avatar_cu_meo_tri_thuc", "Cú Mèo Học Thuật Đeo Kính", "avatars", "common", 180, 0, "profile_identity", &["classic", "nature"], "Linh vật cú mèo đội mũ tốt nghiệp xanh navy biểu trưng cho sự sáng suốt bền bỉ.", "owl_scholar"),
+    v8_item("avatar_meo_tra_sua_chibi", "Mèo Chibi Đọc Sách Đêm", "avatars", "common", 220, 0, "profile_identity", &["anime", "classic"], "Chú mèo tai cụp ôm quyển sổ công thức cùng ánh đèn vàng ấm áp dễ thương.", "cat_reader"),
+    v8_item("avatar_mac_khach_thu_phap", "Mặc Khách Thư Pháp Cổ Phong", "avatars", "rare", 480, 0, "profile_identity", &["classic"], "Chân dung thi sĩ mặc áo dài mực tàu bên nhành trúc xanh và ấn triện son đỏ.", "ancient_calligrapher"),
+    v8_item("avatar_nu_sinh_anh_dao", "Thiếu Nữ Anh Đào Kyoto", "avatars", "rare", 540, 0, "profile_identity", &["anime", "nature"], "Gương mặt thanh tú điểm kẹp hoa anh đào hồng phấn giữa làn gió mùa ôn thi.", "sakura_student"),
+    v8_item("avatar_cao_tuyet_bac_cuc", "Tiểu Cáo Tuyết Băng Giá", "avatars", "rare", 620, 0, "profile_identity", &["crystal", "nature"], "Linh vật cáo tuyết tai nhọn đeo khăn choàng ngọc lam toát lên sự điềm tĩnh.", "arctic_fox_mascot"),
+    v8_item("avatar_nha_hoa_hoc_tre", "Nhà Giả Kim Phòng Thí Nghiệm", "avatars", "rare", 680, 0, "profile_identity", &["classic", "nature"], "Học giả đeo kính bảo hộ khoa học bên bình cầu phát sáng lục bảo rực rỡ.", "alchemist_lab"),
+    v8_item("avatar_phi_hanh_gia_tre", "Phi Hành Gia Khám Phá Sao", "avatars", "rare", 750, 0, "profile_identity", &["galaxy", "ocean"], "Mũ phi hành gia phản chiếu cả bầu trời sao và quỹ đạo hành tinh xa xăm.", "astro_helmet"),
+    v8_item("avatar_cyber_hacker_lam", "Kỹ Sư Cyber Kính Quang Học", "avatars", "epic", 1650, 0, "profile_identity", &["cyberpunk"], "Phong cách tương lai với kính HUD điện quang xanh lam và tai nghe ánh neon.", "cyber_visor"),
+    v8_item("avatar_hoc_gia_thien_van", "Nhà Thiên Văn Đài Tinh Tú", "avatars", "epic", 1850, 0, "profile_identity", &["galaxy", "classic"], "Áo choàng chàm sâu thêu chòm sao vàng cùng vòng thiên cầu xoay nhẹ sau lưng.", "astronomer_mage"),
+    v8_item("avatar_linh_vat_rong_con", "Tiểu Long Ngọc Bích", "avatars", "epic", 2100, 0, "profile_identity", &["nature", "classic"], "Linh vật rồng con phương Đông ngậm viên ngọc trí tuệ ánh sáng lục bảo.", "jade_dragon_cub"),
+    v8_item("avatar_kiem_khach_co_phong", "Kiếm Khách Bạch Ngọc Cổ Phong", "avatars", "epic", 2250, 0, "profile_identity", &["classic", "crystal"], "Khí chất thư sinh cổ phong đội nón lụa trắng cùng ánh trăng bạc thanh tao.", "jade_swordsman"),
+    v8_item("avatar_nu_chien_binh_toan", "Nữ Chiến Binh Hình Học", "avatars", "epic", 2450, 0, "profile_identity", &["minimal", "crystal"], "Chân dung sắc sảo đội vương miện đa diện bạc giữa các đường tọa độ phát sáng.", "geometry_valkyrie"),
+    v8_item("avatar_thuy_thu_dai_duong", "Thuyền Trưởng Đại Dương Sâu", "avatars", "epic", 2650, 0, "profile_identity", &["ocean", "classic"], "Đội mũ thuyền trưởng viền vàng đồng cùng chiếc la bàn ánh xanh lưu ly.", "ocean_captain"),
+    v8_item("avatar_cyber_samurai", "Chiến Binh Cyber Samurai 2099", "avatars", "legendary", 5800, 18, "profile_identity", &["cyberpunk"], "Mặt nạ chiến giáp ánh hồng neon và đường kiếm năng lượng cắt ngang đêm số.", "cyber_samurai"),
+    v8_item("avatar_hoc_gia_hoang_gia", "Đại Học Sĩ Hoàng Gia", "avatars", "legendary", 6800, 22, "profile_identity", &["classic"], "Lễ phục nhung đỏ thẫm nạm chỉ vàng hoàng kim cùng huy chương thủ khoa tối cao.", "royal_grand_scholar"),
+    v8_item("avatar_su_gia_cuc_quang", "Sứ Giả Cực Quang Phương Bắc", "avatars", "legendary", 7600, 28, "profile_identity", &["galaxy", "nature"], "Tóc ánh bạc lấp lánh giữa dải lụa cực quang xanh lục và chàm tím mê hoặc.", "aurora_herald"),
+    v8_item("avatar_ho_ly_tinh_tu", "Cửu Vĩ Hồ Ly Ánh Trăng", "avatars", "legendary", 8400, 32, "profile_identity", &["classic", "galaxy"], "Mặt nạ hồ ly cổ phong viền vàng kim tỏa vầng sáng huyền ảo giữa đêm trăng.", "celestial_kitsune"),
+    v8_item("avatar_than_thoai_phuong_hoang", "Phượng Hoàng Lửa Thần Thoại", "avatars", "mythic", 16500, 72, "profile_identity", &["fire", "classic"], "Hóa thân phượng hoàng lửa tái sinh với đôi cánh rực rỡ và ấn ký mặt trời.", "phoenix_sovereign"),
+    v8_item("avatar_ky_su_luong_tu_ss", "Kiến Trúc Sư Lượng Tử SS", "avatars", "mythic", 19800, 92, "profile_identity", &["cyberpunk", "crystal"], "Chân dung ánh sáng đa chiều bao quanh bởi quỹ đạo nguyên tử và tinh thể holographic.", "quantum_architect"),
+    v8_item("avatar_hac_long_chi_ton_sss", "Hắc Long Chí Tôn SSS", "avatars", "supreme", 42000, 210, "profile_identity", &["fire", "classic"], "Chiến giáp đá hắc diện khắc ấn rồng vàng hoàng kim biểu trưng cho vị thế dẫn đầu.", "obsidian_dragon_emperor"),
+    v8_item("avatar_thuong_ton_vu_tru", "Thượng Tôn Vũ Trụ SSS", "avatars", "supreme", 54000, 280, "profile_identity", &["galaxy", "crystal"], "Chân dung tinh linh thiên hà với vương miện tinh tú và hào quang lăng kính vô cực.", "cosmic_sovereign"),
+
+    // --- 16 Dark / Glassmorphic Sticker Packs ---
+    v8_item("sticker_hoc_tap_co_ban", "Nhãn Học Tập Cơ Bản", "stickers", "common", 0, 0, "social_chat", &["minimal"], "Bộ nhãn dán thân thiện cho giờ ôn bài, hỏi đáp công thức và khích lệ bạn học.", "sticker_study_basic"),
+    v8_item("sticker_cam_xuc_vui", "Biểu Cảm Khích Lệ", "stickers", "common", 0, 0, "social_chat", &["nature"], "Lan tỏa tinh thần tích cực và sẻ chia trong lớp học và phòng tự học chung.", "sticker_cheerful"),
+    v8_item("sticker_toan_ly_hoa", "Khoa Học Tự Nhiên", "stickers", "common", 180, 0, "social_chat", &["ocean", "minimal"], "Nhãn dán hình học, nguyên tử và phản ứng hóa học cho hội yêu Toán – Lý – Hóa.", "sticker_stem"),
+    v8_item("sticker_tra_sua_giai_lao", "Trà Sữa & Giải Lao", "stickers", "common", 220, 0, "social_chat", &["retro", "anime"], "Những khoảnh khắc thư giãn nạp năng lượng giữa các phiên Pomodoro căng thẳng.", "sticker_boba_break"),
+    v8_item("sticker_meo_on_thi", "Mèo Chăm Ôn Thi", "stickers", "rare", 520, 0, "social_chat", &["anime", "classic"], "Chú mèo thư viện tinh nghịch tiếp thêm động lực cho từng buổi giải đề.", "sticker_study_cat"),
+    v8_item("sticker_cu_dem_tri_thuc", "Cú Đêm Tri Thức", "stickers", "rare", 580, 0, "social_chat", &["galaxy", "classic"], "Dành cho những phiên tự học yên tĩnh bên ánh đèn vàng cùng hội bạn đêm khuya.", "sticker_night_owl"),
+    v8_item("sticker_hoi_ban_phong_hoc", "Hội Bạn Phòng Học Chung", "stickers", "rare", 640, 0, "social_chat", &["ocean", "nature"], "Gọi nhau vào phòng Pomodoro, nhắc giờ nghỉ và ăn mừng hoàn thành mục tiêu nhóm.", "sticker_costudy_squad"),
+    v8_item("sticker_tham_tu_sua_sai", "Thám Tử Sửa Lỗi Sai", "stickers", "rare", 720, 0, "social_chat", &["classic", "cyberpunk"], "Biến mỗi câu làm sai thành điểm cộng nhớ lâu với phong cách thám tử tinh anh.", "sticker_bug_detective"),
+    v8_item("sticker_cyber_bot", "Trợ Lý Cyber Bot", "stickers", "epic", 1750, 0, "social_chat", &["cyberpunk"], "Nhãn dán công nghệ neon năng động dành riêng cho cộng đồng yêu lập trình và AI.", "sticker_cyber_bot"),
+    v8_item("sticker_le_hoi_viet", "Sắc Màu Lễ Hội Việt", "stickers", "epic", 1950, 0, "social_chat", &["fire", "classic"], "Đèn lồng, hoa mai, pháo hoa mang không khí rộn ràng ấm áp vào mọi phòng trò chuyện.", "sticker_vn_festival"),
+    v8_item("sticker_tinh_linh_cuc_quang", "Tinh Linh Cực Quang", "stickers", "epic", 2250, 0, "social_chat", &["galaxy", "nature"], "Dải sắc xanh lục bảo và tím lam phương Bắc phát sáng dịu dàng khi gửi tin nhắn.", "sticker_aurora_spirit"),
+    v8_item("sticker_anh_dao_mua_thi", "Cánh Đào Mùa Thi", "stickers", "epic", 2450, 0, "social_chat", &["anime", "nature"], "Sắc hoa anh đào dịu nhẹ kèm lời chúc thi cử đỗ đạt cho mùa kiểm tra học kỳ.", "sticker_sakura_exam"),
+    v8_item("sticker_chien_binh_diem_10", "Chiến Binh Điểm 10", "stickers", "legendary", 5800, 16, "social_chat", &["fire", "classic"], "Tôn vinh bản lĩnh vượt đề khó và tinh thần bứt phá dẫn đầu bảng xếp hạng.", "sticker_perfect_ten"),
+    v8_item("sticker_rong_vang_hoc_gia", "Rồng Vàng Học Giả", "stickers", "legendary", 6900, 24, "social_chat", &["fire", "classic"], "Biểu tượng rồng vàng uy nghiêm mang khí thế bách chiến bách thắng mỗi kỳ thi.", "sticker_golden_dragon"),
+    v8_item("sticker_phuong_hoang_but_pha", "Phượng Hoàng Bứt Phá", "stickers", "mythic", 15500, 68, "social_chat", &["fire", "galaxy"], "Bộ nhãn thần thoại ánh lửa hoàng kim thắp sáng động lực sau mọi thử thách.", "sticker_phoenix_rise"),
+    v8_item("sticker_vu_tru_sieu_viet", "Vũ Trụ Siêu Việt SSS", "stickers", "supreme", 38000, 190, "social_chat", &["galaxy", "crystal"], "Bộ nhãn chí tôn ánh sao đa sắc dành riêng cho nhà sưu tầm huyền thoại.", "sticker_cosmic_sss"),
+
+    // --- 16 Expressive Animated Study Pets ---
+    v8_item("pet_cu_tri_thuc", "Cú Tri Thức", "pets", "common", 0, 0, "profile_identity", &["classic"], "Chú cú tinh anh thích lắng nghe bạn ôn bài và gật gù mỗi khi bạn giải đúng câu khó.", "pet_owl"),
+    v8_item("pet_meo_sach", "Mèo Thư Viện", "pets", "common", 0, 0, "profile_identity", &["classic", "anime"], "Chú mèo vàng ấm áp cuộn tròn bên góc bàn học, cổ vũ nhịp ôn luyện đều đặn mỗi ngày.", "pet_cat"),
+    v8_item("pet_soc_ghi_chep", "Sóc Ghi Chép", "pets", "common", 220, 0, "profile_identity", &["nature"], "Nhanh nhẹn, chăm chỉ gom góp từng mảnh kiến thức nhỏ thành kho báu ôn thi lớn.", "pet_squirrel"),
+    v8_item("pet_tho_ngoc_trang", "Thỏ Ngọc Cung Trăng", "pets", "common", 240, 0, "profile_identity", &["anime", "galaxy"], "Đôi tai dài khẽ rung theo nhịp nhạc nền, mang lại cảm giác bình yên lúc ôn bài tối.", "pet_moon_bunny"),
+    v8_item("pet_cao_bac_cuc", "Cáo Tuyết Bắc Cực", "pets", "rare", 540, 0, "profile_identity", &["crystal", "ocean"], "Bộ lông trắng muốt ánh lam mang lại sự điềm tĩnh sắc bén giữa giờ kiểm tra.", "pet_arctic_fox"),
+    v8_item("pet_rua_pha_le", "Rùa Pha Lê", "pets", "rare", 620, 0, "profile_identity", &["crystal", "nature"], "Biểu tượng của sự bền bỉ và kỷ luật, từng bước chắc chắn chinh phục mục tiêu dài hạn.", "pet_crystal_turtle"),
+    v8_item("pet_hai_cau_bang", "Hải Cẩu Băng Giá", "pets", "rare", 720, 0, "profile_identity", &["ocean", "crystal"], "Chú hải cẩu tròn trịa vui tính vỗ tay nhiệt tình mỗi khi bạn hoàn thành bài luyện tập.", "pet_frost_seal"),
+    v8_item("pet_tieu_ho_ly_dao", "Tiểu Hồ Ly Anh Đào", "pets", "rare", 840, 0, "profile_identity", &["anime", "nature"], "Chú hồ ly nhỏ điểm hoa đào trên trán, mang lại sự phấn khởi suốt mùa ôn thi.", "pet_sakura_fox"),
+    v8_item("pet_robot_mini", "Bot Trợ Giảng Mini", "pets", "epic", 1850, 0, "profile_identity", &["cyberpunk"], "Người bạn công nghệ vui tính phát tín hiệu đèn radar cổ vũ mỗi khi bạn tăng tốc.", "pet_mini_bot"),
+    v8_item("pet_ky_lan_sao", "Kỳ Lân Ánh Sao", "pets", "epic", 2250, 0, "profile_identity", &["galaxy", "crystal"], "Mỗi bước nhảy tung vệt bụi sao lấp lánh khơi mở cảm hứng sáng tạo không ngừng.", "pet_star_unicorn"),
+    v8_item("pet_su_tu_hoang_kim", "Sư Tử Hoàng Kim", "pets", "epic", 2680, 0, "profile_identity", &["fire", "classic"], "Tiểu sư tử bờm vàng oai phong tiếp thêm bản lĩnh trước những kỳ thi quan trọng.", "pet_golden_lion"),
+    v8_item("pet_ca_voi_tinh_van", "Cá Voi Tinh Vân", "pets", "legendary", 6400, 20, "profile_identity", &["galaxy", "ocean"], "Chú cá voi bay lượn nhẹ nhàng giữa làn sao lam tím giúp tâm trí hoàn toàn thư thái.", "pet_nebula_whale"),
+    v8_item("pet_phuong_hoang_lua", "Phượng Hoàng Lửa", "pets", "legendary", 7500, 26, "profile_identity", &["fire"], "Linh điểu tái sinh mạnh mẽ từ mỗi câu làm sai trong sổ tay ôn tập của bạn.", "pet_phoenix"),
+    v8_item("pet_rong_ngoc_bich", "Rồng Ngọc Bích", "pets", "mythic", 16500, 75, "profile_identity", &["nature", "classic"], "Linh thú phương Đông uy nghi mang vầng sáng ngọc lục bảo và ánh vàng hoàng kim.", "pet_jade_dragon"),
+    v8_item("pet_linh_thu_thien_ha", "Linh Thú Thiên Hà", "pets", "mythic", 21500, 98, "profile_identity", &["galaxy", "crystal"], "Sinh vật ánh sao thần thoại tiến hóa với vành tinh cầu xoay quanh thân hình.", "pet_cosmic_spirit"),
+    v8_item("pet_hac_long_chi_ton", "Hắc Long Chí Tôn SSS", "pets", "supreme", 46000, 230, "profile_identity", &["fire", "classic"], "Linh thú tối thượng giáp đá obsidian khắc chỉ vàng rồng, đồng hành cùng bậc thủ khoa.", "pet_obsidian_dragon"),
 ];
 
 pub fn lookup_curated_v8_spec(item_id: &str) -> Option<&'static CuratedV8ItemSpec> {
     let trimmed = item_id.trim();
     CURATED_V8_ITEMS
+        .iter()
+        .find(|s| s.item.id.eq_ignore_ascii_case(trimmed))
+        .or_else(|| {
+            CURATED_V9_EXPANDED_ITEMS
+                .iter()
+                .find(|s| s.item.id.eq_ignore_ascii_case(trimmed))
+        })
+}
+
+pub fn lookup_curated_v9_expanded_spec(item_id: &str) -> Option<&'static CuratedV8ItemSpec> {
+    let trimmed = item_id.trim();
+    CURATED_V9_EXPANDED_ITEMS
         .iter()
         .find(|s| s.item.id.eq_ignore_ascii_case(trimmed))
 }
@@ -652,6 +765,61 @@ pub const MLD_VAULT_SPECS: &[MldVaultSpec] = &[
             glb_path: None,
         },
         price_mld: 8,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    // --- MetaLearn v9.0 High-Impact MLD Sinks ---
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "perk_streak_shield_mld",
+            name: "Khiên Bảo Vệ Chuỗi Tri Thức (MLD)",
+            category: "mld_perks",
+            rarity: "epic",
+            price: 0,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "svg",
+            styles: &["crystal", "classic"],
+            description: "Khiên kim cương tự động giữ trọn chuỗi ngày học liên tiếp khi bận lịch thi (tối đa 5 khiên/tháng).",
+            glb_path: None,
+        },
+        price_mld: 25,
+        is_consumable: true,
+        monthly_limit: Some(5),
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "perk_costudy_aura_nebula",
+            name: "Hào Quang Phòng Học Tinh Vân",
+            category: "mld_perks",
+            rarity: "legendary",
+            price: 3500,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "canvas2d",
+            styles: &["galaxy", "crystal"],
+            description: "Tỏa vầng sáng tinh vân lam tím quanh tên bạn và cả phòng học chung Pomodoro trực tuyến.",
+            glb_path: None,
+        },
+        price_mld: 45,
+        is_consumable: false,
+        monthly_limit: None,
+    },
+    MldVaultSpec {
+        item: CatalogItem {
+            id: "perk_costudy_aura_phoenix",
+            name: "Hào Quang Phòng Học Phượng Hoàng",
+            category: "mld_perks",
+            rarity: "mythic",
+            price: 9500,
+            free: false,
+            mega_group: "treasures_utils",
+            engine: "canvas2d",
+            styles: &["fire", "classic"],
+            description: "Khơi dậy hào quang lửa hoàng kim truyền cảm hứng tập trung cao độ cho toàn bộ phòng học chung.",
+            glb_path: None,
+        },
+        price_mld: 110,
         is_consumable: false,
         monthly_limit: None,
     },
@@ -1575,6 +1743,7 @@ fn index() -> &'static CatalogIndex {
             + catalog_v6_data::V6_VOICE_PACKS.len()
             + catalog_v6_data::V6_LIMITED_ITEMS.len();
         let total = CURATED_V8_ITEMS.len()
+            + CURATED_V9_EXPANDED_ITEMS.len()
             + LEGACY_CATALOG_ITEMS.len()
             + PHASE2_EXPANSION_ITEMS.len()
             + MLD_VAULT_SPECS.len()
@@ -1585,6 +1754,10 @@ fn index() -> &'static CatalogIndex {
 
         for leg in LEGACY_CATALOG_ITEMS {
             if !seen_ids.insert(leg.id) {
+                continue;
+            }
+            if let Some(v9) = lookup_curated_v9_expanded_spec(leg.id) {
+                all_items.push(v9.item);
                 continue;
             }
             all_items.push(CatalogItem {
@@ -1649,13 +1822,19 @@ fn index() -> &'static CatalogIndex {
             }
             all_items.push(v7.item);
         }
-        // Append curated v8 signature collection (68 items) after legacy/v6/v7 so existing index ordering stays backward-compatible
-        // and `sort="newest"` surfaces curated v8 items first!
+        // Append curated v8 + v9 signature collections after legacy/v6/v7 so existing index ordering stays backward-compatible
+        // and `sort="newest"` surfaces curated v9/v8 items first!
         for v8 in CURATED_V8_ITEMS {
             if !seen_ids.insert(v8.item.id) {
                 continue;
             }
             all_items.push(v8.item);
+        }
+        for v9 in CURATED_V9_EXPANDED_ITEMS {
+            if !seen_ids.insert(v9.item.id) {
+                continue;
+            }
+            all_items.push(v9.item);
         }
 
         let mut by_key = HashMap::with_capacity(all_items.len() + 256);
@@ -2628,7 +2807,8 @@ mod tests {
         assert_eq!(lookup_item("cyberpunk").unwrap().price, 450);
         assert_eq!(lookup_item("theme:cyberpunk").unwrap().price, 450);
         assert_eq!(lookup_item("title_vi_than_tri_thuc").unwrap().price, 2500);
-        assert_eq!(lookup_item("pet_linh_thu_thien_ha").unwrap().price, 2500);
+        assert_eq!(lookup_item("pet_linh_thu_thien_ha").unwrap().price, 21500);
+        assert_eq!(price_mld_for_item("pet_linh_thu_thien_ha"), 98);
         assert_eq!(
             lookup_item("anim_theme_luong_tu_da_chieu").unwrap().price,
             2400
@@ -2880,6 +3060,8 @@ mod tests {
                 ..Default::default()
             },
             presets: vec![],
+            max_preset_slots: 3,
+            pet_breakthrough_ranks: HashMap::new(),
             onboarding_completed_v1: true,
             read_handbook_chapters: vec![],
             claimed_milestones: vec![],
@@ -2990,16 +3172,27 @@ mod tests {
             }
         }
 
-        // v8.0 signature dynamic backgrounds: 23 curated + 2 legacy (`bg_luoi_suong_mai`, `bg_cuc_quang_bac_au`) = 25
+        // v8/v9 signature dynamic backgrounds: 23 curated + 2 legacy (`bg_luoi_suong_mai`, `bg_cuc_quang_bac_au`) = 25
         assert_eq!(bg_styles.len(), 23);
 
-        // Required curated counts: 20 frames (16..=24), 14 titles, 14 badges, 10 chat frames, 10 banners
-        assert_eq!(frame_styles.len(), 20);
-        assert!((16..=24).contains(&frame_styles.len()));
-        assert_eq!(title_styles.len(), 14);
+        // Required curated v9 counts: 28 frames, 24 titles, 14 badges, 10 chat frames, 24 banners
+        assert_eq!(frame_styles.len(), 28);
+        assert_eq!(title_styles.len(), 24);
         assert_eq!(badge_styles.len(), 14);
         assert_eq!(bubble_styles.len(), 10);
-        assert_eq!(banner_styles.len(), 10);
+        assert_eq!(banner_styles.len(), 24);
+
+        // Expanded v9 catalog counts: 24 bespoke avatars, 16 dark sticker packs, 16 study pets
+        let v9_avatars = CURATED_V9_EXPANDED_ITEMS.iter().filter(|s| s.item.category == "avatars").count();
+        let v9_stickers = CURATED_V9_EXPANDED_ITEMS.iter().filter(|s| s.item.category == "stickers").count();
+        let v9_pets = CURATED_V9_EXPANDED_ITEMS.iter().filter(|s| s.item.category == "pets").count();
+        assert_eq!(v9_avatars, 24);
+        assert_eq!(v9_stickers, 16);
+        assert_eq!(v9_pets, 16);
+        for spec in CURATED_V9_EXPANDED_ITEMS {
+            assert!(lookup_item(spec.item.id).is_some(), "v9 item not indexed: {}", spec.item.id);
+            assert!(!spec.item.description.trim().is_empty(), "empty desc for {}", spec.item.id);
+        }
 
         // Every explicit legacy migration entry maps to a valid curated v8 item
         for &(legacy, target) in LEGACY_ITEM_MIGRATION_MAP {

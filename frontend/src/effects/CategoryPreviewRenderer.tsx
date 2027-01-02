@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Clock,
   Crown,
@@ -22,6 +22,8 @@ import {
   getStickerPackById,
   getTitleById,
 } from '@/catalog';
+import { V9_AVATARS_CATALOG, V9_PETS_CATALOG, V9_STICKERS_CATALOG } from '@/catalog/v9CuratedCatalog';
+import { observeVfxViewport } from '@/effects/vfxScheduler';
 import { isPhase2ItemId } from '@/catalog/phase2ExpansionLoader';
 import { normalizeCanonicalShopCategory } from '@/catalog/shopTaxonomy';
 import { getRarityMeta, type Rarity } from '@/catalog/types';
@@ -91,28 +93,28 @@ export interface CategoryPreviewRendererProps {
 
 const PROCEDURAL_STICKER_THEMES: Array<Array<{ glyph: string; label: string; bg: string; accent: string }>> = [
   [
-    { glyph: '🎯', label: 'Điểm 10', bg: '#EEF2FF', accent: '#4338CA' },
-    { glyph: '⚡', label: 'Siêu tốc', bg: '#FEF3C7', accent: '#B45309' },
-    { glyph: '🌟', label: 'Xuất sắc', bg: '#ECFDF5', accent: '#047857' },
-    { glyph: '🔥', label: 'Chuỗi cháy', bg: '#FEE2E2', accent: '#B91C1C' },
-    { glyph: '📚', label: 'Chăm chỉ', bg: '#E0F2FE', accent: '#0369A1' },
-    { glyph: '🏆', label: 'Quán quân', bg: '#FAE8FF', accent: '#86198F' },
+    { glyph: '🎯', label: 'Điểm 10', bg: '#161C42', accent: '#818CF8' },
+    { glyph: '⚡', label: 'Siêu tốc', bg: '#30220A', accent: '#FBBF24' },
+    { glyph: '🌟', label: 'Xuất sắc', bg: '#082E22', accent: '#34D399' },
+    { glyph: '🔥', label: 'Chuỗi cháy', bg: '#3B1117', accent: '#FB7185' },
+    { glyph: '📚', label: 'Chăm chỉ', bg: '#0C2642', accent: '#38BDF8' },
+    { glyph: '🏆', label: 'Quán quân', bg: '#2C1242', accent: '#E879F9' },
   ],
   [
-    { glyph: '🌸', label: 'Dịu dàng', bg: '#FCE7F3', accent: '#BE185D' },
-    { glyph: '✨', label: 'Tỏa sáng', bg: '#FEF9C3', accent: '#A16207' },
-    { glyph: '🚀', label: 'Bứt phá', bg: '#DBEAFE', accent: '#1D4ED8' },
-    { glyph: '💡', label: 'Sáng kiến', bg: '#FEF3C7', accent: '#D97706' },
-    { glyph: '🎵', label: 'Thư giãn', bg: '#EDE9FE', accent: '#6D28D9' },
-    { glyph: '💎', label: 'Đẳng cấp', bg: '#CFFAFE', accent: '#0E7490' },
+    { glyph: '🌸', label: 'Dịu dàng', bg: '#3B112B', accent: '#F472B6' },
+    { glyph: '✨', label: 'Tỏa sáng', bg: '#2E250B', accent: '#FDE047' },
+    { glyph: '🚀', label: 'Bứt phá', bg: '#0E2447', accent: '#60A5FA' },
+    { glyph: '💡', label: 'Sáng kiến', bg: '#331F0B', accent: '#FB923C' },
+    { glyph: '🎵', label: 'Thư giãn', bg: '#201447', accent: '#C084FC' },
+    { glyph: '💎', label: 'Đẳng cấp', bg: '#082D38', accent: '#22D3EE' },
   ],
   [
-    { glyph: '🦉', label: 'Cú đêm', bg: '#E0E7FF', accent: '#3730A3' },
-    { glyph: '🦊', label: 'Nhanh trí', bg: '#FFEDD5', accent: '#C2410C' },
-    { glyph: '🐉', label: 'Thủ khoa', bg: '#DCFCE7', accent: '#15803D' },
-    { glyph: '🌙', label: 'Học khuya', bg: '#F3E8FF', accent: '#7E22CE' },
-    { glyph: '🍀', label: 'May mắn', bg: '#ECFCCB', accent: '#3F6212' },
-    { glyph: '🎓', label: 'Tốt nghiệp', bg: '#F1F5F9', accent: '#334155' },
+    { glyph: '🦉', label: 'Cú đêm', bg: '#1B1A44', accent: '#A5B4FC' },
+    { glyph: '🦊', label: 'Nhanh trí', bg: '#381B0C', accent: '#FDBA74' },
+    { glyph: '🐉', label: 'Thủ khoa', bg: '#082D1F', accent: '#4ADE80' },
+    { glyph: '🌙', label: 'Học khuya', bg: '#261445', accent: '#C4B5FD' },
+    { glyph: '🍀', label: 'May mắn', bg: '#142E12', accent: '#A3E635' },
+    { glyph: '🎓', label: 'Tốt nghiệp', bg: '#172033', accent: '#94A3B8' },
   ],
 ];
 
@@ -342,15 +344,19 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
   className = '',
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [inViewport, setInViewport] = useState<boolean>(true);
   const canonical = normalizeCanonicalShopCategory(category);
   const isLimited = canonical === 'limited' || rarity === 'limited' || Boolean(saleEndsAt) || typeof stockRemaining === 'number';
 
+  useEffect(() => observeVfxViewport(containerRef.current, setInViewport), []);
+
   // Live 1-second tick ONLY when countdown is visible and active
   useEffect(() => {
-    if (!saleEndsAt || !active) return;
+    if (!saleEndsAt || !active || !inViewport) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [saleEndsAt, active]);
+  }, [saleEndsAt, active, inViewport]);
 
   const effectiveCategory = useMemo(() => {
     if (canonical === 'limited') {
@@ -363,7 +369,7 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
   }, [canonical, underlyingCategory, itemId, name]);
 
   const rarityMeta = getRarityMeta(rarity);
-  const animate = active && !reduceMotion && graphicsTier >= 3;
+  const animate = active && inViewport && !reduceMotion && graphicsTier >= 2;
   const resolvedPreset = useMemo(
     () => resolveVfxPreset(itemId, effectiveCategory, name, vfxPreset),
     [itemId, effectiveCategory, name, vfxPreset]
@@ -393,10 +399,15 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
 
   // 1. AVATARS — STRICT 1:1 CIRCULAR PORTRAIT (NEVER 16:9!)
   if (effectiveCategory === 'avatars') {
-    const useNativeSvg = Boolean(getAvatarById(itemId) || isPhase2ItemId(itemId));
+    const useNativeSvg = Boolean(
+      V9_AVATARS_CATALOG.some((a) => a.id === itemId) ||
+        getAvatarById(itemId) ||
+        isPhase2ItemId(itemId),
+    );
     const portraitSize = isModal ? 124 : 84;
     return (
       <div
+        ref={containerRef}
         className={`relative flex w-full items-center justify-center overflow-hidden rounded-xl border border-line/80 ${
           isModal ? 'h-52' : 'h-28'
         } ${className}`}
@@ -669,9 +680,10 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
     );
   }
 
-  // 7. STICKERS — CRISP 3x2 ANIMATED STICKER PACK GRID
+  // 7. STICKERS — DARK/GLASSMORPHIC 3x2 ANIMATED STICKER PACK GRID (ZERO HARSH WHITE BOXES)
   if (effectiveCategory === 'stickers') {
-    const corePack = getStickerPackById(itemId);
+    const v9Pack = V9_STICKERS_CATALOG.find((p) => p.id === itemId);
+    const corePack = v9Pack ?? getStickerPackById(itemId);
     const list =
       stickers && stickers.length > 0
         ? stickers.slice(0, 6)
@@ -680,23 +692,43 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
             (st, idx) => ({ ...st, code: `${itemId}_${idx}` })
           );
 
+    const hasTierGlow = tier >= 2;
     return (
       <div
-        className={`relative grid w-full grid-cols-3 gap-1.5 overflow-hidden rounded-xl border border-line/80 bg-surface-muted/40 p-2 ${
+        ref={containerRef}
+        className={`relative grid w-full grid-cols-3 gap-1.5 overflow-hidden rounded-xl border p-2 ${
           isModal ? 'h-48' : 'h-28'
         } ${className}`}
+        style={{
+          background: `radial-gradient(circle at 50% 0%, ${c1}24, rgba(9, 13, 26, 0.92) 78%)`,
+          borderColor: hasTierGlow ? `${c2}88` : 'rgba(148, 163, 184, 0.22)',
+          boxShadow: hasTierGlow ? `inset 0 0 18px -6px ${c1}55` : undefined,
+        }}
       >
         {list.map((st, idx) => (
           <div
             key={st.code || idx}
             title={st.label}
-            className="group flex flex-col items-center justify-center rounded-lg px-1 py-0.5 text-center transition-transform duration-150 hover:-translate-y-0.5 hover:scale-105"
-            style={{ backgroundColor: st.bg, color: st.accent }}
+            className={`group ml-sticker-tile flex flex-col items-center justify-center rounded-lg border px-1 py-0.5 text-center backdrop-blur-sm transition-transform duration-150 hover:-translate-y-0.5 hover:scale-105 ${
+              animate && hasTierGlow ? 'ml-sticker-tile-glow' : ''
+            }`}
+            style={{
+              background: `linear-gradient(145deg, ${st.bg}ee, rgba(11, 15, 29, 0.88))`,
+              borderColor: `${st.accent}48`,
+              color: st.accent,
+              boxShadow: hasTierGlow ? `0 0 10px -4px ${st.accent}77` : undefined,
+            }}
           >
-            <span className={isModal ? 'text-2xl leading-none' : 'text-base leading-none'}>
+            <span
+              className={`${
+                isModal ? 'text-2xl leading-none' : 'text-base leading-none'
+              } transition-transform duration-200 group-hover:scale-125 group-hover:-rotate-6`}
+            >
               {st.glyph}
             </span>
-            <span className="mt-0.5 max-w-full truncate text-[9px] font-bold">{st.label}</span>
+            <span className="mt-0.5 max-w-full truncate text-[9px] font-bold tracking-tight text-slate-100/95">
+              {st.label}
+            </span>
           </div>
         ))}
         {limitedOverlay}
@@ -706,9 +738,10 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
 
   // 8. PETS — EXPRESSIVE ANIMATED STUDY PET
   if (effectiveCategory === 'pets') {
-    const petData = getPetById(itemId);
+    const petData = V9_PETS_CATALOG.find((p) => p.id === itemId) ?? getPetById(itemId);
     return (
       <div
+        ref={containerRef}
         className={`relative flex w-full items-center justify-center overflow-hidden rounded-xl border border-line/80 ${
           isModal ? 'h-52' : 'h-28'
         } ${className}`}
@@ -717,11 +750,12 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
         }}
       >
         <StudyPetRenderer
-          petId={petData ? itemId : isPhase2ItemId(itemId) ? itemId : undefined}
+          petId={petData ? petData.id : isPhase2ItemId(itemId) ? itemId : itemId}
           xp={tier >= 4 ? 1400 : tier === 3 ? 700 : 300}
           mood={animate ? 'happy' : 'focused'}
           size={isModal ? 120 : 84}
           reduceMotion={!animate}
+          breakthroughRank={Math.max(1, Math.min(5, tier))}
         />
         <span className="pointer-events-none absolute bottom-1.5 right-2 rounded-full bg-emerald-600/85 px-2 py-0.5 text-[9px] font-bold text-white">
           Đồng hành học tập
@@ -1078,6 +1112,7 @@ export const CategoryPreviewRenderer: React.FC<CategoryPreviewRendererProps> = (
   // 13. BACKGROUNDS / ANIMATED THEMES / THEMES / DEFAULT — LUSH ATMOSPHERE CARD
   return (
     <div
+      ref={containerRef}
       data-tier-level={effectiveTierSpec.tier}
       className={`relative w-full overflow-hidden rounded-xl border border-black/15 ${
         isModal ? 'h-52' : 'h-28'

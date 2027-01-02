@@ -86,10 +86,17 @@ type EventHandler<T = Record<string, unknown>> = (payload: T, raw: RealtimeEnvel
 type StatusHandler = (status: RealtimeConnectionStatus) => void;
 
 const BASE_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const;
-const PING_INTERVAL_MS = 20_000;
-const PONG_FRESH_MS = 25_000;
-const PONG_TIMEOUT_MS = 35_000;
+const PING_INTERVAL_MS = 48_000;
+const PONG_FRESH_MS = 65_000;
+const PONG_TIMEOUT_MS = 105_000;
 const DEFAULT_CHAT_ACK_TIMEOUT_MS = 8_000;
+
+function normalizeValidAuthToken(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return null;
+  return trimmed;
+}
 
 interface PendingChatAck {
   channelId: string;
@@ -120,7 +127,7 @@ export class RealtimeWsClient {
     return this.status;
   }
 
-  /** Green/healthy ONLY when socket is OPEN and received a Pong/frame within the last 25 seconds. */
+  /** Green/healthy ONLY when socket is OPEN and received a Pong/frame within PONG_FRESH_MS (65s). */
   isPongFresh(): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     return this.lastPongAtMs > 0 && Date.now() - this.lastPongAtMs <= PONG_FRESH_MS;
@@ -171,15 +178,25 @@ export class RealtimeWsClient {
     this.lifecycleBound = true;
 
     window.addEventListener('online', () => {
+      const liveToken = normalizeValidAuthToken(getAuthToken());
+      if (!liveToken) {
+        this.disconnect();
+        return;
+      }
       if (!this.manualClosed && this.activeToken && !this.isConnected()) {
         this.reconnectAttempt = 0;
-        this.connect(this.activeToken);
+        this.connect(liveToken);
       }
     });
 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState !== 'visible') return;
+        const liveToken = normalizeValidAuthToken(getAuthToken());
+        if (!liveToken) {
+          this.disconnect();
+          return;
+        }
         if (this.manualClosed || !this.activeToken) return;
         const stale =
           this.isConnected() &&
@@ -187,7 +204,7 @@ export class RealtimeWsClient {
           Date.now() - this.lastPongAtMs > PONG_TIMEOUT_MS;
         if (!this.isConnected() || stale) {
           this.reconnectAttempt = 0;
-          this.connect(this.activeToken, { force: stale });
+          this.connect(liveToken, { force: stale });
         }
       });
     }
@@ -209,8 +226,9 @@ export class RealtimeWsClient {
     if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
     this.bindBrowserLifecycle();
 
-    const token = tokenOverride ?? getAuthToken();
+    const token = normalizeValidAuthToken(tokenOverride ?? getAuthToken());
     if (!token) {
+      // Guest = 0 background WebSocket connections
       this.disconnect();
       return;
     }
@@ -664,12 +682,12 @@ export class RealtimeWsClient {
 
   private startPing(): void {
     this.stopPing();
-    // Send Ping every 20s so Render proxy never silently drops idle connections
+    // Send Ping every 48s to keep long-lived proxy connections alive with low wake-up cost
     this.pingTimer = setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const ageMs = this.lastPongAtMs > 0 ? Date.now() - this.lastPongAtMs : 0;
       if (ageMs > PONG_TIMEOUT_MS) {
-        // Heartbeat missed beyond 35s -> force-close to trigger clean Exponential Backoff reconnect
+        // Heartbeat missed beyond 105s -> force-close to trigger clean Exponential Backoff reconnect
         this.setStatus('connecting');
         try {
           this.ws.close(4000, 'Heartbeat timeout');
@@ -681,8 +699,8 @@ export class RealtimeWsClient {
       this.send({ type: 'ping', ts: Date.now() });
     }, PING_INTERVAL_MS);
 
-    // Lightweight 5s freshness watchdog: immediately turn status yellow ("Đang kết nối lại...")
-    // if >25s passed without Pong, and trigger clean reconnect
+    // Lightweight 5s freshness watchdog: turn status yellow if >65s passed without Pong,
+    // and trigger clean reconnect after 105s silence
     this.healthTimer = setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       const ageMs = this.lastPongAtMs > 0 ? Date.now() - this.lastPongAtMs : 0;
@@ -692,7 +710,12 @@ export class RealtimeWsClient {
           this.send({ type: 'ping', ts: Date.now() });
         }
         if (ageMs > PONG_TIMEOUT_MS && this.activeToken && !this.manualClosed) {
-          this.connect(this.activeToken, { force: true });
+          const liveToken = normalizeValidAuthToken(getAuthToken());
+          if (liveToken) {
+            this.connect(liveToken, { force: true });
+          } else {
+            this.disconnect();
+          }
         }
       }
     }, 5_000);
@@ -719,13 +742,18 @@ export class RealtimeWsClient {
 
   private scheduleReconnect(): void {
     if (this.reconnectTimer !== null || this.manualClosed || !this.activeToken) return;
+    if (!normalizeValidAuthToken(getAuthToken())) {
+      this.activeToken = null;
+      return;
+    }
     const base = BASE_BACKOFF_MS[Math.min(this.reconnectAttempt, BASE_BACKOFF_MS.length - 1)];
     const jitter = Math.round(base * 0.3 * Math.random());
     this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.manualClosed && this.activeToken) {
-        this.connect(this.activeToken);
+      const liveToken = normalizeValidAuthToken(getAuthToken());
+      if (!this.manualClosed && liveToken) {
+        this.connect(liveToken);
       }
     }, base + jitter);
   }

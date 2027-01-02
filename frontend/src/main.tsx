@@ -1,6 +1,11 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import {
+  applyShopThemeCssVars,
+  isShopCustomThemeId,
+  resolveShopThemePalette,
+} from './effects/shopThemePalettes';
 import { warmUpWasmMainBackground } from './lib/wasmRuntime';
 import './index.css';
 
@@ -112,6 +117,28 @@ function applyPersistedThemeBeforeFirstPaint(): void {
     } else {
       const fromLegacy = normalizeEarly(legacy);
       if (fromLegacy) resolvedTheme = fromLegacy;
+    }
+
+    const rawCustomThemeId =
+      typeof parsed?.customThemeId === 'string' && isShopCustomThemeId(parsed.customThemeId)
+        ? parsed.customThemeId
+        : typeof legacy === 'string' && isShopCustomThemeId(legacy)
+        ? legacy
+        : null;
+
+    if (rawCustomThemeId) {
+      const palette = resolveShopThemePalette(rawCustomThemeId);
+      const baseTheme = palette.isDark ? 'dark' : 'light';
+      root.setAttribute('data-theme', baseTheme);
+      root.classList.toggle('dark', palette.isDark);
+      root.style.colorScheme = palette.isDark ? 'dark' : 'light';
+      applyShopThemeCssVars(root, palette);
+      root.setAttribute('data-p2-theme', rawCustomThemeId);
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute('content', palette.swatches[0]);
+      }
+      return;
     }
 
     const isDark =

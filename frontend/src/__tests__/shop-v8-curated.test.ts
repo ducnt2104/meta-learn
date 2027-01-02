@@ -27,24 +27,24 @@ import {
   getCuratedChatFrameAppearance,
 } from '@/effects/AvatarRenderer';
 
-describe('Shop v8.0 Curated High-Craft Catalog & Zero-Clone Storefront', () => {
+describe('Shop v9.0 Curated High-Craft Catalog & Zero-Clone Storefront', () => {
   it('curates exact high-craft counts with zero duplicate IDs or visual styles', () => {
-    expect(CURATED_V8_AVATAR_FRAMES).toHaveLength(20);
-    expect(CURATED_V8_TITLES).toHaveLength(14);
+    expect(CURATED_V8_AVATAR_FRAMES).toHaveLength(28);
+    expect(CURATED_V8_TITLES).toHaveLength(24);
     expect(CURATED_V8_BADGES).toHaveLength(14);
     expect(CURATED_V8_CHAT_BUBBLES).toHaveLength(10);
-    expect(CURATED_V8_BANNERS).toHaveLength(10);
+    expect(CURATED_V8_BANNERS).toHaveLength(24);
 
     const allIds = new Set(CURATED_V8_ALL_ITEMS.map((i) => i.id));
     expect(allIds.size).toBe(CURATED_V8_ALL_ITEMS.length);
 
     // Every single curated frame has a genuinely unique geometric silhouette & motion language
-    expect(new Set(CURATED_V8_AVATAR_FRAMES.map((f) => f.geometry)).size).toBe(20);
-    expect(new Set(CURATED_V8_AVATAR_FRAMES.map((f) => f.motion)).size).toBe(20);
-    expect(new Set(CURATED_V8_TITLES.map((t) => t.pillStyle)).size).toBe(14);
+    expect(new Set(CURATED_V8_AVATAR_FRAMES.map((f) => f.geometry)).size).toBe(28);
+    expect(new Set(CURATED_V8_AVATAR_FRAMES.map((f) => f.motion)).size).toBe(28);
+    expect(new Set(CURATED_V8_TITLES.map((t) => t.pillStyle)).size).toBe(24);
     expect(new Set(CURATED_V8_BADGES.map((b) => b.emblemId)).size).toBe(14);
     expect(new Set(CURATED_V8_CHAT_BUBBLES.map((c) => c.surfaceStyle)).size).toBe(10);
-    expect(new Set(CURATED_V8_BANNERS.map((b) => b.sceneId)).size).toBe(10);
+    expect(new Set(CURATED_V8_BANNERS.map((b) => b.sceneId)).size).toBe(24);
   });
 
   it('prunes legacy AI-slop clones from the active storefront while keeping curated v8 items', () => {
@@ -110,8 +110,8 @@ describe('60FPS Hand-Crafted SVG/CSS Frame Engine & Clear Tier 1..7 Progression'
       renderedMarkupSet.add(normalizedSvg);
     }
 
-    expect(geometryShapes.size).toBe(20);
-    expect(renderedMarkupSet.size).toBe(20);
+    expect(geometryShapes.size).toBe(28);
+    expect(renderedMarkupSet.size).toBe(28);
   });
 
   it('produces unmistakable visual layer upgrades across Tier 1 -> Tier 7', () => {
@@ -209,7 +209,7 @@ describe('60FPS Hand-Crafted SVG/CSS Frame Engine & Clear Tier 1..7 Progression'
     );
     expect(legacyTitleHtml).toContain('data-title-id="v8_title_hoc_gia_tre"');
 
-    // All 10 curated banners render distinct architectural scenes
+    // All 24 curated banners render distinct architectural scenes
     const scenes = new Set<string>();
     for (const banner of CURATED_V8_BANNERS) {
       const html = renderToStaticMarkup(
@@ -218,7 +218,7 @@ describe('60FPS Hand-Crafted SVG/CSS Frame Engine & Clear Tier 1..7 Progression'
       expect(html).toContain(`data-banner-scene="${banner.sceneId}"`);
       scenes.add(banner.sceneId);
     }
-    expect(scenes.size).toBe(10);
+    expect(scenes.size).toBe(24);
 
     // All 10 curated chat frames resolve distinct visual surfaces
     for (const bubble of CURATED_V8_CHAT_BUBBLES) {

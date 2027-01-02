@@ -9,7 +9,9 @@ use crate::db_collections::ConsolidatedDbExt;
 use crate::auth::AuthUser;
 use crate::catalog_registry;
 use crate::catalog_v7_data;
-use crate::economy_tx::{build_wallet_ws_patch, run_mlc_transaction, MlcTxSpec};
+use crate::economy_tx::{
+    build_wallet_ws_patch, run_mlc_transaction, run_mlc_transaction_with_wallet_cached, MlcTxSpec,
+};
 use crate::error::{AppError, AppResult};
 use crate::models::{now_iso, User};
 use crate::models_v3::{AudioPlaylistPref, AudioPrefsDoc, AudioTrackPref, UserWalletDoc};
@@ -562,6 +564,163 @@ pub async fn feed_pet(
         "pet_level": pet_lvl,
         "evolution_tier": evo_tier,
         "pet_state": pet,
+        "wallet": updated,
+    })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct PetBreakthroughRequest {
+    #[serde(default)]
+    pub pet_id: Option<String>,
+}
+
+/// v9.0 Pet Breakthrough MLD + MLC sink schedule (Rank 1 -> Rank 5).
+/// Returns `(next_rank, cost_mlc, cost_mld, bonus_mlc_pct, bonus_exp_pct, label_vi)`.
+pub fn pet_breakthrough_cost(current_rank: u8) -> AppResult<(u8, i64, i64, u32, u32, &'static str)> {
+    match current_rank.max(1) {
+        1 => Ok((2, 1_500, 18, 2, 4, "Đột phá Cấp 2 · Linh Ấn")),
+        2 => Ok((3, 4_200, 45, 5, 8, "Đột phá Cấp 3 · Tinh Quang")),
+        3 => Ok((4, 11_000, 110, 9, 14, "Đột phá Cấp 4 · Huyền Vương")),
+        4 => Ok((5, 26_000, 240, 14, 22, "Đột phá Cấp 5 · Chí Tôn SSS")),
+        _ => Err(AppError::validation(
+            "PET_MAX_BREAKTHROUGH",
+            "Linh thú này đã đạt cấp Đột phá Chí Tôn tối đa (Cấp 5).",
+        )),
+    }
+}
+
+/// `POST /api/economy/pet/breakthrough` — Atomic MLD + MLC sink to evolve Study Pet aura & learning buffs (Rank 1..=5).
+pub async fn pet_breakthrough(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<PetBreakthroughRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _guard = state.lock_user(&auth.user.id).await;
+    let db = state.db.get().await?;
+    let wallet = crate::economy_tx::get_wallet_hot(&state, &db, &auth.user.id).await?;
+
+    let active_pet_id = req
+        .pet_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(if !wallet.equipped.pet_id.is_empty() {
+            Some(wallet.equipped.pet_id.as_str())
+        } else {
+            None
+        })
+        .unwrap_or("pet_cu_tri_thuc")
+        .to_string();
+
+    if !catalog_registry::is_item_owned(&wallet.owned_items, &active_pet_id) {
+        return Err(AppError::item_not_owned(
+            active_pet_id,
+            "Bạn cần sở hữu linh thú này trước khi tiến hành Đột phá.",
+        ));
+    }
+
+    let current_rank = wallet
+        .pet_breakthrough_ranks
+        .get(&active_pet_id)
+        .copied()
+        .unwrap_or(1)
+        .clamp(1, 5);
+    let (next_rank, cost_mlc, cost_mld, bonus_mlc_pct, bonus_exp_pct, label_vi) =
+        pet_breakthrough_cost(current_rank)?;
+
+    if wallet.balance < cost_mlc {
+        return Err(AppError::payment_required(
+            "INSUFFICIENT_COINS",
+            format!(
+                "Số dư Xu Học tập không đủ cho {label_vi} (cần {cost_mlc} MLC, hiện có {} MLC).",
+                wallet.balance
+            ),
+        ));
+    }
+    if wallet.mld_balance < cost_mld {
+        return Err(AppError::payment_required(
+            "INSUFFICIENT_MLD",
+            format!(
+                "Số dư Kim Cương Tri Thức không đủ cho {label_vi} (cần {cost_mld} MLD, hiện có {} MLD).",
+                wallet.mld_balance
+            ),
+        ));
+    }
+
+    let idemp = format!(
+        "pet_breakthrough:{}:{}:r{}",
+        auth.user.id, active_pet_id, next_rank
+    );
+    let outcome = run_mlc_transaction_with_wallet_cached(
+        &state,
+        &db,
+        wallet,
+        MlcTxSpec {
+            user_id: auth.user.id.clone(),
+            idempotency_key: idemp,
+            kind: "pet_breakthrough".to_string(),
+            delta_mlc: -cost_mlc,
+            delta_mld: -cost_mld,
+            delta_exp: 80,
+            flow_type: Some("sink".to_string()),
+            metadata: json!({
+                "pet_id": &active_pet_id,
+                "from_rank": current_rank,
+                "to_rank": next_rank,
+                "label_vi": label_vi,
+                "title_vi": format!("Đột phá linh thú \"{active_pet_id}\" lên {label_vi}"),
+            }),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    let mut ranks_map = outcome.wallet.pet_breakthrough_ranks.clone();
+    ranks_map.insert(active_pet_id.clone(), next_rank);
+    let bson_ranks = to_bson(&ranks_map)
+        .map_err(|_| AppError::internal("Không thể lưu cấp đột phá linh thú."))?;
+
+    let updated = db
+        .col::<UserWalletDoc>("user_wallets")
+        .find_one_and_update(
+            doc! { "user_id": &auth.user.id },
+            doc! {
+                "$set": {
+                    "pet_breakthrough_ranks": bson_ranks,
+                    "updated_at": now_iso(),
+                    "updated_at_ms": chrono::Utc::now().timestamp_millis(),
+                }
+            },
+        )
+        .return_document(ReturnDocument::After)
+        .await?
+        .unwrap_or(outcome.wallet);
+
+    state.cache.put_wallet_hot(&updated).await;
+    if !outcome.duplicate {
+        state.cache.invalidate_admin_caches().await;
+        state.realtime.push_user(
+            &auth.user.id,
+            RealtimeEvent::new(
+                "wallet:updated",
+                None,
+                build_wallet_ws_patch(&updated, "pet_breakthrough", &[]),
+            ),
+        );
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "pet_id": active_pet_id,
+        "breakthrough_rank": next_rank,
+        "label_vi": label_vi,
+        "cost_mlc": if outcome.duplicate { 0 } else { cost_mlc },
+        "cost_mld": if outcome.duplicate { 0 } else { cost_mld },
+        "balance": updated.balance,
+        "mld_balance": updated.mld_balance,
+        "bonus_mlc_pct": bonus_mlc_pct,
+        "bonus_exp_pct": bonus_exp_pct,
+        "pet_breakthrough_ranks": updated.pet_breakthrough_ranks,
         "wallet": updated,
     })))
 }

@@ -50,6 +50,7 @@ export interface LivePreviewOverlayProps {
   onBuy: () => void;
   onEquip: () => void;
   onUpgradeTier?: (targetTier: number) => void;
+  onTryOnStudio?: () => void;
 }
 
 const PREVIEW_DURATION_SEC = 10;
@@ -117,6 +118,7 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
   onBuy,
   onEquip,
   onUpgradeTier,
+  onTryOnStudio,
 }) => {
   const { user } = useAuth();
   const { wallet } = useEconomy();
@@ -743,6 +745,19 @@ export const LivePreviewOverlay: React.FC<LivePreviewOverlayProps> = ({
 
           {/* 1-Click Action Footer */}
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {onTryOnStudio && (
+              <button
+                type="button"
+                onClick={() => {
+                  onTryOnStudio();
+                  onClose();
+                }}
+                className="btn-secondary min-h-[42px] px-3.5 text-xs font-bold"
+              >
+                <Sparkles className="h-4 w-4 text-fuchsia-500" />
+                Thử phối đồ
+              </button>
+            )}
             {item.isSfx && (
               <button
                 type="button"

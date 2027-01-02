@@ -1,5 +1,9 @@
 #![recursion_limit = "256"]
 
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod access;
 mod adaptive_mastery_engine;
 mod ai_cache;
@@ -70,6 +74,8 @@ mod v5_verification_tests;
 mod v7_verification_tests;
 #[cfg(test)]
 mod v8_verification_tests;
+#[cfg(test)]
+mod v9_verification_tests;
 mod worker;
 
 use crate::audit_batcher::AuditBatcherHandle;
@@ -384,6 +390,10 @@ async fn async_main() {
             post(routes::admin_v3::rebase_economy),
         )
         .route(
+            "/api/admin/storage/cleanup-base64",
+            post(routes::admin_v3::cleanup_base64_media),
+        )
+        .route(
             "/api/admin/broadcasts",
             get(routes::admin_v3::list_admin_broadcasts)
                 .post(routes::admin_v3::create_broadcast),
@@ -659,7 +669,6 @@ async fn async_main() {
             post(routes::v2::override_essay_grade),
         )
         .route("/api/media/upload", post(routes::v2::upload_media))
-        .route("/api/media/{id}", get(routes::v2::get_media))
         // Structured Question Banks & Public Community Discovery (static BEFORE {id}!)
         .route("/api/banks", get(routes::v2::list_banks).post(routes::v2::create_bank))
         .route("/api/banks/check-slug", get(routes::v2::check_bank_slug))
@@ -1271,6 +1280,10 @@ async fn async_main() {
             get(routes::economy::list_presets).post(routes::economy::create_preset),
         )
         .route(
+            "/api/economy/presets/unlock-slot",
+            post(routes::economy::unlock_preset_slot),
+        )
+        .route(
             "/api/economy/presets/{id}",
             put(routes::economy::update_preset).delete(routes::economy::delete_preset),
         )
@@ -1298,6 +1311,10 @@ async fn async_main() {
         .route("/api/economy/gift", post(routes::economy_v3::gift_mlc))
         .route("/api/economy/pet", put(routes::economy_v3::update_pet))
         .route("/api/economy/pet/feed", post(routes::economy_v3::feed_pet))
+        .route(
+            "/api/economy/pet/breakthrough",
+            post(routes::economy_v3::pet_breakthrough),
+        )
         .route("/api/economy/audio-prefs", put(routes::economy_v3::save_audio_prefs))
         // User Inbox Center & Giftcode Redemption
         .route("/api/inbox", get(routes::inbox::list_inbox))
@@ -1396,14 +1413,20 @@ async fn async_main() {
         .route("/api/audio/tts", post(routes::audio::synthesize_tts))
         // Return JSON 404 for unknown /api/* routes instead of SPA index.html
         .route("/api/{*rest}", any(api_not_found))
-        // Dynamic JSON compression: Brotli (Fastest) + Gzip (Fastest) for payloads > 1KB
+        // Dynamic JSON compression: Brotli (Fastest) + Gzip (Fastest) strictly for JSON `/api/*` payloads > 1KB.
+        // Binary media (`/api/media/{id}`) and pre-compressed static files bypass `CompressionLayer` (0% wasted CPU).
         .layer(
             CompressionLayer::new()
                 .br(true)
                 .gzip(true)
                 .quality(CompressionLevel::Fastest)
                 .compress_when(SizeAbove::new(1024)),
-        )
+        );
+
+    // Mount `/api/media/{id}` OUTSIDE `CompressionLayer` so images / 302 Cloudinary redirects are NEVER re-compressed.
+    let api_router = Router::new()
+        .route("/api/media/{id}", get(routes::v2::get_media))
+        .merge(api_router)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             maintenance_guard_middleware,

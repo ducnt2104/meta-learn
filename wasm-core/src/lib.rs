@@ -2277,26 +2277,26 @@ mod tests {
         assert_eq!(sections_meta["sections"].as_array().unwrap().len(), 4);
         assert_eq!(sections_meta["total_items"], summary.len());
 
-        // 2. Evolution Tier 1 -> 4 progression in MLC + MLD
+        // 2. Evolution Tier 1 -> 7 progression in MLC + MLD (MetaLearn v9.0)
         let u1: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 1, "mythic")).unwrap();
         assert_eq!(u1["can_upgrade"], true);
         assert_eq!(u1["next_tier"], 2);
-        assert_eq!(u1["cost_mlc"], 350);
-        assert_eq!(u1["cost_mld"], 2);
+        assert_eq!(u1["cost_mlc"], 800);
+        assert_eq!(u1["cost_mld"], 0);
 
         let u2: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 2, "mythic")).unwrap();
         assert_eq!(u2["next_tier"], 3);
-        assert_eq!(u2["cost_mlc"], 800);
-        assert_eq!(u2["cost_mld"], 5);
+        assert_eq!(u2["cost_mlc"], 2400);
+        assert_eq!(u2["cost_mld"], 10);
 
         let u3: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 3, "mythic")).unwrap();
         assert_eq!(u3["next_tier"], 4);
-        assert_eq!(u3["cost_mlc"], 1800);
-        assert_eq!(u3["cost_mld"], 12);
+        assert_eq!(u3["cost_mlc"], 6500);
+        assert_eq!(u3["cost_mld"], 35);
 
-        let u4: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 4, "mythic")).unwrap();
-        assert_eq!(u4["can_upgrade"], false);
-        assert_eq!(u4["max_tier"], 4);
+        let u7: serde_json::Value = serde_json::from_str(&shop_compute_upgrade_cost_json("vault_aurora_sovereign", 7, "mythic")).unwrap();
+        assert_eq!(u7["can_upgrade"], false);
+        assert_eq!(u7["max_tier"], 7);
 
         // 3. MLD Vault items present
         for vid in [

@@ -19,6 +19,7 @@ import {
   resolveTranscendentMotif,
   type TranscendentMotifId,
 } from './tierEvolutionEngine';
+import { vfxScheduler } from './vfxScheduler';
 import type { TierVisualSpec } from '@/types/v8';
 
 export type DeviceTier = 'low' | 'mid' | 'high';
@@ -795,8 +796,7 @@ class UnifiedCanvasEngine {
   private width = 0;
   private height = 0;
   private dpr = 1;
-  private rafId: number | null = null;
-  private lastTs = 0;
+  private unsubScheduler: (() => void) | null = null;
   private elapsedSec = 0;
   private paused = false;
   private boundListeners = false;
@@ -804,7 +804,6 @@ class UnifiedCanvasEngine {
   private lastPointerX = -9999;
   private lastPointerY = -9999;
   private lastTrailEmitMs = 0;
-  private lastRenderTs = 0;
   private fxCursor = 0;
   private rippleCursor = 0;
   private trailEngine: WasmCursorTrailEngineLike = new JsCursorTrailFallback(160);
@@ -1043,9 +1042,14 @@ class UnifiedCanvasEngine {
       this.clearCanvases();
       return;
     }
-    if (this.rafId === null) {
-      this.lastTs = performance.now();
-      this.rafId = requestAnimationFrame(this.tick);
+    const minIntervalMs = this.profile.isSmallTouch ? 31 : 14;
+    if (!this.unsubScheduler) {
+      this.unsubScheduler = vfxScheduler.subscribe('global-canvas-engine', this.tick, {
+        minIntervalMs,
+        priority: 1,
+      });
+    } else {
+      vfxScheduler.updateTaskOptions('global-canvas-engine', { minIntervalMs });
     }
   }
 
@@ -1059,9 +1063,9 @@ class UnifiedCanvasEngine {
   }
 
   private stopLoop(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+    if (this.unsubScheduler) {
+      this.unsubScheduler();
+      this.unsubScheduler = null;
     }
   }
 
@@ -1453,6 +1457,42 @@ class UnifiedCanvasEngine {
         ctx.arc(sx, sy, r, 0, Math.PI * 2);
         ctx.fill();
       }
+      if (vis.scene === 'transcendent_cosmos') {
+        // Signature SSS Transcendent Universe: luminous aurora arc + dual concentric orbital ellipses + zenith halo
+        const arcGrad = ctx.createLinearGradient(0, h * 0.15, w, h * 0.72);
+        arcGrad.addColorStop(0, 'transparent');
+        arcGrad.addColorStop(0.28, '#38BDF8');
+        arcGrad.addColorStop(0.55, '#A855F7');
+        arcGrad.addColorStop(0.82, '#FACC15');
+        arcGrad.addColorStop(1, 'transparent');
+        ctx.save();
+        ctx.globalAlpha = Math.min(MAX_BG_OPACITY, 0.34 * intensityScale);
+        ctx.strokeStyle = arcGrad;
+        ctx.lineWidth = Math.max(22, h * 0.05);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let x = -20; x <= w + 20; x += 36) {
+          const y = h * 0.3 + Math.sin(x * 0.0038 + t * 0.55) * 48 + Math.cos(x * 0.002 - t * 0.35) * 22;
+          if (x === -20) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        // Dual counter-tilted cosmic energy rings
+        ctx.translate(cx, cy);
+        ctx.rotate(t * 0.08);
+        ctx.globalAlpha = Math.min(MAX_BG_OPACITY, 0.4 * intensityScale);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#38BDF8';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, Math.min(w, h) * 0.34, Math.min(w, h) * 0.12, -0.25, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = '#FACC15';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, Math.min(w, h) * 0.24, Math.min(w, h) * 0.09, 0.32, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       if (vis.scene === 'ancient_starmap') {
         // Golden constellation lines
         ctx.strokeStyle = c1;
@@ -1766,29 +1806,19 @@ class UnifiedCanvasEngine {
     return anyActive;
   }
 
-  private tick = (ts: number): void => {
-    this.rafId = null;
-    if (!this.isEngineAllowed() || this.paused) return;
-
-    // Adaptive frame pacing: 60FPS on desktop, 30FPS on mobile touch devices
-    const minFrameMs = this.profile.isSmallTouch ? 31 : 14;
-    if (this.lastRenderTs > 0 && ts - this.lastRenderTs < minFrameMs) {
-      if (this.isBgActive() || this.hasLiveFx()) {
-        this.rafId = requestAnimationFrame(this.tick);
-      }
+  private tick = (dtSec: number): void => {
+    if (!this.isEngineAllowed() || this.paused) {
+      this.stopLoop();
       return;
     }
-    this.lastRenderTs = ts;
 
-    const dtSec = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
-    this.lastTs = ts;
     this.elapsedSec += dtSec;
 
     this.renderBackgroundLayer(dtSec);
     const hasFx = this.renderForegroundLayer(dtSec);
 
-    if (this.isBgActive() || hasFx) {
-      this.rafId = requestAnimationFrame(this.tick);
+    if (!this.isBgActive() && !hasFx) {
+      this.stopLoop();
     }
   };
 }

@@ -53,7 +53,6 @@ import {
   deleteAdminShopItem,
   getAdminBroadcasts,
   getAdminContentModeration,
-  getAdminEconomyHealth,
   getAdminUserSnapshots,
   getAdminUserWalletLedger,
   getModerationFilterConfig,
@@ -67,7 +66,6 @@ import {
   resolveModerationReport,
   restoreAdminUserSnapshot,
   revokeAdminUserSessions,
-  runAdminEconomyRebase,
   setMaintenanceMode,
   updateAdminShopItem,
   updateModerationFilterConfig,
@@ -77,8 +75,11 @@ import {
   createAdminEvent,
   deleteAdminEvent,
   flushAdminCacheV8,
+  getAdminEconomyHealth,
   getAdminTelemetryV6,
   listAdminEvents,
+  runAdminEconomyRebaseV9,
+  triggerAdminCleanupBase64,
   updateAdminEvent,
   type AdminCacheNamespaceV8,
   type AdminTelemetryV6Snapshot,
@@ -86,6 +87,14 @@ import {
   type ServerEventDoc,
   type ServerEventType,
 } from '@/lib/apiV6Admin';
+import type {
+  AdminEconomyHealthV9,
+  DualCurrencyDailyPoint,
+  EconomyBreakdownItem,
+  EconomyPolicyRecommendation,
+  EconomyWindowDays,
+  RebaseSimulationComparison,
+} from '@/types/v9';
 import {
   getAdminOnlineInspector,
   listAdminModerationRooms,
@@ -968,42 +977,562 @@ export const AdminRoomGovernancePanel: React.FC = () => {
 // =========================================================================
 // 2. ECONOMY HEALTH DASHBOARD & SUPER ADMIN REBASE PANEL
 // =========================================================================
+// 2A. ADMIN INFRASTRUCTURE HUD (5 REALTIME TELEMETRY CARDS + BASE64 CLEANUP)
+// =========================================================================
+
+export const AdminInfrastructureHud: React.FC<{
+  compact?: boolean;
+  externalTelemetry?: AdminTelemetryV6Snapshot | null;
+  onRefreshed?: (snap: AdminTelemetryV6Snapshot) => void;
+}> = ({ compact = false, externalTelemetry, onRefreshed }) => {
+  const toast = useToast();
+  const [snap, setSnap] = useState<AdminTelemetryV6Snapshot | null>(externalTelemetry ?? null);
+  const [loading, setLoading] = useState(!externalTelemetry);
+  const [cleaningBase64, setCleaningBase64] = useState(false);
+
+  useEffect(() => {
+    if (externalTelemetry) {
+      setSnap(externalTelemetry);
+      setLoading(false);
+    }
+  }, [externalTelemetry]);
+
+  const loadSelf = useCallback(async () => {
+    try {
+      const res = await getAdminTelemetryV6();
+      setSnap(res);
+      onRefreshed?.(res);
+    } catch {
+      // non-fatal; keep last snapshot
+    } finally {
+      setLoading(false);
+    }
+  }, [onRefreshed]);
+
+  useEffect(() => {
+    if (externalTelemetry) return;
+    void loadSelf();
+    const t = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadSelf();
+    }, 10_000);
+    return () => window.clearInterval(t);
+  }, [externalTelemetry, loadSelf]);
+
+  const handleCleanupBase64 = async () => {
+    if (cleaningBase64) return;
+    setCleaningBase64(true);
+    try {
+      const res = await triggerAdminCleanupBase64();
+      toast.success(
+        res.message ||
+          `Đã dọn dẹp ${res.cleaned_count ?? 0} ảnh base64 cũ (giải phóng ${(res.freed_mb ?? 0).toFixed(2)} MB)!`
+      );
+      await loadSelf();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Không thể dọn ảnh base64 lúc này.');
+    } finally {
+      setCleaningBase64(false);
+    }
+  };
+
+  const rssMb = snap?.rss_mb ?? null;
+  const memLimit =
+    typeof snap?.memory_limit_mb === 'number' && snap.memory_limit_mb >= 512
+      ? snap.memory_limit_mb
+      : 512;
+  const rssPct = rssMb !== null ? Math.min(100, Math.round((rssMb / memLimit) * 100)) : 0;
+  const rssTargetPct = Math.min(100, Math.round((220 / memLimit) * 100));
+  const rssTone =
+    rssMb !== null && rssMb > 380
+      ? 'bg-rose-500'
+      : rssMb !== null && rssMb > 220
+      ? 'bg-amber-500'
+      : 'bg-emerald-500';
+
+  const cacheHitRate = snap?.l1_cache_hit_rate_pct ?? null;
+  const cacheUsedMb =
+    snap?.l1_cache_bytes_used_mb ??
+    (typeof snap?.cache?.bytes_used === 'number'
+      ? Math.round((snap.cache.bytes_used / (1024 * 1024)) * 100) / 100
+      : 0);
+  const cacheCapMb =
+    snap?.l1_cache_bytes_cap_mb ??
+    (typeof snap?.cache?.bytes_cap === 'number' && snap.cache.bytes_cap > 0
+      ? Math.round((snap.cache.bytes_cap / (1024 * 1024)) * 100) / 100
+      : 56);
+
+  const dbStorageMb = snap?.mongodb_storage_mb ?? null;
+  const dbLimitMb = snap?.mongodb_limit_mb ?? 512;
+  const dbPct =
+    dbStorageMb !== null ? Math.min(100, Math.round((dbStorageMb / Math.max(1, dbLimitMb)) * 100)) : 0;
+  const dbTone =
+    dbStorageMb !== null && dbStorageMb > 400
+      ? 'bg-rose-500'
+      : dbStorageMb !== null && dbStorageMb > 250
+      ? 'bg-amber-500'
+      : 'bg-emerald-500';
+
+  const onlineCcu = snap?.online_users ?? Math.max(snap?.ws_connections ?? 0, snap?.sse_connections ?? 0);
+  const wsCcu = snap?.ws_connections ?? 0;
+  const examCcu = snap?.active_exam_takers ?? 0;
+  const pomoCcu = snap?.active_pomodoro_users ?? 0;
+
+  const cloud = snap?.cloudinary;
+  const cloudUsedMb = cloud?.used_mb ?? 0;
+  const cloudLimitGb = cloud?.limit_gb ?? 25;
+  const cloudMediaCount = cloud?.media_count ?? 0;
+  const legacyBase64Count = cloud?.base64_legacy_count ?? 0;
+  const legacyBase64Mb = cloud?.base64_legacy_mb ?? 0;
+
+  return (
+    <section className="card space-y-3 border-accent-500/25 bg-surface p-3.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Cpu className="h-4 w-4 text-accent-600" />
+          <h2 className="text-xs font-extrabold uppercase tracking-wide text-ink">
+            Giám sát Hạ tầng Thời gian thực (Infrastructure HUD)
+          </h2>
+        </div>
+        <div className="flex items-center gap-2">
+          {legacyBase64Count > 0 && (
+            <button
+              type="button"
+              disabled={cleaningBase64}
+              onClick={() => void handleCleanupBase64()}
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-700 hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-300"
+            >
+              {cleaningBase64 ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Trash2 className="h-3 w-3" />
+              )}
+              Dọn {legacyBase64Count} ảnh base64 cũ ({legacyBase64Mb.toFixed(1)} MB)
+            </button>
+          )}
+          {!externalTelemetry && (
+            <button
+              type="button"
+              onClick={() => void loadSelf()}
+              className="btn-ghost h-7 px-2 text-[11px]"
+              aria-label="Làm mới HUD hạ tầng"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className={`grid gap-2.5 ${compact ? 'grid-cols-2 lg:grid-cols-5' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-5'}`}>
+        {/* 1. RAM Máy chủ */}
+        <div className="rounded-xl border border-line bg-surface-muted/35 p-3">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-ink-muted">
+            <span className="font-semibold text-ink">RAM Máy chủ</span>
+            <span className="text-[10px] text-emerald-600 dark:text-emerald-400">&lt;220 MB</span>
+          </div>
+          <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+            {rssMb !== null ? rssMb.toFixed(1) : '—'} / {memLimit} MB
+          </p>
+          <div className="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+            <div className={`h-full rounded-full transition-all ${rssTone}`} style={{ width: `${Math.max(2, rssPct)}%` }} />
+            <span
+              aria-hidden="true"
+              title="Ngưỡng mục tiêu 220 MB"
+              style={{ left: `${rssTargetPct}%` }}
+              className="absolute inset-y-0 w-0.5 bg-ink/70"
+            />
+          </div>
+          <p className="mt-1 text-[10px] text-ink-muted">Sử dụng {rssPct}% · Mục tiêu &lt; 220 MB</p>
+        </div>
+
+        {/* 2. Tỷ lệ L1 Cache Hit */}
+        <div className="rounded-xl border border-line bg-surface-muted/35 p-3">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-ink-muted">
+            <span className="font-semibold text-ink">Tỷ lệ L1 Cache Hit</span>
+            <Database className="h-3.5 w-3.5 text-amber-500" />
+          </div>
+          <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+            {cacheHitRate !== null ? `${cacheHitRate.toFixed(1)}%` : '—'}
+          </p>
+          <p className="mt-2 font-mono text-[10.5px] tabular-nums text-ink-secondary">
+            {cacheUsedMb.toFixed(1)} / {cacheCapMb} MB
+          </p>
+          <p className="mt-0.5 text-[10px] text-ink-muted">Bộ đệm RAM siêu tốc</p>
+        </div>
+
+        {/* 3. Dung lượng Cơ sở dữ liệu */}
+        <div className="rounded-xl border border-line bg-surface-muted/35 p-3">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-ink-muted">
+            <span className="font-semibold text-ink">Dung lượng Cơ sở dữ liệu</span>
+            <span className="text-[10px] text-emerald-600 dark:text-emerald-400">&lt;250 MB</span>
+          </div>
+          <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+            {dbStorageMb !== null ? dbStorageMb.toFixed(1) : '—'} / {dbLimitMb} MB
+          </p>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+            <div className={`h-full rounded-full transition-all ${dbTone}`} style={{ width: `${Math.max(2, dbPct)}%` }} />
+          </div>
+          <p className="mt-1 text-[10px] text-ink-muted">
+            {typeof snap?.mongodb_data_mb === 'number'
+              ? `Dữ liệu ${snap.mongodb_data_mb.toFixed(1)} MB · Index ${(snap.mongodb_index_mb ?? 0).toFixed(1)} MB`
+              : 'Mục tiêu lưu trữ < 250 MB'}
+          </p>
+        </div>
+
+        {/* 4. Người online / Kết nối CCU */}
+        <div className="rounded-xl border border-line bg-surface-muted/35 p-3">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-ink-muted">
+            <span className="font-semibold text-ink">Người online / CCU</span>
+            <Radio className="h-3.5 w-3.5 text-emerald-500" />
+          </div>
+          <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+            {formatExactNumber(onlineCcu)}
+          </p>
+          <p className="mt-1.5 text-[10px] leading-snug text-ink-secondary">
+            <strong className="font-mono text-ink">{wsCcu}</strong> trực tuyến ·{' '}
+            <strong className="font-mono text-ink">{examCcu}</strong> đang thi ·{' '}
+            <strong className="font-mono text-ink">{pomoCcu}</strong> tập trung
+          </p>
+        </div>
+
+        {/* 5. Kho Media Đám mây */}
+        <div className="rounded-xl border border-line bg-surface-muted/35 p-3">
+          <div className="flex items-center justify-between gap-1 text-[11px] text-ink-muted">
+            <span className="font-semibold text-ink">Kho Media Đám mây</span>
+            <Globe className="h-3.5 w-3.5 text-sky-500" />
+          </div>
+          <p className="mt-1 font-mono text-sm font-extrabold tabular-nums text-ink">
+            {cloudUsedMb.toFixed(1)} MB / {cloudLimitGb} GB
+          </p>
+          <p className="mt-1.5 text-[10px] text-ink-secondary">
+            <strong className="font-mono text-ink">{formatExactNumber(cloudMediaCount)}</strong> tệp tối ưu CDN
+          </p>
+          <p className="mt-0.5 text-[10px] text-ink-muted">
+            {cloud?.configured ? 'Cloudinary sẵn sàng' : 'Chế độ lưu trữ dự phòng'}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+};
+
+// =========================================================================
+// 2. DUAL-CURRENCY ECONOMY HEALTH, SYMLOG CHART & POLICY ADVISOR (v9.0)
+// =========================================================================
+
+type EconomyChartCurrencyMode = 'mlc' | 'mld' | 'dual';
+type EconomyChartScaleMode = 'linear' | 'symlog';
+
+const DualCurrencyBarChartSvg: React.FC<{
+  series: DualCurrencyDailyPoint[];
+  currencyMode: EconomyChartCurrencyMode;
+  scaleMode: EconomyChartScaleMode;
+  isDark: boolean;
+}> = ({ series, currencyMode, scaleMode, isDark }) => {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  if (!series || series.length === 0) {
+    return (
+      <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-line bg-surface-muted/20 text-xs text-ink-muted">
+        Chưa có dữ liệu giao dịch trong khung thời gian này.
+      </div>
+    );
+  }
+
+  const transformVal = (v: number) => {
+    const safe = Math.max(0, Number.isFinite(v) ? v : 0);
+    return scaleMode === 'symlog' ? Math.log10(1 + safe) : safe;
+  };
+
+  const barsPerDay: Array<{ key: string; label: string; color: string; getVal: (p: DualCurrencyDailyPoint) => number }> =
+    currencyMode === 'mlc'
+      ? [
+          { key: 'faucet_mlc', label: 'Tạo ra MLC', color: '#10B981', getVal: (p) => p.faucet_mlc },
+          { key: 'sink_mlc', label: 'Tiêu hủy MLC', color: '#F43F5E', getVal: (p) => p.sink_mlc },
+        ]
+      : currencyMode === 'mld'
+      ? [
+          { key: 'faucet_mld', label: 'Tạo ra MLD', color: '#38BDF8', getVal: (p) => p.faucet_mld ?? p.mld_minted ?? 0 },
+          { key: 'sink_mld', label: 'Tiêu hủy MLD', color: '#A855F7', getVal: (p) => p.sink_mld ?? 0 },
+        ]
+      : [
+          { key: 'faucet_mlc', label: 'Tạo MLC', color: '#10B981', getVal: (p) => p.faucet_mlc },
+          { key: 'sink_mlc', label: 'Tiêu MLC', color: '#F43F5E', getVal: (p) => p.sink_mlc },
+          { key: 'faucet_mld', label: 'Tạo MLD', color: '#38BDF8', getVal: (p) => p.faucet_mld ?? p.mld_minted ?? 0 },
+          { key: 'sink_mld', label: 'Tiêu MLD', color: '#A855F7', getVal: (p) => p.sink_mld ?? 0 },
+        ];
+
+  const maxRaw = Math.max(
+    1,
+    ...series.flatMap((pt) => barsPerDay.map((b) => Math.max(0, b.getVal(pt))))
+  );
+  const maxScaled = Math.max(1e-6, transformVal(maxRaw));
+
+  // Outlier spike detection (flag days > 3.5x median or explicit server flag)
+  const mlcMagnitudes = series.map((p) => Math.max(p.faucet_mlc, p.sink_mlc)).sort((a, b) => a - b);
+  const medianMlcDay = mlcMagnitudes[Math.floor(mlcMagnitudes.length / 2)] || 0;
+  const mldMagnitudes = series
+    .map((p) => Math.max(p.faucet_mld ?? p.mld_minted ?? 0, p.sink_mld ?? 0))
+    .sort((a, b) => a - b);
+  const medianMldDay = mldMagnitudes[Math.floor(mldMagnitudes.length / 2)] || 0;
+
+  const isSpikePoint = (pt: DualCurrencyDailyPoint) => {
+    if (currencyMode !== 'mld' && (pt.is_outlier_mlc || (medianMlcDay > 0 && Math.max(pt.faucet_mlc, pt.sink_mlc) > medianMlcDay * 4))) {
+      return true;
+    }
+    if (currencyMode !== 'mlc' && (pt.is_outlier_mld || (medianMldDay > 0 && Math.max(pt.faucet_mld ?? pt.mld_minted ?? 0, pt.sink_mld ?? 0) > medianMldDay * 4))) {
+      return true;
+    }
+    return false;
+  };
+
+  const W = 760;
+  const H = 264;
+  const padL = 56;
+  const padR = 16;
+  const padT = 26;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const groupW = plotW / series.length;
+  const barGap = 2;
+  const innerGroupW = Math.max(10, groupW * 0.78);
+  const singleBarW = Math.max(3, (innerGroupW - barGap * (barsPerDay.length - 1)) / barsPerDay.length);
+
+  const gridTicks = [0, 0.25, 0.5, 0.75, 1];
+  const gridStroke = isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.10)';
+  const axisText = isDark ? '#94A3B8' : '#475569';
+  const hoveredPoint = hoveredIdx !== null ? series[hoveredIdx] : null;
+
+  return (
+    <div className="relative space-y-2">
+      {/* Legend + Hover Readout */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-3">
+          {barsPerDay.map((b) => (
+            <span key={b.key} className="inline-flex items-center gap-1.5 font-semibold text-ink-secondary">
+              <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: b.color }} />
+              {b.label}
+            </span>
+          ))}
+        </div>
+        {hoveredPoint && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface-muted/80 px-2.5 py-1 font-mono text-[10.5px] tabular-nums">
+            <strong className="text-ink">{hoveredPoint.date}</strong>
+            <span className="text-emerald-600 dark:text-emerald-400">
+              +{formatCompactNumber(hoveredPoint.faucet_mlc)} MLC
+            </span>
+            <span className="text-rose-600 dark:text-rose-400">
+              -{formatCompactNumber(hoveredPoint.sink_mlc)} MLC
+            </span>
+            <span className="text-sky-600 dark:text-cyan-400">
+              +{formatCompactNumber(hoveredPoint.faucet_mld ?? hoveredPoint.mld_minted ?? 0)} MLD
+            </span>
+            <span className="text-fuchsia-600 dark:text-fuchsia-400">
+              -{formatCompactNumber(hoveredPoint.sink_mld ?? 0)} MLD
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="w-full overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="h-64 w-full min-w-[560px] select-none"
+          role="img"
+          aria-label="Biểu đồ Faucet vs Sink Song tiền tệ"
+        >
+          {/* Horizontal gridlines + Y-axis labels */}
+          {gridTicks.map((t, i) => {
+            const y = padT + plotH * (1 - t);
+            const scaledVal = maxScaled * t;
+            const labelVal = scaleMode === 'symlog' ? Math.max(0, Math.pow(10, scaledVal) - 1) : scaledVal;
+            return (
+              <g key={i}>
+                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke={gridStroke} strokeDasharray="3 3" />
+                <text
+                  x={padL - 8}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  fill={axisText}
+                  fontSize="10"
+                  fontFamily="ui-monospace, SFMono-Regular, monospace"
+                >
+                  {formatCompactNumber(Math.round(labelVal))}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Grouped Day Columns */}
+          {series.map((pt, idx) => {
+            const gx = padL + idx * groupW + (groupW - innerGroupW) / 2;
+            const isHovered = hoveredIdx === idx;
+            const spike = isSpikePoint(pt);
+            let tallestY = padT + plotH;
+
+            const rects = barsPerDay.map((b, bIdx) => {
+              const raw = Math.max(0, b.getVal(pt));
+              const hRatio = raw > 0 ? Math.max(0.02, transformVal(raw) / maxScaled) : 0;
+              const barH = hRatio * plotH;
+              const bx = gx + bIdx * (singleBarW + barGap);
+              const by = padT + plotH - barH;
+              if (by < tallestY) tallestY = by;
+              return (
+                <rect
+                  key={b.key}
+                  x={bx}
+                  y={by}
+                  width={singleBarW}
+                  height={barH}
+                  rx={2}
+                  fill={b.color}
+                  fillOpacity={hoveredIdx === null || isHovered ? 0.92 : 0.45}
+                />
+              );
+            });
+
+            const showDateTick =
+              series.length <= 14 || idx === 0 || idx === series.length - 1 || idx % 3 === 0;
+            const shortDate = pt.date.length >= 10 ? pt.date.slice(5) : pt.date;
+
+            return (
+              <g
+                key={pt.date}
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                className="cursor-pointer"
+              >
+                <rect
+                  x={padL + idx * groupW}
+                  y={padT}
+                  width={groupW}
+                  height={plotH}
+                  fill={isHovered ? (isDark ? 'rgba(99,102,241,0.12)' : 'rgba(99,102,241,0.08)') : 'transparent'}
+                />
+                {rects}
+                {spike && (
+                  <g>
+                    <rect
+                      x={Math.max(padL, Math.min(W - padR - 58, gx + innerGroupW / 2 - 29))}
+                      y={Math.max(2, tallestY - 19)}
+                      width="58"
+                      height="15"
+                      rx="7"
+                      fill="#F59E0B"
+                    />
+                    <text
+                      x={Math.max(padL + 29, Math.min(W - padR - 29, gx + innerGroupW / 2))}
+                      y={Math.max(12.5, tallestY - 8.5)}
+                      textAnchor="middle"
+                      fill="#0F172A"
+                      fontSize="8.5"
+                      fontWeight="700"
+                    >
+                      ⚡ Đột biến
+                    </text>
+                  </g>
+                )}
+                {showDateTick && (
+                  <text
+                    x={gx + innerGroupW / 2}
+                    y={H - 12}
+                    textAnchor="middle"
+                    fill={axisText}
+                    fontSize="9.5"
+                    fontFamily="ui-monospace, SFMono-Regular, monospace"
+                  >
+                    {shortDate}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
+  );
+};
+
+const BreakdownDistributionCard: React.FC<{
+  title: string;
+  subtitle: string;
+  items: EconomyBreakdownItem[];
+  accentColor: string;
+}> = ({ title, subtitle, items, accentColor }) => (
+  <div className="card space-y-2.5 p-4">
+    <div>
+      <h3 className="text-xs font-bold text-ink">{title}</h3>
+      <p className="text-[11px] text-ink-muted">{subtitle}</p>
+    </div>
+    {!items || items.length === 0 ? (
+      <p className="py-4 text-center text-[11px] text-ink-muted">
+        Chưa ghi nhận phân bổ giao dịch trong khoảng thời gian chọn.
+      </p>
+    ) : (
+      <div className="space-y-2">
+        {items.slice(0, 6).map((item) => {
+          const pct = Math.max(0, Math.min(100, Math.round(item.share_mlc_pct || item.share_mld_pct || 0)));
+          return (
+            <div key={item.category} className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="truncate font-semibold text-ink">{item.label || item.category}</span>
+                <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-ink-secondary">
+                  {formatCompactNumber(item.mlc)} MLC
+                  {item.mld > 0 ? ` · ${formatCompactNumber(item.mld)} MLD` : ''} ({pct}%)
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{ width: `${Math.max(3, pct)}%`, backgroundColor: accentColor }}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    )}
+  </div>
+);
 
 export const AdminEconomyHealthPanel: React.FC = () => {
   const toast = useToast();
   const { isDark } = useTheme();
+  const [windowDays, setWindowDays] = useState<EconomyWindowDays>(14);
+  const [currencyMode, setCurrencyMode] = useState<EconomyChartCurrencyMode>('dual');
+  const [scaleMode, setScaleMode] = useState<EconomyChartScaleMode>('symlog');
   const [loading, setLoading] = useState(true);
-  const [health, setHealth] = useState<Awaited<ReturnType<typeof getAdminEconomyHealth>> | null>(null);
+  const [health, setHealth] = useState<AdminEconomyHealthV9 | null>(null);
 
   const [thresholdMlc, setThresholdMlc] = useState(50000);
   const [scaleRatio, setScaleRatio] = useState(0.01);
   const [hardCapMlc, setHardCapMlc] = useState(100000);
   const [rebaseReason, setRebaseReason] = useState('');
-  const [previewResult, setPreviewResult] = useState<{
-    affected_count: number;
-    total_removed_mlc: number;
-    preview: Array<{ user_id: string; before_mlc: number; after_mlc: number; delta_mlc: number }>;
-  } | null>(null);
+  const [previewResult, setPreviewResult] = useState<RebaseSimulationComparison | null>(null);
   const [runningRebase, setRunningRebase] = useState(false);
 
-  const loadHealth = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await getAdminEconomyHealth();
-      setHealth(res);
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : 'Không tải được dữ liệu sức khỏe kinh tế.',
-        { id: 'admin-economy-health-error' }
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [toast]);
+  const loadHealth = useCallback(
+    async (days: EconomyWindowDays = windowDays) => {
+      setLoading(true);
+      try {
+        const res = await getAdminEconomyHealth(days);
+        setHealth(res);
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : 'Không tải được dữ liệu sức khỏe kinh tế.',
+          { id: 'admin-economy-health-error' }
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [toast, windowDays]
+  );
 
   useEffect(() => {
-    void loadHealth();
-  }, [loadHealth]);
+    void loadHealth(windowDays);
+  }, [loadHealth, windowDays]);
 
   const handleRunRebase = async (dryRun: boolean) => {
     if (!rebaseReason.trim()) {
@@ -1012,7 +1541,7 @@ export const AdminEconomyHealthPanel: React.FC = () => {
     }
     setRunningRebase(true);
     try {
-      const res = await runAdminEconomyRebase({
+      const res = await runAdminEconomyRebaseV9({
         threshold_mlc: thresholdMlc,
         scale_ratio: scaleRatio,
         hard_cap_mlc: hardCapMlc > 0 ? hardCapMlc : null,
@@ -1021,10 +1550,16 @@ export const AdminEconomyHealthPanel: React.FC = () => {
       });
       setPreviewResult(res);
       if (dryRun) {
-        toast.info(`Mô phỏng: ${res.affected_count} tài khoản vượt ngưỡng, thu hồi ${formatExactNumber(res.total_removed_mlc)} MLC.`);
+        toast.info(
+          `Mô phỏng: ${res.affected_count} tài khoản vượt ngưỡng, thu hồi ${formatExactNumber(
+            res.total_removed_mlc
+          )} MLC.`
+        );
       } else {
-        toast.success(`Đã chuẩn hóa số dư cho ${res.affected_count} tài khoản kèm thông báo minh bạch!`);
-        void loadHealth();
+        toast.success(
+          `Đã chuẩn hóa số dư cho ${res.affected_count} tài khoản kèm thông báo minh bạch!`
+        );
+        void loadHealth(windowDays);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Không thể thực hiện tái cân bằng kinh tế.');
@@ -1033,86 +1568,335 @@ export const AdminEconomyHealthPanel: React.FC = () => {
     }
   };
 
+  const applyPolicyPresetToRebase = (rec: EconomyPolicyRecommendation) => {
+    const preset = rec.dry_run_preset;
+    if (preset?.threshold_mlc) setThresholdMlc(preset.threshold_mlc);
+    if (preset?.scale_ratio) setScaleRatio(preset.scale_ratio);
+    if (typeof preset?.hard_cap_mlc === 'number') setHardCapMlc(preset.hard_cap_mlc);
+    setRebaseReason(
+      preset?.reason_template || `Chuẩn hóa kinh tế theo khuyến nghị: ${rec.title}`
+    );
+    toast.info(`Đã nạp thông số "${rec.title}" vào khung Mô phỏng (Dry Run).`);
+  };
+
+  const healthScore = Math.max(0, Math.min(100, Math.round(health?.health_score ?? 75)));
+  const healthStatus = health?.health_status ?? (healthScore >= 75 ? 'healthy' : healthScore >= 45 ? 'inflation_warning' : 'critical_imbalance');
+  const healthStatusMeta =
+    healthStatus === 'healthy'
+      ? {
+          label: health?.health_label_vi || 'Khỏe mạnh',
+          cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+        }
+      : healthStatus === 'inflation_warning'
+      ? {
+          label: health?.health_label_vi || 'Cảnh báo lạm phát',
+          cls: 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300',
+        }
+      : {
+          label: health?.health_label_vi || 'Mất cân bằng nghiêm trọng',
+          cls: 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300',
+        };
+
+  const mlcBurnPct = Math.round(((health?.mlc_burn_ratio ?? health?.sink_to_faucet_ratio ?? 0) * 100));
+  const mldBurnPct = Math.round(((health?.mld_burn_ratio ?? 0) * 100));
+  const giniMlc = typeof health?.gini_mlc === 'number' ? health.gini_mlc : 0;
+  const top10MlcPct = typeof health?.top10_pct_share_mlc === 'number' ? health.top10_pct_share_mlc : 0;
+  const velocityMlc = typeof health?.velocity_mlc === 'number' ? health.velocity_mlc : 0;
+  const netInf7d = typeof health?.net_inflation_7d_pct === 'number' ? health.net_inflation_7d_pct : 0;
+  const netInf30d = typeof health?.net_inflation_30d_pct === 'number' ? health.net_inflation_30d_pct : 0;
+
+  const beforeSupply = previewResult?.before_total_supply_mlc ?? health?.total_mlc_supply ?? 0;
+  const afterSupply =
+    previewResult?.after_total_supply_mlc ??
+    Math.max(0, beforeSupply - (previewResult?.total_removed_mlc ?? 0));
+  const beforeGini = previewResult?.before_gini_mlc ?? giniMlc;
+  const afterGini =
+    previewResult?.after_gini_mlc ??
+    Math.max(0, Number((beforeGini * (beforeSupply > 0 ? afterSupply / beforeSupply : 1)).toFixed(3)));
+
   return (
     <div className="space-y-5 text-xs">
-      {/* KPI Cards */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Compact Infrastructure HUD Strip */}
+      <AdminInfrastructureHud compact />
+
+      {/* 5 Deep Economic KPI Cards */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="card p-4">
+          <div className="flex items-center justify-between gap-1">
+            <p className="text-ink-muted">Điểm Sức khỏe Kinh tế</p>
+            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${healthStatusMeta.cls}`}>
+              {healthStatusMeta.label}
+            </span>
+          </div>
+          <p className="mt-1 font-mono text-2xl font-extrabold tabular-nums text-ink">
+            {loading ? '...' : `${healthScore}/100`}
+          </p>
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
+            <div
+              className={`h-full rounded-full ${
+                healthStatus === 'healthy'
+                  ? 'bg-emerald-500'
+                  : healthStatus === 'inflation_warning'
+                  ? 'bg-amber-500'
+                  : 'bg-rose-500'
+              }`}
+              style={{ width: `${healthScore}%` }}
+            />
+          </div>
+        </div>
+
         <div className="card p-4">
           <p className="flex items-center gap-1.5 text-ink-muted">
-            <Coins className="h-4 w-4 text-amber-500" /> Tổng cung Xu Học tập (MLC)
+            <Coins className="h-4 w-4 text-amber-500" /> Tổng cung & Burn MLC
           </p>
           <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-ink">
             {loading ? '...' : formatCompactNumber(health?.total_mlc_supply ?? 0)}
           </p>
-          <p className="text-[11px] text-ink-muted">
-            {formatExactNumber(health?.total_mlc_supply ?? 0)} MLC ({health?.wallet_count ?? 0} ví)
+          <p className="mt-1 text-[11px] text-ink-secondary">
+            Burn Ratio: <strong className="font-mono text-emerald-600 dark:text-emerald-400">{mlcBurnPct}%</strong> ·{' '}
+            {health?.wallet_count ?? 0} ví
           </p>
         </div>
+
         <div className="card p-4">
           <p className="flex items-center gap-1.5 text-ink-muted">
-            <Gem className="h-4 w-4 text-sky-500" /> Tổng cung Kim Cương Tri Thức (MLD)
+            <Gem className="h-4 w-4 text-sky-500" /> Tổng cung & Burn MLD
           </p>
           <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-sky-600 dark:text-cyan-400">
             {loading ? '...' : formatExactNumber(health?.total_mld_supply ?? health?.total_mlg_supply ?? 0)}
           </p>
-          <p className="text-[11px] text-ink-muted">Tiền tệ thành tựu hiếm không cày lặp</p>
+          <p className="mt-1 text-[11px] text-ink-secondary">
+            Burn Ratio: <strong className="font-mono text-fuchsia-600 dark:text-fuchsia-400">{mldBurnPct}%</strong> · Thành tựu hiếm
+          </p>
         </div>
+
         <div className="card p-4">
           <p className="flex items-center gap-1.5 text-ink-muted">
-            <BarChart3 className="h-4 w-4 text-emerald-500" /> Tỷ lệ Tiêu hủy / Tạo mới (14 ngày)
+            <Scale className="h-4 w-4 text-indigo-500" /> Chỉ số Gini & Top 10%
           </p>
           <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-ink">
-            {Math.round((health?.sink_to_faucet_ratio ?? 0) * 100)}%
+            {giniMlc.toFixed(2)}
+            <span className="ml-1.5 text-xs font-semibold text-ink-muted">Gini</span>
           </p>
-          <p className="text-[11px] text-ink-muted">
-            +{formatCompactNumber(health?.total_faucet_14d ?? 0)} / -{formatCompactNumber(health?.total_sink_14d ?? 0)} MLC
+          <p className="mt-1 text-[11px] text-ink-secondary">
+            Top 10% giàu nhất nắm <strong className="font-mono text-amber-600">{top10MlcPct.toFixed(1)}%</strong>
           </p>
         </div>
+
         <div className="card p-4">
           <p className="flex items-center gap-1.5 text-ink-muted">
-            <AlertTriangle className="h-4 w-4 text-rose-500" /> Cảnh báo Dư bất thường
+            <Activity className="h-4 w-4 text-emerald-500" /> Vòng quay & Lạm phát ròng
           </p>
-          <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-rose-600">
-            {health?.anomaly_count ?? 0}
+          <p className="mt-1 font-mono text-xl font-extrabold tabular-nums text-ink">
+            {velocityMlc.toFixed(2)}x
           </p>
-          <p className="text-[11px] text-ink-muted">
-            Ngưỡng: &gt; {formatCompactNumber(health?.inflation_threshold_mlc ?? 50000)} MLC
+          <p className="mt-1 font-mono text-[11px] tabular-nums text-ink-secondary">
+            7d: <strong className={netInf7d > 10 ? 'text-rose-500' : 'text-emerald-600'}>{netInf7d >= 0 ? '+' : ''}{netInf7d.toFixed(1)}%</strong> · 30d:{' '}
+            <strong className={netInf30d > 25 ? 'text-rose-500' : 'text-emerald-600'}>{netInf30d >= 0 ? '+' : ''}{netInf30d.toFixed(1)}%</strong>
           </p>
         </div>
       </div>
 
-      {/* Faucet vs Sink 14-day Chart */}
+      {/* Dual-Currency Faucet vs Sink Interactive SVG Chart */}
       <section className="card space-y-3 p-5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-bold text-ink">Biểu đồ Tiền tạo ra (Faucet) vs Tiền tiêu đi (Sink) — 14 ngày</h2>
-            <p className="text-[11px] text-ink-muted">Theo dõi cân bằng cung cầu Xu Học tập theo ngày thực tế</p>
+            <h2 className="text-sm font-bold text-ink">
+              Biểu đồ Faucet vs Sink Song tiền tệ ({windowDays} ngày)
+            </h2>
+            <p className="text-[11px] text-ink-muted">
+              Theo dõi cân bằng cung cầu MLC & MLD; dùng thang Logarit (Symlog) để ngày đột biến không đè bẹp ngày thường
+            </p>
           </div>
-          <button type="button" onClick={() => void loadHealth()} className="btn-secondary h-8 px-2.5 text-xs">
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Currency Mode Toggle */}
+            <div className="inline-flex rounded-xl border border-line bg-surface-muted/60 p-0.5 text-[11px] font-bold">
+              {(
+                [
+                  { id: 'mlc', label: 'MLC (Xu)' },
+                  { id: 'mld', label: 'MLD (Kim Cương)' },
+                  { id: 'dual', label: 'Song song' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setCurrencyMode(opt.id)}
+                  className={`rounded-lg px-2.5 py-1 transition-colors ${
+                    currencyMode === opt.id
+                      ? 'bg-accent-600 text-white shadow-sm'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Window Days Selector */}
+            <div className="inline-flex rounded-xl border border-line bg-surface-muted/60 p-0.5 font-mono text-[11px] font-bold">
+              {([7, 14, 30] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setWindowDays(d)}
+                  className={`rounded-lg px-2 py-1 transition-colors ${
+                    windowDays === d
+                      ? 'bg-accent-600 text-white shadow-sm'
+                      : 'text-ink-secondary hover:text-ink'
+                  }`}
+                >
+                  {d}d
+                </button>
+              ))}
+            </div>
+
+            {/* Scale Mode Toggle */}
+            <div className="inline-flex rounded-xl border border-line bg-surface-muted/60 p-0.5 text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => setScaleMode('linear')}
+                className={`rounded-lg px-2 py-1 transition-colors ${
+                  scaleMode === 'linear'
+                    ? 'bg-accent-600 text-white shadow-sm'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                Tuyến tính
+              </button>
+              <button
+                type="button"
+                onClick={() => setScaleMode('symlog')}
+                className={`rounded-lg px-2 py-1 transition-colors ${
+                  scaleMode === 'symlog'
+                    ? 'bg-accent-600 text-white shadow-sm'
+                    : 'text-ink-secondary hover:text-ink'
+                }`}
+              >
+                Logarit (Symlog)
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void loadHealth(windowDays)}
+              className="btn-secondary h-8 px-2.5 text-xs"
+              aria-label="Làm mới biểu đồ kinh tế"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
-        <div
-          className="h-64 w-full"
-          dangerouslySetInnerHTML={{
-            __html: getWasmSync().analytics_grouped_bar_svg_wasm(
-              JSON.stringify(health?.daily_series || []),
-              JSON.stringify([
-                { key: 'faucet_mlc', name: 'Tiền tạo ra (MLC)', color: '#10B981' },
-                { key: 'sink_mlc', name: 'Tiền tiêu đi (MLC)', color: '#F43F5E' },
-              ]),
-              720,
-              256,
-              isDark
-            ),
-          }}
+
+        <DualCurrencyBarChartSvg
+          series={health?.daily_series || []}
+          currencyMode={currencyMode}
+          scaleMode={scaleMode}
+          isDark={isDark}
         />
       </section>
 
-      {/* Top Accounts + Rebase Tool */}
+      {/* Faucet & Sink Breakdown Bars */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <BreakdownDistributionCard
+          title="Cơ cấu Nguồn tạo tiền (Faucet Breakdown)"
+          subtitle="Tỷ trọng tạo MLC & MLD từ điểm danh, bài thi, nhiệm vụ và học tập"
+          items={health?.faucet_breakdown || []}
+          accentColor="#10B981"
+        />
+        <BreakdownDistributionCard
+          title="Cơ cấu Nguồn tiêu hủy (Sink Breakdown)"
+          subtitle="Tỷ trọng tiêu MLC & MLD vào Cửa hàng, Nâng bậc, Đột phá thú cưng & mở Slot"
+          items={health?.sink_breakdown || []}
+          accentColor="#F43F5E"
+        />
+      </div>
+
+      {/* Actionable Policy Advisor Box */}
+      <section className="card space-y-3 border-amber-500/35 bg-amber-500/[0.03] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-amber-500" />
+            <h3 className="text-sm font-bold text-ink">
+              Đề xuất Hướng đi Tự động (Actionable Policy Advisor)
+            </h3>
+          </div>
+          <span className="text-[11px] text-ink-muted">
+            Phân tích tự động dựa trên dữ liệu thực tế {windowDays} ngày
+          </span>
+        </div>
+
+        {!health?.policy_recommendations || health.policy_recommendations.length === 0 ? (
+          <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+            Kinh tế song tiền tệ hiện đang cân bằng ổn định — chưa cần can thiệp khẩn cấp.
+          </p>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2">
+            {health.policy_recommendations.map((rec) => {
+              const sevCls =
+                rec.severity === 'critical'
+                  ? 'border-rose-500/45 bg-rose-500/[0.06]'
+                  : rec.severity === 'warning'
+                  ? 'border-amber-500/45 bg-amber-500/[0.06]'
+                  : 'border-sky-500/35 bg-sky-500/[0.05]';
+              const badgeCls =
+                rec.severity === 'critical'
+                  ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300'
+                  : rec.severity === 'warning'
+                  ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                  : 'bg-sky-500/20 text-sky-700 dark:text-cyan-300';
+              const sevLabel =
+                rec.severity === 'critical'
+                  ? 'Nghiêm trọng'
+                  : rec.severity === 'warning'
+                  ? 'Cảnh báo'
+                  : 'Đề xuất tối ưu';
+
+              return (
+                <div key={rec.id} className={`flex flex-col justify-between gap-2.5 rounded-2xl border p-3.5 ${sevCls}`}>
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${badgeCls}`}>
+                        {sevLabel}
+                      </span>
+                    </div>
+                    <h4 className="text-xs font-extrabold text-ink">{rec.title}</h4>
+                    <p className="text-[11px] leading-relaxed text-ink-secondary">{rec.evidence}</p>
+                    {Array.isArray(rec.suggested_actions) && rec.suggested_actions.length > 0 && (
+                      <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-ink-muted">
+                        {rec.suggested_actions.map((act, i) => (
+                          <li key={i}>{act}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => applyPolicyPresetToRebase(rec)}
+                      className="btn-secondary min-h-[34px] w-full text-[11px] font-bold"
+                    >
+                      <Scale className="h-3.5 w-3.5 text-amber-500" />
+                      Nạp vào Mô phỏng (Dry Run)
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Top Accounts + Rebase Simulation Tool (with Before vs After Comparison Table) */}
       <div className="grid gap-4 lg:grid-cols-12">
         <section className="card space-y-3 p-4 lg:col-span-7">
-          <h3 className="text-sm font-bold text-ink">Top tài khoản giàu nhất & Cảnh báo lạm phát</h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-ink">Top tài khoản giàu nhất & Cảnh báo lạm phát</h3>
+            <span className="rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-600">
+              {health?.anomaly_count ?? 0} bất thường (&gt;{formatCompactNumber(health?.inflation_threshold_mlc ?? 50000)})
+            </span>
+          </div>
           {/* Mobile Cards (< 768px) */}
           <div className="space-y-2 md:hidden">
             {(health?.top_accounts || []).map((acc) => (
@@ -1226,7 +2010,7 @@ export const AdminEconomyHealthPanel: React.FC = () => {
             <label className="label">Lý do công khai gửi tới người dùng</label>
             <input
               className="input text-xs"
-              placeholder="VD: Chuẩn hóa kinh tế v3.0 theo mốc 100 MLC/bài thi"
+              placeholder="VD: Chuẩn hóa kinh tế v9.0 theo mốc cân bằng MLC/MLD"
               value={rebaseReason}
               onChange={(e) => setRebaseReason(e.target.value)}
             />
@@ -1250,15 +2034,46 @@ export const AdminEconomyHealthPanel: React.FC = () => {
             </button>
           </div>
           {previewResult && (
-            <div className="rounded-xl border border-amber-300/70 bg-amber-50/60 p-3 text-[11px] dark:border-amber-800/60 dark:bg-amber-950/30">
+            <div className="space-y-2.5 rounded-xl border border-amber-300/70 bg-amber-50/60 p-3 text-[11px] dark:border-amber-800/60 dark:bg-amber-950/30">
               <p className="font-bold text-ink">
-                Ảnh hưởng: {previewResult.affected_count} tài khoản · Thu hồi {formatExactNumber(previewResult.total_removed_mlc)} MLC
+                Mô phỏng tác động: {previewResult.affected_count} tài khoản · Thu hồi{' '}
+                {formatExactNumber(previewResult.total_removed_mlc)} MLC
               </p>
-              {previewResult.preview.slice(0, 4).map((p) => (
-                <p key={p.user_id} className="mt-0.5 font-mono text-ink-secondary">
-                  {formatExactNumber(p.before_mlc)} → {formatExactNumber(p.after_mlc)} MLC
-                </p>
-              ))}
+
+              {/* Before vs After Comparison Table */}
+              <table className="w-full overflow-hidden rounded-lg border border-line/70 bg-surface text-left text-[10.5px]">
+                <thead className="border-b border-line bg-surface-muted/60 text-ink-muted">
+                  <tr>
+                    <th className="px-2 py-1">Chỉ số</th>
+                    <th className="px-2 py-1 text-right">Trước</th>
+                    <th className="px-2 py-1 text-right">Sau</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line font-mono tabular-nums">
+                  <tr>
+                    <td className="px-2 py-1 font-sans font-semibold text-ink">Tổng cung MLC</td>
+                    <td className="px-2 py-1 text-right text-ink-secondary">{formatCompactNumber(beforeSupply)}</td>
+                    <td className="px-2 py-1 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                      {formatCompactNumber(afterSupply)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="px-2 py-1 font-sans font-semibold text-ink">Chỉ số Gini</td>
+                    <td className="px-2 py-1 text-right text-ink-secondary">{beforeGini.toFixed(3)}</td>
+                    <td className="px-2 py-1 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                      {afterGini.toFixed(3)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <div className="space-y-0.5">
+                {previewResult.preview.slice(0, 4).map((p) => (
+                  <p key={p.user_id} className="font-mono text-ink-secondary">
+                    {formatExactNumber(p.before_mlc)} → {formatExactNumber(p.after_mlc)} MLC
+                  </p>
+                ))}
+              </div>
             </div>
           )}
         </section>
@@ -1536,10 +2351,10 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
   };
 
   const rssMb = telemetry?.rss_mb ?? null;
-  const memLimit = telemetry?.memory_limit_mb || 256;
+  const memLimit = telemetry?.memory_limit_mb && telemetry.memory_limit_mb >= 512 ? telemetry.memory_limit_mb : 512;
   const rssPct = rssMb !== null ? Math.min(100, Math.round((rssMb / memLimit) * 100)) : 0;
   const rssSla: SlaLevel =
-    rssMb === null ? 'idle' : rssMb > 205 ? 'bad' : rssMb >= 160 ? 'warn' : 'good';
+    rssMb === null ? 'idle' : rssMb > 380 ? 'bad' : rssMb > 220 ? 'warn' : 'good';
   const rssTone =
     rssSla === 'bad' ? 'bg-rose-500' : rssSla === 'warn' ? 'bg-amber-500' : 'bg-emerald-500';
 
@@ -1737,7 +2552,7 @@ export const AdminLiveTelemetryPanel: React.FC = () => {
                       rssSla
                     )}`}
                   >
-                    {slaLabelVi(rssSla)} · &lt;160 MB
+                    {slaLabelVi(rssSla)} · &lt;220 MB
                   </span>
                 </div>
                 <span className="font-mono font-bold tabular-nums text-ink">

@@ -3,15 +3,23 @@ import {
   BellRing,
   Coins,
   Flame,
+  Gem,
   ShieldCheck,
   Sparkles,
   TrendingUp,
   Utensils,
 } from 'lucide-react';
-import { PETS_CATALOG, getPetById, resolvePetEvolutionStage } from '@/catalog';
+import { PETS_CATALOG, getPetById, resolvePetEvolutionStage, subscribeCatalogHydration } from '@/catalog';
+import {
+  FALLBACK_STUDY_PET,
+  safeResolvePetSpec,
+} from '@/catalog/safeItemMapper';
+import {
+  PET_BREAKTHROUGH_COSTS,
+  V9_PETS_CATALOG,
+} from '@/catalog/v9CuratedCatalog';
 import {
   getCachedPhase2ExpansionItems,
-  getCachedPhase2ItemById,
   isPhase2ItemId,
   subscribePhase2Expansion,
 } from '@/catalog/phase2ExpansionLoader';
@@ -22,9 +30,11 @@ import { useToast } from '@/contexts/ToastContext';
 import { useAudioOptional } from '@/contexts/AudioContext';
 import { StudyPetRenderer, resolvePetOrPhase2, type PetMood } from '@/effects/StudyPetRenderer';
 import { api, getAuthToken } from '@/lib/api';
-import { formatCompactNumber, formatExactNumber } from '@/lib/format';
+import { formatCompactNumber, formatExactNumber, formatNumber } from '@/lib/format';
 import { shopComputePetBuffsWasm } from '@/lib/wasm';
+import { subscribeWasmMainReady } from '@/lib/wasmRuntime';
 import type { PublicProfilePetBuffs, StudyPetState } from '@/types';
+import type { PetBreakthroughResponse } from '@/types/v9';
 
 const PET_LOCAL_KEY = 'metalearn_study_pet_v3';
 const FEED_COST_MLC = 20;
@@ -39,44 +49,106 @@ export interface PetBuffs {
 
 const STAGE_TO_XP: Record<number, number> = { 1: 0, 2: 200, 3: 600, 4: 1500 };
 
+function getMergedPetsCatalog() {
+  const map = new Map<string, (typeof V9_PETS_CATALOG)[number]>();
+  for (const p of V9_PETS_CATALOG) {
+    if (p?.id) map.set(p.id, p);
+  }
+  if (Array.isArray(PETS_CATALOG)) {
+    for (const p of PETS_CATALOG) {
+      if (p?.id && !map.has(p.id)) map.set(p.id, p);
+    }
+  }
+  return Array.from(map.values());
+}
+
 export function computePetBuffs(
   petId?: string | null,
   xp = 0,
-  options?: { stageOverride?: number; rarityOverride?: Rarity | 'unique' }
+  options?: { stageOverride?: number; rarityOverride?: Rarity | 'unique'; breakthroughRank?: number }
 ): PetBuffs {
-  const resolvedId = (petId || '').trim() || PETS_CATALOG[0].id;
+  const safePet = safeResolvePetSpec(petId, getMergedPetsCatalog(), FALLBACK_STUDY_PET);
+  const resolvedId = safePet.id;
   const effectiveXp =
     typeof options?.stageOverride === 'number' && Number.isFinite(options.stageOverride)
       ? STAGE_TO_XP[Math.max(1, Math.min(4, Math.floor(options.stageOverride)))] ?? xp
       : xp;
-  const res = shopComputePetBuffsWasm(resolvedId, effectiveXp);
+  const btRank = Math.max(1, Math.min(5, Math.floor(options?.breakthroughRank ?? 1)));
+  const btSpec = btRank > 1 ? PET_BREAKTHROUGH_COSTS[btRank - 1] : undefined;
+  const btMlcBonus = btSpec?.bonusMlcPct ?? 0;
+  const btExpBonus = btSpec?.bonusExpPct ?? 0;
+
+  let res: { mlc_bonus_pct: number; exp_bonus_pct: number; streak_shield: boolean; wrong_review_reminder: boolean; stage: number };
+  try {
+    res = shopComputePetBuffsWasm(resolvedId, effectiveXp);
+  } catch {
+    const st = effectiveXp >= 1200 ? 4 : effectiveXp >= 500 ? 3 : effectiveXp >= 150 ? 2 : 1;
+    res = {
+      mlc_bonus_pct: st * 2,
+      exp_bonus_pct: st * 3,
+      streak_shield: false,
+      wrong_review_reminder: st >= 2,
+      stage: st,
+    };
+  }
   if (!options?.rarityOverride) {
     return {
-      mlcBonusPct: res.mlc_bonus_pct,
-      expBonusPct: res.exp_bonus_pct,
-      streakShield: res.streak_shield,
+      mlcBonusPct: res.mlc_bonus_pct + btMlcBonus,
+      expBonusPct: res.exp_bonus_pct + btExpBonus,
+      streakShield: res.streak_shield || btRank >= 4,
       wrongReviewReminder: res.wrong_review_reminder,
     };
   }
   const st = res.stage;
   const r = options.rarityOverride;
-  if (r === 'mythic' || r === 'unique') {
-    return { mlcBonusPct: 10 + st * 6, expBonusPct: 15 + st * 8, streakShield: true, wrongReviewReminder: res.wrong_review_reminder };
+  if (r === 'supreme' || r === 'limited' || r === 'mythic' || r === 'unique') {
+    return {
+      mlcBonusPct: 10 + st * 6 + btMlcBonus,
+      expBonusPct: 15 + st * 8 + btExpBonus,
+      streakShield: true,
+      wrongReviewReminder: res.wrong_review_reminder,
+    };
   }
   if (r === 'legendary') {
-    return { mlcBonusPct: 6 + st * 5, expBonusPct: 10 + st * 6, streakShield: st >= 2, wrongReviewReminder: res.wrong_review_reminder };
+    return {
+      mlcBonusPct: 6 + st * 5 + btMlcBonus,
+      expBonusPct: 10 + st * 6 + btExpBonus,
+      streakShield: st >= 2 || btRank >= 3,
+      wrongReviewReminder: res.wrong_review_reminder,
+    };
   }
   if (r === 'epic') {
-    return { mlcBonusPct: 4 + st * 4, expBonusPct: 6 + st * 5, streakShield: st >= 4, wrongReviewReminder: res.wrong_review_reminder };
+    return {
+      mlcBonusPct: 4 + st * 4 + btMlcBonus,
+      expBonusPct: 6 + st * 5 + btExpBonus,
+      streakShield: st >= 4 || btRank >= 4,
+      wrongReviewReminder: res.wrong_review_reminder,
+    };
   }
   if (r === 'rare') {
-    return { mlcBonusPct: 2 + st * 3, expBonusPct: 4 + st * 4, streakShield: false, wrongReviewReminder: res.wrong_review_reminder };
+    return {
+      mlcBonusPct: 2 + st * 3 + btMlcBonus,
+      expBonusPct: 4 + st * 4 + btExpBonus,
+      streakShield: btRank >= 4,
+      wrongReviewReminder: res.wrong_review_reminder,
+    };
   }
-  return { mlcBonusPct: st * 2, expBonusPct: st * 3, streakShield: false, wrongReviewReminder: res.wrong_review_reminder };
+  return {
+    mlcBonusPct: st * 2 + btMlcBonus,
+    expBonusPct: st * 3 + btExpBonus,
+    streakShield: btRank >= 5,
+    wrongReviewReminder: res.wrong_review_reminder,
+  };
 }
 
 function isRecognizedPetId(id?: string | null): id is string {
-  return Boolean(id && (getPetById(id) || isPhase2ItemId(id)));
+  if (!id || typeof id !== 'string' || !id.trim()) return false;
+  const clean = id.trim();
+  return Boolean(
+    getPetById(clean) ||
+      V9_PETS_CATALOG.some((p) => p.id.toLowerCase() === clean.toLowerCase()) ||
+      isPhase2ItemId(clean)
+  );
 }
 
 interface LocalPetRecord {
@@ -136,35 +208,85 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
   externalBuffs,
   externalStreak,
 }) => {
-  const { wallet, isOwned, equipV3Slot, refreshWallet } = useEconomy();
+  const { wallet, isOwned, equipV3Slot, refreshWallet, getItemTier } = useEconomy();
   const { effectiveReducedMotion } = useTheme();
   const toast = useToast();
   const audio = useAudioOptional();
   const [, setExpansionRev] = useState(0);
 
-  useEffect(() => subscribePhase2Expansion(() => setExpansionRev((r) => r + 1)), []);
+  useEffect(() => {
+    const unsubP2 = subscribePhase2Expansion(() => setExpansionRev((r) => r + 1));
+    const unsubWasm = subscribeWasmMainReady(() => setExpansionRev((r) => r + 1));
+    const unsubCat = subscribeCatalogHydration(() => setExpansionRev((r) => r + 1));
+    return () => {
+      unsubP2();
+      unsubWasm();
+      unsubCat();
+    };
+  }, []);
 
-  const selfPetId = isRecognizedPetId(wallet.equipped.pet_id)
+  const mergedPetsCatalog = useMemo(() => getMergedPetsCatalog(), []);
+  const defaultSafePet = useMemo(
+    () => safeResolvePetSpec(null, mergedPetsCatalog, FALLBACK_STUDY_PET),
+    [mergedPetsCatalog]
+  );
+
+  const selfPetId = isRecognizedPetId(wallet.equipped?.pet_id)
     ? wallet.equipped.pet_id
     : isRecognizedPetId(externalPetId)
     ? externalPetId
     : isRecognizedPetId(externalPetState?.pet_id)
     ? externalPetState.pet_id
-    : PETS_CATALOG[0].id;
+    : defaultSafePet.id;
 
   const equippedPetId = readOnly
     ? isRecognizedPetId(externalPetId)
       ? externalPetId
       : isRecognizedPetId(externalPetState?.pet_id)
       ? externalPetState.pet_id
-      : PETS_CATALOG[0].id
+      : defaultSafePet.id
     : selfPetId;
 
   const [localPet, setLocalPet] = useState<LocalPetRecord>(() => loadLocalPet(selfPetId));
   const [mood, setMood] = useState<PetMood>('happy');
   const [feeding, setFeeding] = useState(false);
+  const [breakingThrough, setBreakingThrough] = useState(false);
+  const [breakthroughRanks, setBreakthroughRanks] = useState<Record<string, number>>({});
 
-  const activePet = resolvePetOrPhase2(equippedPetId);
+  const activePet = useMemo(() => {
+    try {
+      if (isPhase2ItemId(equippedPetId)) {
+        const p2 = resolvePetOrPhase2(equippedPetId);
+        if (p2?.id && p2.config?.stages?.length === 4) return p2;
+      }
+    } catch {
+      // fall through to safe resolver
+    }
+    return safeResolvePetSpec(equippedPetId, mergedPetsCatalog, FALLBACK_STUDY_PET);
+  }, [equippedPetId, mergedPetsCatalog]);
+
+  const externalRecord = externalPetState as
+    | (Partial<StudyPetState> & { custom_name?: string; breakthrough_rank?: number })
+    | null
+    | undefined;
+
+  const walletPetRank = !readOnly
+    ? Math.max(
+        1,
+        Math.min(
+          5,
+          breakthroughRanks[activePet.id] ??
+            wallet.cosmetic_tiers?.[`pet_bt:${activePet.id}`] ??
+            getItemTier(activePet.id) ??
+            1
+        )
+      )
+    : Math.max(1, Math.min(5, externalRecord?.breakthrough_rank ?? 1));
+
+  const breakthroughRank = Math.max(1, Math.min(5, walletPetRank));
+  const nextBreakthrough = PET_BREAKTHROUGH_COSTS[breakthroughRank] ?? null;
+  const currentBreakthroughBonus =
+    breakthroughRank > 1 ? PET_BREAKTHROUGH_COSTS[breakthroughRank - 1] : null;
   const activeStreak = readOnly
     ? externalStreak ?? 0
     : wallet.daily_streak || externalStreak || 0;
@@ -210,8 +332,10 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
           typeof externalPetState?.stage === 'number' && externalPetState.stage >= 1
             ? Math.max(stageInfo.stage, externalPetState.stage)
             : stageInfo.stage,
+        rarityOverride: activePet.rarity,
+        breakthroughRank,
       }),
-    [activePet.id, totalXp, externalPetState?.stage, stageInfo.stage]
+    [activePet.id, activePet.rarity, totalXp, externalPetState?.stage, stageInfo.stage, breakthroughRank]
   );
 
   // Honor authoritative server pet_buffs when loaded for BOTH self and visitors
@@ -263,15 +387,61 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
   }, [activeStreak]);
 
   const ownedPets = useMemo(() => {
-    const legacy = PETS_CATALOG.filter((p) => p.price === 0 || isOwned(p.id)).map((p) => ({
-      id: p.id,
-      name: p.name,
-    }));
+    const map = new Map<string, { id: string; name: string }>();
+    for (const p of mergedPetsCatalog) {
+      if (p?.id && (p.price === 0 || isOwned(p.id))) {
+        map.set(p.id, { id: p.id, name: p.name });
+      }
+    }
     const p2Owned = getCachedPhase2ExpansionItems()
-      .filter((it) => it.category === 'pets' && (it.price === 0 || isOwned(it.id)))
+      .filter((it) => it?.id && it.category === 'pets' && (it.price === 0 || isOwned(it.id)))
       .map((it) => ({ id: it.id, name: it.name }));
-    return [...legacy, ...p2Owned];
-  }, [isOwned]);
+    for (const p of p2Owned) {
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return Array.from(map.values());
+  }, [mergedPetsCatalog, isOwned]);
+
+  const handleBreakthrough = async () => {
+    if (readOnly || breakingThrough || !nextBreakthrough) return;
+    if (!getAuthToken()) {
+      toast.info('Vui lòng đăng nhập để Đột phá Linh Thú bằng MLD.');
+      return;
+    }
+    const userMld = wallet.mld_balance ?? wallet.mlg_balance ?? 0;
+    if (wallet.balance < nextBreakthrough.mlc) {
+      toast.error(`Cần ${formatNumber(nextBreakthrough.mlc)} MLC để thực hiện ${nextBreakthrough.label}.`);
+      return;
+    }
+    if (userMld < nextBreakthrough.mld) {
+      toast.error(`Cần ${formatNumber(nextBreakthrough.mld)} MLD để thực hiện ${nextBreakthrough.label}.`);
+      return;
+    }
+    setBreakingThrough(true);
+    try {
+      const res = await api.post<PetBreakthroughResponse>('/api/economy/pet/breakthrough', {
+        pet_id: activePet.id,
+        target_rank: nextBreakthrough.toRank,
+      });
+      const nextRank = Math.max(breakthroughRank + 1, res?.breakthrough_rank ?? nextBreakthrough.toRank);
+      setBreakthroughRanks((prev) => ({ ...prev, [activePet.id]: Math.min(5, nextRank) }));
+      await refreshWallet();
+      setMood('celebrating');
+      audio?.playSfx('levelup');
+      toast.success(
+        `${activePet.name} đã Đột phá Cấp ${nextRank}! (+${nextBreakthrough.bonusMlcPct}% MLC · +${nextBreakthrough.bonusExpPct}% EXP)`
+      );
+      window.setTimeout(() => setMood('happy'), 2600);
+    } catch (err) {
+      toast.error(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể Đột phá Linh Thú lúc này. Vui lòng thử lại sau.'
+      );
+    } finally {
+      setBreakingThrough(false);
+    }
+  };
 
   const handleFeed = async () => {
     if (readOnly || feeding) return;
@@ -315,7 +485,7 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
     if (readOnly) return;
     if (!equipV3Slot('pet_id', nextPetId)) return;
     audio?.playSfx('click');
-    const chosenName = resolvePetOrPhase2(nextPetId).name;
+    const chosenName = safeResolvePetSpec(nextPetId, mergedPetsCatalog, FALLBACK_STUDY_PET).name;
     if (getAuthToken()) {
       try {
         await api.put('/api/economy/pet', { pet_id: nextPetId });
@@ -331,13 +501,26 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
     toast.success(`Đã chọn ${chosenName} đồng hành!`);
   };
 
-  const externalRecord = externalPetState as
-    | (Partial<StudyPetState> & { custom_name?: string })
-    | null
-    | undefined;
   const displayName =
     (readOnly ? externalRecord?.custom_name || externalRecord?.name : localPet.customName)?.trim() ||
     activePet.name;
+
+  if (!activePet?.id) {
+    return (
+      <div className={`card flex flex-col items-center justify-center gap-2 p-6 text-center ${className}`}>
+        <Sparkles className="h-6 w-6 text-ink-muted" />
+        <p className="text-sm font-semibold text-ink">Chưa có Linh Thú đồng hành</p>
+        <p className="text-xs text-ink-muted">
+          Hãy ghé Kho thú cưng để chọn người bạn đồng hành miễn phí đầu tiên của bạn.
+        </p>
+        {onOpenPetShop && (
+          <button type="button" onClick={onOpenPetShop} className="btn-accent mt-1 text-xs">
+            Mở Kho thú cưng
+          </button>
+        )}
+      </div>
+    );
+  }
 
   if (variant === 'compact') {
     return (
@@ -348,6 +531,7 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
           mood={mood}
           size={52}
           reduceMotion={effectiveReducedMotion}
+          breakthroughRank={breakthroughRank}
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -408,6 +592,7 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
             mood={mood}
             size={variant === 'full' ? 108 : 88}
             reduceMotion={effectiveReducedMotion}
+            breakthroughRank={breakthroughRank}
           />
         </div>
 
@@ -416,6 +601,23 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
             <h3 className="text-base font-bold text-ink">{displayName}</h3>
             <span className="badge-accent font-mono text-[11px] font-bold">
               Lv.{petLevel}/50 · {petEvoLabel}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-bold ${
+                breakthroughRank >= 5
+                  ? 'bg-gradient-to-r from-amber-500 to-fuchsia-600 text-white shadow-sm'
+                  : breakthroughRank >= 3
+                  ? 'bg-sky-500/15 text-sky-700 dark:text-cyan-300'
+                  : 'bg-surface-muted text-ink-secondary'
+              }`}
+              title={
+                currentBreakthroughBonus
+                  ? `Đột phá Cấp ${breakthroughRank}/5: +${currentBreakthroughBonus.bonusMlcPct}% MLC & +${currentBreakthroughBonus.bonusExpPct}% EXP`
+                  : 'Đột phá Linh Thú Cấp 1/5 — Dùng MLD để mở khóa hào quang và cộng thêm thưởng học tập'
+              }
+            >
+              <Gem className="h-3 w-3" />
+              Đột phá {breakthroughRank}/5
             </span>
             {activeStreak > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
@@ -498,6 +700,32 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
                 <Utensils className="h-3.5 w-3.5" />
                 {feeding ? 'Đang chăm sóc...' : `Chăm sóc (+${FEED_XP_GAIN} XP · ${FEED_COST_MLC} MLC)`}
               </button>
+              {nextBreakthrough ? (
+                <button
+                  type="button"
+                  disabled={breakingThrough}
+                  onClick={() => void handleBreakthrough()}
+                  title={`Đột phá lên Cấp ${nextBreakthrough.toRank}: Cộng thêm +${nextBreakthrough.bonusMlcPct}% MLC & +${nextBreakthrough.bonusExpPct}% EXP`}
+                  className="inline-flex min-h-[42px] flex-col items-start justify-center rounded-xl border border-sky-500/45 bg-gradient-to-r from-sky-500/15 via-indigo-500/15 to-fuchsia-500/15 px-3 py-1 text-left transition-colors hover:from-sky-500/25 hover:to-fuchsia-500/25 disabled:opacity-50"
+                >
+                  <span className="flex items-center gap-1 text-[11px] font-bold text-sky-700 dark:text-cyan-300">
+                    <Gem className="h-3 w-3 shrink-0" />
+                    {breakingThrough ? 'Đang đột phá...' : nextBreakthrough.label}
+                  </span>
+                  <span className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-semibold tabular-nums text-ink-secondary">
+                    <span>🪙 {formatNumber(nextBreakthrough.mlc)} MLC</span>
+                    <span>💎 {formatNumber(nextBreakthrough.mld)} MLD</span>
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      (+{nextBreakthrough.bonusMlcPct}% MLC · +{nextBreakthrough.bonusExpPct}% EXP)
+                    </span>
+                  </span>
+                </button>
+              ) : (
+                <span className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-xs font-bold text-amber-700 dark:text-amber-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Đạt Đột phá Tối Thượng 5/5
+                </span>
+              )}
               {onOpenPetShop && (
                 <button
                   type="button"
@@ -533,7 +761,13 @@ export const StudyPetWidget: React.FC<StudyPetWidgetProps> = ({
                       : 'border-line bg-surface-muted/40 text-ink-secondary hover:text-ink'
                   }`}
                 >
-                  <StudyPetRenderer petId={p.id} xp={totalXp} size={28} reduceMotion />
+                  <StudyPetRenderer
+                    petId={p.id}
+                    xp={totalXp}
+                    size={28}
+                    reduceMotion
+                    breakthroughRank={p.id === activePet.id ? breakthroughRank : 1}
+                  />
                   <span>{p.name}</span>
                 </button>
               );

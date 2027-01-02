@@ -1281,13 +1281,25 @@ html[data-low-spec='true'] .ml-v8-chat-sheen::after {
      while maintaining crisp text legibility and honoring high-contrast / low-spec.
    ===================================================================== */
 html[data-live-bg='true'] {
-  --ml-live-bg-opacity: 0.78;
+  --ml-live-bg-opacity: 0.82;
+  --ml-glass-alpha: 0.78;
+  --ml-sidebar-alpha: 0.82;
+  --ml-scrim-alpha: 0.22;
 }
 
 html[data-live-bg='true'] .ml-bg-effects-canvas {
-  opacity: var(--ml-live-bg-opacity, 0.78) !important;
+  opacity: var(--ml-live-bg-opacity, 0.82) !important;
   z-index: 0 !important;
   visibility: visible !important;
+}
+
+/* Layer 1 subtle readability scrim (WCAG >= 4.5:1 without hiding dynamic aurora/stars) */
+.ml-bg-readability-scrim {
+  background: radial-gradient(
+    circle at 50% 42%,
+    rgb(var(--color-canvas) / calc(var(--ml-scrim-alpha, 0.22) * 0.65)),
+    rgb(var(--color-canvas) / var(--ml-scrim-alpha, 0.22)) 100%
+  );
 }
 
 /* Hide secondary static/theme canvas layers (e.g. Cyberpunk synthgrid) when live background is equipped */
@@ -1300,25 +1312,155 @@ html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='hig
   background-image: none !important;
 }
 
+/* CRITICAL v9.0 FIX: .app-shell had opaque bg-canvas that hid Layer 0 canvas behind it! */
+html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) .app-shell {
+  position: relative;
+  z-index: 1;
+  background-color: transparent !important;
+}
+
+html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) aside,
+html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) header {
+  background-color: var(--sidebar-tint, rgb(var(--color-surface) / var(--ml-sidebar-alpha, 0.82))) !important;
+  backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+}
+
 html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) main {
   position: relative;
   z-index: 1;
-  background-color: rgb(var(--color-canvas) / 0.28);
+  background-color: transparent !important;
 }
 
 html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) .card {
-  background-color: rgb(var(--color-surface) / 0.84) !important;
-  backdrop-filter: blur(8px) saturate(1.1);
-  -webkit-backdrop-filter: blur(8px) saturate(1.1);
+  background-color: var(--surface-card, rgb(var(--color-surface) / var(--ml-glass-alpha, 0.78))) !important;
+  backdrop-filter: blur(10px) saturate(1.12);
+  -webkit-backdrop-filter: blur(10px) saturate(1.12);
 }
 
 html[data-live-bg='true']:not([data-theme='high-contrast']):not([data-theme='high_contrast']):not([data-low-spec='true']) .card-muted {
-  background-color: rgb(var(--color-surface-muted) / 0.78) !important;
+  background-color: rgb(var(--color-surface-muted) / calc(var(--ml-glass-alpha, 0.78) - 0.06)) !important;
 }
 
-/* Shop theme subtle ambient aura glow */
+/* Shop theme immediate visual distinction across cards, borders, scrollbars, and buttons */
+html[data-shop-theme] .card {
+  border-color: var(--border-accent, rgb(var(--color-border))) !important;
+}
+
 html[data-shop-theme] .btn-accent {
-  box-shadow: 0 6px 20px -6px var(--ml-theme-glow, rgba(99, 102, 241, 0.4));
+  box-shadow: 0 6px 22px -6px var(--accent-glow, var(--ml-theme-glow, rgba(99, 102, 241, 0.45)));
+}
+
+html[data-shop-theme] ::-webkit-scrollbar-thumb {
+  background-color: var(--border-accent, rgb(var(--color-border-strong)));
+}
+
+/* =====================================================================
+   11. v9.0 7-TIER TITLE EVOLUTION, LIVING PET MOTION & STICKER FX
+   ===================================================================== */
+@keyframes ml-pet-breathe-kf {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-2px) scale(1.025, 0.985); }
+}
+
+@keyframes ml-pet-blink-kf {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.12); }
+}
+
+@keyframes ml-pet-zzz-kf {
+  0% { opacity: 0.2; transform: translate(0, 4px) scale(0.9); }
+  50% { opacity: 0.95; transform: translate(3px, -3px) scale(1.05); }
+  100% { opacity: 0.15; transform: translate(6px, -10px) scale(1.1); }
+}
+
+.ml-pet-breathe {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: ml-pet-breathe-kf 3.1s ease-in-out infinite;
+}
+
+.ml-pet-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ml-pet-blink-kf 4.6s ease-in-out infinite;
+}
+
+.ml-pet-zzz {
+  animation: ml-pet-zzz-kf 2.6s ease-in-out infinite;
+}
+
+/* 7 Unmistakably Distinct Title Tiers (Bậc 1 -> Bậc 7 · Siêu Việt) */
+.ml-title-tier-1 {
+  border-width: 1px;
+}
+
+.ml-title-tier-2 {
+  border-width: 1.5px;
+}
+
+.ml-title-tier-3 {
+  border-width: 1.5px;
+}
+
+.ml-title-tier-4::after,
+.ml-title-tier-5::after,
+.ml-title-tier-6::after,
+.ml-title-tier-7::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(108deg, transparent 28%, rgba(255, 255, 255, 0.38) 50%, transparent 72%);
+  transform: translateX(-150%) skewX(-18deg);
+  animation: ml-shimmer-sweep 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.ml-title-tier-5 {
+  border-width: 1.5px;
+  animation: ml-v8-breathe-kf 3s ease-in-out infinite;
+}
+
+.ml-title-tier-6 {
+  border-width: 2px;
+  outline: 1px solid rgba(250, 204, 21, 0.55);
+  outline-offset: 1px;
+}
+
+.ml-title-tier-7 {
+  border-width: 2px;
+  animation: ml-gradient-flow 3.2s linear infinite;
+}
+
+.ml-sticker-tile:hover {
+  box-shadow: 0 6px 16px -6px rgba(56, 189, 248, 0.45);
+}
+
+.ml-sticker-tile-glow {
+  animation: ml-v8-breathe-kf 3.6s ease-in-out infinite;
+}
+
+html[data-reduce-motion='true'] .ml-pet-breathe,
+html[data-reduce-motion='true'] .ml-pet-blink,
+html[data-reduce-motion='true'] .ml-pet-zzz,
+html[data-reduce-motion='true'] .ml-title-tier-4::after,
+html[data-reduce-motion='true'] .ml-title-tier-5,
+html[data-reduce-motion='true'] .ml-title-tier-5::after,
+html[data-reduce-motion='true'] .ml-title-tier-6::after,
+html[data-reduce-motion='true'] .ml-title-tier-7,
+html[data-reduce-motion='true'] .ml-title-tier-7::after,
+html[data-reduce-motion='true'] .ml-sticker-tile-glow,
+html[data-low-spec='true'] .ml-pet-breathe,
+html[data-low-spec='true'] .ml-pet-blink,
+html[data-low-spec='true'] .ml-pet-zzz,
+html[data-low-spec='true'] .ml-title-tier-4::after,
+html[data-low-spec='true'] .ml-title-tier-5,
+html[data-low-spec='true'] .ml-title-tier-5::after,
+html[data-low-spec='true'] .ml-title-tier-6::after,
+html[data-low-spec='true'] .ml-title-tier-7,
+html[data-low-spec='true'] .ml-title-tier-7::after,
+html[data-low-spec='true'] .ml-sticker-tile-glow {
+  animation: none !important;
 }
 
 /* =====================================================================

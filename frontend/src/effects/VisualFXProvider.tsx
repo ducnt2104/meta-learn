@@ -7,6 +7,7 @@ import {
   type EffectsPreviewOverride,
 } from '@/catalog/types';
 import { canvasEngine } from './canvasEngine';
+import { resolveCompanionBackgroundForShopTheme } from './shopThemePalettes';
 import { ensureAudioUnlocked, setActiveSoundPack, setSoundMuted } from './soundEngine';
 import { buildTierCssVars, resolveTierVisualSpec } from './tierEvolutionEngine';
 import type { TierVisualSpec } from '@/types/v8';
@@ -15,6 +16,7 @@ import './effects.css';
 export interface VisualFXStageProps {
   backgroundId?: string | null;
   animatedThemeId?: string | null;
+  activeCustomThemeId?: string | null;
   cursorTrailId?: string | null;
   clickEffectId?: string | null;
   uiEffectId?: string | null;
@@ -81,6 +83,7 @@ function lookupEquippedTier(
 export const VisualFXProvider: React.FC<VisualFXStageProps> = ({
   backgroundId,
   animatedThemeId,
+  activeCustomThemeId,
   cursorTrailId,
   clickEffectId,
   uiEffectId,
@@ -132,11 +135,16 @@ export const VisualFXProvider: React.FC<VisualFXStageProps> = ({
   const effectiveTaskEffectId =
     previewOverride?.taskEffectId !== undefined ? previewOverride.taskEffectId : taskEffectId;
 
+  const companionThemeBgId = useMemo(
+    () => resolveCompanionBackgroundForShopTheme(activeCustomThemeId),
+    [activeCustomThemeId],
+  );
+
   const activeBgId = isRealEquippedEffectId(effectiveBackgroundId)
     ? effectiveBackgroundId
     : isRealEquippedEffectId(animatedThemeId)
     ? animatedThemeId
-    : null;
+    : companionThemeBgId;
 
   // Strictly ONLY pause when paused (/exam/*), lowSpecMode, or intensity === 'off'!
   const isDisabled = paused || lowSpecMode || intensity === 'off';
@@ -250,7 +258,9 @@ export const VisualFXProvider: React.FC<VisualFXStageProps> = ({
   // Push config updates seamlessly without recreating rAF loop
   useEffect(() => {
     canvasEngine.updateConfig({
-      backgroundId: effectiveBackgroundId,
+      backgroundId: isRealEquippedEffectId(effectiveBackgroundId)
+        ? effectiveBackgroundId
+        : companionThemeBgId,
       animatedThemeId,
       cursorTrailId: effectiveCursorTrailId,
       clickEffectId: effectiveClickEffectId,
@@ -267,6 +277,7 @@ export const VisualFXProvider: React.FC<VisualFXStageProps> = ({
     });
   }, [
     effectiveBackgroundId,
+    companionThemeBgId,
     animatedThemeId,
     effectiveCursorTrailId,
     effectiveClickEffectId,
@@ -308,14 +319,22 @@ export const VisualFXProvider: React.FC<VisualFXStageProps> = ({
             }}
           />
           {allowBgCanvas && (
-            <canvas
-              ref={bgCanvasRef}
-              aria-hidden="true"
-              data-no-print="true"
-              data-live-bg-canvas="true"
-              className="ml-bg-effects-canvas pointer-events-none fixed inset-0 z-0 h-full w-full select-none"
-              style={{ opacity: 0.78 }}
-            />
+            <>
+              <canvas
+                ref={bgCanvasRef}
+                aria-hidden="true"
+                data-no-print="true"
+                data-live-bg-canvas="true"
+                className="ml-bg-effects-canvas pointer-events-none fixed inset-0 z-0 h-full w-full select-none"
+                style={{ opacity: 'var(--ml-live-bg-opacity, 0.82)' }}
+              />
+              {/* Layer 1: Subtle readability scrim keeping text contrast >= 4.5:1 while letting SSS backgrounds shine */}
+              <div
+                aria-hidden="true"
+                data-no-print="true"
+                className="ml-bg-readability-scrim pointer-events-none fixed inset-0 z-0 select-none"
+              />
+            </>
           )}
           <canvas
             ref={fxCanvasRef}

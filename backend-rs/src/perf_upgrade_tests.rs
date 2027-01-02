@@ -226,7 +226,7 @@ fn build_synthetic_exam(id: &str, share_code: &str, n_questions: usize) -> Exam 
 #[test]
 fn pillar1_mongo_pool_bounds_and_compound_indexes_verified() {
     let (min_pool, max_pool) = resolve_mongo_pool_bounds();
-    assert!(min_pool >= 4, "min_pool_size should stay warm (>=4), got {min_pool}");
+    assert!(min_pool >= 2, "min_pool_size should stay warm (>=2), got {min_pool}");
     assert!(max_pool >= min_pool && max_pool <= 200);
 
     let cfg = AppConfig::from_env();

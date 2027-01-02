@@ -1717,6 +1717,16 @@ pub fn build_consolidated_index_specs() -> Vec<(&'static str, Vec<IndexModel>)> 
                             .build(),
                     )
                     .build(),
+                // Optional 90-day TTL for temporary/ephemeral chat messages (preserves legacy docs lacking `ttl_expires_at`)
+                IndexModel::builder()
+                    .keys(doc! { "ttl_expires_at": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .expire_after(Duration::from_secs(0))
+                            .partial_filter_expression(doc! { "ttl_expires_at": { "$type": "date" } })
+                            .build(),
+                    )
+                    .build(),
             ],
         ),
         // 7. shared_library (`library_asset`, `interactive_lesson`, `learning_path`, `mistake`, `mistake_deck`, `sm2_review`, `lab_progress`)
@@ -2014,6 +2024,7 @@ mod tests {
         let mut has_eph_ttl = false;
         let mut has_att_ttl = false;
         let mut has_social_ttl = false;
+        let mut has_chat_ttl = false;
         for (col, idxs) in specs {
             for idx in idxs {
                 if let Some(exp) = idx.options.as_ref().and_then(|o| o.expire_after) {
@@ -2029,10 +2040,13 @@ mod tests {
                     if col == "social_inbox" && exp.as_secs() == 0 {
                         has_social_ttl = true;
                     }
+                    if col == "chat_messages" && exp.as_secs() == 0 {
+                        has_chat_ttl = true;
+                    }
                 }
             }
         }
-        assert!(has_sys_ttl && has_eph_ttl && has_att_ttl && has_social_ttl);
+        assert!(has_sys_ttl && has_eph_ttl && has_att_ttl && has_social_ttl && has_chat_ttl);
     }
 
     #[test]

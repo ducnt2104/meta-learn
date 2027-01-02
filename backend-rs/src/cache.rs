@@ -52,6 +52,8 @@ const ANALYTICS_OVERVIEW_SWR_CAP: u64 = 1024 * 1024; // 1 MB per-user analytics 
 const KNOWLEDGE_RADAR_SWR_CAP: u64 = 1024 * 1024; // 1 MB per-user knowledge radar SWR payloads
 const QUESTS_SWR_CAP: u64 = 512 * 1024; // 512 KB per-user quests SWR payloads
 const ACHIEVEMENTS_SWR_CAP: u64 = 512 * 1024; // 512 KB per-user achievements SWR payloads
+const INFRA_DB_STATS_CAP: u64 = 256 * 1024; // 256 KB MongoDB dbStats HUD cache (TTL 60s)
+const CLOUDINARY_USAGE_CAP: u64 = 64 * 1024; // 64 KB Cloudinary & legacy base64 media summary (TTL 300s)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -655,6 +657,10 @@ pub struct AppCache {
     pub bundles_cache: Cache<String, serde_json::Value>,
     pub admin_stats: Cache<String, serde_json::Value>,
     pub admin_economy_health: Cache<String, serde_json::Value>,
+    /// L1 cached MongoDB `dbStats` summary (TTL 60s, max 256 KB) so 2s WS telemetry ticks hit 0 DB queries.
+    pub infra_db_stats: Cache<String, serde_json::Value>,
+    /// L1 cached Cloudinary & legacy base64 media usage summary (TTL 300s, max 64 KB).
+    pub cloudinary_usage_cache: Cache<String, serde_json::Value>,
 
     // Per-namespace generation counters for race-free O(1) invalidation
     namespace_versions: [AtomicU64; 6],
@@ -1003,8 +1009,24 @@ impl AppCache {
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             admin_economy_health: Cache::builder()
-                .max_capacity(4)
+                .max_capacity(8)
                 .time_to_live(Duration::from_secs(60))
+                .build(),
+            infra_db_stats: Cache::builder()
+                .max_capacity(INFRA_DB_STATS_CAP)
+                .weigher(|k: &String, v: &serde_json::Value| {
+                    (k.len() as u32).saturating_add(estimate_json_bytes(v))
+                })
+                .time_to_live(Duration::from_secs(60))
+                .eviction_listener(make_evict_cb(evictions.clone()))
+                .build(),
+            cloudinary_usage_cache: Cache::builder()
+                .max_capacity(CLOUDINARY_USAGE_CAP)
+                .weigher(|k: &String, v: &serde_json::Value| {
+                    (k.len() as u32).saturating_add(estimate_json_bytes(v))
+                })
+                .time_to_live(Duration::from_secs(300))
+                .eviction_listener(make_evict_cb(evictions.clone()))
                 .build(),
             namespace_versions: std::array::from_fn(|_| AtomicU64::new(1)),
             swr_refreshing: Arc::new(DashMap::new()),
@@ -1284,6 +1306,8 @@ impl AppCache {
             .saturating_add(self.exam_submissions_lb.weighted_size())
             .saturating_add(self.shop_catalog.weighted_size())
             .saturating_add(self.wallet_hot_cache.weighted_size())
+            .saturating_add(self.infra_db_stats.weighted_size())
+            .saturating_add(self.cloudinary_usage_cache.weighted_size())
     }
 
     /// Total approximate live entry count across L1 caches.
@@ -1331,6 +1355,9 @@ impl AppCache {
             + self.wallet_hot_cache.entry_count()
             + self.leaderboards_hub_cache.entry_count()
             + self.admin_stats.entry_count()
+            + self.admin_economy_health.entry_count()
+            + self.infra_db_stats.entry_count()
+            + self.cloudinary_usage_cache.entry_count()
     }
 
     pub fn stats(&self) -> CacheStats {
@@ -1783,6 +1810,8 @@ impl AppCache {
                 self.active_global_mails.invalidate_all();
                 self.admin_stats.invalidate_all();
                 self.admin_economy_health.invalidate_all();
+                self.infra_db_stats.invalidate_all();
+                self.cloudinary_usage_cache.invalidate_all();
                 self.invalidate_http_namespace(CacheNamespace::System);
             }
             CacheNamespace::All => {
@@ -1799,6 +1828,8 @@ impl AppCache {
     pub async fn invalidate_admin_caches(&self) {
         self.admin_stats.invalidate_all();
         self.admin_economy_health.invalidate_all();
+        self.infra_db_stats.invalidate_all();
+        self.cloudinary_usage_cache.invalidate_all();
     }
 
     pub async fn invalidate_exam(&self, share_code: &str, exam_id: &str) {
@@ -1953,6 +1984,8 @@ impl AppCache {
         self.bundles_cache.invalidate_all();
         self.admin_stats.invalidate_all();
         self.admin_economy_health.invalidate_all();
+        self.infra_db_stats.invalidate_all();
+        self.cloudinary_usage_cache.invalidate_all();
     }
 }
 

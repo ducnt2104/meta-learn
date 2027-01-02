@@ -56,6 +56,8 @@ import {
 } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
 import { UserAvatarWithFrame, UserBadgeTitle } from '@/effects/AvatarRenderer';
+import { getCuratedTitleById, getTitleById } from '@/catalog';
+import { evaluateSetResonance } from '@/catalog/setResonance';
 import { flushSubmissionQueue, subscribeQueueCount } from '@/lib/offlineQueue';
 import { routePrefetchHandlers } from '@/lib/routePrefetch';
 import { roleLabel } from '@/lib/format';
@@ -241,7 +243,7 @@ interface PrimaryNavGroup {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { user, isAuthenticated, logout } = useAuth();
-  const { activeTheme, activeThemeMeta, setThemeId } = useTheme();
+  const { activeTheme, activeThemeMeta, activeCustomThemeId, setThemeId } = useTheme();
   const { wallet, effectToggles, getItemTier } = useEconomy();
   const { pendingCommunityRequestCount, wsStatus } = useNotifications();
   const toast = useToast();
@@ -565,8 +567,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
     activeTheme === 'mid-autumn' ||
     activeTheme === 'sakura';
 
-  const activeCuratedTheme =
-    CURATED_LEARNING_THEMES.find((t) => isCuratedThemeActive(activeTheme, t.id)) ?? null;
+  const activeCuratedTheme = activeCustomThemeId
+    ? null
+    : CURATED_LEARNING_THEMES.find((t) => isCuratedThemeActive(activeTheme, t.id)) ?? null;
+
+  const setResonance = evaluateSetResonance(wallet.equipped);
+  const equippedTitleLabel = wallet.equipped.title
+    ? getCuratedTitleById(wallet.equipped.title)?.name ??
+      getTitleById(wallet.equipped.title)?.name ??
+      null
+    : null;
 
   return (
     <div className="app-shell flex min-h-screen w-full max-w-full overflow-x-clip bg-canvas text-ink">
@@ -852,58 +862,118 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setProfileMenuOpen((v) => !v)}
-                  aria-expanded={profileMenuOpen}
-                  aria-haspopup="menu"
-                  title={
-                    sidebarCollapsed
-                      ? `${user.full_name || user.username} (${roleLabel(user.role)})`
-                      : undefined
-                  }
-                  className={`flex w-full items-center rounded-xl border border-line bg-surface-muted/50 text-left transition-colors hover:border-line-strong hover:bg-surface-muted ${
-                    sidebarCollapsed ? 'justify-center p-1.5' : 'gap-2.5 p-2'
-                  }`}
-                >
-                  <UserAvatarWithFrame
-                    size={sidebarCollapsed ? 36 : 38}
-                    avatarId={wallet.equipped.avatar}
-                    frameId={equippedFrameId}
-                    frameTier={equippedFrameTier}
-                    tier={equippedFrameTier}
-                    customAvatarUrl={wallet.equipped.custom_avatar_url}
-                    showFrame={effectToggles.avatarFrames}
-                    name={user.full_name || user.username}
-                    alt={user.full_name || user.username}
-                  />
-                  {!sidebarCollapsed && (
-                    <>
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <p className="truncate text-xs font-semibold text-ink">
-                          {user.full_name || user.username}
-                        </p>
-                        <UserBadgeTitle
-                          badgeId={wallet.equipped.badge}
-                          titleId={wallet.equipped.title}
-                          badgeTier={equippedBadgeTier}
-                          titleTier={equippedTitleTier}
-                          size="xs"
-                          compact
-                          className="max-w-full"
+                <div className="group/profile relative">
+                  <button
+                    type="button"
+                    onClick={() => setProfileMenuOpen((v) => !v)}
+                    aria-expanded={profileMenuOpen}
+                    aria-haspopup="menu"
+                    style={
+                      setResonance.active && setResonance.set
+                        ? {
+                            borderColor: `${setResonance.set.accentColor}88`,
+                            boxShadow: `inset 0 0 0 1px ${setResonance.set.accentColor}30`,
+                          }
+                        : undefined
+                    }
+                    className={`flex w-full items-center rounded-xl border border-line bg-surface-muted/50 text-left transition-all hover:border-line-strong hover:bg-surface-muted ${
+                      sidebarCollapsed ? 'justify-center p-1.5' : 'gap-2.5 px-2.5 py-2'
+                    }`}
+                  >
+                    <UserAvatarWithFrame
+                      size={sidebarCollapsed ? 36 : 38}
+                      avatarId={wallet.equipped.avatar}
+                      frameId={equippedFrameId}
+                      frameTier={equippedFrameTier}
+                      tier={equippedFrameTier}
+                      customAvatarUrl={wallet.equipped.custom_avatar_url}
+                      showFrame={effectToggles.avatarFrames}
+                      name={user.full_name || user.username}
+                      alt={user.full_name || user.username}
+                    />
+                    {!sidebarCollapsed && (
+                      <>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="truncate text-xs font-bold leading-snug text-ink">
+                            {user.full_name || user.username}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="inline-flex items-center rounded-md bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-ink-secondary">
+                              {roleLabel(user.role)}
+                            </span>
+                            {setResonance.active && setResonance.set && (
+                              <span
+                                className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[9.5px] font-bold text-white"
+                                style={{
+                                  backgroundImage: `linear-gradient(90deg, ${setResonance.set.badgeGradient[0]}, ${setResonance.set.badgeGradient[1]})`,
+                                }}
+                              >
+                                <Sparkles className="h-2.5 w-2.5" />
+                                Bộ x{setResonance.matchedCount}
+                              </span>
+                            )}
+                          </div>
+                          {(wallet.equipped.badge || wallet.equipped.title) && (
+                            <UserBadgeTitle
+                              badgeId={wallet.equipped.badge}
+                              titleId={wallet.equipped.title}
+                              badgeTier={equippedBadgeTier}
+                              titleTier={equippedTitleTier}
+                              size="xs"
+                              compact
+                              className="max-w-full"
+                            />
+                          )}
+                        </div>
+                        <ChevronUp
+                          className={`h-4 w-4 shrink-0 text-ink-muted transition-transform duration-150 ${
+                            profileMenuOpen ? 'rotate-180 text-accent-600' : ''
+                          }`}
                         />
-                        <p className="truncate text-[10px] text-ink-muted">
-                          {roleLabel(user.role)}
+                      </>
+                    )}
+                  </button>
+
+                  {/* Rich Hover Tooltip Card: Full Name, Title, Role & Set Resonance Status */}
+                  {!profileMenuOpen && (
+                    <div
+                      role="tooltip"
+                      className="pointer-events-none absolute bottom-full left-0 z-[75] mb-2 w-60 rounded-2xl border border-line bg-surface-elevated p-3 text-xs text-ink opacity-0 shadow-xl transition-opacity duration-150 group-hover/profile:opacity-100 group-focus-within/profile:opacity-100"
+                    >
+                      <p className="break-words font-bold text-ink">
+                        {user.full_name || user.username}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-ink-muted">
+                        @{user.username} · {roleLabel(user.role)}
+                      </p>
+                      {equippedTitleLabel && (
+                        <p className="mt-1.5 text-[11px] font-semibold text-accent-600">
+                          Danh hiệu: {equippedTitleLabel}
                         </p>
+                      )}
+                      <div className="mt-2 border-t border-line pt-2 text-[11px]">
+                        {setResonance.active && setResonance.set ? (
+                          <div className="space-y-0.5">
+                            <p
+                              className="flex items-center gap-1 font-bold"
+                              style={{ color: setResonance.set.accentColor }}
+                            >
+                              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                              {setResonance.set.name}
+                            </p>
+                            <p className="text-[10px] text-ink-muted">
+                              Cộng hưởng {setResonance.matchedCount} món: {setResonance.matchedSlots.join(', ')}
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-ink-muted">
+                            Cộng hưởng Bộ sưu tập: {setResonance.matchedCount}/{setResonance.requiredCount} món cùng bộ
+                          </p>
+                        )}
                       </div>
-                      <ChevronUp
-                        className={`h-4 w-4 shrink-0 text-ink-muted transition-transform duration-150 ${
-                          profileMenuOpen ? 'rotate-180 text-accent-600' : ''
-                        }`}
-                      />
-                    </>
+                    </div>
                   )}
-                </button>
+                </div>
               </div>
             ) : sidebarCollapsed ? (
               <Link
@@ -984,10 +1054,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   <span
                     className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-line-strong"
                     style={{
-                      background: `linear-gradient(135deg, ${activeThemeMeta.swatches[0]} 50%, ${activeThemeMeta.swatches[2]} 50%)`,
+                      background: `linear-gradient(135deg, ${
+                        (activeCuratedTheme ? activeCuratedTheme.swatches[0] : activeThemeMeta.swatches[0])
+                      } 50%, ${
+                        (activeCuratedTheme ? activeCuratedTheme.swatches[2] : activeThemeMeta.swatches[2])
+                      } 50%)`,
                     }}
                   />
-                  <span className="hidden xl:inline">
+                  <span className="hidden max-w-[140px] truncate xl:inline">
                     {activeCuratedTheme ? activeCuratedTheme.shortLabel : activeThemeMeta.shortLabel}
                   </span>
                 </button>
@@ -1013,7 +1087,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     </div>
                     <div className="mt-1 space-y-1">
                       {CURATED_LEARNING_THEMES.map((item) => {
-                        const active = isCuratedThemeActive(activeTheme, item.id);
+                        const active = !activeCustomThemeId && isCuratedThemeActive(activeTheme, item.id);
                         return (
                           <button
                             key={item.id}
@@ -1267,7 +1341,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </p>
               <div className="grid grid-cols-5 gap-1.5">
                 {CURATED_LEARNING_THEMES.map((item) => {
-                  const active = isCuratedThemeActive(activeTheme, item.id);
+                  const active = !activeCustomThemeId && isCuratedThemeActive(activeTheme, item.id);
                   return (
                     <button
                       key={item.id}

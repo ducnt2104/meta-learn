@@ -52,6 +52,7 @@ import {
   resolveCuratedItemId,
 } from '@/catalog';
 import { V7_EXPANDED_CATALOG } from '@/catalog/v7CatalogData';
+import { evaluateSetResonance } from '@/catalog/setResonance';
 import {
   fetchFriendsAffinityV7,
   RELATIONSHIP_META_V7,
@@ -479,12 +480,40 @@ export function PublicProfilePage() {
     ])
   ).slice(0, 5);
   const canViewDetails = profile.can_view_details !== false;
+  const effectiveEquipped = isSelf ? wallet.equipped : profile.equipped;
+  const setResonance = evaluateSetResonance(effectiveEquipped);
 
   return (
     <Layout>
       <div className="mx-auto max-w-5xl space-y-6">
         {/* Hero Banner Card */}
-        <section className="card overflow-hidden">
+        <section
+          className="card overflow-hidden transition-shadow"
+          style={
+            setResonance.active && setResonance.set
+              ? {
+                  borderColor: setResonance.set.accentColor,
+                  boxShadow: `0 0 0 1px ${setResonance.set.accentColor}40, 0 12px 32px -12px ${setResonance.set.glowColor}`,
+                }
+              : undefined
+          }
+        >
+          {setResonance.active && setResonance.set && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-[11px] font-bold text-white"
+              style={{
+                backgroundImage: `linear-gradient(90deg, ${setResonance.set.badgeGradient[0]}, ${setResonance.set.badgeGradient[1]})`,
+              }}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                Cộng hưởng Bộ Sưu Tập: {setResonance.set.name} ({setResonance.matchedCount} món)
+              </span>
+              <span className="text-[10px] font-medium text-white/90">
+                {setResonance.matchedSlots.join(' · ')}
+              </span>
+            </div>
+          )}
           <div style={bannerStyle} className="relative h-32 overflow-hidden px-5 py-4 sm:h-40 sm:px-6">
             <CuratedBannerArtwork bannerId={equippedBannerId} tier={profileBannerTier ?? 1} />
             <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">

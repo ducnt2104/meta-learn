@@ -159,24 +159,35 @@ export interface UpgradeTierCost {
   mld: number;
   label: string;
   badgeLabel: string;
+  shortTierName: string;
 }
 
 export function computeUpgradeTierCost(currentTier: number, _rarity: Rarity = 'epic'): UpgradeTierCost | null {
   const safeTier = Math.max(1, Math.floor(currentTier || 1));
   if (safeTier >= 7) return null;
 
-  // Exact Frozen Contract v7.0 7-Tier Evolution Schedule
-  const schedule: Readonly<Record<number, { toTier: number; mlc: number; mld: number; badgeLabel: string }>> = {
-    1: { toTier: 2, mlc: 600, mld: 8, badgeLabel: 'Bậc 2 · Tinh Anh' },
-    2: { toTier: 3, mlc: 1600, mld: 20, badgeLabel: 'Bậc 3 · Sử Thi' },
-    3: { toTier: 4, mlc: 3800, mld: 45, badgeLabel: 'Bậc 4 · Tối Thượng' },
-    4: { toTier: 5, mlc: 8500, mld: 95, badgeLabel: 'Bậc 5 · Huyền Thoại (S)' },
-    5: { toTier: 6, mlc: 18000, mld: 180, badgeLabel: 'Bậc 6 · Thần Thoại (SS)' },
-    6: { toTier: 7, mlc: 36000, mld: 340, badgeLabel: 'Bậc 7 · Siêu Việt (SSS)' },
+  // Authoritative MetaLearn v9.0 Anti-Inflation 7-Tier Evolution Schedule
+  const schedule: Readonly<
+    Record<
+      number,
+      { toTier: number; mlc: number; mld: number; badgeLabel: string; shortTierName: string }
+    >
+  > = {
+    1: { toTier: 2, mlc: 800, mld: 0, badgeLabel: 'Bậc 2 · Tinh Anh', shortTierName: 'Tinh Anh' },
+    2: { toTier: 3, mlc: 2400, mld: 10, badgeLabel: 'Bậc 3 · Sử Thi', shortTierName: 'Sử Thi' },
+    3: { toTier: 4, mlc: 6500, mld: 35, badgeLabel: 'Bậc 4 · Tối Thượng', shortTierName: 'Tối Thượng' },
+    4: { toTier: 5, mlc: 16000, mld: 95, badgeLabel: 'Bậc 5 · Huyền Thoại', shortTierName: 'Huyền Thoại' },
+    5: { toTier: 6, mlc: 38000, mld: 240, badgeLabel: 'Bậc 6 · Thần Thoại', shortTierName: 'Thần Thoại' },
+    6: { toTier: 7, mlc: 85000, mld: 520, badgeLabel: 'Bậc 7 · Siêu Việt', shortTierName: 'Siêu Việt' },
   };
 
   const step = schedule[safeTier];
   if (!step) return null;
+
+  const costText =
+    step.mld > 0
+      ? `${formatNumber(step.mlc)} MLC + ${formatNumber(step.mld)} MLD`
+      : `${formatNumber(step.mlc)} MLC`;
 
   return {
     fromTier: safeTier,
@@ -184,7 +195,8 @@ export function computeUpgradeTierCost(currentTier: number, _rarity: Rarity = 'e
     mlc: step.mlc,
     mld: step.mld,
     badgeLabel: step.badgeLabel,
-    label: `Nâng ${step.badgeLabel} · ${formatNumber(step.mlc)} MLC + ${formatNumber(step.mld)} MLD`,
+    shortTierName: step.shortTierName,
+    label: `Nâng ${step.badgeLabel} · ${costText}`,
   };
 }
 
