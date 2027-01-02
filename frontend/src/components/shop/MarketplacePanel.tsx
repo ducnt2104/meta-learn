@@ -443,11 +443,11 @@ export const MarketplacePanel: React.FC = () => {
                               {tierMeta.short}
                             </span>
                           )}
-                          {l.serial_number && (
+                          {Number(l.serial_number) > 0 ? (
                             <span className="rounded-full bg-surface-muted px-2 py-0.5 font-mono text-[10px] font-bold text-ink">
                               #{String(l.serial_number).padStart(3, '0')}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                       </div>
 

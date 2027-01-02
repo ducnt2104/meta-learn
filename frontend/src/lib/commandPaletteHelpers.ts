@@ -113,6 +113,13 @@ const EXTRA_QUICK_NAV: PaletteNavDestination[] = [
     authOnly: true,
     iconKey: 'discover',
   },
+  {
+    id: 'nav_focus',
+    label: 'Tập trung Pomodoro & Đồng hồ học trực tiếp',
+    to: '/focus',
+    keywords: 'tap trung pomodoro nghiem ngat dong ho ban hoc truc tiep focus lockdown nhac hoc',
+    iconKey: 'discover',
+  },
 ];
 
 function loadQuickNavDestinationsSafe(): PaletteNavDestination[] {

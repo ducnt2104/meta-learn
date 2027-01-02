@@ -530,7 +530,7 @@ pub fn exam_section_scoring_mutate_json_impl(op: &str, payload_json: &str) -> St
 
     match op {
         "standard_preset" => {
-            return json!({
+            json!({
                 "mode": "per_question_by_part",
                 "section_totals_milli": {
                     "PART_I": c_p1 * 250,
@@ -546,7 +546,7 @@ pub fn exam_section_scoring_mutate_json_impl(op: &str, payload_json: &str) -> St
                 },
                 "tf_tiers_milli": [0, 100, 250, 500, 1000],
             })
-            .to_string();
+            .to_string()
         }
         "even_ten_preset" => {
             let secs = [
@@ -583,7 +583,7 @@ pub fn exam_section_scoring_mutate_json_impl(op: &str, payload_json: &str) -> St
                 obj.insert("mode".into(), json!("per_section_total"));
                 obj.insert("section_totals_milli".into(), Value::Object(totals));
             }
-            return cfg.to_string();
+            cfg.to_string()
         }
         "set_per_question" => {
             let sec = payload.get("section").and_then(Value::as_str).unwrap_or("PART_I");
@@ -613,7 +613,7 @@ pub fn exam_section_scoring_mutate_json_impl(op: &str, payload_json: &str) -> St
                 }
                 obj.insert("tf_tiers_milli".into(), json!(tiers));
             }
-            return cfg.to_string();
+            cfg.to_string()
         }
         "set_tf_tier" => {
             let idx = payload.get("tierIdx").and_then(Value::as_u64).unwrap_or(0).min(4) as usize;
@@ -639,7 +639,7 @@ pub fn exam_section_scoring_mutate_json_impl(op: &str, payload_json: &str) -> St
                     }
                 }
             }
-            return cfg.to_string();
+            cfg.to_string()
         }
         _ => {
             let sec = payload.get("section").and_then(Value::as_str).unwrap_or("PART_I");
@@ -653,7 +653,7 @@ pub fn exam_section_scoring_mutate_json_impl(op: &str, payload_json: &str) -> St
                     m.insert(sec.into(), json!(milli));
                 }
             }
-            return cfg.to_string();
+            cfg.to_string()
         }
     }
 }

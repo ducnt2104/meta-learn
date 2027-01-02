@@ -11,7 +11,7 @@ import {
   Sparkles,
   Star,
 } from 'lucide-react';
-import { V7_MYSTERY_CHESTS, type MysteryChestSpecV7 } from '@/catalog/v7CatalogData';
+import { UNIFIED_MYSTERY_CHESTS, type UnifiedChestSpec } from '@/types/v8';
 import { getRarityMeta } from '@/catalog/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useEconomy } from '@/contexts/EconomyContext';
@@ -160,7 +160,7 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
     }
   };
 
-  const handleBuyChest = async (chest: MysteryChestSpecV7, qty: number) => {
+  const handleBuyChest = async (chest: UnifiedChestSpec, qty: number) => {
     if (!isAuthenticated) {
       toast.info('Vui lòng đăng nhập để mua Rương Bí Mật vào Kho đồ.');
       return;
@@ -186,7 +186,7 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
     }
   };
 
-  const handleOpenChest = async (chest: MysteryChestSpecV7, count: number) => {
+  const handleOpenChest = async (chest: UnifiedChestSpec, count: number) => {
     if (!isAuthenticated) {
       toast.info('Vui lòng đăng nhập để mở Rương Bí Mật.');
       return;
@@ -259,7 +259,7 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
 
         <div className="flex items-center gap-2 text-xs text-ink-muted">
           <ShieldCheck className="h-4 w-4 text-emerald-500" />
-          <span>Tỷ lệ công khai 100% · Bảo hiểm Pity minh bạch</span>
+          <span>Tỷ lệ công khai 100% · Bảo hiểm trúng hiếm minh bạch</span>
         </div>
       </div>
 
@@ -297,10 +297,10 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
                 </div>
               </div>
 
-              {/* Pity Meter & Currency Switch */}
+              {/* Protection Meter & Currency Switch */}
               <div className="w-full space-y-3 rounded-2xl border border-white/15 bg-white/10 p-4 backdrop-blur-sm lg:w-80">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-violet-200">Thanh Bảo Hiểm Pity</span>
+                  <span className="font-semibold text-violet-200">Bảo hiểm trúng hiếm</span>
                   <span className="font-mono font-extrabold text-amber-300">
                     {gachaInfo.pity_current} / {gachaInfo.pity_mythic_threshold}
                   </span>
@@ -406,7 +406,7 @@ export const GachaAndChestsPanel: React.FC<GachaAndChestsPanelProps> = ({
         </section>
       ) : (
         <section className="grid gap-4 md:grid-cols-2">
-          {V7_MYSTERY_CHESTS.map((chest) => {
+          {UNIFIED_MYSTERY_CHESTS.map((chest) => {
             const ownedQty = getItemQuantity(chest.id);
             const selectedQty = chestBuyQty[chest.id] ?? 1;
             const rm = getRarityMeta(chest.rarity);

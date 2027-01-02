@@ -161,8 +161,8 @@ impl TaskEffectSpec {
 
 pub fn trail_style_for_p2(style: &str, h: u32) -> &'static str {
     match style {
-        "galaxy" => if h % 2 == 0 { "comet" } else { "sparkles" },
-        "cyberpunk" => if h % 2 == 0 { "binary" } else { "plasma" },
+        "galaxy" => if h.is_multiple_of(2) { "comet" } else { "sparkles" },
+        "cyberpunk" => if h.is_multiple_of(2) { "binary" } else { "plasma" },
         "nature" => "feathers",
         "anime" => "petals",
         "ocean" => "bubbles",
@@ -170,16 +170,16 @@ pub fn trail_style_for_p2(style: &str, h: u32) -> &'static str {
         "crystal" => "prism",
         "retro" => "pixels",
         "minimal" => "rings",
-        _ => if h % 2 == 0 { "ribbon" } else { "ink" },
+        _ => if h.is_multiple_of(2) { "ribbon" } else { "ink" },
     }
 }
 
 pub fn click_burst_for_p2(style: &str, h: u32) -> &'static str {
     match style {
         "galaxy" => "nova",
-        "cyberpunk" => if h % 2 == 0 { "glitch" } else { "shock_hex" },
+        "cyberpunk" => if h.is_multiple_of(2) { "glitch" } else { "shock_hex" },
         "nature" => "lotus",
-        "anime" => if h % 2 == 0 { "petals" } else { "hearts" },
+        "anime" => if h.is_multiple_of(2) { "petals" } else { "hearts" },
         "ocean" => "soundwave",
         "fire" => "fire_sparks",
         "crystal" => "crystal",
@@ -191,8 +191,8 @@ pub fn click_burst_for_p2(style: &str, h: u32) -> &'static str {
 
 pub fn task_pattern_for_p2(style: &str, h: u32) -> &'static str {
     match style {
-        "galaxy" => if h % 2 == 0 { "meteor_shower" } else { "vortex" },
-        "cyberpunk" => if h % 2 == 0 { "lightning" } else { "energy_slash" },
+        "galaxy" => if h.is_multiple_of(2) { "meteor_shower" } else { "vortex" },
+        "cyberpunk" => if h.is_multiple_of(2) { "lightning" } else { "energy_slash" },
         "nature" => "butterflies",
         "anime" => "ribbons",
         "ocean" => "shockwave",
@@ -200,7 +200,7 @@ pub fn task_pattern_for_p2(style: &str, h: u32) -> &'static str {
         "crystal" => "prism_shatter",
         "retro" => "confetti_cannon",
         "minimal" => "starburst",
-        _ => if h % 2 == 0 { "magic_circle" } else { "coin_rain" },
+        _ => if h.is_multiple_of(2) { "magic_circle" } else { "coin_rain" },
     }
 }
 
@@ -780,7 +780,7 @@ impl ParticlePool2D {
                 }
                 "coin_rain" => {
                     p.shape = SHAPE_COIN;
-                    let spread = (canvas_width * 0.6).min(420.0).max(120.0);
+                    let spread = (canvas_width * 0.6).clamp(120.0, 420.0);
                     p.x = ox + (r0 - 0.5) * spread;
                     p.y = (oy - 160.0 - r1 * 140.0).max(20.0);
                     p.vx = (r2 - 0.5) * 2.4;
@@ -1086,5 +1086,11 @@ impl ParticlePool2D {
         for &(ax, ay) in &arrivals[..arrival_len] {
             self.spawn_arrival_sparkles(ax, ay, rng);
         }
+    }
+}
+
+impl Default for ParticlePool2D {
+    fn default() -> Self {
+        Self::new()
     }
 }

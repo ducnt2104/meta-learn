@@ -181,7 +181,7 @@ pub fn permute_options_deterministic(
 
     if movable_values.len() > 1 {
         rng.shuffle(&mut movable_values);
-        for (slot, orig_idx) in movable_slots.into_iter().zip(movable_values.into_iter()) {
+        for (slot, orig_idx) in movable_slots.into_iter().zip(movable_values) {
             order[slot] = orig_idx;
         }
     }

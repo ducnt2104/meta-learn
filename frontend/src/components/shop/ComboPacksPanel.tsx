@@ -39,6 +39,7 @@ import {
   purchaseShopComboV6,
 } from '@/lib/apiV6Shop';
 import { formatNumber } from '@/lib/format';
+import type { ComboPurchaseReceipt, ComboReceiptPiece } from '@/types/v8';
 
 const ComboFullScreenPreviewModal: React.FC<{
   combo: ThemeComboPack | null;
@@ -334,6 +335,10 @@ export const ComboPacksPanel: React.FC = () => {
   const [previewCombo, setPreviewCombo] = useState<ThemeComboPack | null>(null);
   const [buyingId, setBuyingId] = useState<string | null>(null);
   const [applyingId, setApplyingId] = useState<string | null>(null);
+  const [receiptModal, setReceiptModal] = useState<{
+    receipt: ComboPurchaseReceipt;
+    onEquipAll: () => Promise<void>;
+  } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -397,6 +402,9 @@ export const ComboPacksPanel: React.FC = () => {
     }
     setBuyingId(bundle.id);
     try {
+      const preOwnedSet = new Set(
+        bundle.pieces.filter((p) => p.owned || isOwned(p.item_id)).map((p) => p.item_id),
+      );
       const res = await buyShopBundleV7(bundle.id);
       applyWalletReconciliation({
         ...res,
@@ -408,9 +416,33 @@ export const ComboPacksPanel: React.FC = () => {
       });
       playSfx(pricing.finalMld > 0 ? 'purchase_mld' : 'purchase_mlc');
       dispatchTaskEffect();
-      toast.success(`Đã sở hữu trọn bộ "${bundle.name}"!`, {
-        action: { label: 'Áp dụng ngay', onClick: () => void handleApplyV7Bundle(bundle) },
+
+      const fallbackPieces: ComboReceiptPiece[] = bundle.pieces.map((p) => {
+        const wasOwned = preOwnedSet.has(p.item_id);
+        return {
+          item_id: p.item_id,
+          name: p.name,
+          category: p.slot_label || p.category,
+          already_owned: wasOwned,
+          refund_mlc: wasOwned ? Math.round(p.individual_mlc * 0.3) : 0,
+          refund_mld: wasOwned ? Math.round((p.individual_mld ?? 0) * 0.3) : 0,
+        };
       });
+      const builtReceipt: ComboPurchaseReceipt = res.receipt ?? {
+        combo_id: bundle.id,
+        combo_name: bundle.name,
+        granted_items: fallbackPieces.filter((p) => !p.already_owned),
+        already_owned_items: fallbackPieces.filter((p) => p.already_owned),
+        refund_mlc: pricing.deductedMlc,
+        refund_mld: Math.max(0, bundle.price_mld - pricing.finalMld),
+        final_charged_mlc: res.cost_mlc ?? res.price_paid_mlc ?? pricing.finalMlc,
+        final_charged_mld: res.cost_mld ?? res.price_paid_mld ?? pricing.finalMld,
+      };
+      setReceiptModal({
+        receipt: builtReceipt,
+        onEquipAll: () => handleApplyV7Bundle(bundle),
+      });
+      toast.success(`Đã sở hữu trọn bộ "${bundle.name}"!`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Chưa thể mua bộ chủ đề lúc này.');
     } finally {
@@ -475,6 +507,7 @@ export const ComboPacksPanel: React.FC = () => {
     }
     setBuyingId(combo.id);
     try {
+      const preOwnedSet = new Set(combo.items.filter((it) => isOwned(it.itemId)).map((it) => it.itemId));
       const res = await purchaseShopComboV6(combo.id);
       applyWalletReconciliation({
         wallet: res.wallet,
@@ -487,9 +520,35 @@ export const ComboPacksPanel: React.FC = () => {
       });
       playSfx(combo.price_mld > 0 ? 'purchase_mld' : 'purchase_mlc');
       dispatchTaskEffect();
-      toast.success(`Đã mở khóa trọn bộ "${combo.name}"! Bấm "Áp dụng cả bộ" để trang bị ngay.`, {
-        action: { label: 'Áp dụng ngay', onClick: () => void handleApplyCombo(combo) },
+
+      const perPieceMlc = combo.items.length > 0 ? Math.round(combo.price_mlc / combo.items.length) : 0;
+      const pieces: ComboReceiptPiece[] = combo.items.map((it) => {
+        const wasOwned = preOwnedSet.has(it.itemId);
+        return {
+          item_id: it.itemId,
+          name: it.itemName,
+          category: it.slotLabel,
+          already_owned: wasOwned,
+          refund_mlc: wasOwned ? perPieceMlc : 0,
+          refund_mld: 0,
+        };
       });
+      const builtReceipt: ComboPurchaseReceipt = res.receipt ?? {
+        combo_id: combo.id,
+        combo_name: combo.name,
+        granted_items: pieces.filter((p) => !p.already_owned),
+        already_owned_items: pieces.filter((p) => p.already_owned),
+        refund_mlc: pieces.reduce((acc, p) => acc + p.refund_mlc, 0),
+        refund_mld: 0,
+        final_charged_mlc: res.cost_mlc ?? res.price_paid_mlc ?? combo.price_mlc,
+        final_charged_mld: res.cost_mld ?? res.price_paid_mld ?? combo.price_mld,
+      };
+      setPreviewCombo(null);
+      setReceiptModal({
+        receipt: builtReceipt,
+        onEquipAll: () => handleApplyCombo(combo),
+      });
+      toast.success(`Đã mở khóa trọn bộ "${combo.name}"!`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Chưa thể mua gói combo lúc này.');
     } finally {
@@ -724,7 +783,7 @@ export const ComboPacksPanel: React.FC = () => {
           </span>
           <div>
             <h2 className="text-base font-extrabold text-ink">
-              12 Gói Combo Giao Diện Tuyển Chọn · Tiết kiệm đến 35%
+              {combos.length} Gói Combo Giao Diện Tuyển Chọn · Tiết kiệm đến 35%
             </h2>
             <p className="text-xs text-ink-muted">
               Đồng bộ Nền động, Khung đại diện, Ảnh bìa, Danh hiệu, Khung chat & Nhạc nền trong 1 lần bấm.
@@ -898,6 +957,146 @@ export const ComboPacksPanel: React.FC = () => {
         onPurchase={(c) => void handlePurchaseCombo(c)}
         onApply={(c) => void handleApplyCombo(c)}
       />
+
+      {/* Biên nhận Gói Combo (Atomic Receipt Modal) */}
+      {receiptModal && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              className="no-print fixed inset-0 z-[96] flex items-center justify-center bg-zinc-950/75 p-4 backdrop-blur-sm"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Biên nhận Gói Combo ${receiptModal.receipt.combo_name}`}
+              onClick={() => setReceiptModal(null)}
+            >
+              <div
+                className="w-full max-w-lg overflow-hidden rounded-3xl border border-emerald-500/40 bg-surface text-ink shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-line bg-emerald-500/10 px-5 py-4">
+                  <div className="min-w-0">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-extrabold text-white">
+                      <Check className="h-3 w-3" /> Biên nhận Gói Combo
+                    </span>
+                    <h3 className="mt-1 truncate text-base font-extrabold text-ink">
+                      {receiptModal.receipt.combo_name}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptModal(null)}
+                    aria-label="Đóng biên nhận"
+                    className="flex h-9 w-9 items-center justify-center rounded-xl text-ink-muted hover:bg-surface-muted hover:text-ink"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+
+                <div className="max-h-[65vh] space-y-4 overflow-y-auto p-5 text-xs">
+                  <div className="space-y-2">
+                    <p className="font-bold text-ink">
+                      Vật phẩm vừa mở khóa ({receiptModal.receipt.granted_items.length})
+                    </p>
+                    <div className="space-y-1.5">
+                      {receiptModal.receipt.granted_items.map((piece) => (
+                        <div
+                          key={piece.item_id}
+                          className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-ink">{piece.name}</p>
+                            <p className="text-[11px] text-ink-muted">{piece.category}</p>
+                          </div>
+                          <span className="shrink-0 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                            Mới nhận
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {receiptModal.receipt.already_owned_items.length > 0 ? (
+                    <div className="space-y-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3">
+                      <p className="font-bold text-amber-800 dark:text-amber-200">
+                        Vật phẩm đã sở hữu trước đó ({receiptModal.receipt.already_owned_items.length}) — Hoàn / Giảm trừ minh bạch
+                      </p>
+                      <ul className="space-y-1 text-[11px] text-ink-secondary">
+                        {receiptModal.receipt.already_owned_items.map((piece) => (
+                          <li key={piece.item_id} className="flex items-center justify-between gap-2">
+                            <span className="truncate">{piece.name}</span>
+                            {Number(piece.refund_mlc) > 0 || Number(piece.refund_mld) > 0 ? (
+                              <span className="shrink-0 font-mono font-bold text-amber-700 dark:text-amber-300">
+                                {Number(piece.refund_mlc) > 0 ? `+${formatNumber(piece.refund_mlc)} MLC` : ''}
+                                {Number(piece.refund_mlc) > 0 && Number(piece.refund_mld) > 0 ? ' · ' : ''}
+                                {Number(piece.refund_mld) > 0 ? `+${formatNumber(piece.refund_mld)} MLD` : ''}
+                              </span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-1.5 rounded-2xl border border-line bg-surface-muted/40 p-3 font-mono text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-sans text-ink-muted">Thực thanh toán</span>
+                      <span className="font-extrabold text-ink">
+                        {formatNumber(receiptModal.receipt.final_charged_mlc)} MLC
+                        {Number(receiptModal.receipt.final_charged_mld) > 0
+                          ? ` + ${formatNumber(receiptModal.receipt.final_charged_mld)} MLD`
+                          : ''}
+                      </span>
+                    </div>
+                    {Number(receiptModal.receipt.refund_mlc) > 0 ||
+                    Number(receiptModal.receipt.refund_mld) > 0 ? (
+                      <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300">
+                        <span className="font-sans font-semibold">Hoàn / Giảm trừ trùng món</span>
+                        <span className="font-bold">
+                          {Number(receiptModal.receipt.refund_mlc) > 0
+                            ? `${formatNumber(receiptModal.receipt.refund_mlc)} MLC`
+                            : ''}
+                          {Number(receiptModal.receipt.refund_mlc) > 0 &&
+                          Number(receiptModal.receipt.refund_mld) > 0
+                            ? ' + '
+                            : ''}
+                          {Number(receiptModal.receipt.refund_mld) > 0
+                            ? `${formatNumber(receiptModal.receipt.refund_mld)} MLD`
+                            : ''}
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 border-t border-line bg-surface-muted/35 px-5 py-3.5">
+                  <button
+                    type="button"
+                    onClick={() => setReceiptModal(null)}
+                    className="btn-secondary min-h-[42px] px-4 text-xs font-semibold"
+                  >
+                    Để sau
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(applyingId)}
+                    onClick={() => {
+                      const action = receiptModal.onEquipAll;
+                      void action().finally(() => setReceiptModal(null));
+                    }}
+                    className="btn-accent min-h-[42px] px-5 text-xs font-bold"
+                  >
+                    {applyingId ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Wand2 className="h-4 w-4" />
+                    )}
+                    Trang bị ngay cả bộ
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 };

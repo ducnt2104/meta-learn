@@ -32,13 +32,22 @@ describe('Blank Screen RCA Prevention & /exam/:code Sanitization', () => {
     expect(catalogIdx).toBeGreaterThan(wasmIdx);
   });
 
-  it('main.tsx initializes WASM inside try/catch, avoids eager catalog imports, and has a visible recovery screen', () => {
+  it('main.tsx mounts React immediately without blocking on WASM, avoids eager catalog imports, and has a visible recovery screen', () => {
     const mainSrc = fs.readFileSync(path.resolve(FRONTEND_ROOT, 'src/main.tsx'), 'utf-8');
     expect(mainSrc).not.toMatch(/from\s+['"]\.\/lib\/offlineQueue['"]/);
     expect(mainSrc).not.toMatch(/from\s+['"]@\/catalog/);
     expect(mainSrc).toContain('renderBootRecoveryScreen');
     expect(mainSrc).toContain('Xóa cache & Tải lại');
-    expect(mainSrc).toContain('initWasmMain()');
+    expect(mainSrc).toContain('warmUpWasmMainBackground');
+    expect(mainSrc).toContain('try {');
+    const bootstrapBody = mainSrc.slice(mainSrc.indexOf('function bootstrap'));
+    const renderPos = bootstrapBody.indexOf('root.render');
+    expect(renderPos).toBeGreaterThan(-1);
+    const beforeRenderCode = bootstrapBody
+      .slice(0, renderPos)
+      .replace(/\/\/[^\n]*/g, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(beforeRenderCode).not.toMatch(/\bawait\b/);
   });
 
   it('ErrorBoundary logs runtime errors and offers both reload and cache reset actions', () => {

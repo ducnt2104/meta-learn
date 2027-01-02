@@ -430,7 +430,7 @@ const RARITY_EXTENDED_META: Record<'supreme' | 'limited', RarityMeta> = {
   limited: {
     id: 'limited',
     tierCode: 'LIMITED',
-    label: 'Hữu hạn · LIMITED',
+    label: 'Hữu hạn · Độc bản',
     shortLabel: 'Hữu hạn',
     color: '#FB7185',
     borderColor: 'rgba(251, 113, 133, 0.78)',

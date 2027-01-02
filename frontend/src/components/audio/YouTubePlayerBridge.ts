@@ -4,8 +4,8 @@
  * - Parses single YouTube URLs (`youtube.com/watch?v=`, `youtu.be/`, `youtube.com/shorts/`, `music.youtube.com/watch?v=`)
  *   AND playlist URLs (`list=...`).
  * - Loads `https://www.youtube.com/iframe_api` lazily on first YouTube playback request (zero startup cost).
- * - Supports play/pause, next/prev, seek, repeat, volume (0..100), curated Lo-fi/Focus Vietnamese & instrumental presets,
- *   and graceful error/offline fallback without throwing in headless or blocked environments.
+ * - Supports Play/Pause, Seek Scrubber, Volume/Mute, Prev/Next across Queue & Playlists, Repeat 1/All/None,
+ *   Queue enqueue/remove/select, and 1-tap Vietnamese focus presets.
  */
 
 export interface ParsedYouTubeSource {
@@ -17,6 +17,16 @@ export interface ParsedYouTubeSource {
   error?: string;
 }
 
+export interface YouTubeQueueItem {
+  id: string;
+  url: string;
+  title: string;
+  videoId: string | null;
+  playlistId: string | null;
+  thumbnailUrl: string | null;
+  addedAt: string;
+}
+
 export interface YouTubePlayerStateSnapshot {
   ready: boolean;
   isPlaying: boolean;
@@ -25,10 +35,14 @@ export interface YouTubePlayerStateSnapshot {
   videoId: string | null;
   playlistId: string | null;
   url: string | null;
+  thumbnailUrl: string | null;
   currentTimeSec: number;
   durationSec: number;
   volume: number;
   muted: boolean;
+  repeatMode: 'none' | 'one' | 'all';
+  queue: YouTubeQueueItem[];
+  queueIndex: number;
   errorMessage: string | null;
 }
 
@@ -42,46 +56,51 @@ export interface CuratedYouTubePreset {
   playlistId?: string;
 }
 
+export function getYouTubeThumbnailUrl(videoId?: string | null): string | null {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+}
+
 export const CURATED_YOUTUBE_PRESETS: ReadonlyArray<CuratedYouTubePreset> = [
   {
-    id: 'yt_lofi_girl_study',
-    title: 'Lo-fi Chill Học Bài & Ôn Thi',
-    subtitle: 'Nhạc Lo-fi không lời nhẹ nhàng tập trung cao độ',
+    id: 'yt_lofi_hoc_bai',
+    title: 'Lo-fi Học Bài',
+    subtitle: 'Nhịp Lo-fi êm ái giúp tập trung sâu suốt buổi ôn thi',
     category: 'lofi',
     url: 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
     videoId: 'jfKfPfyJRdk',
   },
   {
-    id: 'yt_synthwave_focus',
-    title: 'Synthwave Luyện Đề Đêm Khuya',
-    subtitle: 'Nhịp điện tử mượt mà truyền năng lượng bền bỉ',
-    category: 'focus',
-    url: 'https://www.youtube.com/watch?v=4xDzrJKXOOY',
-    videoId: '4xDzrJKXOOY',
-  },
-  {
-    id: 'yt_piano_ghibli',
-    title: 'Piano Không Lời Êm Dịu (Study Piano)',
-    subtitle: 'Dương cầm nhẹ nhàng giúp ghi nhớ và đọc hiểu sâu',
+    id: 'yt_piano_khong_loi',
+    title: 'Piano Không Lời',
+    subtitle: 'Dương cầm nhẹ nhàng giúp ghi nhớ và đọc hiểu bền bỉ',
     category: 'piano',
     url: 'https://www.youtube.com/watch?v=5qap5aO4i9A',
     videoId: '5qap5aO4i9A',
   },
   {
-    id: 'yt_vn_chill_acoustic',
-    title: 'Nhạc Không Lời Việt Nam Thư Giãn',
-    subtitle: 'Giai điệu acoustic & sáo trúc êm ái cho giờ tự học',
+    id: 'yt_tieng_mua_thu_vien',
+    title: 'Tiếng Mưa Thư Viện',
+    subtitle: 'Tiếng mưa rơi thư viện hòa piano sâu lắng không xao nhãng',
+    category: 'piano',
+    url: 'https://www.youtube.com/watch?v=7NOSDKb0HlU',
+    videoId: '7NOSDKb0HlU',
+  },
+  {
+    id: 'yt_acoustic_tinh_tam',
+    title: 'Acoustic Tĩnh Tâm',
+    subtitle: 'Giai điệu acoustic không lời êm dịu cho giờ tự học tại nhà',
     category: 'vn_instrumental',
     url: 'https://www.youtube.com/watch?v=lTRiuFIWV54',
     videoId: 'lTRiuFIWV54',
   },
   {
-    id: 'yt_deep_rain_piano',
-    title: 'Piano Mưa Rơi Thư Viện',
-    subtitle: 'Hòa tấu piano sâu lắng kết hợp tiếng mưa đêm',
-    category: 'piano',
-    url: 'https://www.youtube.com/watch?v=7NOSDKb0HlU',
-    videoId: '7NOSDKb0HlU',
+    id: 'yt_synthwave_focus',
+    title: 'Synthwave Luyện Đề Đêm',
+    subtitle: 'Nhịp điện tử mượt mà truyền năng lượng cho phiên luyện đề',
+    category: 'focus',
+    url: 'https://www.youtube.com/watch?v=4xDzrJKXOOY',
+    videoId: '4xDzrJKXOOY',
   },
 ];
 
@@ -258,7 +277,7 @@ function loadYouTubeIframeApi(): Promise<YTGlobal | null> {
         ytApiPromise = null;
         resolve(null);
       };
-      document.head.appendChild(script);
+      (document.head ?? document.documentElement)?.appendChild(script);
     }
   });
 
@@ -266,6 +285,36 @@ function loadYouTubeIframeApi(): Promise<YTGlobal | null> {
 }
 
 export type YouTubeStateListener = (snapshot: YouTubePlayerStateSnapshot) => void;
+
+const YT_QUEUE_STORAGE_KEY = 'metalearn_youtube_queue_v8';
+
+function loadPersistedQueue(): YouTubeQueueItem[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(YT_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is YouTubeQueueItem =>
+          Boolean(x && typeof x === 'object' && typeof (x as YouTubeQueueItem).url === 'string'),
+      )
+      .slice(0, 40);
+  } catch {
+    return [];
+  }
+}
+
+function persistQueue(queue: YouTubeQueueItem[]): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(YT_QUEUE_STORAGE_KEY, JSON.stringify(queue.slice(0, 40)));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export class YouTubePlayerBridge {
   private player: YTPlayerInstance | null = null;
@@ -282,27 +331,34 @@ export class YouTubePlayerBridge {
     videoId: null,
     playlistId: null,
     url: null,
+    thumbnailUrl: null,
     currentTimeSec: 0,
     durationSec: 0,
     volume: 55,
     muted: false,
+    repeatMode: 'all',
+    queue: loadPersistedQueue(),
+    queueIndex: -1,
     errorMessage: null,
   };
 
   public subscribe(listener: YouTubeStateListener): () => void {
     this.listeners.add(listener);
-    listener({ ...this.state });
+    listener(this.getState());
     return () => {
       this.listeners.delete(listener);
     };
   }
 
   public getState(): YouTubePlayerStateSnapshot {
-    return { ...this.state };
+    return {
+      ...this.state,
+      queue: [...this.state.queue],
+    };
   }
 
   private emit(): void {
-    const snap = { ...this.state };
+    const snap = this.getState();
     for (const fn of this.listeners) {
       try {
         fn(snap);
@@ -313,7 +369,7 @@ export class YouTubePlayerBridge {
   }
 
   private ensureHostElement(): HTMLDivElement | null {
-    if (typeof document === 'undefined') return null;
+    if (typeof document === 'undefined' || !document.body) return null;
     if (this.hostEl && document.body.contains(this.hostEl)) return this.hostEl;
     const container = document.createElement('div');
     container.id = 'metalearn-youtube-audio-host';
@@ -342,7 +398,28 @@ export class YouTubePlayerBridge {
         const data = this.player.getVideoData?.();
         const nextTitle = data?.title?.trim() || this.state.title;
         const nextVid = data?.video_id || this.state.videoId;
+        const nextThumb = getYouTubeThumbnailUrl(nextVid) ?? this.state.thumbnailUrl;
+
+        // Keep active queue item title synced with real YouTube metadata
+        let queueUpdated = false;
+        let nextQueue = this.state.queue;
         if (
+          this.state.queueIndex >= 0 &&
+          this.state.queueIndex < nextQueue.length &&
+          nextTitle &&
+          nextQueue[this.state.queueIndex].title !== nextTitle
+        ) {
+          nextQueue = nextQueue.map((item, idx) =>
+            idx === this.state.queueIndex
+              ? { ...item, title: nextTitle, videoId: nextVid ?? item.videoId, thumbnailUrl: nextThumb ?? item.thumbnailUrl }
+              : item,
+          );
+          persistQueue(nextQueue);
+          queueUpdated = true;
+        }
+
+        if (
+          queueUpdated ||
           Math.abs(cur - this.state.currentTimeSec) >= 0.4 ||
           Math.abs(dur - this.state.durationSec) >= 0.5 ||
           nextTitle !== this.state.title ||
@@ -354,6 +431,8 @@ export class YouTubePlayerBridge {
             durationSec: Number.isFinite(dur) ? dur : 0,
             title: nextTitle,
             videoId: nextVid,
+            thumbnailUrl: nextThumb,
+            queue: nextQueue,
           };
           this.emit();
         }
@@ -370,17 +449,110 @@ export class YouTubePlayerBridge {
     }
   }
 
+  /**
+   * Adds any valid YouTube video or playlist URL to the persistent focus queue.
+   */
+  public enqueueUrl(
+    rawUrl: string,
+    titleHint?: string,
+  ): { ok: boolean; item?: YouTubeQueueItem; error?: string } {
+    const parsed = parseYouTubeUrl(rawUrl);
+    if (!parsed.valid || !parsed.canonicalUrl) {
+      return { ok: false, error: parsed.error || 'Đường dẫn YouTube không hợp lệ.' };
+    }
+
+    const presetMatch = CURATED_YOUTUBE_PRESETS.find(
+      (p) => p.videoId && p.videoId === parsed.videoId,
+    );
+    const title =
+      titleHint?.trim() ||
+      presetMatch?.title ||
+      (parsed.playlistId ? `Danh sách phát YouTube (${parsed.playlistId.slice(0, 8)})` : `Video YouTube (${parsed.videoId})`);
+
+    const existingIdx = this.state.queue.findIndex(
+      (q) =>
+        q.url === parsed.canonicalUrl ||
+        (parsed.videoId && q.videoId === parsed.videoId && q.playlistId === (parsed.playlistId ?? null)),
+    );
+    if (existingIdx >= 0) {
+      return { ok: true, item: this.state.queue[existingIdx] };
+    }
+
+    const item: YouTubeQueueItem = {
+      id: `ytq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      url: parsed.canonicalUrl,
+      title,
+      videoId: parsed.videoId ?? null,
+      playlistId: parsed.playlistId ?? null,
+      thumbnailUrl: getYouTubeThumbnailUrl(parsed.videoId),
+      addedAt: new Date().toISOString(),
+    };
+
+    const nextQueue = [...this.state.queue, item].slice(-40);
+    persistQueue(nextQueue);
+    this.state = {
+      ...this.state,
+      queue: nextQueue,
+    };
+    this.emit();
+    return { ok: true, item };
+  }
+
+  public removeFromQueue(id: string): void {
+    const idx = this.state.queue.findIndex((q) => q.id === id);
+    if (idx < 0) return;
+    const nextQueue = this.state.queue.filter((q) => q.id !== id);
+    let nextIdx = this.state.queueIndex;
+    if (idx < nextIdx) nextIdx -= 1;
+    else if (idx === nextIdx) nextIdx = Math.min(nextIdx, nextQueue.length - 1);
+    persistQueue(nextQueue);
+    this.state = {
+      ...this.state,
+      queue: nextQueue,
+      queueIndex: nextQueue.length === 0 ? -1 : nextIdx,
+    };
+    this.emit();
+  }
+
+  public clearQueue(): void {
+    persistQueue([]);
+    this.state = {
+      ...this.state,
+      queue: [],
+      queueIndex: -1,
+    };
+    this.emit();
+  }
+
+  public async playQueueIndex(index: number): Promise<{ ok: boolean; error?: string }> {
+    const item = this.state.queue[index];
+    if (!item) return { ok: false, error: 'Không tìm thấy bài trong hàng đợi.' };
+    this.state = { ...this.state, queueIndex: index };
+    this.emit();
+    return this.playUrl(item.url, item.title);
+  }
+
   public async playUrl(
     rawUrl: string,
     titleHint?: string,
   ): Promise<{ ok: boolean; error?: string }> {
     const parsed = parseYouTubeUrl(rawUrl);
     if (!parsed.valid) {
-      this.state = { ...this.state, errorMessage: parsed.error || 'Đường dẫn YouTube không hợp lệ.' };
+      this.state = {
+        ...this.state,
+        errorMessage: parsed.error || 'Đường dẫn YouTube không hợp lệ.',
+      };
       this.emit();
       return { ok: false, error: this.state.errorMessage || undefined };
     }
 
+    // Automatically ensure the active video/playlist exists in the queue for smooth Prev/Next
+    const enq = this.enqueueUrl(rawUrl, titleHint);
+    const activeIdx = enq.item
+      ? this.state.queue.findIndex((q) => q.id === enq.item!.id)
+      : this.state.queueIndex;
+
+    const resolvedThumb = getYouTubeThumbnailUrl(parsed.videoId);
     this.state = {
       ...this.state,
       isBuffering: true,
@@ -388,21 +560,23 @@ export class YouTubePlayerBridge {
       videoId: parsed.videoId ?? null,
       playlistId: parsed.playlistId ?? null,
       url: parsed.canonicalUrl ?? rawUrl,
-      title: titleHint?.trim() || this.state.title || 'Đang tải YouTube...',
+      thumbnailUrl: resolvedThumb,
+      title: titleHint?.trim() || enq.item?.title || this.state.title || 'Đang tải YouTube...',
       currentTimeSec: 0,
       durationSec: 0,
+      queueIndex: activeIdx,
     };
     this.emit();
 
     const yt = await loadYouTubeIframeApi();
     if (!yt) {
-      const err = 'Không thể kết nối trình phát YouTube (mạng bị chặn hoặc ngoại tuyến). Bạn có thể chuyển sang Nhạc nền tích hợp.';
+      const err =
+        'Không thể kết nối trình phát YouTube (mạng bị chặn hoặc ngoại tuyến). Bạn có thể chuyển sang Nhạc nền tích hợp.';
       this.state = { ...this.state, isBuffering: false, isPlaying: false, errorMessage: err };
       this.emit();
       return { ok: false, error: err };
     }
 
-    // Reuse existing player if already created and ready
     if (this.player && this.state.ready) {
       try {
         if (parsed.playlistId) {
@@ -470,7 +644,7 @@ export class YouTubePlayerBridge {
                 }
                 this.player?.playVideo();
               } catch {
-                // ignore autoplay block; user can click play
+                // ignore autoplay block; user can tap play
               }
               this.startPolling();
               this.emit();
@@ -481,13 +655,15 @@ export class YouTubePlayerBridge {
               const code = ev.data;
               const data = this.player?.getVideoData?.();
               if (code === 1) {
+                const nextVid = data?.video_id || this.state.videoId;
                 this.state = {
                   ...this.state,
                   isPlaying: true,
                   isBuffering: false,
                   errorMessage: null,
                   title: data?.title?.trim() || this.state.title || 'YouTube Học Tập',
-                  videoId: data?.video_id || this.state.videoId,
+                  videoId: nextVid,
+                  thumbnailUrl: getYouTubeThumbnailUrl(nextVid) ?? this.state.thumbnailUrl,
                 };
                 this.startPolling();
                 this.emit();
@@ -498,7 +674,25 @@ export class YouTubePlayerBridge {
                 this.state = { ...this.state, isBuffering: true };
                 this.emit();
               } else if (code === 0) {
-                if (this.repeatMode === 'one' || (this.repeatMode === 'all' && !this.state.playlistId)) {
+                if (this.repeatMode === 'one') {
+                  try {
+                    this.player?.seekTo(0, true);
+                    this.player?.playVideo();
+                  } catch {
+                    this.state = { ...this.state, isPlaying: false };
+                    this.emit();
+                  }
+                } else if (this.state.queue.length > 1) {
+                  const hasNext = this.state.queueIndex + 1 < this.state.queue.length;
+                  if (hasNext) {
+                    void this.playQueueIndex(this.state.queueIndex + 1);
+                  } else if (this.repeatMode === 'all') {
+                    void this.playQueueIndex(0);
+                  } else {
+                    this.state = { ...this.state, isPlaying: false, isBuffering: false };
+                    this.emit();
+                  }
+                } else if (this.repeatMode === 'all' && !this.state.playlistId) {
                   try {
                     this.player?.seekTo(0, true);
                     this.player?.playVideo();
@@ -562,6 +756,19 @@ export class YouTubePlayerBridge {
   }
 
   public next(): void {
+    if (this.state.playlistId && this.state.queue.length <= 1) {
+      try {
+        this.player?.nextVideo();
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    if (this.state.queue.length > 1) {
+      const nextIdx = (this.state.queueIndex + 1) % this.state.queue.length;
+      void this.playQueueIndex(nextIdx);
+      return;
+    }
     try {
       this.player?.nextVideo();
     } catch {
@@ -570,6 +777,20 @@ export class YouTubePlayerBridge {
   }
 
   public prev(): void {
+    if (this.state.playlistId && this.state.queue.length <= 1) {
+      try {
+        this.player?.previousVideo();
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    if (this.state.queue.length > 1) {
+      const prevIdx =
+        this.state.queueIndex > 0 ? this.state.queueIndex - 1 : this.state.queue.length - 1;
+      void this.playQueueIndex(prevIdx);
+      return;
+    }
     try {
       this.player?.previousVideo();
     } catch {
@@ -591,15 +812,20 @@ export class YouTubePlayerBridge {
 
   public setRepeatMode(mode: 'none' | 'one' | 'all'): void {
     this.repeatMode = mode;
+    this.state = { ...this.state, repeatMode: mode };
     try {
       this.player?.setLoop(mode === 'all');
     } catch {
       // ignore
     }
+    this.emit();
   }
 
   public setVolume01(vol01: number, muted: boolean): void {
-    const pct = Math.max(0, Math.min(100, Math.round((Number.isFinite(vol01) ? vol01 : 0.5) * 100)));
+    const pct = Math.max(
+      0,
+      Math.min(100, Math.round((Number.isFinite(vol01) ? vol01 : 0.5) * 100)),
+    );
     this.state = { ...this.state, volume: pct, muted: Boolean(muted) };
     this.applyVolumeToPlayer();
   }

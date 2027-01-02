@@ -3,14 +3,19 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   BookOpen,
   Brain,
+  CalendarClock,
   CheckCircle2,
+  Clock,
   FlaskConical,
   HelpCircle,
   Lightbulb,
+  Loader2,
   Lock,
   Network,
+  PlusCircle,
   Printer,
   RefreshCw,
   Sparkles,
@@ -22,10 +27,15 @@ import { MathText } from '@/components/MathText';
 import { InteractiveMindmap, parseLegacyDiagramToTree } from '@/components/InteractiveMindmap';
 import { ModuleBlockRenderer, MarkdownRichBlock } from '@/components/MarkdownRichBlock';
 import { VirtualLabSandbox } from '@/components/VirtualLabSandbox';
+import {
+  InteractiveBlockV2,
+  type InteractiveGradeResult,
+} from '@/components/learning/InteractiveBlockV2';
 import { EmptyState, LoadingSpinner } from '@/components/EmptyState';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { awardMetaLearnCoin } from '@/contexts/EconomyContext';
+import { playSfx } from '@/effects/soundEngine';
 import {
   api,
   ApiError,
@@ -33,17 +43,27 @@ import {
   generateModulesStream,
   getSocraticHint,
 } from '@/lib/api';
+import {
+  completeRoadmapMilestoneV8,
+  generateMoreMilestoneExercisesV8,
+  getLearningRoadmapV8,
+  getLocalRoadmapV8,
+  saveLocalRoadmapV8,
+} from '@/lib/apiV7Learning';
 import { getLocalLearningPath, saveLocalLearningPath } from '@/lib/indexedDb';
 import { formatScore, optionLetter } from '@/lib/format';
 import type {
   DiagnosticLayerItem,
   LearningModule,
   LearningPath,
+  LearningRoadmapV8,
   LibraryItem,
   LibraryMatchItem,
   LibraryMatchResponse,
   MindmapNode,
   Question,
+  RoadmapMilestoneV8,
+  SelfLevelV8,
 } from '@/types';
 
 function LayerCard({
@@ -122,6 +142,717 @@ function LayerCard({
   );
 }
 
+const ROADMAP_LEVEL_LABELS: Record<SelfLevelV8, string> = {
+  lost_root: 'Mất gốc',
+  medium: 'Trung bình',
+  advanced: 'Khá Giỏi',
+};
+
+function formatIntervalDate(baseIso: string | null | undefined, addDays: number): string {
+  const baseMs = baseIso ? Date.parse(baseIso) : NaN;
+  if (!Number.isFinite(baseMs)) {
+    return `Sau ${addDays} ngày kể từ khi xong`;
+  }
+  const target = new Date(baseMs + addDays * 86_400_000);
+  const dd = String(target.getDate()).padStart(2, '0');
+  const mm = String(target.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}`;
+}
+
+function RoadmapV8Workspace({
+  roadmap,
+  onUpdateRoadmap,
+  isAuthenticated,
+  onRequireLogin,
+}: {
+  roadmap: LearningRoadmapV8;
+  onUpdateRoadmap: (next: LearningRoadmapV8) => void;
+  isAuthenticated: boolean;
+  onRequireLogin: (actionLabel: string) => boolean;
+}) {
+  const toast = useToast();
+
+  const [activeMsId, setActiveMsId] = useState<string>(() => {
+    const skippedSet = new Set(roadmap.skipped_milestone_ids || []);
+    const firstPending = roadmap.milestones.find((m) => !m.completed && !skippedSet.has(m.id));
+    return firstPending?.id || roadmap.milestones[0]?.id || '';
+  });
+
+  // Optional 3-question entry check state
+  const [entryOpen, setEntryOpen] = useState<boolean>(
+    () =>
+      roadmap.entry_check_questions.length > 0 &&
+      !roadmap.entry_check_completed &&
+      roadmap.milestones.every((m) => !m.completed)
+  );
+  const [entryAnswers, setEntryAnswers] = useState<Record<string, number>>({});
+  const [entryEvaluated, setEntryEvaluated] = useState<{
+    correct: number;
+    total: number;
+    skippedIds: string[];
+  } | null>(null);
+
+  // Per-milestone progressive 3-step Socratic hints reveal count
+  const [revealedHintsByMs, setRevealedHintsByMs] = useState<Record<string, number>>({});
+  const [extraHintsByMs, setExtraHintsByMs] = useState<Record<string, string[]>>({});
+  const [loadingExtraHint, setLoadingExtraHint] = useState(false);
+
+  // Per-milestone graded exercise scores
+  const [exerciseScores, setExerciseScores] = useState<Record<string, Record<string, number>>>({});
+  const [completingMsId, setCompletingMsId] = useState<string | null>(null);
+  const [generatingMoreMsId, setGeneratingMoreMsId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!roadmap.milestones.some((m) => m.id === activeMsId)) {
+      setActiveMsId(roadmap.milestones[0]?.id || '');
+    }
+  }, [roadmap.milestones, activeMsId]);
+
+  const activeMs: RoadmapMilestoneV8 | null =
+    roadmap.milestones.find((m) => m.id === activeMsId) || roadmap.milestones[0] || null;
+  const completedCount = roadmap.milestones.filter((m) => m.completed).length;
+  const progressPct =
+    roadmap.milestones.length > 0
+      ? Math.round((completedCount / roadmap.milestones.length) * 100)
+      : 0;
+  const skippedSet = new Set([
+    ...(roadmap.skipped_milestone_ids || []),
+    ...(entryEvaluated?.skippedIds || []),
+  ]);
+
+  const handleEvaluateEntryCheck = () => {
+    const qs = roadmap.entry_check_questions.slice(0, 3);
+    if (qs.length === 0) return;
+    let correct = 0;
+    qs.forEach((q) => {
+      const chosen = entryAnswers[q.id];
+      const expected = typeof q.correct_index === 'number' ? q.correct_index : 0;
+      if (chosen === expected) correct += 1;
+    });
+
+    const skippedIds: string[] = [];
+    if (correct >= Math.max(2, Math.ceil(qs.length * 0.67)) && roadmap.milestones.length > 1) {
+      skippedIds.push(roadmap.milestones[0].id);
+    }
+
+    setEntryEvaluated({ correct, total: qs.length, skippedIds });
+    const updated: LearningRoadmapV8 = {
+      ...roadmap,
+      entry_check_completed: true,
+      skipped_milestone_ids: Array.from(
+        new Set([...(roadmap.skipped_milestone_ids || []), ...skippedIds])
+      ),
+    };
+    saveLocalRoadmapV8(updated);
+    onUpdateRoadmap(updated);
+
+    if (skippedIds.length > 0 && roadmap.milestones[1]) {
+      setActiveMsId(roadmap.milestones[1].id);
+      toast.success(
+        `Bạn đúng ${correct}/${qs.length} câu! Bạn đã vững nền tảng — có thể nhảy thẳng vào Chặng 2.`
+      );
+    } else {
+      toast.info(`Bạn đúng ${correct}/${qs.length} câu. Bắt đầu từ Chặng 1 để củng cố chắc gốc nhé!`);
+    }
+  };
+
+  const handleRecordExerciseGrade = (msId: string, exId: string, res: InteractiveGradeResult) => {
+    setExerciseScores((prev) => ({
+      ...prev,
+      [msId]: { ...(prev[msId] || {}), [exId]: res.scorePct },
+    }));
+  };
+
+  const handleCompleteMilestone = async (ms: RoadmapMilestoneV8) => {
+    const scoresMap = exerciseScores[ms.id] || {};
+    const scoreValues = Object.values(scoresMap);
+    const computedScore =
+      scoreValues.length > 0
+        ? Math.round(scoreValues.reduce((a, b) => a + b, 0) / scoreValues.length)
+        : 90;
+
+    setCompletingMsId(ms.id);
+    try {
+      if (isAuthenticated) {
+        const res = await completeRoadmapMilestoneV8(roadmap.id, ms.id, computedScore);
+        if (res.roadmap) {
+          onUpdateRoadmap(res.roadmap);
+        } else {
+          const nowIso = new Date().toISOString();
+          const nextReviewIso =
+            res.next_review_at || new Date(Date.now() + 86_400_000).toISOString();
+          const patched: LearningRoadmapV8 = {
+            ...roadmap,
+            next_review_at: nextReviewIso,
+            updated_at: nowIso,
+            milestones: roadmap.milestones.map((item) =>
+              item.id === ms.id
+                ? {
+                    ...item,
+                    completed: true,
+                    mastered_score: Math.max(item.mastered_score ?? 0, computedScore),
+                    completed_at: item.completed_at || nowIso,
+                  }
+                : item
+            ),
+          };
+          saveLocalRoadmapV8(patched);
+          onUpdateRoadmap(patched);
+        }
+      } else {
+        const nowIso = new Date().toISOString();
+        const patched: LearningRoadmapV8 = {
+          ...roadmap,
+          next_review_at: new Date(Date.now() + 86_400_000).toISOString(),
+          updated_at: nowIso,
+          milestones: roadmap.milestones.map((item) =>
+            item.id === ms.id
+              ? {
+                  ...item,
+                  completed: true,
+                  mastered_score: Math.max(item.mastered_score ?? 0, computedScore),
+                  completed_at: item.completed_at || nowIso,
+                }
+              : item
+          ),
+        };
+        saveLocalRoadmapV8(patched);
+        onUpdateRoadmap(patched);
+      }
+
+      try {
+        playSfx('correct');
+      } catch {
+        // ignore audio errors
+      }
+      awardMetaLearnCoin({
+        reason: 'complete_module',
+        idempotencyKey: `roadmap_v8_${roadmap.id}_${ms.id}`,
+        label: `Hoàn thành ${ms.title}`,
+      });
+      toast.success('Xuất sắc! Chặng học đã hoàn thành và lịch ôn 1–3–7 ngày đã được kích hoạt.');
+
+      const curIdx = roadmap.milestones.findIndex((m) => m.id === ms.id);
+      const nextMs = roadmap.milestones[curIdx + 1];
+      if (nextMs) {
+        setActiveMsId(nextMs.id);
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Chưa thể lưu trạng thái chặng học lúc này.'
+      );
+    } finally {
+      setCompletingMsId(null);
+    }
+  };
+
+  const handleGenerateMoreExercises = async (ms: RoadmapMilestoneV8) => {
+    if (!onRequireLogin('tạo thêm bài thực hành tương tác')) return;
+    setGeneratingMoreMsId(ms.id);
+    try {
+      const res = await generateMoreMilestoneExercisesV8(roadmap.id, ms.id);
+      if (res.roadmap) {
+        onUpdateRoadmap(res.roadmap);
+      } else if (res.milestone) {
+        const nextRm: LearningRoadmapV8 = {
+          ...roadmap,
+          updated_at: new Date().toISOString(),
+          milestones: roadmap.milestones.map((m) => (m.id === ms.id ? res.milestone! : m)),
+        };
+        saveLocalRoadmapV8(nextRm);
+        onUpdateRoadmap(nextRm);
+      } else if (res.added_exercises && res.added_exercises.length > 0) {
+        const nextRm: LearningRoadmapV8 = {
+          ...roadmap,
+          updated_at: new Date().toISOString(),
+          milestones: roadmap.milestones.map((m) =>
+            m.id === ms.id
+              ? {
+                  ...m,
+                  interactive_exercises: [...m.interactive_exercises, ...res.added_exercises!],
+                }
+              : m
+          ),
+        };
+        saveLocalRoadmapV8(nextRm);
+        onUpdateRoadmap(nextRm);
+      }
+      toast.success('Đã tạo thêm bài tập thực hành tương tác mới cho chặng này!');
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Chưa thể tạo thêm bài tập lúc này. Vui lòng thử lại sau giây lát.'
+      );
+    } finally {
+      setGeneratingMoreMsId(null);
+    }
+  };
+
+  const handleAskLiveHint = async (ms: RoadmapMilestoneV8, step: 1 | 2 | 3) => {
+    setLoadingExtraHint(true);
+    try {
+      const res = await getSocraticHint({
+        question_content: `${ms.title}: ${ms.summary_markdown.slice(0, 320)}`,
+        subject: roadmap.subject,
+        grade_level: roadmap.grade,
+        hint_step: step,
+      });
+      if (res?.hint) {
+        setExtraHintsByMs((prev) => ({
+          ...prev,
+          [ms.id]: [...(prev[ms.id] || []), res.hint],
+        }));
+      }
+    } catch {
+      toast.error('Gia sư gợi ý đang bận một chút, bạn thử lại sau vài giây nhé.');
+    } finally {
+      setLoadingExtraHint(false);
+    }
+  };
+
+  const activeHints = activeMs
+    ? [
+        ...(activeMs.socratic_hints || []),
+        ...(extraHintsByMs[activeMs.id] || []),
+      ]
+    : [];
+  const defaultThreeHints =
+    activeHints.length >= 3
+      ? activeHints.slice(0, 3)
+      : [
+          ...activeHints,
+          ...[
+            `Nấc 1 — Xác định khái niệm gốc của "${activeMs?.title || 'chặng này'}" và gạch chân các đại lượng quan trọng.`,
+            'Nấc 2 — Liên kết công thức trọng tâm với bài tập kéo thả hoặc điểm điều khiển trên đồ thị để tự kiểm chứng trực quan.',
+            'Nấc 3 — Tự nhẩm lại quy trình 3 bước không nhìn tài liệu trước khi bấm hoàn thành chặng.',
+          ].slice(activeHints.length),
+        ];
+
+  const revealedCount = activeMs ? revealedHintsByMs[activeMs.id] || 0 : 0;
+
+  return (
+    <Layout>
+      <div className="mx-auto max-w-6xl space-y-6 pb-12">
+        {/* TOP HEADER */}
+        <header className="flex flex-wrap items-start justify-between gap-4 rounded-3xl border border-accent-500/30 bg-gradient-to-br from-accent-600/10 via-sky-500/5 to-surface p-5 sm:p-6">
+          <div className="min-w-0 flex-1 space-y-2">
+            <Link
+              to="/learn"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-muted hover:text-ink"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Quay về Góc Học Tập
+            </Link>
+            <h1 className="break-words text-xl font-extrabold tracking-tight text-ink sm:text-2xl">
+              {roadmap.title}
+            </h1>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="badge-accent font-bold">{roadmap.subject}</span>
+              <span className="badge-neutral">{roadmap.grade}</span>
+              <span className="badge-neutral">{ROADMAP_LEVEL_LABELS[roadmap.self_level]}</span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-ink-secondary">
+                <Clock className="h-3.5 w-3.5 text-accent-600" /> {roadmap.daily_minutes} phút/ngày
+              </span>
+              {roadmap.source_file_name && (
+                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                  Từ tệp: {roadmap.source_file_name}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="w-full space-y-1.5 rounded-2xl border border-line bg-surface p-3.5 sm:w-64">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-ink">Tiến độ lộ trình</span>
+              <span className="font-mono font-extrabold text-accent-700 dark:text-accent-300">
+                {completedCount}/{roadmap.milestones.length} chặng ({progressPct}%)
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
+              <div
+                className="h-full rounded-full bg-accent-600 transition-all"
+                style={{ width: `${Math.max(progressPct, 6)}%` }}
+              />
+            </div>
+            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+              <CalendarClock className="h-3.5 w-3.5" /> Lịch ôn nhắc lại 1–3–7 ngày
+            </p>
+          </div>
+        </header>
+
+        {/* OPTIONAL QUICK 3-QUESTION ENTRY CHECK */}
+        {roadmap.entry_check_questions.length > 0 && (
+          <section className="card overflow-hidden border-amber-500/35">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-500/10 px-4 py-3 sm:px-5">
+              <div className="min-w-0">
+                <h2 className="flex items-center gap-2 text-sm font-extrabold text-ink">
+                  <Zap className="h-4 w-4 shrink-0 text-amber-500" />
+                  Kiểm tra đầu vào nhanh — bỏ qua phần đã biết
+                </h2>
+                <p className="text-xs text-ink-secondary">
+                  Chỉ 3 câu trắc nghiệm nhanh (~60 giây) để hệ thống gợi ý bỏ qua chặng cơ bản nếu bạn đã vững.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEntryOpen((v) => !v)}
+                className="btn-secondary min-h-[38px] px-3 text-xs font-semibold"
+              >
+                {entryOpen ? 'Thu gọn' : 'Mở kiểm tra nhanh'}
+              </button>
+            </div>
+
+            {entryOpen && (
+              <div className="space-y-4 p-4 sm:p-5">
+                {roadmap.entry_check_questions.slice(0, 3).map((q, qIdx) => {
+                  const chosen = entryAnswers[q.id];
+                  return (
+                    <div key={q.id || qIdx} className="space-y-2.5 rounded-xl border border-line p-3.5">
+                      <div className="text-sm font-bold text-ink">
+                        <span className="mr-1.5 font-mono text-xs text-accent-600">
+                          Câu {qIdx + 1}.
+                        </span>
+                        <MathText text={q.content} />
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {(q.options || []).map((opt, oi) => {
+                          const isChosen = chosen === oi;
+                          const isRight = entryEvaluated && q.correct_index === oi;
+                          const isWrong = entryEvaluated && isChosen && q.correct_index !== oi;
+                          return (
+                            <button
+                              key={oi}
+                              type="button"
+                              onClick={() =>
+                                setEntryAnswers((prev) => ({ ...prev, [q.id]: oi }))
+                              }
+                              className={`flex min-h-[42px] items-start gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                                isRight
+                                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200'
+                                  : isWrong
+                                  ? 'border-rose-500 bg-rose-500/15 text-rose-900 dark:text-rose-200'
+                                  : isChosen
+                                  ? 'border-accent-600 bg-accent-600/15 text-ink'
+                                  : 'border-line bg-surface text-ink-secondary hover:border-accent-500'
+                              }`}
+                            >
+                              <span className="font-mono font-bold">{optionLetter(oi)}.</span>
+                              <span className="min-w-0 flex-1">
+                                <MathText text={opt} />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEntryOpen(false)}
+                    className="btn-ghost min-h-[40px] px-3 text-xs font-semibold text-ink-muted"
+                  >
+                    Bỏ qua, học từ Chặng 1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleEvaluateEntryCheck}
+                    className="btn-accent min-h-[42px] px-5 text-xs font-bold"
+                  >
+                    Chấm nhanh & Tối ưu lộ trình
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* MAIN 2-COLUMN WORKSPACE: MILESTONE STEPPER + ACTIVE MICRO-LEARNING STAGE */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[270px_minmax(0,1fr)]">
+          {/* Milestone Stepper */}
+          <aside className="space-y-2.5">
+            <h2 className="px-1 text-xs font-extrabold uppercase tracking-wider text-ink-muted">
+              Các chặng học ngắn ({roadmap.milestones.length})
+            </h2>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1">
+              {roadmap.milestones.map((ms, idx) => {
+                const isActive = activeMs?.id === ms.id;
+                const isSkipped = skippedSet.has(ms.id);
+                return (
+                  <button
+                    key={ms.id}
+                    type="button"
+                    onClick={() => setActiveMsId(ms.id)}
+                    className={`flex min-h-[58px] w-full items-start gap-3 rounded-2xl border p-3.5 text-left transition-colors ${
+                      isActive
+                        ? 'border-accent-600 bg-accent-600/10 shadow-sm'
+                        : ms.completed
+                        ? 'border-emerald-500/35 bg-emerald-500/5 hover:border-emerald-500'
+                        : 'border-line bg-surface hover:border-accent-500'
+                    }`}
+                  >
+                    <span
+                      className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl font-mono text-xs font-extrabold ${
+                        ms.completed
+                          ? 'bg-emerald-600 text-white'
+                          : isActive
+                          ? 'bg-accent-600 text-white'
+                          : 'bg-surface-muted text-ink-secondary'
+                      }`}
+                    >
+                      {ms.completed ? <CheckCircle2 className="h-4 w-4" /> : idx + 1}
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="line-clamp-2 text-xs font-extrabold text-ink">{ms.title}</p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                        <span>~{ms.duration_minutes} phút</span>
+                        <span>· {ms.interactive_exercises.length} bài tương tác</span>
+                        {isSkipped && !ms.completed && (
+                          <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                            Đã vững
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+
+          {/* Active Milestone Workspace */}
+          {activeMs && (
+            <div className="min-w-0 space-y-6">
+              {/* 1. TÓM TẮT TRỰC QUAN DỄ HIỂU + CÔNG THỨC TRỌNG TÂM */}
+              <section className="card space-y-4 p-5 sm:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line pb-4">
+                  <div className="min-w-0 space-y-1">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-600/15 px-2.5 py-0.5 text-[11px] font-bold text-accent-700 dark:text-accent-300">
+                      Chặng {activeMs.order}/{roadmap.milestones.length} · ~{activeMs.duration_minutes} phút
+                    </span>
+                    <h2 className="text-lg font-extrabold text-ink sm:text-xl">
+                      {activeMs.title}
+                    </h2>
+                  </div>
+                  {activeMs.completed && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Đã hoàn thành
+                      {typeof activeMs.mastered_score === 'number'
+                        ? ` (${activeMs.mastered_score}%)`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-3">
+                  <h3 className="flex items-center gap-2 text-sm font-extrabold text-ink">
+                    <BookOpen className="h-4 w-4 text-accent-600" />
+                    Tóm tắt trực quan dễ hiểu
+                  </h3>
+                  <div className="reading-prose text-sm leading-relaxed text-ink-secondary">
+                    <MarkdownRichBlock markdown={activeMs.summary_markdown} />
+                  </div>
+                </div>
+
+                {activeMs.key_formulas.length > 0 && (
+                  <div className="space-y-2 rounded-2xl border border-accent-500/25 bg-accent-500/5 p-4">
+                    <p className="text-xs font-extrabold uppercase tracking-wide text-accent-700 dark:text-accent-300">
+                      Công thức & Ghi nhớ cốt lõi
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {activeMs.key_formulas.map((formula, fIdx) => (
+                        <div
+                          key={fIdx}
+                          className="rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink shadow-sm"
+                        >
+                          <MathText text={formula} />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* 2. BÀI TẬP TƯƠNG TÁC TRỰC TIẾP (InteractiveBlockV2) */}
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-base font-extrabold text-ink">
+                      <Sparkles className="h-4 w-4 text-accent-600" />
+                      Thực hành tương tác ({activeMs.interactive_exercises.length} bài)
+                    </h3>
+                    <p className="text-xs text-ink-muted">
+                      Kéo thả, lắp ghép công thức hoặc biến đổi hình trực quan — chấm điểm ngay lập tức.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={generatingMoreMsId === activeMs.id}
+                    onClick={() => void handleGenerateMoreExercises(activeMs)}
+                    className="btn-secondary min-h-[42px] px-4 text-xs font-bold"
+                  >
+                    {generatingMoreMsId === activeMs.id ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin text-accent-600" />
+                        Đang tạo thêm bài...
+                      </>
+                    ) : (
+                      <>
+                        <PlusCircle className="h-4 w-4 text-accent-600" />
+                        Tạo thêm bài thực hành tương tác
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {activeMs.interactive_exercises.length === 0 ? (
+                  <div className="card p-5 text-center text-xs text-ink-muted">
+                    Nhấn <strong>&ldquo;Tạo thêm bài thực hành tương tác&rdquo;</strong> để sinh bộ bài kéo thả & đồ thị cho chặng này.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {activeMs.interactive_exercises.map((ex) => (
+                      <InteractiveBlockV2
+                        key={ex.id}
+                        spec={ex}
+                        subjectLabel={roadmap.subject}
+                        topicLabel={`${roadmap.title} — ${activeMs.title}`}
+                        onGraded={(res) => handleRecordExerciseGrade(activeMs.id, ex.id, res)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* 3. GIA SƯ GỢI Ý TỪNG BƯỚC (3 NẤC) */}
+              <section className="card space-y-3 border-amber-500/30 bg-amber-500/5 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-extrabold text-ink">
+                      <Lightbulb className="h-4 w-4 text-amber-500" />
+                      Gia sư gợi ý từng bước (3 nấc)
+                    </h3>
+                    <p className="text-xs text-ink-secondary">
+                      Mở từng nấc khi bạn bị bí ý — luôn dẫn dắt tư duy thay vì đưa đáp án ngay.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {revealedCount < 3 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRevealedHintsByMs((prev) => ({
+                            ...prev,
+                            [activeMs.id]: Math.min(3, (prev[activeMs.id] || 0) + 1),
+                          }))
+                        }
+                        className="btn-secondary min-h-[38px] px-3.5 text-xs font-bold"
+                      >
+                        Mở gợi ý nấc {revealedCount + 1}/3
+                      </button>
+                    )}
+                    {revealedCount >= 3 && isAuthenticated && (
+                      <button
+                        type="button"
+                        disabled={loadingExtraHint}
+                        onClick={() => void handleAskLiveHint(activeMs, 3)}
+                        className="btn-ghost min-h-[38px] px-3 text-xs font-semibold text-amber-800 dark:text-amber-300"
+                      >
+                        {loadingExtraHint ? 'Đang suy nghĩ...' : 'Hỏi thêm gợi ý chuyên sâu'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {revealedCount > 0 && (
+                  <div className="space-y-2">
+                    {defaultThreeHints.slice(0, revealedCount).map((hint, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-amber-500/25 bg-surface p-3 text-xs leading-relaxed text-ink"
+                      >
+                        <strong className="mr-1.5 font-mono text-amber-700 dark:text-amber-300">
+                          Nấc {idx + 1}:
+                        </strong>
+                        <MathText text={hint} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* 4. LỊCH ÔN NHẮC LẠI 1–3–7 NGÀY + HOÀN THÀNH CHẶNG */}
+              <section className="card space-y-4 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-extrabold text-ink">
+                      <CalendarClock className="h-4 w-4 text-emerald-600" />
+                      Lịch ôn nhắc lại 1–3–7 ngày
+                    </h3>
+                    <p className="text-xs text-ink-muted">
+                      Ôn ngắn 3 phút đúng nhịp ngắt quãng giúp trí nhớ dài hạn bền gấp 3 lần.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(activeMs.review_intervals_days?.length
+                    ? activeMs.review_intervals_days
+                    : [1, 3, 7]
+                  ).map((day, idx) => (
+                    <div
+                      key={`${day}_${idx}`}
+                      className="rounded-xl border border-line bg-surface-muted/40 p-3 text-center"
+                    >
+                      <p className="font-mono text-xs font-extrabold text-accent-700 dark:text-accent-300">
+                        Lần {idx + 1} · +{day} ngày
+                      </p>
+                      <p className="mt-1 text-[11px] font-medium text-ink-secondary">
+                        {formatIntervalDate(activeMs.completed_at, day)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                  <span className="text-xs text-ink-muted">
+                    Hoàn thành chặng để lưu tiến độ và nhận thưởng Xu học tập.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={completingMsId === activeMs.id}
+                    onClick={() => void handleCompleteMilestone(activeMs)}
+                    className="btn-accent min-h-[44px] w-full px-6 text-xs font-bold shadow-sm sm:w-auto"
+                  >
+                    {completingMsId === activeMs.id ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" /> Đang lưu tiến độ...
+                      </>
+                    ) : activeMs.completed ? (
+                      <>
+                        <CheckCircle2 className="h-4 w-4" /> Cập nhật hoàn thành chặng
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="h-4 w-4" /> Hoàn thành chặng & Sang chặng tiếp{' '}
+                        <ArrowRight className="h-4 w-4" />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+        </div>
+      </div>
+    </Layout>
+  );
+}
+
 export function LearningPathPage() {
   const { pathId } = useParams<{ pathId: string }>();
   const location = useLocation();
@@ -130,6 +861,7 @@ export function LearningPathPage() {
   const toast = useToast();
   const navState = (location.state || {}) as { autoStream?: boolean; anonymousAuthor?: boolean };
 
+  const [roadmapV8, setRoadmapV8] = useState<LearningRoadmapV8 | null>(null);
   const [path, setPath] = useState<LearningPath | null>(null);
   const [loading, setLoading] = useState(true);
   const [authRequired, setAuthRequired] = useState(false);
@@ -331,6 +1063,31 @@ export function LearningPathPage() {
     (async () => {
       setLoading(true);
       setAuthRequired(false);
+      setRoadmapV8(null);
+
+      // 1. Try loading MetaLearn v8 AI Mastery Roadmap first (local cache + cloud endpoint)
+      const localV8 = getLocalRoadmapV8(pathId);
+      if (isAuthenticated) {
+        try {
+          const remoteV8 = await getLearningRoadmapV8(pathId);
+          if (active && remoteV8 && Array.isArray(remoteV8.milestones)) {
+            setRoadmapV8(remoteV8);
+            setPath(null);
+            setLoading(false);
+            return;
+          }
+        } catch {
+          // Not a v8 roadmap on server (or legacy path ID) — check local v8 cache before legacy fallback
+        }
+      }
+      if (active && localV8 && Array.isArray(localV8.milestones)) {
+        setRoadmapV8(localV8);
+        setPath(null);
+        setLoading(false);
+        return;
+      }
+
+      // 2. Seamless fallback to legacy LearningPath
       const local = await getLocalLearningPath(pathId);
       let loaded: LearningPath | null = local;
       let needsLogin = false;
@@ -612,6 +1369,17 @@ export function LearningPathPage() {
       <Layout>
         <LoadingSpinner label="Đang tải lộ trình cá nhân hóa..." />
       </Layout>
+    );
+  }
+
+  if (roadmapV8) {
+    return (
+      <RoadmapV8Workspace
+        roadmap={roadmapV8}
+        onUpdateRoadmap={setRoadmapV8}
+        isAuthenticated={isAuthenticated}
+        onRequireLogin={requireSignedIn}
+      />
     );
   }
 

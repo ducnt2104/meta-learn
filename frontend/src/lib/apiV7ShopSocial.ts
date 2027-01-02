@@ -1,7 +1,7 @@
 import { api, ApiError } from '@/lib/api';
 import { fetchWithSwr, invalidateSwrCache } from '@/lib/swrCache';
 import type { AtomicEconomyMutationResponse } from '@/lib/apiV6Shop';
-import type { EquippedLoadout, ExamEquippedLoadout } from '@/types';
+import type { ComboPurchaseReceipt, EquippedLoadout, ExamEquippedLoadout } from '@/types';
 
 // =========================================================================
 // Frozen Contract v7.0 — Unified Inventory & 7-Tier Evolution Schedule
@@ -244,8 +244,20 @@ export async function fetchShopBundlesV7(force = false): Promise<ShopBundleV7[]>
 export async function buyShopBundleV7(
   bundleId: string,
   idempotencyKey?: string
-): Promise<AtomicEconomyMutationResponse & { inventory?: Record<string, InventoryItemEntry>; exam_equipped?: ExamEquippedLoadout }> {
-  const res = await api.post<AtomicEconomyMutationResponse & { inventory?: Record<string, InventoryItemEntry>; exam_equipped?: ExamEquippedLoadout }>(
+): Promise<
+  AtomicEconomyMutationResponse & {
+    inventory?: Record<string, InventoryItemEntry>;
+    exam_equipped?: ExamEquippedLoadout;
+    receipt?: ComboPurchaseReceipt;
+  }
+> {
+  const res = await api.post<
+    AtomicEconomyMutationResponse & {
+      inventory?: Record<string, InventoryItemEntry>;
+      exam_equipped?: ExamEquippedLoadout;
+      receipt?: ComboPurchaseReceipt;
+    }
+  >(
     `/api/shop/bundles/${encodeURIComponent(bundleId)}/buy`,
     { idempotency_key: idempotencyKey || `bundle_${bundleId}_${Date.now()}` }
   );
@@ -396,13 +408,33 @@ export async function buyMysteryChestV7(
 
 export async function openMysteryChestV7(
   chestId: string,
-  count: number
-): Promise<AtomicEconomyMutationResponse & { chest_name?: string; rewards: GachaOrChestReward[]; remaining_quantity?: number; inventory?: Record<string, InventoryItemEntry> }> {
-  const res = await api.post<AtomicEconomyMutationResponse & { chest_name?: string; rewards: GachaOrChestReward[]; remaining_quantity?: number; inventory?: Record<string, InventoryItemEntry> }>(
+  count: number,
+  options?: { autoBuy?: boolean }
+): Promise<
+  AtomicEconomyMutationResponse & {
+    chest_name?: string;
+    pity_count?: number;
+    pity_threshold?: number;
+    rewards: GachaOrChestReward[];
+    remaining_quantity?: number;
+    inventory?: Record<string, InventoryItemEntry>;
+  }
+> {
+  const res = await api.post<
+    AtomicEconomyMutationResponse & {
+      chest_name?: string;
+      pity_count?: number;
+      pity_threshold?: number;
+      rewards: GachaOrChestReward[];
+      remaining_quantity?: number;
+      inventory?: Record<string, InventoryItemEntry>;
+    }
+  >(
     '/api/shop/chests/open',
     {
       chest_id: chestId,
       count: Math.max(1, Math.min(10, Math.floor(count))),
+      ...(options?.autoBuy ? { auto_buy: true } : {}),
       idempotency_key: `chest_open_${chestId}_${count}_${Date.now()}`,
     }
   );

@@ -133,14 +133,14 @@ pub fn mode_for_style_and_id(style: &str, id: &str, h: u32) -> &'static str {
     }
     match style {
         "galaxy" => {
-            if h % 3 == 0 {
+            if h.is_multiple_of(3) {
                 "starfield"
             } else {
                 "nebula"
             }
         }
         "cyberpunk" => {
-            if h % 2 == 0 {
+            if h.is_multiple_of(2) {
                 "synthgrid"
             } else {
                 "matrix"
@@ -149,7 +149,7 @@ pub fn mode_for_style_and_id(style: &str, id: &str, h: u32) -> &'static str {
         "nature" => "fireflies",
         "anime" => "sakura",
         "ocean" => {
-            if h % 2 == 0 {
+            if h.is_multiple_of(2) {
                 "bubbles"
             } else {
                 "waves"
@@ -719,6 +719,12 @@ impl AmbientPool {
                 }
             }
         }
+    }
+}
+
+impl Default for AmbientPool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

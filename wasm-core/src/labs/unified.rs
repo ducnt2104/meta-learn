@@ -400,6 +400,7 @@ const BLUEPRINTS: &[Blueprint] = &[
     },
 ];
 
+#[allow(clippy::too_many_arguments)]
 fn build_group(
     id: String,
     subject: String,

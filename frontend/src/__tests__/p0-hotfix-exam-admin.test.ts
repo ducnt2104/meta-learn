@@ -28,7 +28,7 @@ describe('P0 Hotfix: Exam Submit, Toast Stability/Dedup, Autosave Debounce & Par
 
   it('GlobalEffectsOverlay automatically pauses particle canvas and animated themes on /exam/* routes', () => {
     const eco = fs.readFileSync(path.join(SRC_ROOT, 'contexts/EconomyContext.tsx'), 'utf-8');
-    const stage = fs.readFileSync(path.join(SRC_ROOT, 'effects/EffectsStage.tsx'), 'utf-8');
+    const stage = fs.readFileSync(path.join(SRC_ROOT, 'effects/VisualFXProvider.tsx'), 'utf-8');
     const engine = fs.readFileSync(path.join(SRC_ROOT, 'effects/canvasEngine.ts'), 'utf-8');
     expect(eco).toContain("pathname.startsWith('/exam/')");
     expect(eco).toContain('paused={isExamRoute}');

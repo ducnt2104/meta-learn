@@ -668,9 +668,13 @@ async fn build_user_bootstrap_payload(
         obj.remove("password_hash");
     }
 
+    let total_catalog_count =
+        crate::catalog_registry::all_items().len() + crate::bounty::all_exam_shop_items().len();
+
     Ok(json!({
         "authenticated": true,
         "server_time_ms": now_ms,
+        "total_catalog_count": total_catalog_count,
         "maintenance_mode": effective_maint.enabled,
         "maintenance_message": effective_maint.reason,
         "maintenance": effective_maint.to_public_json(),
@@ -704,9 +708,12 @@ pub async fn get_app_bootstrap(
     let now_ms = chrono::Utc::now().timestamp_millis();
     let maint = state.maintenance.snapshot();
     let Ok(db) = state.db.get().await else {
+        let total_catalog_count =
+            crate::catalog_registry::all_items().len() + crate::bounty::all_exam_shop_items().len();
         let fallback = json!({
             "authenticated": false,
             "server_time_ms": now_ms,
+            "total_catalog_count": total_catalog_count,
             "maintenance_mode": maint.enabled,
             "maintenance_message": maint.reason,
             "maintenance": maint.to_public_json(),
@@ -749,9 +756,12 @@ pub async fn get_app_bootstrap(
                         let ts = chrono::Utc::now().timestamp_millis();
                         let (effective_maint, broadcasts) =
                             load_public_system_config_parts(&st, &db_i).await;
+                        let total_catalog_count = crate::catalog_registry::all_items().len()
+                            + crate::bounty::all_exam_shop_items().len();
                         let payload = json!({
                             "authenticated": false,
                             "server_time_ms": ts,
+                            "total_catalog_count": total_catalog_count,
                             "maintenance_mode": effective_maint.enabled,
                             "maintenance_message": effective_maint.reason,
                             "maintenance": effective_maint.to_public_json(),

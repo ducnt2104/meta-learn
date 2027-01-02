@@ -6,17 +6,13 @@
 //! 1.  `users`           — `user`, `wallet`
 //! 2.  `exams`           — `exam`, `sub_exam`, `matrix`, `media`, `bookmark`, `rating`, `bank`, `bank_item`
 //! 3.  `exam_attempts`   — `attempt` (embedded `snapshot`, 7d TTL when unsubmitted), `submission` (permanent)
-//! 4.  `classes`         — `classroom`, `class_post`, `class_assignment`, `class_submission`,
-//!                         `private_group`, `group_draft`, `group_message`, `group_quiz`
-//! 5.  `chat_channels`   — realtime chat channel metadata (single-kind)
-//! 6.  `chat_messages`   — high-frequency realtime chat messages (single-kind)
-//! 7.  `shared_library`  — `library_asset`, `interactive_lesson`, `learning_path`, `mistake`,
-//!                         `mistake_deck`, `sm2_review`, `lab_progress`
-//! 8.  `economy_ledger`  — `coin_ledger`, `reward_ledger`, `mlc_ledger`, `mlc_tx`, `bounty_claim`,
-//!                         `exam_reward`, `exam_shop_item`, `shop_item_override`, `giftcode`, `giftcode_redemption`, `user_quest`
-//! 9.  `social_inbox`    — `notification` (60d TTL once read), `mail`, `mail_claim`, `membership_request`
-//! 10. `system_logs`     — `admin_audit`, `room_audit`, `cheat_log`, `focus_session`, `chat_report`,
-//!                         `feedback`, `profile_snapshot` (60d TTL on `ttl_at`)
+//! 4. `classes` — `classroom`, `class_post`, `class_assignment`, `class_submission`, `private_group`, `group_draft`, `group_message`, `group_quiz`
+//! 5. `chat_channels` — realtime chat channel metadata (single-kind)
+//! 6. `chat_messages` — high-frequency realtime chat messages (single-kind)
+//! 7. `shared_library` — `library_asset`, `interactive_lesson`, `learning_path`, `mistake`, `mistake_deck`, `sm2_review`, `lab_progress`
+//! 8. `economy_ledger` — `coin_ledger`, `reward_ledger`, `mlc_ledger`, `mlc_tx`, `bounty_claim`, `exam_reward`, `exam_shop_item`, `shop_item_override`, `giftcode`, `giftcode_redemption`, `user_quest`
+//! 9. `social_inbox` — `notification` (60d TTL once read), `mail`, `mail_claim`, `membership_request`
+//! 10. `system_logs` — `admin_audit`, `room_audit`, `cheat_log`, `focus_session`, `chat_report`, `feedback`, `profile_snapshot` (60d TTL on `ttl_at`)
 //! 11. `ephemeral_store` — `ai_cache` (14d), `email_otp`, `chat_mute`, `runtime_config`, `system_broadcast` (0s TTL on `expires_at`)
 //! 12. `schema_migrations` — idempotent migration ledger
 

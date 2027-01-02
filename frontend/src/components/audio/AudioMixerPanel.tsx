@@ -1,18 +1,24 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Bell,
   Bookmark,
   CloudRain,
   Coffee,
   Flame,
   Headphones,
+  ListPlus,
   Loader2,
   Music2,
   Pause,
   Play,
   Radio,
+  Repeat,
+  Repeat1,
   Save,
+  SkipBack,
+  SkipForward,
   Sliders,
   Sparkles,
   Trash2,
@@ -85,6 +91,21 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
     }
   };
 
+  const handleYouTubeEnqueue = () => {
+    setYtError(null);
+    const parsed = parseYouTubeUrl(ytInput);
+    if (!parsed.valid) {
+      setYtError(parsed.error || 'Đường dẫn YouTube chưa hợp lệ.');
+      return;
+    }
+    const res = audio.enqueueYouTubeUrl(ytInput);
+    if (!res.ok) {
+      setYtError(res.error || 'Không thể thêm vào hàng đợi.');
+    } else {
+      setYtInput('');
+    }
+  };
+
   const handleSavePreset = (e: React.FormEvent) => {
     e.preventDefault();
     const res = audio.saveAudioPreset(presetName);
@@ -105,13 +126,29 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
           <div>
             <h3 className="flex items-center gap-1.5 text-sm font-bold text-ink">
               <Sliders className="h-4 w-4 text-accent-600" />
-              Bộ trộn âm thanh 5 kênh độc lập
+              Bộ trộn âm thanh 4 kênh độc lập
             </h3>
             <p className="text-xs text-ink-muted">
-              Cân chỉnh riêng Âm lượng tổng, Nhạc nền, Âm thanh môi trường, Hiệu ứng và Chuông Pomodoro.
+              Cân chỉnh riêng Âm lượng tổng, Hiệu ứng tương tác, Cảnh báo kỷ luật và Nhạc nền — lưu tự động theo thiết bị.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => audio.setMasterMuted(!audio.masterMuted)}
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                audio.masterMuted
+                  ? 'border-status-danger bg-status-danger/15 text-status-danger'
+                  : 'border-line bg-surface text-ink-secondary hover:text-ink'
+              }`}
+            >
+              {audio.masterMuted ? (
+                <VolumeX className="h-3.5 w-3.5" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+              <span>{audio.masterMuted ? 'Đã tắt toàn bộ âm thanh' : 'Tắt toàn bộ âm thanh'}</span>
+            </button>
             <button
               type="button"
               role="switch"
@@ -133,6 +170,15 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => audio.playAlertSfx('lockdown_violation')}
+              className="btn-secondary min-h-[36px] px-2.5 py-1 text-[11px] font-semibold"
+              title="Nghe thử âm thanh cảnh báo kỷ luật"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
+              Thử cảnh báo
+            </button>
+            <button
+              type="button"
               onClick={() => audio.playPomodoroBell('end')}
               className="btn-secondary min-h-[36px] px-2.5 py-1 text-[11px] font-semibold"
               title="Nghe thử tiếng chuông báo hết phiên tập trung"
@@ -142,7 +188,7 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => audio.playSfx('upgrade_t7')}
+              onClick={() => audio.playSfx('upgrade_tier_7')}
               className="btn-secondary min-h-[36px] px-2.5 py-1 text-[11px] font-semibold"
             >
               <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
@@ -280,13 +326,13 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
                 <Headphones className="h-4 w-4 text-emerald-500" />
-                Hiệu ứng
+                Hiệu ứng tương tác
               </span>
               <button
                 type="button"
                 onClick={() => audio.setSfxMuted(!audio.sfxMuted)}
                 className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                aria-label={audio.sfxMuted ? 'Bật hiệu ứng' : 'Tắt hiệu ứng'}
+                aria-label={audio.sfxMuted ? 'Bật hiệu ứng tương tác' : 'Tắt hiệu ứng tương tác'}
               >
                 {audio.sfxMuted ? (
                   <VolumeX className="h-4 w-4 text-status-danger" />
@@ -306,7 +352,7 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
                 if (audio.sfxMuted && v > 0) audio.setSfxMuted(false);
                 audio.setSfxVolume(v);
               }}
-              aria-label="Âm lượng Hiệu ứng"
+              aria-label="Âm lượng Hiệu ứng tương tác"
               className="w-full accent-emerald-600"
             />
             <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
@@ -314,18 +360,18 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
             </p>
           </div>
 
-          {/* Channel 5: Pomodoro Bell */}
+          {/* Channel 5: Discipline Alerts & Pomodoro Bell */}
           <div className="space-y-2 rounded-xl border border-line bg-surface-muted/40 p-3">
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
                 <Bell className="h-4 w-4 text-amber-500" />
-                Chuông Pomodoro
+                Cảnh báo kỷ luật
               </span>
               <button
                 type="button"
                 onClick={() => audio.setPomodoroBellMuted(!audio.pomodoroBellMuted)}
                 className="rounded-lg p-1 text-ink-muted hover:bg-surface hover:text-ink"
-                aria-label={audio.pomodoroBellMuted ? 'Bật chuông Pomodoro' : 'Tắt chuông Pomodoro'}
+                aria-label={audio.pomodoroBellMuted ? 'Bật cảnh báo kỷ luật' : 'Tắt cảnh báo kỷ luật'}
               >
                 {audio.pomodoroBellMuted ? (
                   <VolumeX className="h-4 w-4 text-status-danger" />
@@ -345,7 +391,7 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
                 if (audio.pomodoroBellMuted && v > 0) audio.setPomodoroBellMuted(false);
                 audio.setPomodoroBellVolume(v);
               }}
-              aria-label="Âm lượng Chuông Pomodoro"
+              aria-label="Âm lượng Cảnh báo kỷ luật"
               className="w-full accent-amber-500"
             />
             <p className="text-right font-mono text-[11px] font-semibold tabular-nums text-ink-muted">
@@ -459,15 +505,136 @@ export const AudioMixerPanel: React.FC<AudioMixerPanelProps> = ({
             placeholder="Dán link YouTube (watch?v=..., youtu.be/..., hoặc playlist list=...)..."
             className="input min-w-0 flex-1 py-2 text-xs"
           />
-          <button
-            type="submit"
-            className="btn-accent min-h-[40px] shrink-0 px-4 text-xs font-bold"
-          >
-            <Play className="h-3.5 w-3.5" />
-            Phát từ YouTube
-          </button>
+          <div className="flex shrink-0 gap-2">
+            <button
+              type="submit"
+              className="btn-accent min-h-[40px] flex-1 px-4 text-xs font-bold sm:flex-none"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Phát ngay
+            </button>
+            <button
+              type="button"
+              onClick={handleYouTubeEnqueue}
+              className="btn-secondary min-h-[40px] px-3 text-xs font-semibold"
+              title="Thêm vào hàng đợi phát"
+            >
+              <ListPlus className="h-3.5 w-3.5" />
+              Hàng đợi
+            </button>
+          </div>
         </form>
         {ytError && <p className="text-xs font-medium text-status-danger">{ytError}</p>}
+
+        {/* Transport & Repeat bar when YouTube is active */}
+        {audio.sourceMode === 'youtube' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/25 bg-rose-500/5 px-3 py-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={audio.prevTrack}
+                className="rounded-lg p-1.5 text-ink-secondary hover:bg-surface"
+                aria-label="Bài trước"
+              >
+                <SkipBack className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={audio.togglePlay}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-rose-600 text-white hover:bg-rose-700"
+                aria-label={audio.isPlaying ? 'Tạm dừng' : 'Phát'}
+              >
+                {audio.isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={audio.nextTrack}
+                className="rounded-lg p-1.5 text-ink-secondary hover:bg-surface"
+                aria-label="Bài sau"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  audio.setRepeatMode(
+                    audio.repeatMode === 'all' ? 'one' : audio.repeatMode === 'one' ? 'none' : 'all',
+                  )
+                }
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                  audio.repeatMode !== 'none'
+                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                    : 'text-ink-muted hover:bg-surface'
+                }`}
+                aria-label="Đổi chế độ lặp"
+              >
+                {audio.repeatMode === 'one' ? (
+                  <Repeat1 className="h-3.5 w-3.5" />
+                ) : (
+                  <Repeat className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {audio.repeatMode === 'one'
+                    ? 'Lặp 1 bài'
+                    : audio.repeatMode === 'all'
+                    ? 'Lặp danh sách'
+                    : 'Không lặp'}
+                </span>
+              </button>
+            </div>
+            <span className="truncate text-[11px] font-medium text-ink-secondary">
+              {audio.youtubeState.title || 'Trình Phát Nhạc Tập Trung'}
+            </span>
+          </div>
+        )}
+
+        {/* Persistent Focus Queue */}
+        {audio.youtubeQueue.length > 0 && (
+          <div className="space-y-1.5 rounded-xl border border-line bg-surface-muted/35 p-2.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold text-ink">
+                Hàng đợi phát ({audio.youtubeQueue.length})
+              </span>
+              <button
+                type="button"
+                onClick={audio.clearYouTubeQueue}
+                className="text-ink-muted hover:text-status-danger"
+              >
+                Xóa tất cả
+              </button>
+            </div>
+            <ul className="max-h-36 space-y-1 overflow-y-auto">
+              {audio.youtubeQueue.map((item, idx) => {
+                const isCur = audio.sourceMode === 'youtube' && audio.youtubeQueueIndex === idx;
+                return (
+                  <li
+                    key={item.id}
+                    className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs ${
+                      isCur ? 'bg-rose-500/15 font-semibold text-rose-700 dark:text-rose-300' : 'hover:bg-surface'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void audio.playYouTubeQueueIndex(idx)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <span className="font-mono text-[10px] text-ink-muted">{idx + 1}.</span>
+                      <span className="truncate">{item.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => audio.removeYouTubeQueueItem(item.id)}
+                      className="rounded p-1 text-ink-muted hover:text-status-danger"
+                      aria-label={`Xóa ${item.title}`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
 
         {/* Curated Vietnamese & Lo-fi Study Presets */}
         <div className="space-y-1.5">

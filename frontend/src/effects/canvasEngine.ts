@@ -4,6 +4,8 @@ import {
   getClickEffectById,
   getCursorTrailById,
   getTaskEffectById,
+  resolveV8BackgroundById,
+  type BackgroundSceneId,
 } from '../catalog';
 import { isPhase2ItemId, resolvePhase2VisualMeta } from '../catalog/phase2ExpansionLoader';
 import type { EffectIntensity } from '../catalog/types';
@@ -12,6 +14,12 @@ import {
   type WasmCursorTrailEngineLike,
 } from '../lib/wasm';
 import { getWasmSync, isWasmMainReady } from '../lib/wasmRuntime';
+import {
+  resolveTierVisualSpec,
+  resolveTranscendentMotif,
+  type TranscendentMotifId,
+} from './tierEvolutionEngine';
+import type { TierVisualSpec } from '@/types/v8';
 
 export type DeviceTier = 'low' | 'mid' | 'high';
 
@@ -45,12 +53,13 @@ export const TASK_EFFECT_EVENT = 'metalearn:task-effect';
 export const COIN_FLY_EVENT = 'metalearn:coin-fly';
 
 /**
- * Fixed Object Pool caps — strict zero-GC budget so mobile Android/iOS stays locked at 60FPS.
+ * Fixed Object Pool caps — strict zero-GC budget so Desktop stays locked at 60FPS
+ * and Mobile smoothly paces at 30FPS with DPR <= 1.5.
  */
-const MAX_BG_PARTICLES = 32;
-const MAX_FX_PARTICLES = 60;
-const MAX_RIPPLES = 12;
-const MAX_BG_OPACITY = 0.28; // Hard safety cap <= 0.30 so background NEVER washes out cards/text
+const MAX_BG_PARTICLES = 64;
+const MAX_FX_PARTICLES = 96;
+const MAX_RIPPLES = 16;
+const MAX_BG_OPACITY = 0.85;
 
 export type VisualShapeKind =
   | 'orb'
@@ -63,13 +72,17 @@ export type VisualShapeKind =
   | 'coin';
 
 export interface ResolvedItemVisual {
+  itemId: string;
   palette: [string, string, string];
   shape: VisualShapeKind;
   tier: number;
+  tierSpec: TierVisualSpec;
+  motif: TranscendentMotifId;
   glow: boolean;
   speed: number;
   size: number;
   bgMode: 'stars' | 'aurora' | 'sakura' | 'embers' | 'bubbles' | 'grid';
+  scene: BackgroundSceneId;
 }
 
 export function detectDeviceTier(): DevicePerformanceProfile {
@@ -151,20 +164,34 @@ export function resolveItemVisualStyle(
   fallbackColors?: [string, string, string],
 ): ResolvedItemVisual {
   const tier = Math.max(1, Math.min(7, Math.round(explicitTier || 1)));
+  const tierSpec = resolveTierVisualSpec(itemId, tier);
+  const motif = resolveTranscendentMotif(itemId);
   if (!itemId) {
     return {
+      itemId: '',
       palette: fallbackColors ?? ['#6366F1', '#38BDF8', '#A855F7'],
       shape: 'orb',
       tier,
+      tierSpec,
+      motif,
       glow: tier >= 2,
-      speed: 1 + (tier - 1) * 0.08,
+      speed: tierSpec.speedMultiplier,
       size: 4 + tier * 0.72,
       bgMode: 'stars',
+      scene: 'spiral_galaxy',
     };
   }
 
   let palette: [string, string, string] = fallbackColors ?? ['#6366F1', '#38BDF8', '#A855F7'];
   let nameHint = itemId.toLowerCase();
+  let explicitScene: BackgroundSceneId | null = null;
+
+  const v8Bg = resolveV8BackgroundById(itemId);
+  if (v8Bg) {
+    palette = [...v8Bg.config.palette] as [string, string, string];
+    nameHint = `${itemId} ${v8Bg.name} ${v8Bg.scene} ${v8Bg.config.mode}`.toLowerCase();
+    explicitScene = v8Bg.scene;
+  }
 
   const cursorItem = getCursorTrailById(itemId);
   if (cursorItem) {
@@ -186,7 +213,7 @@ export function resolveItemVisualStyle(
         const c = Array.isArray(cfg.colors) ? cfg.colors.map(String) : [];
         palette = [c[0] || palette[0], c[1] || palette[1], c[2] || palette[2]];
         nameHint = `${itemId} ${taskItem.name} ${String(cfg.taskType ?? cfg.kind ?? cfg.style ?? '')}`.toLowerCase();
-      } else {
+      } else if (!v8Bg) {
         const bgItem = getBackgroundById(itemId);
         if (bgItem) {
           const cfg = bgItem.config as unknown as Record<string, unknown>;
@@ -213,42 +240,101 @@ export function resolveItemVisualStyle(
     }
   }
 
-  // Match distinctive shapes & background styles directly to Vietnamese & English item names
   let shape: VisualShapeKind = 'orb';
   let bgMode: ResolvedItemVisual['bgMode'] = 'stars';
+  let scene: BackgroundSceneId = explicitScene ?? 'spiral_galaxy';
 
-  if (/thach|jelly|sua|bubble|nuoc|ocean|bien|song_cham|nang_luong|pulse|ripple/.test(nameHint)) {
-    shape = /thach|jelly|sua|bubble/.test(nameHint) ? 'jelly' : 'ring';
-    bgMode = 'bubbles';
-  } else if (/lan_tinh|star|sao|spark|tinh_tu|galaxy|vu_tru|ngan_ha|cosmic|meteor/.test(nameHint)) {
-    shape = 'sparkle';
-    bgMode = 'stars';
-  } else if (/la_xanh|sakura|hoa|petal|leaf|nature|thien_nhien|rung|xuan/.test(nameHint)) {
-    shape = 'petal';
-    bgMode = 'sakura';
-  } else if (/cam_thach|pha_le|kim_cuong|crystal|prism|diamond|shard|bang|ice/.test(nameHint)) {
-    shape = 'shard';
-    bgMode = 'aurora';
-  } else if (/cyber|neon|matrix|hex|luong_tu|quantum|dien|laser|synth/.test(nameHint)) {
-    shape = 'hex';
-    bgMode = 'grid';
-  } else if (/lo_ren|lua|fire|ember|phuong_hoang|phoenix|flame|nham/.test(nameHint)) {
+  if (/hac_long|dragon_sovereign|black_dragon/.test(nameHint)) {
     shape = 'sparkle';
     bgMode = 'embers';
-  } else {
+    scene = explicitScene ?? 'black_dragon_sovereign';
+  } else if (/song_bien|ocean|bien|san_ho|thuy_trieu|waves/.test(nameHint)) {
+    shape = /san_ho|bubble/.test(nameHint) ? 'jelly' : 'ring';
+    bgMode = 'bubbles';
+    scene = explicitScene ?? (/san_ho/.test(nameHint) ? 'coral_ocean' : 'ocean_waves');
+  } else if (/ho_sen|lotus/.test(nameHint)) {
+    shape = 'petal';
+    bgMode = 'bubbles';
+    scene = explicitScene ?? 'lotus_moonpond';
+  } else if (/cuc_quang|aurora|chan_troi|optical/.test(nameHint)) {
+    shape = 'shard';
+    bgMode = 'aurora';
+    scene = explicitScene ?? 'aurora_silk';
+  } else if (/dom_dom|firefl|rung_truc|bamboo|thao_nguyen/.test(nameHint)) {
+    shape = 'orb';
+    bgMode = 'stars';
+    scene = explicitScene ?? 'forest_fireflies';
+  } else if (/anh_dao|sakura|rung_phong|maple|petal|hoa_dao/.test(nameHint)) {
+    shape = 'petal';
+    bgMode = 'sakura';
+    scene = explicitScene ?? (/phong|maple/.test(nameHint) ? 'autumn_maple' : 'kyoto_sakura');
+  } else if (/sao_bang|meteor/.test(nameHint)) {
+    shape = 'sparkle';
+    bgMode = 'stars';
+    scene = explicitScene ?? 'meteor_shower';
+  } else if (/mua_pho|lofi|rain|matrix/.test(nameHint)) {
+    shape = 'shard';
+    bgMode = 'grid';
+    scene = explicitScene ?? 'lofi_rain_window';
+  } else if (/loi_dien|lightning|set|cyber|neon|plasma|hex|luong_tu|quantum/.test(nameHint)) {
+    shape = 'hex';
+    bgMode = 'grid';
+    scene = explicitScene ?? 'lightning_dragon';
+  } else if (/nhat_thuc|eclipse/.test(nameHint)) {
+    shape = 'ring';
+    bgMode = 'aurora';
+    scene = explicitScene ?? 'golden_eclipse';
+  } else if (/tuyet|snow|bang|ice/.test(nameHint)) {
+    shape = 'shard';
+    bgMode = 'stars';
+    scene = explicitScene ?? 'alpine_snow';
+  } else if (/lang_kinh|pha_le|kim_cuong|crystal|prism/.test(nameHint)) {
+    shape = 'shard';
+    bgMode = 'aurora';
+    scene = explicitScene ?? 'crystal_prism';
+  } else if (/thu_vien|nen|candle|phuong_hoang|lua|fire|ember/.test(nameHint)) {
+    shape = 'sparkle';
+    bgMode = 'embers';
+    scene = explicitScene ?? (/thu_vien|nen|candle/.test(nameHint) ? 'candle_library' : 'phoenix_sunset');
+  } else if (/thien_ha|ngan_ha|tinh_van|galaxy|nebula|vu_tru|cosmic|sao/.test(nameHint)) {
+    shape = 'sparkle';
+    bgMode = 'stars';
+    scene = explicitScene ?? (/sieu_viet/.test(nameHint) ? 'transcendent_cosmos' : 'spiral_galaxy');
+  } else if (/oai_huong|lavender/.test(nameHint)) {
+    shape = 'petal';
+    bgMode = 'aurora';
+    scene = explicitScene ?? 'lavender_wind';
+  } else if (/thac|waterfall/.test(nameHint)) {
+    shape = 'jelly';
+    bgMode = 'bubbles';
+    scene = explicitScene ?? 'emerald_waterfall';
+  } else if (/ban_do_sao|starmap/.test(nameHint)) {
+    shape = 'sparkle';
+    bgMode = 'stars';
+    scene = explicitScene ?? 'ancient_starmap';
+  } else if (/suong_mai|morning_mist/.test(nameHint)) {
+    shape = 'orb';
+    bgMode = 'aurora';
+    scene = explicitScene ?? 'morning_mist';
+  } else if (!explicitScene) {
     const pick = hashSeed(itemId) % 5;
     shape = (['orb', 'sparkle', 'jelly', 'shard', 'hex'] as VisualShapeKind[])[pick];
     bgMode = (['stars', 'aurora', 'bubbles', 'sakura', 'grid'] as ResolvedItemVisual['bgMode'][])[pick];
+    scene = (['spiral_galaxy', 'aurora_silk', 'ocean_waves', 'kyoto_sakura', 'crystal_prism'] as BackgroundSceneId[])[pick];
   }
 
   return {
+    itemId,
     palette,
     shape,
     tier,
-    glow: tier >= 2 || /neon|lan_tinh|cyber|lua|aurora|hoa|sua/.test(nameHint),
-    speed: 0.9 + tier * 0.1,
+    tierSpec,
+    motif,
+    glow: tier >= 2 || /neon|lan_tinh|cyber|lua|aurora|hoa|sua|hac_long/.test(nameHint),
+    speed: 0.92 * tierSpec.speedMultiplier,
     size: 3.6 + Math.min(tier, 7) * 0.85,
     bgMode,
+    scene,
   };
 }
 
@@ -718,6 +804,7 @@ class UnifiedCanvasEngine {
   private lastPointerX = -9999;
   private lastPointerY = -9999;
   private lastTrailEmitMs = 0;
+  private lastRenderTs = 0;
   private fxCursor = 0;
   private rippleCursor = 0;
   private trailEngine: WasmCursorTrailEngineLike = new JsCursorTrailFallback(160);
@@ -923,31 +1010,15 @@ class UnifiedCanvasEngine {
   }
 
   private isEngineAllowed(): boolean {
-    const gTier = this.config.graphicsTier ?? 3;
-    // Respect explicit lowSpecMode & off intensity, but allow explicitly equipped cursor trails
-    // on Desktop even if OS reducedMotion flag is ambiguous unless user chose Tier 1 / off.
-    const explicitCursorTrail =
-      Boolean(this.config.cursorTrailId && this.config.cursorTrailId !== 'none') &&
-      this.config.enableCursorTrail &&
-      !this.profile.isSmallTouch;
-    const motionBlocked = this.profile.reducedMotion && !explicitCursorTrail;
     return (
-      !motionBlocked &&
       !this.config.lowSpecMode &&
-      gTier >= 2 &&
       this.config.intensity !== 'off' &&
       !this.config.paused
     );
   }
 
   private isBgActive(): boolean {
-    const gTier = this.config.graphicsTier ?? 3;
-    return (
-      Boolean(this.bgCtx && this.bgVisual) &&
-      this.config.enableBackground &&
-      gTier >= 3 &&
-      !this.profile.isSmallTouch
-    );
+    return Boolean(this.bgCtx && this.bgVisual) && this.config.enableBackground;
   }
 
   private hasLiveFx(): boolean {
@@ -1008,8 +1079,7 @@ class UnifiedCanvasEngine {
     this.width = window.innerWidth;
     this.height = window.innerHeight;
     const rawDpr = window.devicePixelRatio || 1;
-    const gTier = this.config.graphicsTier ?? 3;
-    this.dpr = Math.min(rawDpr, gTier <= 2 ? 1.0 : this.profile.maxDpr);
+    this.dpr = Math.min(rawDpr, this.profile.isSmallTouch ? 1.25 : 1.5);
     this.resizeCanvas(this.bgCanvas, this.bgCtx);
     this.resizeCanvas(this.fxCanvas, this.fxCtx);
   };
@@ -1041,16 +1111,15 @@ class UnifiedCanvasEngine {
   }
 
   private handlePointerMove = (e: PointerEvent): void => {
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
     if (!this.config.enableCursorTrail || !this.cursorVisual || !this.isEngineAllowed()) return;
     const gTier = this.config.graphicsTier ?? 3;
     const isTouch = e.pointerType === 'touch';
-    // Tier 5 unlocks 120FPS sub-8ms sampling; Tier 2 stays lightweight
-    const minIntervalMs = isTouch ? 24 : gTier >= 5 ? 6 : gTier >= 4 ? 10 : gTier === 3 ? 14 : 24;
+    const minIntervalMs = isTouch ? 24 : gTier >= 5 ? 6 : gTier >= 4 ? 10 : gTier === 3 ? 14 : 22;
     const now = performance.now();
     if (now - this.lastTrailEmitMs < minIntervalMs) return;
 
-    this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
     this.lastTrailEmitMs = now;
 
     this.ensureTrailEngine();
@@ -1060,29 +1129,45 @@ class UnifiedCanvasEngine {
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (!this.config.enableClickEffect || !this.clickVisual || !this.isEngineAllowed()) return;
-    const gTier = this.config.graphicsTier ?? 3;
     const vis = this.clickVisual;
+    const spec = vis.tierSpec;
 
-    // Expanding ripple ring centered on click / tap
+    // Expanding ripple ring centered on click / tap — scales with Tier 1..7!
     const ripple = this.allocRipple();
     ripple.active = true;
     ripple.x = e.clientX;
     ripple.y = e.clientY;
     ripple.radius = 6;
-    ripple.maxRadius = 32 + vis.tier * 12;
-    ripple.lineWidth = 1.8 + vis.tier * 0.45;
+    ripple.maxRadius = 32 + vis.tier * 13;
+    ripple.lineWidth = 1.6 + spec.borderWidthPx * 0.7;
     ripple.life = 0;
-    ripple.maxLife = 0.42 + vis.tier * 0.05;
+    ripple.maxLife = 0.42 + vis.tier * 0.06;
     ripple.color = vis.palette[0];
     ripple.secondary = vis.palette[1];
     ripple.shape = vis.shape === 'hex' ? 'hex' : 'ring';
 
-    // Crisp radial burst from pooled particles
-    const count = gTier <= 2 ? 5 : Math.min(14, 6 + vis.tier * 2);
+    // Tier 7 Transcendent secondary nova shockwave ring
+    if (spec.hasTranscendentMotif) {
+      const nova = this.allocRipple();
+      nova.active = true;
+      nova.x = e.clientX;
+      nova.y = e.clientY;
+      nova.radius = 12;
+      nova.maxRadius = 118;
+      nova.lineWidth = 2.8;
+      nova.life = 0;
+      nova.maxLife = 0.72;
+      nova.color = '#FACC15';
+      nova.secondary = vis.palette[2];
+      nova.shape = 'ring';
+    }
+
+    const baseCount = this.profile.isSmallTouch ? 6 : 8;
+    const count = Math.min(26, Math.round(baseCount * spec.particleMultiplier));
     for (let i = 0; i < count; i += 1) {
       const p = this.allocFxParticle();
-      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.35;
-      const spd = 65 + Math.random() * (65 + vis.tier * 18);
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.3;
+      const spd = (65 + Math.random() * (65 + vis.tier * 18)) * spec.speedMultiplier;
       p.active = true;
       p.x = e.clientX;
       p.y = e.clientY;
@@ -1092,12 +1177,12 @@ class UnifiedCanvasEngine {
       p.drag = 0.9;
       p.size = vis.size * (0.7 + Math.random() * 0.45);
       p.life = 0;
-      p.maxLife = 0.48 + Math.random() * 0.18;
+      p.maxLife = 0.46 + (spec.hasBreathingAura ? 0.22 : 0) + Math.random() * 0.18;
       p.rotation = angle;
       p.vRot = (Math.random() - 0.5) * 6;
-      p.color = vis.palette[i % vis.palette.length];
+      p.color = spec.hasHolographicPrism && i % 4 === 0 ? '#FACC15' : vis.palette[i % vis.palette.length];
       p.shape = vis.shape === 'ring' ? 'sparkle' : vis.shape;
-      p.glow = vis.glow;
+      p.glow = vis.glow || spec.glowRadiusPx > 0;
       p.homing = false;
     }
 
@@ -1207,78 +1292,369 @@ class UnifiedCanvasEngine {
   private renderBackgroundLayer(dtSec: number): void {
     if (!this.bgCtx) return;
     const ctx = this.bgCtx;
-    ctx.clearRect(0, 0, this.width, this.height);
-    if (!this.isBgActive() || !this.bgVisual) return;
+    const w = this.width;
+    const h = this.height;
+    ctx.clearRect(0, 0, w, h);
+    if (!this.isBgActive() || !this.bgVisual || w <= 0 || h <= 0) return;
 
     const vis = this.bgVisual;
+    const spec = vis.tierSpec;
+    const t = this.elapsedSec * vis.speed;
     const intensityScale =
-      this.config.intensity === 'low' ? 0.55 : this.config.intensity === 'max' ? 1.0 : 0.8;
-    const maxAlpha = Math.min(MAX_BG_OPACITY, 0.24 * intensityScale);
-    const activeBgCount =
-      (this.config.graphicsTier ?? 3) >= 5
-        ? MAX_BG_PARTICLES
-        : (this.config.graphicsTier ?? 3) === 4
-        ? 24
-        : 16;
+      this.config.intensity === 'low' ? 0.65 : this.config.intensity === 'max' ? 1.12 : 0.95;
+    const basePoolCap = this.profile.isSmallTouch ? 26 : 42;
+    const activeBgCount = Math.min(
+      MAX_BG_PARTICLES,
+      Math.round(basePoolCap * spec.particleMultiplier * (this.config.intensity === 'low' ? 0.7 : 1)),
+    );
+    const [c0, c1, c2] = vis.palette;
 
-    // Soft non-glaring ambient wash (always capped <= 0.14 alpha at z-0 behind UI)
-    if (vis.bgMode === 'aurora' || vis.bgMode === 'grid') {
-      const shift = Math.sin(this.elapsedSec * 0.35) * 0.12;
-      const grad = ctx.createLinearGradient(
-        0,
-        this.height * (0.2 + shift),
-        this.width,
-        this.height * (0.8 - shift),
-      );
-      grad.addColorStop(0, vis.palette[0]);
-      grad.addColorStop(0.5, vis.palette[1]);
+    // Pointer reaction factor unlocked at Tier 4+
+    const ptrNormX =
+      spec.hasPointerReaction && this.lastPointerX > 0 ? (this.lastPointerX / w - 0.5) * 2 : 0;
+    const ptrNormY =
+      spec.hasPointerReaction && this.lastPointerY > 0 ? (this.lastPointerY / h - 0.5) * 2 : 0;
+
+    // 1. Dedicated Procedural Atmospheric Scene Layer (unmistakably distinct per scene!)
+    ctx.save();
+    if (
+      vis.scene === 'ocean_waves' ||
+      vis.scene === 'lotus_moonpond' ||
+      vis.scene === 'coral_ocean' ||
+      vis.scene === 'lavender_wind' ||
+      vis.scene === 'emerald_waterfall'
+    ) {
+      // Multi-layer undulating sine waves + moonlit specular glints
+      const waveCount = spec.hasParallaxOrbit ? 5 : 4;
+      for (let layer = 0; layer < waveCount; layer += 1) {
+        const yBase = h * (0.48 + layer * 0.115) + ptrNormY * (layer + 1) * 8;
+        const amp = (14 + layer * 7) * (spec.hasBreathingAura ? 1.15 : 1);
+        const freq = 0.0055 - layer * 0.0007;
+        const phase = t * (0.8 + layer * 0.25) + layer * 1.4 + ptrNormX * 0.6;
+        const grad = ctx.createLinearGradient(0, yBase - amp, 0, h);
+        grad.addColorStop(0, layer % 2 === 0 ? c1 : c2);
+        grad.addColorStop(1, c0);
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        for (let x = 0; x <= w + 28; x += 28) {
+          const y =
+            yBase +
+            Math.sin(x * freq + phase) * amp +
+            Math.cos(x * freq * 1.7 - phase * 0.7) * (amp * 0.38);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.globalAlpha = Math.min(MAX_BG_OPACITY, (0.16 + layer * 0.05) * intensityScale);
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Luminous wave crest / moonlit foam highlight
+        ctx.beginPath();
+        for (let x = 0; x <= w + 28; x += 28) {
+          const y =
+            yBase +
+            Math.sin(x * freq + phase) * amp +
+            Math.cos(x * freq * 1.7 - phase * 0.7) * (amp * 0.38);
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.globalAlpha = Math.min(MAX_BG_OPACITY, (0.34 + spec.glowAlpha * 0.22) * intensityScale);
+        ctx.strokeStyle = layer % 2 === 0 ? c2 : '#FFFFFF';
+        ctx.lineWidth = layer === waveCount - 1 ? 2.2 : 1.3;
+        ctx.stroke();
+      }
+      if (vis.scene === 'lotus_moonpond') {
+        // Moon reflection on serene lotus pond
+        ctx.globalAlpha = 0.22 * intensityScale;
+        ctx.fillStyle = '#FEF9C3';
+        ctx.beginPath();
+        ctx.arc(w * 0.78, h * 0.2, Math.min(w, h) * 0.08, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (
+      vis.scene === 'aurora_silk' ||
+      vis.scene === 'optical_horizon' ||
+      vis.scene === 'morning_mist' ||
+      vis.scene === 'golden_eclipse'
+    ) {
+      // Flowing luminous northern-light silk curtains
+      const ribbons = spec.hasParallaxOrbit ? 4 : 3;
+      for (let r = 0; r < ribbons; r += 1) {
+        const yMid = h * (0.24 + r * 0.17) + ptrNormY * 14;
+        const grad = ctx.createLinearGradient(0, yMid - 90, w, yMid + 110);
+        grad.addColorStop(0, 'transparent');
+        grad.addColorStop(0.28, r % 2 === 0 ? c1 : c2);
+        grad.addColorStop(0.68, r % 2 === 0 ? c2 : c1);
+        grad.addColorStop(1, 'transparent');
+        ctx.beginPath();
+        ctx.moveTo(0, yMid);
+        for (let x = 0; x <= w + 36; x += 36) {
+          const sway =
+            Math.sin(x * 0.004 + t * (0.55 + r * 0.18) + r) * (36 + r * 10) +
+            Math.cos(x * 0.002 - t * 0.4) * 20;
+          ctx.lineTo(x, yMid + sway);
+        }
+        for (let x = w + 36; x >= 0; x -= 36) {
+          const sway =
+            Math.sin(x * 0.004 + t * (0.55 + r * 0.18) + r) * (36 + r * 10) +
+            Math.cos(x * 0.002 - t * 0.4) * 20;
+          ctx.lineTo(x, yMid + sway + 76 + r * 18);
+        }
+        ctx.closePath();
+        ctx.globalAlpha = Math.min(MAX_BG_OPACITY, (0.24 + spec.glowAlpha * 0.16) * intensityScale);
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+      if (vis.scene === 'golden_eclipse') {
+        const cx = w * 0.5 + ptrNormX * 18;
+        const cy = h * 0.36 + ptrNormY * 12;
+        const rad = Math.min(w, h) * 0.16;
+        const halo = ctx.createRadialGradient(cx, cy, rad * 0.85, cx, cy, rad * 1.9);
+        halo.addColorStop(0, c1);
+        halo.addColorStop(0.45, c2);
+        halo.addColorStop(1, 'transparent');
+        ctx.globalAlpha = 0.42 * intensityScale;
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad * 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (
+      vis.scene === 'spiral_galaxy' ||
+      vis.scene === 'amber_nebula' ||
+      vis.scene === 'transcendent_cosmos' ||
+      vis.scene === 'ancient_starmap'
+    ) {
+      // Twin-arm rotating spiral galaxy + glowing nebula core
+      const cx = w * 0.5 + ptrNormX * 22;
+      const cy = h * 0.46 + ptrNormY * 16;
+      const maxR = Math.hypot(w, h) * 0.48;
+      const coreGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, maxR * 0.65);
+      coreGrad.addColorStop(0, c2);
+      coreGrad.addColorStop(0.4, c1);
+      coreGrad.addColorStop(1, 'transparent');
+      ctx.globalAlpha = 0.28 * intensityScale;
+      ctx.fillStyle = coreGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      const armStars = this.profile.isSmallTouch ? 42 : 76;
+      for (let i = 0; i < armStars; i += 1) {
+        const arm = i % 2;
+        const frac = (i / armStars);
+        const radius = 22 + frac * maxR;
+        const angle = frac * Math.PI * 3.8 + arm * Math.PI + t * (0.14 + (1 - frac) * 0.08);
+        const sx = cx + Math.cos(angle) * radius;
+        const sy = cy + Math.sin(angle) * radius * 0.62;
+        const r = (1.1 + (1 - frac) * 2.2) * (spec.hasBreathingAura ? 1.2 : 1);
+        ctx.globalAlpha = Math.min(MAX_BG_OPACITY, (0.28 + 0.5 * (1 - frac)) * intensityScale);
+        ctx.fillStyle = i % 3 === 0 ? '#FFFFFF' : i % 2 === 0 ? c2 : c1;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (vis.scene === 'ancient_starmap') {
+        // Golden constellation lines
+        ctx.strokeStyle = c1;
+        ctx.lineWidth = 0.9;
+        ctx.globalAlpha = 0.26 * intensityScale;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i += 1) {
+          const a = i * 0.8 + t * 0.05;
+          const x = cx + Math.cos(a) * (120 + (i % 3) * 75);
+          const y = cy + Math.sin(a) * (80 + (i % 2) * 65);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+    } else if (vis.scene === 'black_dragon_sovereign' || vis.scene === 'phoenix_sunset') {
+      // Obsidian-gold dragon energy waves + rising embers
+      const waveBands = spec.hasParallaxOrbit ? 4 : 3;
+      for (let b = 0; b < waveBands; b += 1) {
+        const y0 = h * (0.32 + b * 0.18);
+        ctx.beginPath();
+        for (let x = 0; x <= w + 32; x += 32) {
+          const y =
+            y0 +
+            Math.sin(x * 0.0065 - t * (1.2 + b * 0.2) + b * 2) * (28 + b * 8) +
+            Math.cos(x * 0.003 + t * 0.7) * 14;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.globalAlpha = Math.min(MAX_BG_OPACITY, (0.32 + spec.glowAlpha * 0.2) * intensityScale);
+        ctx.strokeStyle = b % 2 === 0 ? c1 : c2;
+        ctx.lineWidth = b === 0 ? 3.2 : 1.8;
+        ctx.stroke();
+      }
+      const emberGlow = ctx.createRadialGradient(w * 0.5, h * 0.92, 10, w * 0.5, h * 0.92, h * 0.68);
+      emberGlow.addColorStop(0, c2);
+      emberGlow.addColorStop(0.45, c1);
+      emberGlow.addColorStop(1, 'transparent');
+      ctx.globalAlpha = 0.24 * intensityScale;
+      ctx.fillStyle = emberGlow;
+      ctx.fillRect(0, 0, w, h);
+    } else if (vis.scene === 'lightning_dragon' || vis.scene === 'crystal_prism') {
+      // Luminous electric arcs / prismatic refracted beams
+      const beams = spec.hasParallaxOrbit ? 5 : 3;
+      for (let b = 0; b < beams; b += 1) {
+        const xStart = (w / (beams + 1)) * (b + 1) + Math.sin(t * 0.8 + b) * 35;
+        ctx.beginPath();
+        ctx.moveTo(xStart, 0);
+        for (let seg = 1; seg <= 6; seg += 1) {
+          const jitter =
+            vis.scene === 'lightning_dragon'
+              ? Math.sin(t * 4.5 + b * 3 + seg * 2.1) * 26
+              : Math.sin(t * 0.6 + b) * 18;
+          ctx.lineTo(xStart + jitter, (h / 6) * seg);
+        }
+        ctx.globalAlpha = Math.min(MAX_BG_OPACITY, (0.28 + 0.14 * Math.sin(t * 3 + b)) * intensityScale);
+        ctx.strokeStyle = b % 2 === 0 ? c1 : c2;
+        ctx.lineWidth = vis.scene === 'lightning_dragon' ? 1.9 : 14;
+        ctx.stroke();
+      }
+    } else if (vis.scene === 'lofi_rain_window') {
+      // Diagonal soft rain streaks + warm bokeh street lights
+      ctx.globalAlpha = 0.2 * intensityScale;
+      for (let b = 0; b < 5; b += 1) {
+        const bx = w * (0.14 + b * 0.18);
+        const by = h * (0.72 + Math.sin(b * 2.1) * 0.12);
+        const rad = 28 + (b % 3) * 16;
+        const g = ctx.createRadialGradient(bx, by, 2, bx, by, rad);
+        g.addColorStop(0, b % 2 === 0 ? c2 : c1);
+        g.addColorStop(1, 'transparent');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(bx, by, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Soft atmospheric ambient gradient wash
+      const shift = Math.sin(t * 0.35) * 0.1;
+      const grad = ctx.createLinearGradient(0, h * (0.15 + shift), w, h * (0.85 - shift));
+      grad.addColorStop(0, c0);
+      grad.addColorStop(0.5, c1);
       grad.addColorStop(1, 'transparent');
-      ctx.save();
-      ctx.globalAlpha = maxAlpha * 0.35;
+      ctx.globalAlpha = 0.22 * intensityScale;
       ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, this.width, this.height);
-      ctx.restore();
+      ctx.fillRect(0, 0, w, h);
     }
 
+    // Tier 6/7 Holographic Prism & Signature Sovereign Halo Overlay
+    if (spec.hasHolographicPrism) {
+      const prism = ctx.createLinearGradient(0, 0, w, h);
+      prism.addColorStop(0, 'rgba(56, 189, 248, 0.12)');
+      prism.addColorStop(0.5, 'rgba(168, 85, 247, 0.12)');
+      prism.addColorStop(1, 'rgba(250, 204, 21, 0.14)');
+      ctx.globalAlpha = 0.75;
+      ctx.fillStyle = prism;
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
+
+    // 2. Pooled Foreground-of-Background Particles (Fireflies, Sakura Petals, Meteors, Rain, Bubbles, Embers)
     for (let i = 0; i < activeBgCount; i += 1) {
       const p = this.bgPool[i];
-      p.phase += dtSec * (0.9 + (i % 3) * 0.3);
-      if (vis.bgMode === 'embers' || vis.bgMode === 'bubbles') {
-        p.y -= (14 + (i % 4) * 6) * dtSec * vis.speed;
-        p.x += Math.sin(p.phase) * 14 * dtSec;
-      } else if (vis.bgMode === 'sakura') {
-        p.y += (16 + (i % 4) * 6) * dtSec * vis.speed;
-        p.x += Math.cos(p.phase) * 18 * dtSec;
+      p.phase += dtSec * (1.0 + (i % 3) * 0.35) * spec.speedMultiplier;
+
+      if (vis.scene === 'lofi_rain_window') {
+        p.x -= 45 * dtSec * vis.speed;
+        p.y += (260 + (i % 4) * 55) * dtSec * vis.speed;
+      } else if (vis.scene === 'meteor_shower' || vis.scene === 'transcendent_cosmos') {
+        p.x += (135 + (i % 4) * 38) * dtSec * vis.speed;
+        p.y += (72 + (i % 3) * 24) * dtSec * vis.speed;
+      } else if (
+        vis.scene === 'kyoto_sakura' ||
+        vis.scene === 'autumn_maple' ||
+        vis.scene === 'alpine_snow'
+      ) {
+        p.y += (24 + (i % 4) * 10) * dtSec * vis.speed;
+        p.x += Math.cos(p.phase) * 24 * dtSec + ptrNormX * 12 * dtSec;
+      } else if (
+        vis.scene === 'forest_fireflies' ||
+        vis.scene === 'bamboo_mist' ||
+        vis.scene === 'candle_library'
+      ) {
+        p.x += Math.sin(p.phase * 0.9) * 18 * dtSec;
+        p.y += Math.cos(p.phase * 0.7) * 14 * dtSec - 6 * dtSec;
+      } else if (
+        vis.scene === 'black_dragon_sovereign' ||
+        vis.scene === 'phoenix_sunset' ||
+        vis.bgMode === 'embers' ||
+        vis.bgMode === 'bubbles'
+      ) {
+        p.y -= (24 + (i % 4) * 10) * dtSec * vis.speed;
+        p.x += Math.sin(p.phase) * 18 * dtSec;
       } else {
-        p.x += p.vx * dtSec * 0.5;
-        p.y += p.vy * dtSec * 0.45;
+        p.x += p.vx * dtSec * 0.65 * spec.speedMultiplier;
+        p.y += p.vy * dtSec * 0.55 * spec.speedMultiplier;
       }
 
-      if (p.x < -16) p.x = this.width + 16;
-      if (p.x > this.width + 16) p.x = -16;
-      if (p.y < -16) p.y = this.height + 16;
-      if (p.y > this.height + 16) p.y = -16;
+      if (p.x < -30) p.x = w + 24;
+      if (p.x > w + 30) p.x = -24;
+      if (p.y < -30) p.y = h + 24;
+      if (p.y > h + 30) p.y = -24;
 
-      const twinkle = 0.55 + 0.45 * Math.sin(p.phase * 1.6);
-      const a = Math.min(MAX_BG_OPACITY, p.alpha * maxAlpha * twinkle * 2.2);
+      const twinkle = 0.45 + 0.55 * Math.sin(p.phase * 1.8);
+      const a = Math.min(MAX_BG_OPACITY, (0.36 + p.alpha * 0.5) * twinkle * intensityScale);
+      const col = vis.palette[p.colorIdx];
+
       ctx.save();
       ctx.globalAlpha = a;
-      ctx.fillStyle = vis.palette[p.colorIdx];
-      ctx.strokeStyle = vis.palette[p.colorIdx];
-      if (vis.bgMode === 'sakura') {
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.phase * 0.6);
+      ctx.fillStyle = col;
+      ctx.strokeStyle = col;
+
+      if (vis.scene === 'lofi_rain_window') {
+        ctx.lineWidth = 1.25;
         ctx.beginPath();
-        ctx.ellipse(0, 0, p.size * 1.9, p.size * 0.9, 0, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (vis.bgMode === 'bubbles') {
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * 1.5, 0, Math.PI * 2);
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x + 5, p.y - 16);
         ctx.stroke();
+      } else if (vis.scene === 'meteor_shower' || (vis.scene === 'transcendent_cosmos' && i % 4 === 0)) {
+        const len = 34 + (i % 4) * 16;
+        const mg = ctx.createLinearGradient(p.x, p.y, p.x - len, p.y - len * 0.52);
+        mg.addColorStop(0, '#FFFFFF');
+        mg.addColorStop(0.45, c1);
+        mg.addColorStop(1, 'transparent');
+        ctx.strokeStyle = mg;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - len, p.y - len * 0.52);
+        ctx.stroke();
+      } else if (vis.scene === 'kyoto_sakura' || vis.scene === 'autumn_maple' || vis.bgMode === 'sakura') {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.phase * 0.8);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, p.size * 2.4, p.size * 1.15, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (
+        vis.scene === 'forest_fireflies' ||
+        vis.scene === 'candle_library' ||
+        vis.scene === 'bamboo_mist'
+      ) {
+        const glowR = p.size * (3.2 + spec.tier * 0.35);
+        const fg = ctx.createRadialGradient(p.x, p.y, 0.5, p.x, p.y, glowR);
+        fg.addColorStop(0, '#FFFFFF');
+        fg.addColorStop(0.35, c1);
+        fg.addColorStop(1, 'transparent');
+        ctx.fillStyle = fg;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (vis.scene === 'coral_ocean' || vis.scene === 'emerald_waterfall' || vis.bgMode === 'bubbles') {
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 1.9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = a * 0.65;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(p.x - p.size * 0.55, p.y - p.size * 0.55, Math.max(0.8, p.size * 0.45), 0, Math.PI * 2);
+        ctx.fill();
       } else {
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, p.size * (1.1 + spec.tier * 0.08), 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -1393,6 +1769,17 @@ class UnifiedCanvasEngine {
   private tick = (ts: number): void => {
     this.rafId = null;
     if (!this.isEngineAllowed() || this.paused) return;
+
+    // Adaptive frame pacing: 60FPS on desktop, 30FPS on mobile touch devices
+    const minFrameMs = this.profile.isSmallTouch ? 31 : 14;
+    if (this.lastRenderTs > 0 && ts - this.lastRenderTs < minFrameMs) {
+      if (this.isBgActive() || this.hasLiveFx()) {
+        this.rafId = requestAnimationFrame(this.tick);
+      }
+      return;
+    }
+    this.lastRenderTs = ts;
+
     const dtSec = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
     this.lastTs = ts;
     this.elapsedSec += dtSec;

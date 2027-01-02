@@ -19,6 +19,7 @@ import {
   Play,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Star,
   Wrench,
 } from 'lucide-react';
@@ -123,6 +124,12 @@ export const LearningHubView: React.FC<LearningHubViewProps> = ({
   const [gradeFilter, setGradeFilter] = useState<GradeFilterValue>('all');
   const [subjectFilter, setSubjectFilter] = useState<'all' | CurriculumSubjectId>('all');
   const [progressFilter, setProgressFilter] = useState<ProgressFilterValue>('all');
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  const activeDropdownFilterCount =
+    (gradeFilter !== 'all' ? 1 : 0) +
+    (subjectFilter !== 'all' ? 1 : 0) +
+    (progressFilter !== 'all' ? 1 : 0);
 
   // Accordion expand state keyed by `${grade}__${subjectId}`
   const [expandedPanels, setExpandedPanels] = useState<Record<string, boolean>>({});
@@ -372,23 +379,44 @@ export const LearningHubView: React.FC<LearningHubViewProps> = ({
         </section>
       )}
 
-      {/* ONE SINGLE UNCLUTTERED CONTROL BAR: Search + Grade/Level + Subject + Progress */}
+      {/* ONE SINGLE UNCLUTTERED CONTROL BAR: Progressive Disclosure on Mobile, Full Grid on Desktop */}
       <section
         aria-label="Bộ lọc kiến thức"
         className="card space-y-2.5 p-3.5 sm:p-4"
       >
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,0.95fr)_minmax(0,1fr)_minmax(0,0.9fr)]">
-          {/* 1. Search */}
-          <div className="relative min-w-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm bài học, chương, công thức (không dấu vẫn ra)..."
-              aria-label="Tìm kiếm bài học"
-              className="input min-h-[44px] w-full pl-9 text-xs md:min-h-[40px]"
-            />
+        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-[minmax(0,1.6fr)_minmax(0,0.95fr)_minmax(0,1fr)_minmax(0,0.9fr)]">
+          {/* 1. Search + Mobile Progressive Disclosure Filter Toggle */}
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm bài học, công thức..."
+                aria-label="Tìm kiếm bài học"
+                className="input min-h-[44px] w-full pl-9 text-xs md:min-h-[40px]"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              aria-expanded={mobileFiltersOpen}
+              className={`btn-secondary inline-flex min-h-[44px] shrink-0 items-center gap-1.5 px-3 text-xs font-bold md:hidden ${
+                mobileFiltersOpen || activeDropdownFilterCount > 0
+                  ? 'border-accent-500 text-accent-700 dark:text-accent-300'
+                  : ''
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              <span>Bộ lọc</span>
+              {activeDropdownFilterCount > 0 && (
+                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-accent-600 px-1 font-mono text-[10px] font-bold text-white">
+                  {activeDropdownFilterCount}
+                </span>
+              )}
+            </button>
           </div>
 
           {/* 2. Level / Grade (6-12) */}
@@ -396,7 +424,9 @@ export const LearningHubView: React.FC<LearningHubViewProps> = ({
             value={gradeFilter}
             onChange={(e) => setGradeFilter(e.target.value as GradeFilterValue)}
             aria-label="Lọc theo cấp học và khối lớp"
-            className="input min-h-[44px] w-full text-xs font-medium md:min-h-[40px]"
+            className={`input min-h-[44px] w-full text-xs font-medium md:block md:min-h-[40px] ${
+              mobileFiltersOpen ? 'block' : 'hidden'
+            }`}
           >
             <option value="all">Tất cả lớp (Lớp 6–12)</option>
             <optgroup label="Trung học cơ sở (THCS)">
@@ -419,7 +449,9 @@ export const LearningHubView: React.FC<LearningHubViewProps> = ({
             value={subjectFilter}
             onChange={(e) => setSubjectFilter(e.target.value as 'all' | CurriculumSubjectId)}
             aria-label="Lọc theo môn học"
-            className="input min-h-[44px] w-full text-xs font-medium md:min-h-[40px]"
+            className={`input min-h-[44px] w-full text-xs font-medium md:block md:min-h-[40px] ${
+              mobileFiltersOpen ? 'block' : 'hidden'
+            }`}
           >
             <option value="all">Tất cả {CURRICULUM_SUBJECTS.length} môn học</option>
             {CURRICULUM_SUBJECTS.map((s) => (
@@ -434,7 +466,9 @@ export const LearningHubView: React.FC<LearningHubViewProps> = ({
             value={progressFilter}
             onChange={(e) => setProgressFilter(e.target.value as ProgressFilterValue)}
             aria-label="Lọc theo trạng thái học tập"
-            className="input min-h-[44px] w-full text-xs font-medium md:min-h-[40px]"
+            className={`input min-h-[44px] w-full text-xs font-medium md:block md:min-h-[40px] ${
+              mobileFiltersOpen ? 'block' : 'hidden'
+            }`}
           >
             <option value="all">Mọi trạng thái học</option>
             <option value="not_started">Chưa học</option>

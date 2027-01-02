@@ -399,8 +399,10 @@ pub fn lab_math_fn_2d3d_frame_json_impl(req_json: &str) -> String {
         let mut z_min = f64::INFINITY;
         let mut z_max = f64::NEG_INFINITY;
 
+        #[allow(clippy::needless_range_loop)]
         for iy in 0..=n {
             let yv = -bound + (2.0 * bound * (iy as f64)) / (n as f64);
+            #[allow(clippy::needless_range_loop)]
             for ix in 0..=n {
                 let xv = -bound + (2.0 * bound * (ix as f64)) / (n as f64);
                 let mut zv = eval_xy(expr3d, &base_vars, xv, Some(yv));

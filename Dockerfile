@@ -13,7 +13,11 @@
 FROM rust:1-slim-bookworm AS wasm-builder
 
 ARG WASM_PACK_VERSION=v0.15.1
-ENV CARGO_BUILD_JOBS=2
+ENV CARGO_BUILD_JOBS=2 \
+    CARGO_PROFILE_RELEASE_LTO=true \
+    CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
 
 WORKDIR /app/wasm-core
 
@@ -39,10 +43,11 @@ RUN mkdir -p src \
     && cargo build --release --target wasm32-unknown-unknown --lib \
     && rm -rf src
 
-# Build real WASM bundle (--no-opt prevents wasm-opt download & OOM on Render Free)
+# Build real WASM bundle with LTO + opt-level=z + symbol stripping (--no-opt prevents wasm-opt download & OOM on Render Free)
 COPY wasm-core/src ./src
 RUN touch src/lib.rs \
-    && wasm-pack build --target web --out-dir pkg --release --no-opt
+    && wasm-pack build --target web --out-dir pkg --release --no-opt \
+    && ls -lh pkg/wasm_core_bg.wasm
 
 # ------------------------------------------------------------------------------
 # Stage 2: frontend-builder

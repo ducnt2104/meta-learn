@@ -1,5 +1,6 @@
 import type { Rarity } from '@/catalog/types';
 import type { ShopBundleV7 } from '@/lib/apiV7ShopSocial';
+import { UNIFIED_MYSTERY_CHESTS, type UnifiedChestSpec } from '@/types/v8';
 
 export type AcquisitionSourceId =
   | 'shop'
@@ -33,13 +34,13 @@ export const ACQUISITION_SOURCE_META: Record<
     label: 'Khu Triệu Hồi',
     shortLabel: 'Triệu hồi',
     badgeCls: 'bg-violet-500/15 text-violet-700 dark:text-violet-300',
-    hint: 'Săn từ Khu Triệu Hồi với bảo hiểm Pity minh bạch.',
+    hint: 'Săn từ Khu Triệu Hồi với Bảo hiểm trúng hiếm minh bạch.',
   },
   chest: {
     label: 'Rương Bí Mật',
     shortLabel: 'Rương',
     badgeCls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
-    hint: 'Mở từ Rương Tinh Anh, Huyền Thoại hoặc Độc Bản trong Kho đồ.',
+    hint: 'Mở từ 5 loại Rương Bí Mật thống nhất trong Kho đồ hoặc Cửa hàng.',
   },
   event: {
     label: 'Sự kiện & Trò chơi',
@@ -60,10 +61,10 @@ export const ACQUISITION_SOURCE_META: Record<
     hint: 'Đạt cột mốc thành tích học tập, thi cử hoặc xã hội.',
   },
   pass: {
-    label: 'Study Pass Tháng',
-    shortLabel: 'Study Pass',
+    label: 'Thẻ Học Tập Tháng',
+    shortLabel: 'Thẻ Tháng',
     badgeCls: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300',
-    hint: 'Phần thưởng đặc quyền theo mùa Study Pass mỗi tháng.',
+    hint: 'Phần thưởng đặc quyền theo mùa Thẻ Học Tập Tháng mỗi tháng.',
   },
   limited: {
     label: 'Độc Bản Hữu Hạn',
@@ -238,95 +239,12 @@ export const V7_SHOP_BUNDLES: ShopBundleV7[] = [
 ];
 
 // =========================================================================
-// 2. Mystery Chests (Stackable Inventory Items)
+// 2. Unified Mystery Chests (Single Source of Truth from `@/types/v8`)
 // =========================================================================
 
-export interface MysteryChestSpecV7 {
-  id: string;
-  name: string;
-  subtitle: string;
-  description: string;
-  rarity: Rarity;
-  price_mlc: number;
-  price_mld: number;
-  colors: [string, string, string];
-  drop_rates: Array<{ rarity: string; label: string; pct: number }>;
-  guarantees: string;
-}
+export type MysteryChestSpecV7 = UnifiedChestSpec;
 
-export const V7_MYSTERY_CHESTS: MysteryChestSpecV7[] = [
-  {
-    id: 'chest_elite',
-    name: 'Rương Tinh Anh',
-    subtitle: 'Tích trữ & mở nhiều rương cùng lúc',
-    description: 'Chứa các vật phẩm trang trí Hiếm đến Sử Thi cùng lượng MLC thưởng ngẫu nhiên.',
-    rarity: 'rare',
-    price_mlc: 650,
-    price_mld: 0,
-    colors: ['#0284C7', '#38BDF8', '#0EA5E9'],
-    drop_rates: [
-      { rarity: 'common', label: 'Phổ thông (C)', pct: 40 },
-      { rarity: 'rare', label: 'Hiếm (R)', pct: 42 },
-      { rarity: 'epic', label: 'Sử thi (SR)', pct: 15 },
-      { rarity: 'legendary', label: 'Huyền thoại (S)', pct: 3 },
-    ],
-    guarantees: 'Mở 10 rương chắc chắn có ít nhất 2 vật phẩm Sử Thi trở lên',
-  },
-  {
-    id: 'chest_legendary',
-    name: 'Rương Huyền Thoại',
-    subtitle: 'Tỷ lệ cao săn Khung & Hiệu ứng S/SS',
-    description: 'Mở khóa bộ sưu tập Huyền Thoại, Thần Thoại và cơ hội hoàn lại MLD.',
-    rarity: 'legendary',
-    price_mlc: 2200,
-    price_mld: 18,
-    colors: ['#D97706', '#F59E0B', '#FDE047'],
-    drop_rates: [
-      { rarity: 'rare', label: 'Hiếm (R)', pct: 25 },
-      { rarity: 'epic', label: 'Sử thi (SR)', pct: 45 },
-      { rarity: 'legendary', label: 'Huyền thoại (S)', pct: 22 },
-      { rarity: 'mythic', label: 'Thần thoại (SS)', pct: 7 },
-      { rarity: 'supreme', label: 'Siêu Việt (SSS)', pct: 1 },
-    ],
-    guarantees: 'Chắc chắn từ Sử Thi trở lên · Cơ hội rơi Siêu Việt SSS',
-  },
-  {
-    id: 'chest_exclusive',
-    name: 'Rương Độc Bản',
-    subtitle: 'Kho báu Kim Cương MLD cấp cao',
-    description: 'Chỉ mở bằng MLD, chứa các tuyệt phẩm Độc Bản có thể giao dịch trên Chợ P2P.',
-    rarity: 'supreme',
-    price_mlc: 0,
-    price_mld: 68,
-    colors: ['#BE123C', '#EC4899', '#FACC15'],
-    drop_rates: [
-      { rarity: 'epic', label: 'Sử thi (SR)', pct: 20 },
-      { rarity: 'legendary', label: 'Huyền thoại (S)', pct: 42 },
-      { rarity: 'mythic', label: 'Thần thoại (SS)', pct: 24 },
-      { rarity: 'supreme', label: 'Siêu Việt (SSS)', pct: 10 },
-      { rarity: 'limited', label: 'Độc Bản Hữu Hạn', pct: 4 },
-    ],
-    guarantees: 'Đảm bảo vật phẩm giao dịch được · Tỷ lệ SSS & Hữu Hạn cao nhất',
-  },
-  {
-    id: 'chest_event',
-    name: 'Rương Sự Kiện Mùa',
-    subtitle: 'Nhận từ Săn Boss, Đấu Trường & Mua giới hạn',
-    description: 'Chứa danh hiệu, huy hiệu và hiệu ứng độc quyền theo sự kiện đang diễn ra.',
-    rarity: 'mythic',
-    price_mlc: 1400,
-    price_mld: 10,
-    colors: ['#7C3AED', '#A855F7', '#38BDF8'],
-    drop_rates: [
-      { rarity: 'rare', label: 'Hiếm (R)', pct: 30 },
-      { rarity: 'epic', label: 'Sử thi (SR)', pct: 40 },
-      { rarity: 'legendary', label: 'Huyền thoại (S)', pct: 20 },
-      { rarity: 'mythic', label: 'Thần thoại (SS)', pct: 8 },
-      { rarity: 'limited', label: 'Độc Bản Sự Kiện', pct: 2 },
-    ],
-    guarantees: 'Cơ hội nhận vật phẩm sự kiện hiếm không bán ở Cửa hàng thường',
-  },
-];
+export const V7_MYSTERY_CHESTS: readonly UnifiedChestSpec[] = UNIFIED_MYSTERY_CHESTS;
 
 // =========================================================================
 // 3. Chat Room Animated Skins (Class & Community Fund)

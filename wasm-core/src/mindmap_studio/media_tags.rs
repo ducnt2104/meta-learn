@@ -12,7 +12,7 @@ const PALETTE: [&str; 6] = [
 
 fn parse_key_value_fallback(raw: &str) -> Map<String, Value> {
     let mut out = Map::new();
-    for part in raw.split(|c| c == ';' || c == '\n') {
+    for part in raw.split([';', '\n']) {
         let trimmed = part.trim();
         if trimmed.is_empty() {
             continue;

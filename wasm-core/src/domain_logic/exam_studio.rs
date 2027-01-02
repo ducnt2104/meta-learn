@@ -240,7 +240,7 @@ pub const QUICK_NAV_DESTINATIONS: [PaletteNavDestination; 31] = [
     },
     PaletteNavDestination {
         id: "nav-shop",
-        label: "Cửa hàng MetaLearn Coin (1.080+ vật phẩm)",
+        label: "Cửa hàng MetaLearn Coin",
         to: "/shop",
         keywords: "cua hang shop mlc avatar khung hieu ung thu cung theme",
         auth_only: None,
@@ -505,7 +505,7 @@ fn format_review_answer_val(val: &Value, options: &[String]) -> String {
                 }
                 letter.to_string()
             } else if let Some(f) = num.as_f64() {
-                if f.fract() == 0.0 && f >= 0.0 && f <= 25.0 {
+                if f.fract() == 0.0 && (0.0..=25.0).contains(&f) {
                     let idx = f as usize;
                     let letter = (b'A' + (idx as u8)) as char;
                     if let Some(opt_text) = options.get(idx).filter(|s| !s.is_empty()) {
@@ -1394,7 +1394,7 @@ pub fn build_motivation_metrics_json_impl(summary_json: &str, wallet_json: &str)
     let effective_xp = stage_to_xp(pet_stage);
     let buffs_val: Value = serde_json::from_str(&shop_compute_pet_buffs_json_impl(
         &raw_pet_id,
-        effective_xp.max(0) as u64,
+        effective_xp as u64,
     ))
     .unwrap_or_else(|_| {
         let fallback_rarity = pet_meta.map(|p| p.rarity.as_str()).unwrap_or("common");

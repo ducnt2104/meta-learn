@@ -31,6 +31,7 @@ import { EmptyState } from '@/components/EmptyState';
 import { PedagogicalCalloutBlock } from '@/components/learning/PedagogicalCalloutBlock';
 import { WorkedExampleStepper } from '@/components/learning/WorkedExampleStepper';
 import {
+  EmbeddedLessonInteractiveExercises,
   EmbeddedLessonLab,
   EmbeddedLessonWidget,
 } from '@/components/learning/EmbeddedLessonWidgets';
@@ -161,6 +162,7 @@ export const InteractiveLessonReader: React.FC = () => {
     }
     if (readerMode === 'practice') {
       return [
+        { id: 'sec-practice-interactive', label: 'Thực hành kéo thả & hình khối' },
         { id: 'sec-checkpoints', label: `Trạm kiểm tra (${lesson.checkpoints.length} câu)` },
         { id: 'sec-practice-next', label: 'Bước tiếp theo' },
       ];
@@ -179,7 +181,8 @@ export const InteractiveLessonReader: React.FC = () => {
         id: s.id,
         label: `2.${idx + 1}. ${s.heading}`,
       })),
-      { id: 'sec-summary', label: '3. Ghi nhớ cốt lõi' },
+      { id: 'sec-interactive-practice', label: '3. Thực hành tương tác nhanh' },
+      { id: 'sec-summary', label: '4. Ghi nhớ cốt lõi' },
     ];
   }, [lesson, readerMode, formulaCallouts.length, lessonMistakes.length, trapCallouts.length]);
 
@@ -817,6 +820,11 @@ export const InteractiveLessonReader: React.FC = () => {
                 </section>
               ))}
 
+              {/* INTERACTIVE DRAG-DROP & SHAPE/GRAPH PRACTICE EMBEDDED IN EVERY LESSON */}
+              <section id="sec-interactive-practice" className="scroll-mt-32">
+                <EmbeddedLessonInteractiveExercises lesson={lesson} />
+              </section>
+
               {/* KEY TAKEAWAYS & TRANSITION TO MODE 2 */}
               <section id="sec-summary" className="scroll-mt-32 space-y-5">
                 <div className="card space-y-3 border-emerald-500/35 bg-emerald-500/5 p-5 sm:p-6">
@@ -945,6 +953,10 @@ export const InteractiveLessonReader: React.FC = () => {
           {/* ================================================================ */}
           {readerMode === 'practice' && (
             <div className="space-y-6">
+              <section id="sec-practice-interactive" className="scroll-mt-32">
+                <EmbeddedLessonInteractiveExercises lesson={lesson} />
+              </section>
+
               <section id="sec-checkpoints" className="scroll-mt-32">
                 <InteractiveCheckpointDeck
                   lessonId={lesson.id}

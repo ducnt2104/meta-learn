@@ -901,7 +901,7 @@ pub fn search_catalog_items_impl(
     }
 
     if !q_fold.is_empty() {
-        scored.sort_by(|a, b| b.1.cmp(&a.1));
+        scored.sort_by_key(|a| std::cmp::Reverse(a.1));
     }
 
     let total = scored.len();

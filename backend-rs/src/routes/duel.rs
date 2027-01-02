@@ -948,7 +948,7 @@ pub async fn complete_pomodoro_session(
     let pet_state = award_pet_xp(&db, &auth.user.id, pet_xp_gain).await.ok();
     let _ = record_quest_action(&db, &state.realtime, &auth.user.id, "focus_session", 1).await;
     state.realtime.set_activity(&auth.user.id, "online");
-    if let Some(ref rc) = req.room_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(rc) = req.room_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let db_aff = db.clone();
         let uid_aff = auth.user.id.clone();
         let code_upper = rc.to_ascii_uppercase();

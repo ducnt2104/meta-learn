@@ -15,6 +15,10 @@ use crate::models::{
     LearningModule, LearningPath, MindmapNode, MiniCheckQuestion, PublicDiagnosticQuestion,
     QuestionTiming, Role, User,
 };
+use crate::models_v3::{
+    ClozeSequenceTileDef, DragMatchBucketDef, DragMatchCardDef, InteractiveExerciseSpec,
+    LearningRoadmapV8Doc, RoadmapMilestoneV8,
+};
 use crate::routes::library::find_matching_library_candidates;
 use crate::state::AppState;
 use crate::worker::{infer_education_level, ArchiveAssetPayload, BgJob};
@@ -2949,6 +2953,1084 @@ pub async fn complete_curriculum_lesson(
         },
         "wallet": wallet_out,
         "message": message,
+    })))
+}
+
+// =========================================================================
+// v8.0 AI MASTERY ROADMAP SSE PIPELINE + INTERACTIVE EXERCISES ENGINE
+// =========================================================================
+
+pub const ROADMAP_V8_MILESTONE_MLC: i64 = 35;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateRoadmapStreamRequest {
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub grade: String,
+    #[serde(default = "default_roadmap_self_level")]
+    pub self_level: String,
+    #[serde(default = "default_roadmap_daily_minutes")]
+    pub daily_minutes: u32,
+    #[serde(default)]
+    pub document_text: String,
+    #[serde(default)]
+    pub source_file_name: Option<String>,
+    #[serde(default)]
+    pub source_type: Option<String>,
+    #[serde(default)]
+    pub image_base64: Option<String>,
+    #[serde(default)]
+    pub image_mime_type: Option<String>,
+}
+
+fn default_roadmap_self_level() -> String {
+    "medium".to_string()
+}
+
+fn default_roadmap_daily_minutes() -> u32 {
+    30
+}
+
+fn normalize_self_level_v8(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "lost_root" | "mat_goc" | "mất gốc" | "co_ban" | "cơ bản" | "beginner" => {
+            "lost_root".to_string()
+        }
+        "advanced" | "nang_cao" | "nâng cao" | "gioi" | "giỏi" | "expert" => {
+            "advanced".to_string()
+        }
+        _ => "medium".to_string(),
+    }
+}
+
+fn build_subject_interactive_exercises(
+    subject: &str,
+    topic: &str,
+    milestone_idx: usize,
+    extra_seed: usize,
+) -> Vec<InteractiveExerciseSpec> {
+    let subj_low = crate::matching::normalize_vn(subject);
+    let topic_low = crate::matching::normalize_vn(topic);
+    let clean_topic = if topic.trim().is_empty() {
+        "kiến thức trọng tâm"
+    } else {
+        topic.trim()
+    };
+    let ex_prefix = format!("m{}_ex{}_", milestone_idx + 1, extra_seed + 1);
+
+    let is_physics = subj_low.contains("vat li")
+        || subj_low.contains("vat ly")
+        || topic_low.contains("dien")
+        || topic_low.contains("song")
+        || topic_low.contains("luc")
+        || topic_low.contains("dao dong");
+    let is_chem = subj_low.contains("hoa")
+        || topic_low.contains("axit")
+        || topic_low.contains("oxi")
+        || topic_low.contains("phan ung");
+    let is_math = subj_low.contains("toan")
+        || topic_low.contains("ham so")
+        || topic_low.contains("parabol")
+        || topic_low.contains("dao ham")
+        || topic_low.contains("tich phan")
+        || topic_low.contains("vecto")
+        || topic_low.contains("hinh hoc");
+    let is_english = subj_low.contains("anh") || subj_low.contains("english") || topic_low.contains("ielts");
+
+    if is_physics {
+        let mut init_p = std::collections::HashMap::new();
+        init_p.insert("amplitude".to_string(), 1.0);
+        init_p.insert("frequency".to_string(), 1.0);
+        init_p.insert("phase".to_string(), 0.0);
+        let mut target_p = std::collections::HashMap::new();
+        let target_a = 1.5 + ((milestone_idx + extra_seed) % 3) as f64 * 0.5;
+        let target_f = 1.5 + ((milestone_idx + extra_seed) % 2) as f64 * 0.5;
+        target_p.insert("amplitude".to_string(), target_a);
+        target_p.insert("frequency".to_string(), target_f);
+        target_p.insert("phase".to_string(), 0.0);
+
+        return vec![
+            InteractiveExerciseSpec::DragMatchBuckets {
+                id: format!("{ex_prefix}drag"),
+                title: format!("Phân loại đại lượng & công thức: {clean_topic}"),
+                prompt: "Kéo từng thẻ vào nhóm bản chất Vật lí tương ứng để nắm chắc liên hệ đại lượng.".to_string(),
+                buckets: vec![
+                    DragMatchBucketDef { id: "b_input".to_string(), label: "Đại lượng đầu vào / Nguyên nhân".to_string() },
+                    DragMatchBucketDef { id: "b_state".to_string(), label: "Đại lượng trạng thái / Kết quả".to_string() },
+                ],
+                cards: vec![
+                    DragMatchCardDef { id: "c1".to_string(), text: "Hiệu điện thế / Biên độ kích thích".to_string(), target_bucket_id: "b_input".to_string() },
+                    DragMatchCardDef { id: "c2".to_string(), text: "Điện trở / Đặc tính môi trường truyền".to_string(), target_bucket_id: "b_input".to_string() },
+                    DragMatchCardDef { id: "c3".to_string(), text: "Cường độ dòng điện / Li độ tức thời".to_string(), target_bucket_id: "b_state".to_string() },
+                    DragMatchCardDef { id: "c4".to_string(), text: "Năng lượng dao động / Công suất tiêu thụ".to_string(), target_bucket_id: "b_state".to_string() },
+                ],
+                explanation: format!("Khi phân biệt rõ đại lượng nguyên nhân và trạng thái trong {clean_topic}, bạn sẽ lập phương trình bảo toàn nhanh và không nhầm đơn vị."),
+            },
+            InteractiveExerciseSpec::GeometryGraphSandbox {
+                id: format!("{ex_prefix}sandbox"),
+                sandbox_type: "wave_match".to_string(),
+                title: format!("Mô phỏng điều chỉnh sóng: {clean_topic}"),
+                prompt: format!("Điều chỉnh biên độ (amplitude = {target_a}) và tần số góc (frequency = {target_f}) sao cho đường sóng thực trùng khít đường mục tiêu."),
+                initial_params: init_p,
+                target_params: target_p,
+                tolerance: 0.25,
+                target_points: Some(vec![[0.0, 0.0], [1.0, target_a]]),
+                grid_snap: Some(0.25),
+                explanation: "Biên độ quyết định độ cao cực đại của sóng còn tần số quyết định số chu kỳ trong một đơn vị thời gian.".to_string(),
+            },
+        ];
+    }
+
+    if is_chem {
+        return vec![
+            InteractiveExerciseSpec::DragMatchBuckets {
+                id: format!("{ex_prefix}drag"),
+                title: format!("Phân loại chất & bản chất phản ứng: {clean_topic}"),
+                prompt: "Kéo từng đối tượng hóa học vào đúng nhóm tính chất để tránh bẫy bài tập trắc nghiệm.".to_string(),
+                buckets: vec![
+                    DragMatchBucketDef { id: "b_ox".to_string(), label: "Chất oxi hóa / Môi trường axit".to_string() },
+                    DragMatchBucketDef { id: "b_red".to_string(), label: "Chất khử / Môi trường bazơ".to_string() },
+                ],
+                cards: vec![
+                    DragMatchCardDef { id: "c1".to_string(), text: "Nhận electron, số oxi hóa giảm".to_string(), target_bucket_id: "b_ox".to_string() },
+                    DragMatchCardDef { id: "c2".to_string(), text: "Làm quỳ tím chuyển sang sắc đỏ".to_string(), target_bucket_id: "b_ox".to_string() },
+                    DragMatchCardDef { id: "c3".to_string(), text: "Nhường electron, số oxi hóa tăng".to_string(), target_bucket_id: "b_red".to_string() },
+                    DragMatchCardDef { id: "c4".to_string(), text: "Cung cấp ion OH⁻ trong dung dịch".to_string(), target_bucket_id: "b_red".to_string() },
+                ],
+                explanation: "Ghi nhớ quy tắc 'Khử cho - O nhận' giúp cân bằng phản ứng oxi hóa - khử và bảo toàn electron chính xác.".to_string(),
+            },
+            InteractiveExerciseSpec::ClozeSequence {
+                id: format!("{ex_prefix}seq"),
+                mode: "sequence".to_string(),
+                title: format!("Sắp xếp 4 bước giải nhanh bài toán {clean_topic}"),
+                prompt: "Sắp xếp đúng trình tự chuẩn để tính nhanh khối lượng sản phẩm mà không bỏ sót chất dư.".to_string(),
+                template_segments: None,
+                tiles: vec![
+                    ClozeSequenceTileDef { id: "t1".to_string(), text: "1. Đổi toàn bộ dữ kiện về số mol (n = m/M hoặc n = C·V)".to_string() },
+                    ClozeSequenceTileDef { id: "t2".to_string(), text: "2. Viết phương trình hóa học & cân bằng hệ số".to_string() },
+                    ClozeSequenceTileDef { id: "t3".to_string(), text: "3. So sánh tỉ lệ mol để xác định chất hết – chất dư".to_string() },
+                    ClozeSequenceTileDef { id: "t4".to_string(), text: "4. Tính đại lượng đích theo chất hết & kiểm tra bảo toàn khối lượng".to_string() },
+                ],
+                correct_order: vec!["t1".to_string(), "t2".to_string(), "t3".to_string(), "t4".to_string()],
+                explanation: "Luôn tính theo chất phản ứng hết và kiểm tra chéo bằng định luật bảo toàn khối lượng.".to_string(),
+            },
+        ];
+    }
+
+    if is_english {
+        return vec![
+            InteractiveExerciseSpec::ClozeSequence {
+                id: format!("{ex_prefix}cloze"),
+                mode: "cloze".to_string(),
+                title: format!("Điền cấu trúc học thuật chuẩn: {clean_topic}"),
+                prompt: "Chọn đúng thứ tự cụm từ điền vào chỗ trống để hoàn thành câu chuẩn ngữ pháp.".to_string(),
+                template_segments: Some(vec![
+                    "To master ".to_string(),
+                    ", learners should practice ".to_string(),
+                    " and review mistakes ".to_string(),
+                    ".".to_string(),
+                ]),
+                tiles: vec![
+                    ClozeSequenceTileDef { id: "t1".to_string(), text: "academic reading".to_string() },
+                    ClozeSequenceTileDef { id: "t2".to_string(), text: "consistently every day".to_string() },
+                    ClozeSequenceTileDef { id: "t3".to_string(), text: "with spaced repetition".to_string() },
+                ],
+                correct_order: vec!["t1".to_string(), "t2".to_string(), "t3".to_string()],
+                explanation: "Cấu trúc song song (practice + adverbial phrase, review + prepositional phrase) giúp câu mạch lạc và ghi điểm tiêu chí Grammatical Range.".to_string(),
+            },
+            InteractiveExerciseSpec::DragMatchBuckets {
+                id: format!("{ex_prefix}drag"),
+                title: format!("Phân nhóm từ nối & sắc thái câu ({clean_topic})"),
+                prompt: "Phân loại các từ nối tiếng Anh vào đúng chức năng lập luận.".to_string(),
+                buckets: vec![
+                    DragMatchBucketDef { id: "b_contrast".to_string(), label: "Tương phản (Contrast)".to_string() },
+                    DragMatchBucketDef { id: "b_result".to_string(), label: "Nguyên nhân – Kết quả (Cause & Effect)".to_string() },
+                ],
+                cards: vec![
+                    DragMatchCardDef { id: "c1".to_string(), text: "However / Nevertheless".to_string(), target_bucket_id: "b_contrast".to_string() },
+                    DragMatchCardDef { id: "c2".to_string(), text: "Although / Even though".to_string(), target_bucket_id: "b_contrast".to_string() },
+                    DragMatchCardDef { id: "c3".to_string(), text: "Therefore / Consequently".to_string(), target_bucket_id: "b_result".to_string() },
+                    DragMatchCardDef { id: "c4".to_string(), text: "As a result of".to_string(), target_bucket_id: "b_result".to_string() },
+                ],
+                explanation: "Phân biệt rõ từ nối tương phản và kết quả giúp tăng điểm Coherence & Cohesion khi viết luận và đọc hiểu.".to_string(),
+            },
+        ];
+    }
+
+    if is_math {
+        let mut init_p = std::collections::HashMap::new();
+        init_p.insert("a".to_string(), 1.0);
+        init_p.insert("h".to_string(), 0.0);
+        init_p.insert("k".to_string(), 0.0);
+        let mut target_p = std::collections::HashMap::new();
+        let a_val = if (milestone_idx + extra_seed).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        let h_val = ((milestone_idx + extra_seed) % 3) as f64 + 1.0;
+        let k_val = -1.0 + ((milestone_idx + extra_seed) % 3) as f64;
+        target_p.insert("a".to_string(), a_val);
+        target_p.insert("h".to_string(), h_val);
+        target_p.insert("k".to_string(), k_val);
+
+        return vec![
+            InteractiveExerciseSpec::GeometryGraphSandbox {
+                id: format!("{ex_prefix}parabola"),
+                sandbox_type: "parabola_target".to_string(),
+                title: format!("Khám phá đồ thị tương tác: {clean_topic}"),
+                prompt: format!(
+                    "Chỉnh tham số dạng đỉnh $y = a(x - h)^2 + k$ sao cho parabol đi qua đỉnh ({h_val}, {k_val}) với hệ số $a = {a_val}$."
+                ),
+                initial_params: init_p,
+                target_params: target_p,
+                tolerance: 0.2,
+                target_points: Some(vec![[h_val, k_val], [h_val + 1.0, k_val + a_val]]),
+                grid_snap: Some(0.5),
+                explanation: "Hệ số a quyết định bề lõm và hướng quay, còn (h, k) chính là tọa độ đỉnh parabol.".to_string(),
+            },
+            InteractiveExerciseSpec::ClozeSequence {
+                id: format!("{ex_prefix}seq"),
+                mode: "sequence".to_string(),
+                title: format!("Sắp xếp chuỗi suy luận chuẩn cho {clean_topic}"),
+                prompt: "Xếp đúng thứ tự các bước lập luận để giải bài toán chặt chẽ, không sót điều kiện xác định.".to_string(),
+                template_segments: None,
+                tiles: vec![
+                    ClozeSequenceTileDef { id: "t1".to_string(), text: "1. Đặt tập xác định & điều kiện ràng buộc biến số".to_string() },
+                    ClozeSequenceTileDef { id: "t2".to_string(), text: "2. Biến đổi tương đương hoặc lập bảng biến thiên".to_string() },
+                    ClozeSequenceTileDef { id: "t3".to_string(), text: "3. Giải tìm nghiệm / giá trị cực trị mục tiêu".to_string() },
+                    ClozeSequenceTileDef { id: "t4".to_string(), text: "4. Đối chiếu điều kiện ban đầu & kết luận nghiệm".to_string() },
+                ],
+                correct_order: vec!["t1".to_string(), "t2".to_string(), "t3".to_string(), "t4".to_string()],
+                explanation: "Bước đặt điều kiện xác định đầu tiên và đối chiếu lại ở cuối bài giúp tránh mất điểm do nghiệm ngoại lai.".to_string(),
+            },
+        ];
+    }
+
+    // Universal rich subject-aware interactive pair (DragMatch + ClozeSequence)
+    vec![
+        InteractiveExerciseSpec::DragMatchBuckets {
+            id: format!("{ex_prefix}drag"),
+            title: format!("Phân loại ý cốt lõi: {clean_topic}"),
+            prompt: "Kéo các nhận định sau vào nhóm 'Nguyên lý cốt lõi' hoặc 'Lỗi sai thường gặp' để củng cố tư duy chủ động.".to_string(),
+            buckets: vec![
+                DragMatchBucketDef { id: "b_core".to_string(), label: "Nguyên lý cốt lõi".to_string() },
+                DragMatchBucketDef { id: "b_trap".to_string(), label: "Lỗi sai / Bẫy cần tránh".to_string() },
+            ],
+            cards: vec![
+                DragMatchCardDef { id: "c1".to_string(), text: format!("Hiểu rõ khái niệm nền và điều kiện áp dụng trong {clean_topic}").to_string(), target_bucket_id: "b_core".to_string() },
+                DragMatchCardDef { id: "c2".to_string(), text: "Kiểm tra chéo kết quả bằng ví dụ biên cụ thể".to_string(), target_bucket_id: "b_core".to_string() },
+                DragMatchCardDef { id: "c3".to_string(), text: "Học thuộc máy móc công thức mà bỏ qua giả thiết đề bài".to_string(), target_bucket_id: "b_trap".to_string() },
+                DragMatchCardDef { id: "c4".to_string(), text: "Bỏ qua bước đối chiếu đơn vị và điều kiện cuối cùng".to_string(), target_bucket_id: "b_trap".to_string() },
+            ],
+            explanation: format!("Chủ động tách biệt bản chất và bẫy đề thi giúp bạn tăng tốc độ làm bài {clean_topic} rõ rệt."),
+        },
+        InteractiveExerciseSpec::ClozeSequence {
+            id: format!("{ex_prefix}seq"),
+            mode: "cloze".to_string(),
+            title: format!("Hoàn thiện quy trình ghi nhớ sâu {clean_topic}"),
+            prompt: "Điền các mảnh ghép đúng vị trí để tạo vòng lặp nắm vững kiến thức bền vững.".to_string(),
+            template_segments: Some(vec![
+                "Bước 1: ".to_string(),
+                " -> Bước 2: ".to_string(),
+                " -> Bước 3: ".to_string(),
+                ".".to_string(),
+            ]),
+            tiles: vec![
+                ClozeSequenceTileDef { id: "t1".to_string(), text: "Tóm tắt khái niệm cốt lõi bằng lời của mình".to_string() },
+                ClozeSequenceTileDef { id: "t2".to_string(), text: "Thực hành bài tập tương tác và tự sửa lỗi sai".to_string() },
+                ClozeSequenceTileDef { id: "t3".to_string(), text: "Ôn tập ngắt quãng theo chu kỳ 1 – 3 – 7 ngày".to_string() },
+            ],
+            correct_order: vec!["t1".to_string(), "t2".to_string(), "t3".to_string()],
+            explanation: "Kết hợp diễn đạt lại bằng ngôn ngữ cá nhân, luyện tập chủ động và lặp lại ngắt quãng 1-3-7 ngày giúp ghi nhớ lâu dài.".to_string(),
+        },
+    ]
+}
+
+fn build_deterministic_entry_questions(goal: &str, subject: &str, grade: &str) -> Vec<serde_json::Value> {
+    let clean_goal = if goal.trim().is_empty() { "chủ đề mục tiêu" } else { goal.trim() };
+    let clean_subj = if subject.trim().is_empty() { "Tổng hợp" } else { subject.trim() };
+    let clean_grade = if grade.trim().is_empty() { "THPT" } else { grade.trim() };
+    vec![
+        json!({
+            "id": "entry_q1",
+            "content": format!("[Nhận biết · {clean_subj} {clean_grade}] Khi bắt đầu ôn tập \"{clean_goal}\", yếu tố nào cần xác định đầu tiên trước khi giải bài?"),
+            "options": [
+                "Điều kiện áp dụng, đại lượng đã cho và yêu cầu cốt lõi của đề bài",
+                "Đoán nhanh đáp án dài nhất mà không đọc giả thiết",
+                "Thay số ngẫu nhiên vào công thức bất kỳ",
+                "Bỏ qua định nghĩa nền tảng và nhảy ngay sang câu khó nhất"
+            ],
+            "correct_index": 0,
+            "explanation": "Nắm rõ giả thiết, điều kiện áp dụng và mục tiêu câu hỏi là nền tảng tránh sai sót dây chuyền.",
+            "concept_tag": "Nền tảng khái niệm",
+            "difficulty": "easy"
+        }),
+        json!({
+            "id": "entry_q2",
+            "content": format!("[Thông hiểu · {clean_subj}] Cách hiệu quả nhất để phát hiện lỗ hổng kiến thức trong \"{clean_goal}\" là gì?"),
+            "options": [
+                "Chỉ đọc lướt lý thuyết nhiều lần không làm bài tập",
+                "Tự giải bài tập tương tác, phân tích rõ lý do sai ở từng bước rồi ôn lại theo lịch 1-3-7 ngày",
+                "Chép lại lời giải mẫu mà không kiểm chứng từng bước biến đổi",
+                "Học dồn 1 lần duy nhất trước giờ thi"
+            ],
+            "correct_index": 1,
+            "explanation": "Chủ động truy hồi (Active Recall) kết hợp phân tích lỗi sai và lặp lại ngắt quãng giúp lấp lỗ hổng kiến thức nhanh nhất.",
+            "concept_tag": "Phương pháp tư duy",
+            "difficulty": "medium"
+        }),
+        json!({
+            "id": "entry_q3",
+            "content": format!("[Vận dụng · {clean_subj}] Sau khi tìm ra kết quả cho một bài toán thuộc \"{clean_goal}\", bước kiểm tra chéo nào giúp chống mất điểm oan?"),
+            "options": [
+                "Nộp ngay lập tức không cần rà soát",
+                "Đối chiếu điều kiện xác định, đơn vị đo và thử lại với trường hợp biên",
+                "Xóa toàn bộ bước trung gian chỉ giữ đáp số",
+                "Đổi ngẫu nhiên một đáp án nếu thấy giống câu trước"
+            ],
+            "correct_index": 1,
+            "explanation": "Đối chiếu điều kiện xác định, đơn vị và thử trường hợp đặc biệt giúp loại bỏ gần như toàn bộ lỗi tính toán và nghiệm ngoại lai.",
+            "concept_tag": "Kiểm chứng vận dụng",
+            "difficulty": "hard"
+        }),
+    ]
+}
+
+/// Builds a rich subject-aware deterministic Vietnamese interactive roadmap when Gemini keys are empty or all fail.
+pub fn build_deterministic_roadmap_v8(
+    user_id: &str,
+    req: &CreateRoadmapStreamRequest,
+) -> LearningRoadmapV8Doc {
+    let now = now_iso();
+    let goal = if !req.goal.trim().is_empty() {
+        req.goal.trim().to_string()
+    } else if let Some(ref fname) = req.source_file_name {
+        format!("Làm chủ tài liệu {}", fname.trim())
+    } else if !req.document_text.trim().is_empty() {
+        let preview: String = req.document_text.trim().chars().take(64).collect();
+        format!("Nắm vững: {preview}")
+    } else {
+        "Làm chủ kiến thức trọng tâm".to_string()
+    };
+    let subject = if req.subject.trim().is_empty() {
+        "Toán học".to_string()
+    } else {
+        req.subject.trim().to_string()
+    };
+    let grade = if req.grade.trim().is_empty() {
+        "Lớp 12".to_string()
+    } else {
+        req.grade.trim().to_string()
+    };
+    let self_level = normalize_self_level_v8(&req.self_level);
+    let daily_minutes = req.daily_minutes.clamp(10, 240);
+    let doc_snippet: String = req
+        .document_text
+        .trim()
+        .chars()
+        .take(260)
+        .collect::<String>()
+        .replace('\n', " ");
+
+    let stage_specs = [
+        (
+            "Chặng 1: Bản chất & Khung khái niệm nền tảng",
+            6_u32,
+            format!(
+                "### Trọng tâm chặng 1\n- Xây dựng trực giác chính xác về **{goal}** ({subject} · {grade}).\n- Tách biệt khái niệm cốt lõi với các hiểu nhầm phổ biến.{}",
+                if doc_snippet.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n- Trích dẫn tài liệu nguồn: _{doc_snippet}_")
+                }
+            ),
+        ),
+        (
+            "Chặng 2: Quy trình giải chuẩn & Liên hệ đại lượng",
+            8_u32,
+            format!(
+                "### Trọng tâm chặng 2\n- Chuẩn hóa quy trình giải từng bước cho các dạng bài trọng tâm của **{goal}**.\n- Rèn luyện kỹ năng nhận diện nhanh dữ kiện và điều kiện áp dụng."
+            ),
+        ),
+        (
+            "Chặng 3: Thực hành tương tác & Phá bẫy đề thi",
+            8_u32,
+            format!(
+                "### Trọng tâm chặng 3\n- Thử sức với bài tập tương tác 60FPS và các tình huống hay gây mất điểm trong **{goal}**.\n- So sánh phương án đúng và bóc tách lý do các đáp án nhiễu sai."
+            ),
+        ),
+        (
+            "Chặng 4: Tổng hợp vận dụng & Củng cố chu kỳ 1–3–7 ngày",
+            7_u32,
+            format!(
+                "### Trọng tâm chặng 4\n- Kết nối **{goal}** vào bài tập tổng hợp nhiều bước.\n- Kích hoạt lịch ôn tập ngắt quãng 1 – 3 – 7 ngày để khóa chặt trí nhớ dài hạn."
+            ),
+        ),
+    ];
+
+    let milestones: Vec<RoadmapMilestoneV8> = stage_specs
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (title, dur, summary))| RoadmapMilestoneV8 {
+            id: format!("ms_{}", idx + 1),
+            order: (idx + 1) as u32,
+            title: title.to_string(),
+            duration_minutes: dur,
+            summary_markdown: summary,
+            key_formulas: vec![
+                format!("Nguyên tắc kiểm tra điều kiện áp dụng ({subject})"),
+                format!("Quy trình 4 bước giải nhanh & kiểm chứng ({goal})"),
+            ],
+            interactive_exercises: build_subject_interactive_exercises(&subject, &goal, idx, 0),
+            socratic_hints: vec![
+                format!("Gợi ý 1 (Định hướng): Xác định rõ đại lượng đã biết và mục tiêu cần tìm trong \"{goal}\"."),
+                "Gợi ý 2 (Công cụ): Liên hệ các điều kiện ràng buộc hoặc định luật bảo toàn/tính chất cơ bản tương ứng.".to_string(),
+                "Gợi ý 3 (Kiểm chứng): Thử thay giá trị đặc biệt hoặc kiểm tra đơn vị để xác nhận đáp án hợp lý.".to_string(),
+            ],
+            review_intervals_days: vec![1, 3, 7],
+            completed: false,
+            mastered_score: None,
+            completed_at: None,
+        })
+        .collect();
+
+    let next_review = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    LearningRoadmapV8Doc {
+        id: Uuid::new_v4().to_string(),
+        user_id: user_id.to_string(),
+        title: format!("Lộ trình làm chủ: {goal}"),
+        goal: goal.clone(),
+        subject: subject.clone(),
+        grade: grade.clone(),
+        self_level,
+        daily_minutes,
+        source_file_name: req.source_file_name.clone(),
+        source_type: req.source_type.clone(),
+        entry_check_questions: build_deterministic_entry_questions(&goal, &subject, &grade),
+        entry_check_completed: false,
+        skipped_milestone_ids: Vec::new(),
+        milestones,
+        next_review_at: Some(next_review),
+        roadmap_version: 8,
+        created_at: now.clone(),
+        updated_at: now,
+    }
+}
+
+fn sanitize_and_hydrate_ai_roadmap(
+    raw_json: &str,
+    user_id: &str,
+    req: &CreateRoadmapStreamRequest,
+) -> Option<LearningRoadmapV8Doc> {
+    let cleaned = strip_json_fences(raw_json);
+    let parsed: serde_json::Value = serde_json::from_str(&cleaned).ok()?;
+    let mut fallback = build_deterministic_roadmap_v8(user_id, req);
+
+    if let Some(t) = parsed.get("title").and_then(|v| v.as_str()).map(str::trim) {
+        if !t.is_empty() {
+            fallback.title = t.chars().take(160).collect();
+        }
+    }
+
+    if let Some(entry_arr) = parsed.get("entry_check_questions").and_then(|v| v.as_array()) {
+        let valid_entries: Vec<serde_json::Value> = entry_arr
+            .iter()
+            .take(5)
+            .enumerate()
+            .filter_map(|(i, q)| {
+                let content = q.get("content").and_then(|v| v.as_str())?.trim();
+                let opts = q.get("options").and_then(|v| v.as_array())?;
+                if content.is_empty() || opts.len() < 2 {
+                    return None;
+                }
+                let opt_strs: Vec<String> = opts
+                    .iter()
+                    .filter_map(|o| o.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .take(4)
+                    .collect();
+                if opt_strs.len() < 2 {
+                    return None;
+                }
+                let ci = q
+                    .get("correct_index")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    .min((opt_strs.len() - 1) as u64);
+                Some(json!({
+                    "id": q.get("id").and_then(|v| v.as_str()).unwrap_or(&format!("entry_q{}", i + 1)),
+                    "content": content,
+                    "options": opt_strs,
+                    "correct_index": ci,
+                    "explanation": q.get("explanation").and_then(|v| v.as_str()).unwrap_or(""),
+                    "concept_tag": q.get("concept_tag").and_then(|v| v.as_str()).unwrap_or("Kiến thức cốt lõi"),
+                    "difficulty": q.get("difficulty").and_then(|v| v.as_str()).unwrap_or("medium"),
+                }))
+            })
+            .collect();
+        if valid_entries.len() >= 3 {
+            fallback.entry_check_questions = valid_entries;
+        }
+    }
+
+    if let Some(ms_arr) = parsed.get("milestones").and_then(|v| v.as_array()) {
+        let mut built_ms: Vec<RoadmapMilestoneV8> = Vec::new();
+        for (idx, item) in ms_arr.iter().take(5).enumerate() {
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Chặng học trọng tâm")
+                .to_string();
+            let duration = item
+                .get("duration_minutes")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(7)
+                .clamp(5, 15) as u32;
+            let summary = item
+                .get("summary_markdown")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Tóm tắt kiến thức cốt lõi và ứng dụng thực tế.")
+                .to_string();
+            let key_formulas: Vec<String> = item
+                .get("key_formulas")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .take(6)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let mut exercises: Vec<InteractiveExerciseSpec> = item
+                .get("interactive_exercises")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|ev| serde_json::from_value::<InteractiveExerciseSpec>(ev.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if exercises.len() < 2 {
+                let extra = build_subject_interactive_exercises(&fallback.subject, &title, idx, 0);
+                for ex in extra {
+                    if exercises.len() >= 2 {
+                        break;
+                    }
+                    exercises.push(ex);
+                }
+            }
+
+            let mut hints: Vec<String> = item
+                .get("socratic_hints")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .take(3)
+                        .collect()
+                })
+                .unwrap_or_default();
+            while hints.len() < 3 {
+                hints.push(format!(
+                    "Gợi ý {}: Đọc kỹ giả thiết cốt lõi của \"{}\" và tự kiểm chứng bước biến đổi.",
+                    hints.len() + 1,
+                    title
+                ));
+            }
+
+            built_ms.push(RoadmapMilestoneV8 {
+                id: format!("ms_{}", idx + 1),
+                order: (idx + 1) as u32,
+                title,
+                duration_minutes: duration,
+                summary_markdown: summary,
+                key_formulas,
+                interactive_exercises: exercises,
+                socratic_hints: hints,
+                review_intervals_days: vec![1, 3, 7],
+                completed: false,
+                mastered_score: None,
+                completed_at: None,
+            });
+        }
+        if built_ms.len() >= 3 {
+            fallback.milestones = built_ms;
+        }
+    }
+
+    Some(fallback)
+}
+
+/// `GET /api/learning/roadmaps` — Lists current user's v8 AI Mastery Roadmaps from `learning_paths`
+/// (cached in L1 `AppCache::roadmaps_v8_cache` and invalidated on writes).
+pub async fn list_roadmaps_v8(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> AppResult<Json<serde_json::Value>> {
+    if let Some(cached) = state.cache.roadmaps_v8_cache.get(&auth.user.id).await {
+        state.cache.record_hit();
+        return Ok(Json(cached));
+    }
+    state.cache.record_miss();
+
+    let db = state.db.get().await?;
+    let docs: Vec<LearningRoadmapV8Doc> = crate::cpu_guard::measure_db(
+        db.col::<LearningRoadmapV8Doc>("learning_paths")
+            .find(doc! {
+                "user_id": &auth.user.id,
+                "roadmap_version": 8_i32,
+            })
+            .sort(doc! { "updated_at": -1 })
+            .limit(50),
+    )
+    .await?
+    .try_collect()
+    .await?;
+
+    let payload = json!({
+        "roadmaps": docs,
+        "total": docs.len(),
+    });
+    state
+        .cache
+        .roadmaps_v8_cache
+        .insert(auth.user.id.clone(), payload.clone())
+        .await;
+    Ok(Json(payload))
+}
+
+/// `GET /api/learning/roadmaps/{id}` — Gets a single v8 AI Mastery Roadmap with ownership check.
+pub async fn get_roadmap_v8(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<LearningRoadmapV8Doc>> {
+    let db = state.db.get().await?;
+    let doc = crate::cpu_guard::measure_db(
+        db.col::<LearningRoadmapV8Doc>("learning_paths")
+            .find_one(doc! { "id": id.trim(), "roadmap_version": 8_i32 }),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Không tìm thấy lộ trình học tập này."))?;
+
+    if doc.user_id != auth.user.id && !auth.user.role.is_admin() {
+        return Err(AppError::forbidden(
+            "FORBIDDEN",
+            "Bạn không có quyền truy cập lộ trình của người dùng khác.",
+        ));
+    }
+    Ok(Json(doc))
+}
+
+/// `POST /api/learning/roadmaps/stream` — SSE pipeline generating a 3–5 micro-milestone interactive
+/// `LearningRoadmapV8Doc` via multi-key `GeminiPool` with rich subject-aware deterministic fallback,
+/// persisted to `learning_paths` and cache-invalidated immediately.
+pub async fn stream_create_roadmap_v8(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<CreateRoadmapStreamRequest>,
+) -> impl IntoResponse {
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(32);
+    let user_id = auth.user.id.clone();
+
+    tokio::spawn(async move {
+        let send_evt = |tx: &mpsc::Sender<Result<Event, Infallible>>, ev_name: &str, payload: serde_json::Value| {
+            let tx_c = tx.clone();
+            let ev_n = ev_name.to_string();
+            async move {
+                let _ = tx_c
+                    .send(Ok(Event::default()
+                        .event(ev_n)
+                        .data(payload.to_string())))
+                    .await;
+            }
+        };
+
+        send_evt(
+            &tx,
+            "step",
+            json!({
+                "event": "step",
+                "step": "analyze_input",
+                "progress_pct": 15,
+                "message": "Đang phân tích mục tiêu, trình độ và tài liệu học tập của bạn..."
+            }),
+        )
+        .await;
+
+        let doc_excerpt: String = req.document_text.chars().take(10_000).collect();
+        let prompt = format!(
+            "Hãy thiết kế một lộ trình vi mô (Micro-Learning Roadmap) bằng tiếng Việt chuẩn sư phạm.\n\
+            Mục tiêu: {}\nMôn học: {}\nKhối lớp: {}\nTrình độ tự đánh giá: {}\nThời lượng mỗi ngày: {} phút\n{}\n\
+            Trả về DUY NHẤT 1 JSON object hợp lệ (không markdown) theo schema:\n\
+            {{\n\
+              \"title\": \"Tên lộ trình ngắn gọn\",\n\
+              \"entry_check_questions\": [3 câu hỏi trắc nghiệm kiểm tra đầu vào: {{\"id\",\"content\",\"options\":[4],\"correct_index\":0..3,\"explanation\",\"concept_tag\",\"difficulty\"}}],\n\
+              \"milestones\": [3 đến 5 chặng, mỗi chặng 5-10 phút:\n\
+                {{\n\
+                  \"title\": \"...\",\n\
+                  \"duration_minutes\": 7,\n\
+                  \"summary_markdown\": \"Markdown ngắn gọn, dễ hiểu\",\n\
+                  \"key_formulas\": [\"...\"],\n\
+                  \"socratic_hints\": [\"Gợi ý 1\",\"Gợi ý 2\",\"Gợi ý 3\"],\n\
+                  \"interactive_exercises\": [\n\
+                    TỐI THIỂU 2 bài tập tương tác dùng kind trong [\"drag_match_buckets\", \"cloze_sequence\", \"geometry_graph_sandbox\"]\n\
+                  ]\n\
+                }}\n\
+              ]\n\
+            }}",
+            wrap_untrusted_input(&req.goal),
+            wrap_untrusted_input(&req.subject),
+            wrap_untrusted_input(&req.grade),
+            normalize_self_level_v8(&req.self_level),
+            req.daily_minutes.clamp(10, 240),
+            if doc_excerpt.is_empty() {
+                String::new()
+            } else {
+                format!("Tài liệu trích xuất:\n{}", wrap_untrusted_input(&doc_excerpt))
+            }
+        );
+
+        send_evt(
+            &tx,
+            "step",
+            json!({
+                "event": "step",
+                "step": "generate_ai",
+                "progress_pct": 45,
+                "message": "AI đang xây dựng 3–5 chặng vi mô kèm bài tập tương tác và gợi ý Socratic..."
+            }),
+        )
+        .await;
+
+        let image_pair = match (&req.image_mime_type, &req.image_base64) {
+            (Some(m), Some(b)) if !b.trim().is_empty() && m.starts_with("image/") => {
+                Some((m.as_str(), b.as_str()))
+            }
+            _ => None,
+        };
+        let images: Vec<(&str, &str)> = image_pair.into_iter().collect();
+        let tier = if images.is_empty() {
+            ModelTier::Fast
+        } else {
+            ModelTier::Deep
+        };
+
+        let roadmap = match state
+            .gemini
+            .generate_tiered(
+                tier,
+                SYS_PROMPT_LEARNING_PATH,
+                &prompt,
+                &images,
+                true,
+                Some(4096),
+            )
+            .await
+        {
+            Ok(raw_text) => sanitize_and_hydrate_ai_roadmap(&raw_text, &user_id, &req)
+                .unwrap_or_else(|| build_deterministic_roadmap_v8(&user_id, &req)),
+            Err(err) => {
+                tracing::info!(
+                    error = %err,
+                    "Gemini unavailable for v8 roadmap; using rich deterministic Vietnamese interactive roadmap"
+                );
+                build_deterministic_roadmap_v8(&user_id, &req)
+            }
+        };
+
+        send_evt(
+            &tx,
+            "step",
+            json!({
+                "event": "step",
+                "step": "hydrating_milestones",
+                "progress_pct": 80,
+                "message": format!("Đã tạo {} chặng vi mô tương tác — đang lưu lộ trình vào đám mây...", roadmap.milestones.len())
+            }),
+        )
+        .await;
+
+        for ms in &roadmap.milestones {
+            send_evt(
+                &tx,
+                "milestone_ready",
+                json!({
+                    "event": "milestone_ready",
+                    "milestone": ms,
+                }),
+            )
+            .await;
+        }
+
+        if let Ok(db) = state.db.get().await {
+            if let Err(e) = crate::cpu_guard::measure_db(
+                db.col::<LearningRoadmapV8Doc>("learning_paths")
+                    .insert_one(&roadmap),
+            )
+            .await
+            {
+                tracing::warn!(error = %e, "Failed to persist LearningRoadmapV8Doc");
+            } else {
+                state.cache.invalidate_user_roadmaps(&user_id).await;
+                state.cache.invalidate_user_bootstrap(&user_id).await;
+            }
+        }
+
+        send_evt(
+            &tx,
+            "complete",
+            json!({
+                "event": "complete",
+                "progress_pct": 100,
+                "message": "Lộ trình làm chủ kiến thức đã sẵn sàng!",
+                "roadmap": roadmap,
+            }),
+        )
+        .await;
+    });
+
+    let stream = tokio_stream_from_mpsc(rx);
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(12)).text("ping"))
+}
+
+fn tokio_stream_from_mpsc(
+    mut rx: mpsc::Receiver<Result<Event, Infallible>>,
+) -> impl futures_util::Stream<Item = Result<Event, Infallible>> {
+    futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx))
+}
+
+#[derive(Deserialize, Default)]
+pub struct CompleteRoadmapMilestoneReq {
+    #[serde(default)]
+    pub mastered_score: Option<u32>,
+}
+
+/// `POST /api/learning/roadmaps/{id}/milestones/{milestone_id}/complete` — Marks milestone completed,
+/// advances `next_review_at` (+1 day), and awards MLC idempotently (anti-farm!).
+pub async fn complete_roadmap_milestone_v8(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((roadmap_id, milestone_id)): Path<(String, String)>,
+    body: Option<Json<CompleteRoadmapMilestoneReq>>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _guard = state.lock_user(&auth.user.id).await;
+    let db = state.db.get().await?;
+    let col = db.col::<LearningRoadmapV8Doc>("learning_paths");
+    let mut roadmap = crate::cpu_guard::measure_db(
+        col.find_one(doc! { "id": roadmap_id.trim(), "roadmap_version": 8_i32 }),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Không tìm thấy lộ trình học tập này."))?;
+
+    if roadmap.user_id != auth.user.id && !auth.user.role.is_admin() {
+        return Err(AppError::forbidden(
+            "FORBIDDEN",
+            "Bạn không có quyền cập nhật lộ trình của người dùng khác.",
+        ));
+    }
+
+    let now = now_iso();
+    let score = body.and_then(|b| b.0.mastered_score).map(|s| s.min(100));
+    let Some(ms) = roadmap
+        .milestones
+        .iter_mut()
+        .find(|m| m.id == milestone_id.trim())
+    else {
+        return Err(AppError::not_found("Không tìm thấy chặng học trong lộ trình."));
+    };
+
+    let was_already_completed = ms.completed;
+    ms.completed = true;
+    ms.mastered_score = score.or(ms.mastered_score).or(Some(100));
+    if ms.completed_at.is_none() {
+        ms.completed_at = Some(now.clone());
+    }
+    let next_review = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    roadmap.next_review_at = Some(next_review.clone());
+    roadmap.updated_at = now.clone();
+
+    let ms_bson = mongodb::bson::to_bson(&roadmap.milestones)
+        .map_err(|_| AppError::internal("Không thể mã hóa danh sách chặng học."))?;
+    crate::cpu_guard::measure_db(col.update_one(
+        doc! { "id": &roadmap.id, "roadmap_version": 8_i32 },
+        doc! {
+            "$set": {
+                "milestones": ms_bson,
+                "next_review_at": &next_review,
+                "updated_at": &now,
+            }
+        },
+    ))
+    .await?;
+
+    state.cache.invalidate_user_roadmaps(&auth.user.id).await;
+    state.cache.invalidate_user_bootstrap(&auth.user.id).await;
+
+    let mut mlc_awarded = 0_i64;
+    let mut wallet_out = None;
+    if !was_already_completed {
+        let idemp = format!("roadmap_v8_ms:{}:{}:{}", auth.user.id, roadmap.id, milestone_id.trim());
+        if let Ok(tx) = crate::economy_tx::run_mlc_transaction_cached(
+            &state,
+            &db,
+            crate::economy_tx::MlcTxSpec {
+                user_id: auth.user.id.clone(),
+                idempotency_key: idemp,
+                kind: "ROADMAP_V8_MILESTONE_COMPLETE".to_string(),
+                delta_mlc: ROADMAP_V8_MILESTONE_MLC,
+                delta_exp: 40,
+                flow_type: Some("faucet".to_string()),
+                metadata: json!({
+                    "roadmap_id": &roadmap.id,
+                    "milestone_id": milestone_id.trim(),
+                    "title_vi": "Hoàn thành chặng Lộ trình AI v8",
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        {
+            if !tx.duplicate {
+                mlc_awarded = ROADMAP_V8_MILESTONE_MLC;
+                state.realtime.push_user(
+                    &auth.user.id,
+                    crate::realtime::RealtimeEvent::new(
+                        "wallet:updated",
+                        None,
+                        crate::economy_tx::build_wallet_ws_patch(&tx.wallet, "roadmap_milestone", &[]),
+                    ),
+                );
+            }
+            wallet_out = Some(tx.wallet);
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "already_completed": was_already_completed,
+        "mlc_awarded": mlc_awarded,
+        "next_review_at": next_review,
+        "roadmap": roadmap,
+        "wallet": wallet_out,
+    })))
+}
+
+/// `POST /api/learning/roadmaps/{id}/milestones/{milestone_id}/more-exercises` — Generates 2 additional
+/// `InteractiveExerciseSpec` exercises via Gemini (or deterministic subject-aware builder), appends to MongoDB,
+/// and returns the updated milestone.
+pub async fn generate_more_roadmap_exercises_v8(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((roadmap_id, milestone_id)): Path<(String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    let db = state.db.get().await?;
+    let col = db.col::<LearningRoadmapV8Doc>("learning_paths");
+    let mut roadmap = crate::cpu_guard::measure_db(
+        col.find_one(doc! { "id": roadmap_id.trim(), "roadmap_version": 8_i32 }),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Không tìm thấy lộ trình học tập này."))?;
+
+    if roadmap.user_id != auth.user.id && !auth.user.role.is_admin() {
+        return Err(AppError::forbidden(
+            "FORBIDDEN",
+            "Bạn không có quyền chỉnh sửa lộ trình này.",
+        ));
+    }
+
+    let Some(ms_idx) = roadmap
+        .milestones
+        .iter()
+        .position(|m| m.id == milestone_id.trim())
+    else {
+        return Err(AppError::not_found("Không tìm thấy chặng học trong lộ trình."));
+    };
+
+    let ms_title = roadmap.milestones[ms_idx].title.clone();
+    let existing_len = roadmap.milestones[ms_idx].interactive_exercises.len();
+
+    let prompt = format!(
+        "Tạo thêm 2 bài tập tương tác MỚI bằng tiếng Việt cho chặng \"{}\" (môn {}, mục tiêu {}).\n\
+        Trả về DUY NHẤT JSON array gồm 2 phần tử hợp lệ với `kind` là `drag_match_buckets`, `cloze_sequence`, hoặc `geometry_graph_sandbox`.",
+        wrap_untrusted_input(&ms_title),
+        wrap_untrusted_input(&roadmap.subject),
+        wrap_untrusted_input(&roadmap.goal),
+    );
+
+    let mut new_exercises: Vec<InteractiveExerciseSpec> = match state
+        .gemini
+        .generate_tiered(
+            ModelTier::Fast,
+            SYS_PROMPT_LEARNING_PATH,
+            &prompt,
+            &[],
+            true,
+            Some(2048),
+        )
+        .await
+    {
+        Ok(raw) => {
+            let cleaned = strip_json_fences(&raw);
+            serde_json::from_str::<Vec<InteractiveExerciseSpec>>(&cleaned).unwrap_or_default()
+        }
+        Err(_) => Vec::new(),
+    };
+
+    if new_exercises.len() < 2 {
+        let deterministic = build_subject_interactive_exercises(
+            &roadmap.subject,
+            &ms_title,
+            ms_idx,
+            existing_len + 1,
+        );
+        for ex in deterministic {
+            if new_exercises.len() >= 2 {
+                break;
+            }
+            new_exercises.push(ex);
+        }
+    }
+    new_exercises.truncate(2);
+
+    let added_count = new_exercises.len();
+    roadmap.milestones[ms_idx]
+        .interactive_exercises
+        .extend(new_exercises.clone());
+    roadmap.updated_at = now_iso();
+
+    let ms_bson = mongodb::bson::to_bson(&roadmap.milestones)
+        .map_err(|_| AppError::internal("Không thể mã hóa chặng học."))?;
+    crate::cpu_guard::measure_db(col.update_one(
+        doc! { "id": &roadmap.id, "roadmap_version": 8_i32 },
+        doc! {
+            "$set": {
+                "milestones": ms_bson,
+                "updated_at": &roadmap.updated_at,
+            }
+        },
+    ))
+    .await?;
+
+    state.cache.invalidate_user_roadmaps(&auth.user.id).await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "added_count": added_count,
+        "added_exercises": new_exercises,
+        "milestone": roadmap.milestones[ms_idx],
     })))
 }
 

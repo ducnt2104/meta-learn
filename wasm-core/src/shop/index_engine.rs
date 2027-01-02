@@ -1117,11 +1117,10 @@ impl ShopIndex {
                         return false;
                     }
                 }
-                "mld_only" => {
-                    if row.price_mld == 0 {
+                "mld_only"
+                    if row.price_mld == 0 => {
                         return false;
                     }
-                }
                 _ => {}
             }
             true
@@ -1246,7 +1245,7 @@ impl ShopIndex {
                     .then_with(|| b.0.cmp(&a.0))
                     .then_with(|| a.1.cmp(&b.1))
             }),
-            "newest" => scored.sort_unstable_by(|a, b| b.1.cmp(&a.1)),
+            "newest" => scored.sort_unstable_by_key(|a| std::cmp::Reverse(a.1)),
             _ => scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))),
         }
 
@@ -1287,7 +1286,7 @@ impl ShopIndex {
                     .then_with(|| ra.price.cmp(&rb.price))
                     .then_with(|| a.cmp(&b))
             }),
-            "newest" => indices.sort_unstable_by(|&a, &b| b.cmp(&a)),
+            "newest" => indices.sort_unstable_by_key(|&a| std::cmp::Reverse(a)),
             "name_asc" => indices.sort_unstable_by(|&a, &b| {
                 let ra = &self.rows[a as usize];
                 let rb = &self.rows[b as usize];
@@ -1359,6 +1358,7 @@ pub fn shop_v5_sections_json_impl() -> String {
             *sec_counts.entry(it.shop_section.as_str()).or_insert(0) += 1;
         }
 
+        #[allow(clippy::type_complexity)]
         let sections_meta: [(&str, &str, &str, &[&str], &[&str]); 4] = [
             (
                 "profile_prestige",

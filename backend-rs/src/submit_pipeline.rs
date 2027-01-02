@@ -225,6 +225,7 @@ async fn execute_submit_post_process(
         }
 
         let mut persisted = false;
+        #[allow(clippy::needless_range_loop)]
         for attempt_idx in 0..MAX_PERSIST_RETRIES {
             let att_fut = async {
                 if !job.mark_attempt_submitted {
@@ -395,6 +396,7 @@ async fn execute_submit_post_process(
 
         // 4a. Idempotent score MLC reward with exponential backoff retry (NEVER double-awards!)
         let mut reward_ok = false;
+        #[allow(clippy::needless_range_loop)]
         for attempt_idx in 0..MAX_REWARD_RETRIES {
             match tokio::time::timeout(
                 Duration::from_secs(5),

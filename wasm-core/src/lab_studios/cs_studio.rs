@@ -216,7 +216,7 @@ pub fn lab_cs_dp_steps_json_impl(problem: &str, params_json: &str) -> String {
                 .unwrap_or(6)
                 .clamp(1, 30) as usize;
             let inf = (amount + 1) as i64;
-            let mut dp = vec![vec![inf; amount + 1]];
+            let mut dp = [vec![inf; amount + 1]];
             dp[0][0] = 0;
             let mut choice = vec![0usize; amount + 1];
             let row_labels = vec!["Số xu ít nhất".to_string()];
@@ -277,11 +277,9 @@ pub fn lab_cs_dp_steps_json_impl(problem: &str, params_json: &str) -> String {
             }
         }
         "grid" => {
-            let g = vec![
-                vec![1i64, 3, 1, 2],
+            let g = [vec![1i64, 3, 1, 2],
                 vec![2, 5, 1, 4],
-                vec![4, 2, 1, 1],
-            ];
+                vec![4, 2, 1, 1]];
             let r_cnt = g.len();
             let c_cnt = g[0].len();
             let mut dp = vec![vec![0i64; c_cnt]; r_cnt];
@@ -627,7 +625,7 @@ pub fn lab_cs_graph_trace_json_impl(
                 for i in 0..n {
                     if !used[i] {
                         if let Some(di) = dist[i] {
-                            if best_u.map_or(true, |bu| di < dist[bu].unwrap_or(i64::MAX)) {
+                            if best_u.is_none_or(|bu| di < dist[bu].unwrap_or(i64::MAX)) {
                                 best_u = Some(i);
                             }
                         }
@@ -641,7 +639,7 @@ pub fn lab_cs_graph_trace_json_impl(
                 for &(v, w) in &adj[u] {
                     if !used[v] {
                         let cand = du + w.max(0);
-                        if dist[v].map_or(true, |dv| cand < dv) {
+                        if dist[v].is_none_or(|dv| cand < dv) {
                             dist[v] = Some(cand);
                             parent[v] = Some(u);
                         }
@@ -839,7 +837,7 @@ pub fn lab_cs_sort_trace_json_impl(algo: &str, array_json: &str) -> String {
                     if a[swap_idx] < a[child] {
                         swap_idx = child;
                     }
-                    if child + 1 <= end {
+                    if child < end {
                         *comps += 1;
                         if a[swap_idx] < a[child + 1] {
                             swap_idx = child + 1;
@@ -1152,7 +1150,7 @@ pub fn lab_cs_segtree_trace_json_impl(
             });
             l += 1;
         }
-        if r % 2 == 0 {
+        if r.is_multiple_of(2) {
             running_sum += tree[r];
             visited_nodes.push(r);
             steps.push(SegTreeFrame {
@@ -1427,7 +1425,7 @@ pub fn lab_cs_logic_circuit_json_impl(
         let default_bit = matches!(name, "A" | "Cin" | "D0");
         let bit = parsed_in
             .get(name)
-            .or_else(|| parsed_in.get(&name.to_ascii_lowercase()))
+            .or_else(|| parsed_in.get(name.to_ascii_lowercase()))
             .and_then(|v| {
                 v.as_bool()
                     .or_else(|| v.as_i64().map(|n| n != 0))

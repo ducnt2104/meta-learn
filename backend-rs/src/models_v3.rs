@@ -557,7 +557,7 @@ pub fn normalize_v7_wallet_inventory(wallet: &mut UserWalletDoc) {
         }
     }
     // Also clamp any existing cosmetic_tiers to 1..=7
-    for (_, t) in wallet.cosmetic_tiers.iter_mut() {
+    for t in wallet.cosmetic_tiers.values_mut() {
         *t = (*t).clamp(1, 7);
     }
 
@@ -2300,6 +2300,224 @@ pub struct CurriculumProgressDoc {
     pub reward_claimed: bool,
     pub updated_at: String,
     pub updated_at_ms: i64,
+}
+
+// =========================================================================
+// METALEARN AI v8.0 PRODUCTION OVERHAUL — SHARED CANONICAL CONTRACTS
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DragMatchBucketDef {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DragMatchCardDef {
+    pub id: String,
+    pub text: String,
+    pub target_bucket_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClozeSequenceTileDef {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InteractiveExerciseSpec {
+    DragMatchBuckets {
+        id: String,
+        title: String,
+        prompt: String,
+        buckets: Vec<DragMatchBucketDef>,
+        cards: Vec<DragMatchCardDef>,
+        explanation: String,
+    },
+    ClozeSequence {
+        id: String,
+        mode: String, // "cloze" | "sequence"
+        title: String,
+        prompt: String,
+        #[serde(default)]
+        template_segments: Option<Vec<String>>,
+        tiles: Vec<ClozeSequenceTileDef>,
+        correct_order: Vec<String>,
+        explanation: String,
+    },
+    GeometryGraphSandbox {
+        id: String,
+        sandbox_type: String, // "parabola_target" | "polygon_transform" | "vector_balance" | "wave_match"
+        title: String,
+        prompt: String,
+        initial_params: HashMap<String, f64>,
+        target_params: HashMap<String, f64>,
+        tolerance: f64,
+        #[serde(default)]
+        target_points: Option<Vec<[f64; 2]>>,
+        #[serde(default)]
+        grid_snap: Option<f64>,
+        explanation: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoadmapMilestoneV8 {
+    pub id: String,
+    pub order: u32,
+    pub title: String,
+    pub duration_minutes: u32,
+    pub summary_markdown: String,
+    #[serde(default)]
+    pub key_formulas: Vec<String>,
+    #[serde(default)]
+    pub interactive_exercises: Vec<InteractiveExerciseSpec>,
+    #[serde(default)]
+    pub socratic_hints: Vec<String>,
+    #[serde(default = "default_review_intervals_v8")]
+    pub review_intervals_days: Vec<u32>,
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default)]
+    pub mastered_score: Option<u32>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+}
+
+fn default_review_intervals_v8() -> Vec<u32> {
+    vec![1, 3, 7]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LearningRoadmapV8Doc {
+    pub id: String,
+    pub user_id: String,
+    pub title: String,
+    pub goal: String,
+    pub subject: String,
+    pub grade: String,
+    /// `"lost_root" | "medium" | "advanced"`
+    #[serde(default = "default_self_level_v8")]
+    pub self_level: String,
+    #[serde(default = "default_daily_minutes_v8")]
+    pub daily_minutes: u32,
+    #[serde(default)]
+    pub source_file_name: Option<String>,
+    #[serde(default)]
+    pub source_type: Option<String>,
+    #[serde(default)]
+    pub entry_check_questions: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub entry_check_completed: bool,
+    #[serde(default)]
+    pub skipped_milestone_ids: Vec<String>,
+    #[serde(default)]
+    pub milestones: Vec<RoadmapMilestoneV8>,
+    #[serde(default)]
+    pub next_review_at: Option<String>,
+    #[serde(default = "default_roadmap_schema_v8")]
+    pub roadmap_version: u32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn default_self_level_v8() -> String {
+    "medium".to_string()
+}
+
+fn default_daily_minutes_v8() -> u32 {
+    30
+}
+
+fn default_roadmap_schema_v8() -> u32 {
+    8
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FocusViolationEventDoc {
+    /// `"tab_switch" | "window_blur" | "fullscreen_exit" | "back_navigation"`
+    pub kind: String,
+    pub occurred_at_ms: i64,
+    #[serde(default)]
+    pub away_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FocusLockdownSessionDoc {
+    pub id: String,
+    pub user_id: String,
+    /// `"pomodoro_strict" | "direct_clock"`
+    pub mode: String,
+    /// `"flip" | "ring"`
+    #[serde(default = "default_clock_style_v8")]
+    pub clock_style: String,
+    /// `"countdown" | "stopwatch"`
+    #[serde(default = "default_timer_direction_v8")]
+    pub timer_direction: String,
+    pub target_minutes: u32,
+    #[serde(default)]
+    pub goal_note: String,
+    pub started_at_ms: i64,
+    #[serde(default)]
+    pub ended_at_ms: Option<i64>,
+    /// `"active" | "completed" | "failed_violation" | "surrendered"`
+    pub status: String,
+    #[serde(default)]
+    pub violation_count: u32,
+    #[serde(default = "default_max_violations_v8")]
+    pub max_violations: u32,
+    #[serde(default)]
+    pub total_away_ms: u64,
+    #[serde(default = "default_integrity_score_v8")]
+    pub integrity_score: u8,
+    #[serde(default)]
+    pub violations: Vec<FocusViolationEventDoc>,
+    #[serde(default)]
+    pub surrender_reason: Option<String>,
+    #[serde(default)]
+    pub rewarded_mlc: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn default_clock_style_v8() -> String {
+    "flip".to_string()
+}
+
+fn default_timer_direction_v8() -> String {
+    "countdown".to_string()
+}
+
+fn default_max_violations_v8() -> u32 {
+    3
+}
+
+fn default_integrity_score_v8() -> u8 {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComboReceiptPieceDoc {
+    pub item_id: String,
+    pub name: String,
+    pub category: String,
+    pub already_owned: bool,
+    pub refund_mlc: i64,
+    pub refund_mld: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComboPurchaseReceiptDoc {
+    pub combo_id: String,
+    pub combo_name: String,
+    pub granted_items: Vec<ComboReceiptPieceDoc>,
+    pub already_owned_items: Vec<ComboReceiptPieceDoc>,
+    pub refund_mlc: i64,
+    pub refund_mld: i64,
+    pub final_charged_mlc: i64,
+    pub final_charged_mld: i64,
 }
 
 #[cfg(test)]

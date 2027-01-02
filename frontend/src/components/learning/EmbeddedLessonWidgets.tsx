@@ -14,7 +14,12 @@ import { MathText } from '@/components/MathText';
 import { LabWorkspaceShell } from '@/components/labs/LabWorkspaceShell';
 import { loadLabById } from '@/labs-catalog/manifest';
 import type { LabCatalogItem } from '@/labs-catalog/types';
-import type { LessonSectionBlock } from '@/curriculum/types';
+import type { CurriculumLesson, LessonSectionBlock } from '@/curriculum/types';
+import {
+  InteractiveBlockV2,
+  buildFallbackLessonExercises,
+  type InteractiveGradeResult,
+} from './InteractiveBlockV2';
 
 // =========================================================================
 // 1. EMBEDDED 2D/3D INTERACTIVE LAB LOADER
@@ -881,3 +886,95 @@ export const EmbeddedLessonWidget: React.FC<{
       return null;
   }
 };
+
+// =========================================================================
+// 7. EMBEDDED INTERACTIVE BLOCK V2 DECK FOR EVERY GDPT 2018 LESSON
+// =========================================================================
+
+export const EmbeddedLessonInteractiveExercises: React.FC<{
+  lesson: CurriculumLesson;
+}> = ({ lesson }) => {
+  const exercises = useMemo(() => buildFallbackLessonExercises(lesson), [lesson]);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [passedMap, setPassedMap] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setActiveIdx(0);
+    setPassedMap({});
+  }, [lesson.id]);
+
+  if (exercises.length === 0) return null;
+
+  const activeSpec = exercises[activeIdx] || exercises[0];
+  const completedCount = exercises.filter((ex) => passedMap[ex.id]).length;
+
+  const handleGraded = (exId: string, result: InteractiveGradeResult) => {
+    if (result.passed) {
+      setPassedMap((prev) => ({ ...prev, [exId]: true }));
+    }
+  };
+
+  return (
+    <div className="space-y-4 rounded-2xl border border-accent-500/30 bg-surface p-4 shadow-sm sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="min-w-0 space-y-0.5">
+          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-accent-700 dark:text-accent-300">
+            <Sparkles className="h-4 w-4 shrink-0" />
+            Thực hành tương tác ngay trong bài học
+          </span>
+          <p className="text-xs text-ink-muted">
+            Chạm kéo thả phân loại kiến thức và tương tác hình khối / quy trình để nhớ sâu ngay lập tức.
+          </p>
+        </div>
+
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 font-mono text-xs font-bold text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          {completedCount}/{exercises.length} đạt
+        </span>
+      </div>
+
+      {/* Exercise Switcher Tabs */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {exercises.map((ex, idx) => {
+          const isCurrent = idx === activeIdx;
+          const isPassed = Boolean(passedMap[ex.id]);
+          const shortType =
+            ex.kind === 'drag_match_buckets'
+              ? 'Kéo thả phân loại'
+              : ex.kind === 'geometry_graph_sandbox'
+              ? 'Tương tác hình & đồ thị'
+              : 'Lắp ghép & sắp xếp';
+          return (
+            <button
+              key={ex.id}
+              type="button"
+              onClick={() => setActiveIdx(idx)}
+              className={`flex min-h-[44px] items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-left text-xs font-bold transition-colors ${
+                isCurrent
+                  ? 'border-accent-600 bg-accent-600 text-white shadow-sm'
+                  : isPassed
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                  : 'border-line bg-surface-muted/50 text-ink-secondary hover:border-accent-500 hover:text-ink'
+              }`}
+            >
+              <span className="truncate">
+                Bài {idx + 1}: {shortType}
+              </span>
+              {isPassed && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+            </button>
+          );
+        })}
+      </div>
+
+      <InteractiveBlockV2
+        key={activeSpec.id}
+        spec={activeSpec}
+        subjectLabel={lesson.subjectLabel}
+        topicLabel={lesson.title}
+        onGraded={(res) => handleGraded(activeSpec.id, res)}
+      />
+    </div>
+  );
+};
+
+export { InteractiveBlockV2 as EmbeddedInteractiveBlockV2 };

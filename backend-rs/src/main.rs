@@ -68,6 +68,8 @@ mod v4_verification_tests;
 mod v5_verification_tests;
 #[cfg(test)]
 mod v7_verification_tests;
+#[cfg(test)]
+mod v8_verification_tests;
 mod worker;
 
 use crate::audit_batcher::AuditBatcherHandle;
@@ -120,10 +122,12 @@ pub fn resolve_tokio_worker_threads() -> usize {
 fn main() {
     let workers = resolve_tokio_worker_threads();
     let blocking = (workers * 2).clamp(4, 12);
+    // 4 MiB worker stack avoids Windows/debug large async state-machine overflows
+    // while keeping total RSS across 2..6 workers under 24 MiB virtual (lazy-committed pages).
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .max_blocking_threads(blocking)
-        .thread_stack_size(1024 * 1024)
+        .thread_stack_size(4 * 1024 * 1024)
         .enable_all()
         .build()
         .expect("Failed to build Tokio runtime");
@@ -184,6 +188,8 @@ async fn async_main() {
     let (worker, worker_join) = BgWorkerHandle::spawn(db.clone(), cache.clone(), gemini.clone());
     let (audit_batcher, audit_batcher_join) = AuditBatcherHandle::spawn(db.clone());
     let (cheat_log_batcher, cheat_log_batcher_join) = CheatLogBatcherHandle::spawn(db.clone());
+    let (focus_telemetry_batcher, focus_telemetry_batcher_join) =
+        routes::speed_focus::FocusTelemetryBatcherHandle::spawn(db.clone());
     let maintenance = Arc::new(MaintenanceHub::new());
     let telemetry = Arc::new(TelemetryTracker::new());
 
@@ -208,6 +214,7 @@ async fn async_main() {
         user_locks: Arc::new(dashmap::DashMap::new()),
         audit_batcher,
         cheat_log_batcher,
+        focus_telemetry_batcher,
         started_at: Instant::now(),
     };
 
@@ -810,7 +817,48 @@ async fn async_main() {
             "/api/learning/paths/{path_id}/prefetch-module/{idx}",
             post(routes::speed_focus::prefetch_module),
         )
-        // Deep Focus Pomodoro Sessions & Real Analytics Overview + SM-2
+        // v8.0 AI Mastery Roadmaps SSE Pipeline (static routes BEFORE {id} params!)
+        .route(
+            "/api/learning/roadmaps",
+            get(routes::learning::list_roadmaps_v8),
+        )
+        .route(
+            "/api/learning/roadmaps/stream",
+            post(routes::learning::stream_create_roadmap_v8),
+        )
+        .route(
+            "/api/learning/roadmaps/{id}",
+            get(routes::learning::get_roadmap_v8),
+        )
+        .route(
+            "/api/learning/roadmaps/{id}/milestones/{milestone_id}/complete",
+            post(routes::learning::complete_roadmap_milestone_v8),
+        )
+        .route(
+            "/api/learning/roadmaps/{id}/milestones/{milestone_id}/more-exercises",
+            post(routes::learning::generate_more_roadmap_exercises_v8),
+        )
+        // Deep Focus Pomodoro Sessions, Server-Authoritative Lockdown & Real Analytics Overview + SM-2
+        .route(
+            "/api/focus/lockdown/start",
+            post(routes::speed_focus::start_focus_lockdown),
+        )
+        .route(
+            "/api/focus/lockdown/{id}/violation",
+            post(routes::speed_focus::record_focus_lockdown_violation),
+        )
+        .route(
+            "/api/focus/lockdown/{id}/surrender",
+            post(routes::speed_focus::surrender_focus_lockdown),
+        )
+        .route(
+            "/api/focus/lockdown/{id}/complete",
+            post(routes::speed_focus::complete_focus_lockdown),
+        )
+        .route(
+            "/api/focus/lockdown/{id}/heartbeat",
+            post(routes::speed_focus::focus_lockdown_heartbeat),
+        )
         .route(
             "/api/focus/sessions",
             post(routes::speed_focus::save_focus_session),
@@ -1155,6 +1203,10 @@ async fn async_main() {
         .route("/api/shop/upgrade-direct", post(routes::shop_v7::shop_upgrade_direct))
         .route("/api/shop/bundles", get(routes::shop_v7::list_shop_bundles_v7))
         .route(
+            "/api/shop/bundles/equip",
+            post(routes::shop_v7::equip_shop_bundle_v7),
+        )
+        .route(
             "/api/shop/bundles/{id}/buy",
             post(routes::shop_v7::buy_shop_bundle_v7),
         )
@@ -1437,6 +1489,11 @@ async fn async_main() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), chat_persist_join).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), audit_batcher_join).await;
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        focus_telemetry_batcher_join,
+    )
+    .await;
     tracing::info!("MetaLearn AI backend shutdown complete");
 }
 

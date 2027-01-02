@@ -1235,7 +1235,7 @@ pub async fn get_economy_health(
                     },
                 ));
             }
-            normalized_docs.sort_by(|a, b| b.0.cmp(&a.0));
+            normalized_docs.sort_by_key(|a| std::cmp::Reverse(a.0));
             normalized_docs.truncate(15);
             let sr = vec![doc! {
                 "wallet_count": w_count,
@@ -3850,7 +3850,7 @@ mod tests {
         // Inflated account with 9,918,109 MLC -> scaled transparently & capped cleanly
         let rebased = compute_rebased_balance(9_918_109, 50_000, 0.005, 50_000, Some(100_000));
         assert_eq!(rebased, 99_341);
-        assert!(rebased <= 100_000 && rebased >= 50_000);
+        assert!((50_000..=100_000).contains(&rebased));
     }
 
     #[test]

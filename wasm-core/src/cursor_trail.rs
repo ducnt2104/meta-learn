@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(buf.len() % TRAIL_STRIDE, 0);
         assert!(engine.active_count() <= 160);
         assert!(buf.iter().all(|v| v.is_finite()));
-        for chunk in buf.chunks_exact(TRAIL_STRIDE) {
+        for chunk in buf.as_chunks::<TRAIL_STRIDE>().0 {
             assert_eq!(chunk[7], 1.0); // active flag
             assert!(chunk[3] >= 0.0 && chunk[3] <= 1.0); // alpha
         }

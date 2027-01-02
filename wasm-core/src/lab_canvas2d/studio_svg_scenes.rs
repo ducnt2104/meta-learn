@@ -102,7 +102,7 @@ pub fn analytics_bar_chart_svg_wasm_impl(
         let bh = clamp_f(safe_div(v, y_max, 0.0), 0.0, 1.0) * ph;
         let bx = pad_l + (i as f64) * slot_w + (slot_w - bar_w) * 0.5;
         let by = pad_t + ph - bh;
-        let fill = d.color.as_deref().unwrap_or_else(|| {
+        let fill = d.color.as_deref().unwrap_or({
             if v >= 80.0 {
                 "#10b981"
             } else if v >= 50.0 {

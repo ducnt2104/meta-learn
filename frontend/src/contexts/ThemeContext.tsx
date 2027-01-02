@@ -4,6 +4,13 @@ import {
   resolvePhase2VisualMeta,
   subscribePhase2Expansion,
 } from '@/catalog/phase2ExpansionLoader';
+import {
+  applyShopThemeCssVars,
+  clearShopThemeCssVars,
+  isShopCustomThemeId,
+  resolveShopThemePalette,
+  type ShopThemePaletteSpec,
+} from '@/effects/shopThemePalettes';
 import { api, getAuthToken } from '@/lib/api';
 import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
 
@@ -481,6 +488,32 @@ export function isPhase2ThemeId(id?: string | null): boolean {
   return bare.startsWith('theme_p2_') || isPhase2ItemId(bare);
 }
 
+export function isAnyCustomShopThemeId(id?: string | null): boolean {
+  return isPhase2ThemeId(id) || isShopCustomThemeId(id);
+}
+
+function resolveAnyShopPalette(
+  id: string,
+  overrideColors?: [string, string, string],
+): ShopThemePaletteSpec {
+  if (isPhase2ThemeId(id) && !overrideColors) {
+    const p2 = resolvePhase2VisualMeta(id);
+    return resolveShopThemePalette(id, p2.colors);
+  }
+  return resolveShopThemePalette(id, overrideColors);
+}
+
+export const THEME_SELECTED_EVENT = 'metalearn:theme-selected';
+
+function notifyThemeSelected(themeId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(THEME_SELECTED_EVENT, { detail: { themeId } }));
+  } catch {
+    // ignore in non-DOM test envs
+  }
+}
+
 export function normalizeThemeKey(id: string): string {
   return id.startsWith('theme:') ? id.slice(6) : id;
 }
@@ -504,9 +537,9 @@ export function resolveCanonicalThemeId(
   if (LEGACY_CANONICAL_SET.has(bare)) {
     return bare as LegacyCanonicalThemeId;
   }
-  if (isPhase2ThemeId(bare)) {
-    const isP2Dark = resolvePhase2VisualMeta(bare).isDark;
-    return isP2Dark ? 'dark' : 'light';
+  if (isAnyCustomShopThemeId(bare)) {
+    const pal = resolveAnyShopPalette(bare);
+    return pal.isDark ? 'dark' : 'light';
   }
   return 'light';
 }
@@ -675,12 +708,17 @@ export function normalizeSettings(raw: Partial<AppearanceSettings>): AppearanceS
     raw.festiveVariant === 'xmas' || rawThemePack === 'xmas' || rawThemeStr === 'xmas'
       ? 'xmas'
       : 'tet';
-  const customThemeId =
-    typeof raw.customThemeId === 'string' && isPhase2ThemeId(raw.customThemeId)
-      ? raw.customThemeId.startsWith('theme:')
-        ? raw.customThemeId
-        : `theme:${raw.customThemeId}`
+  const rawCustomCandidate =
+    typeof raw.customThemeId === 'string' && isAnyCustomShopThemeId(raw.customThemeId)
+      ? raw.customThemeId
+      : rawThemeStr && isAnyCustomShopThemeId(rawThemeStr)
+      ? rawThemeStr
       : null;
+  const customThemeId = rawCustomCandidate
+    ? rawCustomCandidate.startsWith('theme:') || rawCustomCandidate.startsWith('lim_')
+      ? rawCustomCandidate
+      : `theme:${rawCustomCandidate}`
+    : null;
 
   const wantsSystem =
     raw.colorMode === 'system' &&
@@ -833,13 +871,19 @@ export function applyThemeToDom(
   const festiveVariant = opts.festiveVariant ?? 'tet';
   const highContrastDark = Boolean(opts.highContrastDark);
   const customPalette = opts.customPalette ?? null;
-  const activeTheme: CanonicalThemeId = customPalette
-    ? customPalette.isDark
+  const shopPalette: ShopThemePaletteSpec | null = customPalette
+    ? resolveAnyShopPalette(customPalette.id, customPalette.colors)
+    : isAnyCustomShopThemeId(theme)
+    ? resolveAnyShopPalette(String(theme))
+    : null;
+
+  const activeTheme: CanonicalThemeId = shopPalette
+    ? shopPalette.isDark
       ? 'dark'
       : 'light'
     : resolveCanonicalThemeId(theme, festiveVariant);
-  const dark = customPalette
-    ? customPalette.isDark
+  const dark = shopPalette
+    ? shopPalette.isDark
     : isThemeDark(activeTheme, highContrastDark, festiveVariant);
 
   root.setAttribute('data-theme', activeTheme);
@@ -859,12 +903,14 @@ export function applyThemeToDom(
     root.removeAttribute('data-theme-preview');
   }
 
-  if (customPalette) {
-    root.setAttribute('data-p2-theme', customPalette.id);
-    root.style.setProperty('--ml-p2-c0', customPalette.colors[0]);
-    root.style.setProperty('--ml-p2-c1', customPalette.colors[1]);
-    root.style.setProperty('--ml-p2-c2', customPalette.colors[2]);
+  if (shopPalette) {
+    applyShopThemeCssVars(root, shopPalette);
+    root.setAttribute('data-p2-theme', customPalette?.id ?? shopPalette.id);
+    root.style.setProperty('--ml-p2-c0', shopPalette.swatches[0]);
+    root.style.setProperty('--ml-p2-c1', shopPalette.swatches[1]);
+    root.style.setProperty('--ml-p2-c2', shopPalette.swatches[2]);
   } else {
+    clearShopThemeCssVars(root);
     root.removeAttribute('data-p2-theme');
     root.style.removeProperty('--ml-p2-c0');
     root.style.removeProperty('--ml-p2-c1');
@@ -918,7 +964,12 @@ export function applyInitialPersistedThemeSync(): { activeTheme: CanonicalThemeI
   if (typeof document === 'undefined' || !document.documentElement) return null;
   const initial = loadPersistedAppearanceSettings();
   const isSystem = initial.colorMode === 'system' && !initial.customThemeId;
-  const themeToApply = isSystem
+  const customSpec = initial.customThemeId ? resolveAnyShopPalette(initial.customThemeId) : null;
+  const themeToApply = customSpec
+    ? customSpec.isDark
+      ? 'dark'
+      : 'light'
+    : isSystem
     ? resolveSystemThemeId(getSystemPrefersDark())
     : resolveCanonicalThemeId(initial.theme, initial.festiveVariant);
   return applyThemeToDom(document.documentElement, themeToApply, {
@@ -929,6 +980,9 @@ export function applyInitialPersistedThemeSync(): { activeTheme: CanonicalThemeI
     fontFamily: initial.fontFamily,
     lowSpecMode: initial.lowSpecMode,
     effectiveReducedMotion: initial.reduceMotion || initial.lowSpecMode,
+    customPalette: customSpec
+      ? { id: initial.customThemeId!, colors: customSpec.swatches, isDark: customSpec.isDark }
+      : null,
   });
 }
 
@@ -1077,8 +1131,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const activeCustomPalette = useMemo(() => {
     if (previewCustomTheme) return previewCustomTheme;
     if (!previewTheme && persistedCustomThemeId) {
-      const meta = resolvePhase2VisualMeta(persistedCustomThemeId);
-      return { id: persistedCustomThemeId, colors: meta.colors, isDark: meta.isDark };
+      const pal = resolveAnyShopPalette(persistedCustomThemeId);
+      return { id: persistedCustomThemeId, colors: pal.swatches, isDark: pal.isDark };
     }
     return null;
   }, [previewCustomTheme, previewTheme, persistedCustomThemeId]);
@@ -1093,7 +1147,23 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       : 'light'
     : previewTheme ??
       (activeCustomPalette ? (activeCustomPalette.isDark ? 'dark' : 'light') : persistedTheme);
-  const activeThemeMeta = getThemeMeta(activeTheme, settings.festiveVariant);
+  const activeThemeMeta = useMemo<ThemeMeta>(() => {
+    if (activeCustomPalette) {
+      const pal = resolveAnyShopPalette(activeCustomPalette.id, activeCustomPalette.colors);
+      return {
+        id: pal.isDark ? 'dark' : 'light',
+        label: pal.label,
+        shortLabel: pal.shortLabel,
+        description: pal.description,
+        category: 'modern',
+        free: false,
+        coinPrice: pal.priceMlc,
+        isDark: pal.isDark,
+        swatches: pal.swatches,
+      };
+    }
+    return getThemeMeta(activeTheme, settings.festiveVariant);
+  }, [activeCustomPalette, activeTheme, settings.festiveVariant]);
   const isDark = activeCustomPalette
     ? activeCustomPalette.isDark
     : isThemeDark(activeTheme, settings.highContrastDark, settings.festiveVariant);
@@ -1120,14 +1190,15 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     ) => {
       clearPreviewTimer();
       const clampedMs = Math.max(1000, Math.min(durationMs, MAX_PREVIEW_DURATION_MS));
-      if (isPhase2ThemeId(id)) {
-        const normalizedId = id.startsWith('theme:') ? id : `theme:${id}`;
-        const meta = resolvePhase2VisualMeta(normalizedId);
+      if (isAnyCustomShopThemeId(id)) {
+        const normalizedId =
+          id.startsWith('theme:') || id.startsWith('lim_') ? id : `theme:${id}`;
+        const pal = resolveAnyShopPalette(normalizedId, colors);
         setPreviewTheme(null);
         setPreviewCustomTheme({
           id: normalizedId,
-          colors: colors ?? meta.colors,
-          isDark: meta.isDark,
+          colors: colors ?? pal.swatches,
+          isDark: pal.isDark,
         });
       } else {
         const canonical = resolveCanonicalThemeId(id, settings.festiveVariant);
@@ -1326,19 +1397,42 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       let persistedChoice: string | null = null;
 
       setSettings((prev) => {
-        if (isPhase2ThemeId(id)) {
-          const normalizedId = id.startsWith('theme:') ? id : `theme:${id}`;
+        if (isAnyCustomShopThemeId(id)) {
+          const normalizedId =
+            id.startsWith('theme:') || id.startsWith('lim_') ? id : `theme:${id}`;
           if (!canPersistTheme(normalizedId)) {
             return prev;
           }
-          const meta = resolvePhase2VisualMeta(normalizedId);
+          const pal = resolveAnyShopPalette(normalizedId);
           persistedChoice = normalizedId;
-          return normalizeSettings({
+          const next = normalizeSettings({
             ...prev,
-            theme: meta.isDark ? 'dark' : 'light',
-            colorMode: meta.isDark ? 'dark' : 'light',
+            theme: pal.isDark ? 'dark' : 'light',
+            colorMode: pal.isDark ? 'dark' : 'light',
             customThemeId: normalizedId,
           });
+          if (typeof document !== 'undefined' && document.documentElement) {
+            applyThemeToDom(document.documentElement, normalizedId, {
+              highContrastDark: next.highContrastDark,
+              festiveVariant: next.festiveVariant,
+              borderRadius: next.borderRadius,
+              fontScale: next.fontScale,
+              fontFamily: next.fontFamily,
+              performanceMode: performanceModeRef.current,
+              lowSpecMode: next.lowSpecMode,
+              effectiveReducedMotion: next.reduceMotion || next.lowSpecMode,
+              customPalette: { id: normalizedId, colors: pal.swatches, isDark: pal.isDark },
+            });
+          }
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+              localStorage.setItem(LEGACY_THEME_KEY, normalizedId);
+            }
+          } catch {
+            // ignore storage quota errors
+          }
+          return next;
         }
         const requested = resolveCanonicalThemeId(
           id === 'festive' ? prev.festiveVariant : id,
@@ -1366,6 +1460,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
             performanceMode: performanceModeRef.current,
             lowSpecMode: next.lowSpecMode,
             effectiveReducedMotion: next.reduceMotion || next.lowSpecMode,
+            customPalette: null,
           });
         }
         try {
@@ -1380,6 +1475,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       });
 
       if (persistedChoice) {
+        notifyThemeSelected(persistedChoice);
         syncThemePreferenceToAccount(persistedChoice);
       }
     },

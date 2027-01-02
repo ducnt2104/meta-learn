@@ -68,10 +68,11 @@ describe('SFX, Focus BGM, Study Pet & Shop v3.0 Extras Contracts', () => {
   });
 
   it('defines valid Mystery Box pity tiers, utility offers, and v3 extension catalog counts', () => {
-    expect(MYSTERY_BOX_TIERS).toHaveLength(3);
+    expect(MYSTERY_BOX_TIERS).toHaveLength(5);
     for (const tier of MYSTERY_BOX_TIERS) {
       expect(tier.price).toBeGreaterThan(0);
       expect(tier.pityThreshold).toBeGreaterThan(0);
+      expect(tier.pity_threshold).toBeGreaterThan(0);
     }
     expect(UTILITY_OFFERS.map((u) => u.id)).toEqual([
       'streak_freeze',

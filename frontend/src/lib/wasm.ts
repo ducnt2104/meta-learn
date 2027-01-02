@@ -381,18 +381,20 @@ export async function simEvalF32(
 export function normalizeVi(input: string | null | undefined): string {
   const raw = String(input ?? '');
   if (!raw.trim()) return '';
-  try {
-    const res = JSON.parse(getWasmSync().normalize_vn_keywords(raw)) as {
-      normalized_text?: string;
-    };
-    if (typeof res.normalized_text === 'string') {
-      return res.normalized_text
-        .replace(/[^a-z0-9\s]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+  if (isWasmMainReady()) {
+    try {
+      const res = JSON.parse(getWasmSync().normalize_vn_keywords(raw)) as {
+        normalized_text?: string;
+      };
+      if (typeof res.normalized_text === 'string') {
+        return res.normalized_text
+          .replace(/[^a-z0-9\s]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+    } catch {
+      // minimal safe fallback
     }
-  } catch {
-    // minimal safe fallback
   }
   return raw
     .toLowerCase()
@@ -561,17 +563,22 @@ export async function shopFilterIndicesWorker(
 }
 
 export function shopFilterIndicesSync(params: ShopFilterWorkerParams): Uint32Array {
-  return getWasmSync().shop_filter_indices_u32(
-    params.mainTab || 'all',
-    params.subCat || 'all',
-    params.rarity || 'all',
-    params.style || 'all',
-    params.status || 'all',
-    params.sort || 'popular',
-    params.query || '',
-    (params.ownedIds || []).join(','),
-    (params.equippedIds || []).join(',')
-  );
+  if (!isWasmMainReady()) return new Uint32Array(0);
+  try {
+    return getWasmSync().shop_filter_indices_u32(
+      params.mainTab || 'all',
+      params.subCat || 'all',
+      params.rarity || 'all',
+      params.style || 'all',
+      params.status || 'all',
+      params.sort || 'popular',
+      params.query || '',
+      (params.ownedIds || []).join(','),
+      (params.equippedIds || []).join(',')
+    );
+  } catch {
+    return new Uint32Array(0);
+  }
 }
 
 export interface CompiledExamThemeResult {
@@ -702,15 +709,30 @@ export function particlesSpawnBurstWasm(
   count: number,
   palette: readonly string[]
 ): number {
-  return getWasmSync().particles_spawn_burst(preset, x, y, count, palette.join(','));
+  if (!isWasmMainReady()) return 0;
+  try {
+    return getWasmSync().particles_spawn_burst(preset, x, y, count, palette.join(','));
+  } catch {
+    return 0;
+  }
 }
 
 export function particlesStepF32Wasm(dtMs: number, width: number, height: number): Float32Array {
-  return getWasmSync().particles_step_f32(dtMs, width, height);
+  if (!isWasmMainReady()) return new Float32Array(0);
+  try {
+    return getWasmSync().particles_step_f32(dtMs, width, height);
+  } catch {
+    return new Float32Array(0);
+  }
 }
 
 export function particlesClearWasm(): void {
-  getWasmSync().particles_clear();
+  if (!isWasmMainReady()) return;
+  try {
+    getWasmSync().particles_clear();
+  } catch {
+    // ignore
+  }
 }
 
 export interface MonotonicTimerSyncResult {
@@ -784,12 +806,46 @@ export interface ShopActionValidationResult {
 export function shopValidateActionWasm(
   req: ShopActionValidationRequest
 ): ShopActionValidationResult {
-  const raw = getWasmSync().shop_validate_action_json(JSON.stringify(req));
-  return JSON.parse(raw) as ShopActionValidationResult;
+  if (isWasmMainReady()) {
+    try {
+      const raw = getWasmSync().shop_validate_action_json(JSON.stringify(req));
+      return JSON.parse(raw) as ShopActionValidationResult;
+    } catch {
+      // fall through
+    }
+  }
+  const owned = new Set(req.owned_ids ?? []);
+  const alreadyOwned = owned.has(req.item_id);
+  const bal = Math.max(0, Number(req.balance_mlc ?? 0));
+  if (req.action === 'equip') {
+    return {
+      valid: alreadyOwned,
+      item_id: req.item_id,
+      price_mlc: 0,
+      remaining_balance_mlc: bal,
+      already_owned: alreadyOwned,
+      insufficient_funds: false,
+      reason: alreadyOwned ? undefined : 'Bạn chưa sở hữu vật phẩm này.',
+    };
+  }
+  return {
+    valid: !alreadyOwned,
+    item_id: req.item_id,
+    price_mlc: 0,
+    remaining_balance_mlc: bal,
+    already_owned: alreadyOwned,
+    insufficient_funds: false,
+    reason: alreadyOwned ? 'Bạn đã sở hữu vật phẩm này.' : undefined,
+  };
 }
 
 export function shopWeeklyRotationWasm(isoYear: number, isoWeek: number): unknown {
-  return JSON.parse(getWasmSync().shop_weekly_rotation_json(isoYear, isoWeek));
+  if (!isWasmMainReady()) return null;
+  try {
+    return JSON.parse(getWasmSync().shop_weekly_rotation_json(isoYear, isoWeek));
+  } catch {
+    return null;
+  }
 }
 
 export interface WasmPetBuffsResult {
@@ -802,8 +858,26 @@ export interface WasmPetBuffsResult {
 }
 
 export function shopComputePetBuffsWasm(petId: string, xp: number): WasmPetBuffsResult {
-  const safeXp = BigInt(Math.max(0, Math.floor(Number.isFinite(xp) ? xp : 0)));
-  return JSON.parse(getWasmSync().shop_compute_pet_buffs_json(petId, safeXp)) as WasmPetBuffsResult;
+  const safeXpNum = Math.max(0, Math.floor(Number.isFinite(xp) ? xp : 0));
+  if (isWasmMainReady()) {
+    try {
+      const safeXp = BigInt(safeXpNum);
+      return JSON.parse(
+        getWasmSync().shop_compute_pet_buffs_json(petId, safeXp)
+      ) as WasmPetBuffsResult;
+    } catch {
+      // fall through
+    }
+  }
+  const stage = safeXpNum >= 1500 ? 4 : safeXpNum >= 600 ? 3 : safeXpNum >= 200 ? 2 : 1;
+  return {
+    pet_id: petId,
+    stage,
+    mlc_bonus_pct: stage * 2,
+    exp_bonus_pct: stage * 3,
+    streak_shield: stage >= 3,
+    wrong_review_reminder: stage >= 2,
+  };
 }
 
 export interface WasmAudioUriValidation {
@@ -814,7 +888,47 @@ export interface WasmAudioUriValidation {
 }
 
 export function audioValidateUriWasm(uri: string): WasmAudioUriValidation {
-  return JSON.parse(getWasmSync().audio_validate_uri_json(uri)) as WasmAudioUriValidation;
+  if (isWasmMainReady()) {
+    try {
+      return JSON.parse(getWasmSync().audio_validate_uri_json(uri)) as WasmAudioUriValidation;
+    } catch {
+      // fall through to pure-TS validator
+    }
+  }
+  const trimmed = (uri || '').trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      normalized_uri: '',
+      reason: 'Vui lòng nhập đường dẫn âm thanh hợp lệ.',
+      is_direct_audio: false,
+    };
+  }
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return {
+        valid: false,
+        normalized_uri: '',
+        reason: 'Chỉ hỗ trợ liên kết HTTP/HTTPS an toàn.',
+        is_direct_audio: false,
+      };
+    }
+    const isDirect = /\.(mp3|ogg|wav|m4a|aac|flac|opus|webm)(\?.*)?$/i.test(parsed.pathname);
+    return {
+      valid: true,
+      normalized_uri: parsed.toString(),
+      reason: '',
+      is_direct_audio: isDirect,
+    };
+  } catch {
+    return {
+      valid: false,
+      normalized_uri: '',
+      reason: 'Định dạng đường dẫn âm thanh chưa hợp lệ.',
+      is_direct_audio: false,
+    };
+  }
 }
 
 export async function examProgressBitmaskWorker(

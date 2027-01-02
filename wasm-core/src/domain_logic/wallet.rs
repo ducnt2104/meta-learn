@@ -879,11 +879,10 @@ pub fn sanitize_preset_loadout_json_impl(
                 None | Some(Value::Null) => {
                     sanitized.insert(slot.to_string(), Value::Null);
                 }
-                Some(Value::String(val)) => {
-                    if is_item_owned(val, &owned_set, cache) {
+                Some(Value::String(val))
+                    if is_item_owned(val, &owned_set, cache) => {
                         sanitized.insert(slot.to_string(), Value::String(val.clone()));
                     }
-                }
                 _ => {}
             }
         }
@@ -916,11 +915,10 @@ pub fn sanitize_preset_loadout_json_impl(
                 None | Some(Value::Null) => {
                     sanitized.insert(slot.to_string(), Value::Null);
                 }
-                Some(Value::String(val)) => {
-                    if is_item_owned(val, &owned_set, cache) {
+                Some(Value::String(val))
+                    if is_item_owned(val, &owned_set, cache) => {
                         sanitized.insert(slot.to_string(), Value::String(val.clone()));
                     }
-                }
                 _ => {}
             }
         }

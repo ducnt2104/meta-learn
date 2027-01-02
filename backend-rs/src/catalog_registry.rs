@@ -135,6 +135,31 @@ pub const CURATED_V8_ITEMS: &[CuratedV8ItemSpec] = &[
     v8_item("v8_banner_tram_thien_van", "Đài Thiên Văn Hoàng Kim", "banners", "legendary", 1480, 0, "profile_identity", &["galaxy", "classic"], "Vòng thiên cầu hoàng kim, bản đồ chòm sao và quỹ đạo hành tinh cổ điển.", "gilded_observatory"),
     v8_item("v8_banner_nhat_thuc_hoang_kim", "Nhật Thực Hoàng Kim", "banners", "mythic", 2150, 10, "profile_identity", &["fire", "classic"], "Vầng nhật thực toàn phần tỏa hào quang vàng rực trên nền trời obsidian.", "solar_eclipse_horizon"),
     v8_item("v8_banner_thien_ha_nguyen_ban", "Thiên Hà Nguyên Bản", "banners", "supreme", 2750, 16, "profile_identity", &["galaxy", "crystal"], "Toàn cảnh dải ngân hà xoắn ốc đa tầng kết hợp quỹ đạo tinh tú và sao băng.", "primordial_galaxy_vista"),
+
+    // --- 23 Additional Signature Dynamic Backgrounds (total 25 with `bg_luoi_suong_mai` & `bg_cuc_quang_bac_au`) ---
+    v8_item("bg_dom_dom_dai_ngan", "Đom Đóm Đại Ngàn", "backgrounds", "common", 0, 0, "spaces_bg", &["nature"], "Đàn đom đóm ánh vàng dịu nhẹ bay lượn trong rừng đêm yên tĩnh.", "forest_fireflies"),
+    v8_item("bg_song_bien_em_dem", "Sóng Biển Êm Đềm", "backgrounds", "common", 0, 0, "spaces_bg", &["ocean"], "Những dải sóng biển xanh ngọc gợn nhẹ mang lại cảm giác thư thái khi tự học.", "calm_ocean_waves"),
+    v8_item("bg_vuon_anh_dao_kyoto", "Vườn Anh Đào Kyoto", "backgrounds", "rare", 320, 0, "spaces_bg", &["anime", "nature"], "Cánh hoa anh đào hồng phấn thả trôi nhẹ nhàng trên nền hoàng hôn Kyoto.", "kyoto_sakura_garden"),
+    v8_item("bg_thien_ha_xoay_vo_tan", "Thiên Hà Xoáy Vô Tận", "backgrounds", "legendary", 1380, 0, "spaces_bg", &["galaxy"], "Nhánh xoắn ốc thiên hà xoay mượt mà cùng hàng nghìn tinh tú xa xăm.", "spiral_galaxy_endless"),
+    v8_item("bg_mua_sao_bang_chi_ton", "Mưa Sao Băng Chí Tôn", "backgrounds", "legendary", 1580, 0, "spaces_bg", &["galaxy", "classic"], "Những vệt sao băng hoàng kim rực sáng băng qua bầu trời đêm sâu thẳm.", "sovereign_meteor_shower"),
+    v8_item("bg_ho_sen_trang_ram", "Hồ Sen Trăng Rằm", "backgrounds", "rare", 380, 0, "spaces_bg", &["nature", "classic"], "Mặt hồ sen thanh tịnh phản chiếu ánh trăng rằm dịu mắt cho phiên ôn tập tối.", "moonlit_lotus_pond"),
+    v8_item("bg_rung_truc_suong_mu", "Rừng Trúc Sương Mù", "backgrounds", "rare", 420, 0, "spaces_bg", &["nature", "minimal"], "Rừng trúc xanh thẫm ẩn hiện trong làn sương sớm tĩnh lặng.", "misty_bamboo_grove"),
+    v8_item("bg_thu_vien_anh_nen", "Thư Viện Ánh Nến", "backgrounds", "rare", 460, 0, "spaces_bg", &["classic"], "Không gian thư viện học thuật cổ điển ấm áp ánh nến và hạt bụi vàng.", "candlelit_library_bg"),
+    v8_item("bg_dinh_tuyet_ngan_ha", "Đỉnh Tuyết Ngân Hà", "backgrounds", "epic", 760, 0, "spaces_bg", &["crystal", "galaxy"], "Đỉnh núi tuyết phủ sương dưới bầu trời ngân hà trong vắt.", "snowpeak_milkyway"),
+    v8_item("bg_dai_duong_san_ho", "Đại Dương San Hô", "backgrounds", "epic", 820, 0, "spaces_bg", &["ocean", "nature"], "Rạn san hô phát quang xanh lam dịu nhẹ cùng bọt khí chuyển động chậm.", "coral_reef_ocean"),
+    v8_item("bg_hoang_hon_phuong_hoang", "Hoàng Hôn Phượng Hoàng", "backgrounds", "epic", 880, 0, "spaces_bg", &["fire"], "Ánh hoàng hôn cam đỏ rực rỡ với đốm tàn lửa bay lên đầy cảm hứng.", "phoenix_sunset"),
+    v8_item("bg_mua_pho_dem_lofi", "Mưa Phố Đêm Lo-fi", "backgrounds", "epic", 920, 0, "spaces_bg", &["retro", "minimal"], "Hạt mưa lướt nhẹ trên khung cửa kính nhìn ra phố đêm ánh đèn ấm áp.", "lofi_rainy_night"),
+    v8_item("bg_tinh_van_ho_phach", "Tinh Vân Hổ Phách", "backgrounds", "legendary", 1420, 0, "spaces_bg", &["fire", "galaxy"], "Đám mây tinh vân hổ phách cuộn xoáy ấm áp cùng cụm sao đôi.", "amber_nebula_bg"),
+    v8_item("bg_nhat_thuc_hoang_kim", "Nhật Thực Hoàng Kim", "backgrounds", "mythic", 2150, 10, "spaces_bg", &["fire", "classic"], "Vầng nhật thực toàn phần tỏa hào quang vàng rực trên nền trời obsidian.", "golden_eclipse_bg"),
+    v8_item("bg_lang_kinh_pha_le", "Lăng Kính Pha Lê", "backgrounds", "epic", 960, 0, "spaces_bg", &["crystal"], "Các mặt cắt pha lê khúc xạ ánh sáng sắc nét chuyển động chậm.", "crystal_prism_bg"),
+    v8_item("bg_loi_dien_thanh_long", "Lôi Điện Thanh Long", "backgrounds", "legendary", 1640, 0, "spaces_bg", &["cyberpunk", "ocean"], "Tia lôi điện ngọc bích uốn lượn uy nghiêm xuyên qua tầng mây đêm.", "azure_dragon_lightning"),
+    v8_item("bg_hac_long_chi_ton", "Hắc Long Chí Tôn", "backgrounds", "mythic", 2380, 12, "spaces_bg", &["fire", "galaxy"], "Lãnh địa Hắc Long huyền bí với đường ánh kim và mây tro rực sáng.", "obsidian_dragon_realm"),
+    v8_item("bg_ban_do_sao_co", "Bản Đồ Sao Cổ", "backgrounds", "rare", 490, 0, "spaces_bg", &["classic", "galaxy"], "Bản đồ thiên văn cổ khắc đường chòm sao và quỹ đạo hoàng kim tinh tế.", "ancient_star_chart"),
+    v8_item("bg_doi_oai_huong_gio", "Đồi Oải Hương Gió", "backgrounds", "rare", 440, 0, "spaces_bg", &["nature", "anime"], "Đồi hoa oải hương tím dịu đung đưa theo làn gió hoàng hôn.", "lavender_breeze_hills"),
+    v8_item("bg_thac_ngoc_luc_bao", "Thác Ngọc Lục Bảo", "backgrounds", "epic", 860, 0, "spaces_bg", &["nature", "ocean"], "Dòng thác xanh ngọc bích đổ xuống màn sương mờ tươi mát.", "emerald_waterfall"),
+    v8_item("bg_chan_troi_quang_hoc", "Chân Trời Quang Học", "backgrounds", "epic", 980, 0, "spaces_bg", &["cyberpunk", "crystal"], "Lưới chân trời quang học tinh gọn phản chiếu dải ánh sáng lam tím.", "optical_horizon"),
+    v8_item("bg_rung_phong_mua_thu", "Rừng Phong Mùa Thu", "backgrounds", "rare", 470, 0, "spaces_bg", &["nature", "classic"], "Lá phong đỏ cam chầm chậm rơi giữa khu rừng thu nắng nhẹ.", "autumn_maple_forest"),
+    v8_item("bg_vu_tru_sieu_viet_sss", "Vũ Trụ Siêu Việt SSS", "backgrounds", "supreme", 2950, 18, "spaces_bg", &["galaxy", "crystal"], "Không gian vũ trụ đa chiều siêu việt kết hợp tinh vân, sao băng và vòng quang phổ.", "transcendent_universe_sss"),
 ];
 
 pub fn lookup_curated_v8_spec(item_id: &str) -> Option<&'static CuratedV8ItemSpec> {
@@ -720,6 +745,7 @@ pub fn canonical_category(raw: &str) -> &'static str {
         "bg_effect" | "animated_theme" | "animated_themes" => "animated_themes",
         "background" | "backgrounds" => "backgrounds",
         "theme" | "themes" => "themes",
+        "exam_theme" | "exam_themes" => "exam_theme",
         "border_effect" | "ui_effect" | "ui_effects" => "ui_effects",
         "cursor_trail" | "cursor_trails" => "cursor_trails",
         "click_effect" | "click_effects" => "click_effects",
@@ -771,7 +797,7 @@ pub fn shop_section_for_item(it: &CatalogItem) -> &'static str {
     }
     match it.category {
         "bgm_packs" | "sound_packs" | "voice_packs" => "audio_bgm",
-        "themes" | "animated_themes" | "backgrounds" | "ui_effects" | "cursor_trails"
+        "themes" | "animated_themes" | "backgrounds" | "exam_theme" | "ui_effects" | "cursor_trails"
         | "click_effects" | "task_effects" => "vip_fx_themes",
         _ => "profile_prestige",
     }
@@ -813,7 +839,7 @@ pub fn mega_group_for_category(cat: &str) -> &'static str {
         "ui_effects" | "animated_themes" | "cursor_trails" | "click_effects" | "task_effects" => {
             "effects_fx"
         }
-        "themes" | "backgrounds" => "spaces_bg",
+        "themes" | "backgrounds" | "exam_theme" => "spaces_bg",
         "bgm_packs" | "sound_packs" | "voice_packs" => "audio_focus",
         "chat_bubbles" | "stickers" => "social_chat",
         _ => "treasures_utils",
@@ -1662,6 +1688,21 @@ fn index() -> &'static CatalogIndex {
         if let Some(&tet_idx) = by_key.get("theme:tet") {
             by_key.insert("festive".to_string(), tet_idx);
             by_key.insert("theme:festive".to_string(), tet_idx);
+        }
+        // Register legacy Mystery Chest aliases pointing directly to the 5 canonical chests
+        for (alias, canon) in [
+            ("chest_tri_thuc_co_ban", "chest_tri_thuc"),
+            ("chest_elite", "chest_tinh_van"),
+            ("chest_tinh_anh_lam", "chest_tinh_van"),
+            ("chest_legendary", "chest_than_thoai"),
+            ("chest_huyen_thoai_kim_cuong", "chest_than_thoai"),
+            ("chest_exclusive", "chest_doc_ban"),
+            ("chest_event", "chest_su_kien_mua"),
+            ("chest_boss_raid_vu_tru", "chest_su_kien_mua"),
+        ] {
+            if let Some(&cidx) = by_key.get(canon) {
+                by_key.entry(alias.to_string()).or_insert(cidx);
+            }
         }
         CatalogIndex {
             all_items,
@@ -2920,6 +2961,7 @@ mod tests {
         let mut badge_styles = HashSet::new();
         let mut bubble_styles = HashSet::new();
         let mut banner_styles = HashSet::new();
+        let mut bg_styles = HashSet::new();
 
         for spec in CURATED_V8_ITEMS {
             assert!(ids.insert(spec.item.id), "duplicate curated v8 id: {}", spec.item.id);
@@ -2941,9 +2983,15 @@ mod tests {
                 "banners" => {
                     assert!(banner_styles.insert(spec.visual_style_key), "duplicate banner style: {}", spec.visual_style_key);
                 }
+                "backgrounds" => {
+                    assert!(bg_styles.insert(spec.visual_style_key), "duplicate background style: {}", spec.visual_style_key);
+                }
                 other => panic!("unexpected curated category: {other}"),
             }
         }
+
+        // v8.0 signature dynamic backgrounds: 23 curated + 2 legacy (`bg_luoi_suong_mai`, `bg_cuc_quang_bac_au`) = 25
+        assert_eq!(bg_styles.len(), 23);
 
         // Required curated counts: 20 frames (16..=24), 14 titles, 14 badges, 10 chat frames, 10 banners
         assert_eq!(frame_styles.len(), 20);

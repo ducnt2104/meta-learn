@@ -48,7 +48,7 @@ const QUICK_NAV: &[QuickNavSpec] = &[
     QuickNavSpec { id: "nav-classes", label: "Lớp học của tôi", to: "/classes", keywords: "lop hoc classroom bai tap diem so", auth_only: true, roles: &[], icon_key: "classes" },
     QuickNavSpec { id: "nav-chat", label: "Phòng Chat & Nhắn tin trực tuyến", to: "/chat", keywords: "chat nhan tin phong hoc nhom dm sticker", auth_only: true, roles: &[], icon_key: "chat" },
     QuickNavSpec { id: "nav-inbox", label: "Hòm thư & Quà tặng hệ thống", to: "/inbox", keywords: "hom thu inbox qua tang thong bao mail", auth_only: true, roles: &[], icon_key: "inbox" },
-    QuickNavSpec { id: "nav-shop", label: "Cửa hàng MetaLearn Coin (1.101 vật phẩm)", to: "/shop", keywords: "cua hang shop mlc avatar khung hieu ung thu cung theme", auth_only: false, roles: &[], icon_key: "shop" },
+    QuickNavSpec { id: "nav-shop", label: "Cửa hàng MetaLearn Coin", to: "/shop", keywords: "cua hang shop mlc avatar khung hieu ung thu cung theme", auth_only: false, roles: &[], icon_key: "shop" },
     QuickNavSpec { id: "nav-settings", label: "Cài đặt Giao diện, Âm thanh & Tài khoản", to: "/settings", keywords: "cai dat settings giao dien theme co chu mat khau", auth_only: false, roles: &[], icon_key: "settings" },
     QuickNavSpec { id: "nav-guide", label: "Hướng dẫn sử dụng MetaLearn AI", to: "/guide", keywords: "huong dan su dung guide tro giup", auth_only: false, roles: &[], icon_key: "guide" },
     QuickNavSpec { id: "nav-about", label: "Giới thiệu MetaLearn AI", to: "/about", keywords: "gioi thieu about thong tin", auth_only: false, roles: &[], icon_key: "about" },

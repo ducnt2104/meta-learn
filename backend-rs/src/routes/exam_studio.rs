@@ -13,7 +13,7 @@ use crate::models::{
     hydrate_mistake_entry, now_iso, resolve_effective_exam_theme_id, sanitize_exam_theme_id,
     AttemptSnapshot, ClassAssignment, Classroom, Exam, ExamPassageGroup, ExamSectionDef,
     MistakeNotebookEntry, PublicTrueFalseSubItem, Question, QuestionSnapshot, QuestionType,
-    ReadingPassage, ReviewPolicy, Role, ScoringRule, Sm2ReviewItem, Submission, SubmissionDetail,
+    ReadingPassage, ReviewPolicy, Role, Sm2ReviewItem, Submission, SubmissionDetail,
     Visibility,
 };
 use crate::pagination::{compute_total_pages, PageResponse};
@@ -808,7 +808,7 @@ pub async fn load_public_exam_catalog_swr(
                         }
                     );
 
-                    let raw_docs = exams_res.map_err(|e| AppError::from(e))?;
+                    let raw_docs = exams_res.map_err(AppError::from)?;
                     let mut attempts_map: HashMap<String, u64> = HashMap::with_capacity(subs_res.len());
                     for r in subs_res {
                         if let Ok(eid) = r.get_str("_id") {
@@ -2328,7 +2328,7 @@ fn synthesize_question_snapshot(
         points_centi: d.max_points_centi.max(0),
         scoring_rule: exam_q
             .and_then(|q| q.scoring_rule.clone())
-            .unwrap_or_else(ScoringRule::default),
+            .unwrap_or_default(),
         explanation,
         hint: exam_q.map(|q| q.hint.clone()).unwrap_or_default(),
         topic_tag: if !d.topic_tag.trim().is_empty() {
@@ -2730,7 +2730,7 @@ mod tests {
     use crate::analytics::compute_most_missed_questions;
     use crate::models::{
         compute_sm2_next, AntiCheatConfig, CognitiveLevel, ExamMode, ExamSection, LeaderboardMode,
-        RubricCriterion, TrueFalseSubItem,
+        RubricCriterion, ScoringRule, TrueFalseSubItem,
     };
     use crate::routes::exams::{evaluate_exam_delete_action, ExamDeleteAction};
 

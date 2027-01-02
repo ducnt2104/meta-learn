@@ -83,7 +83,7 @@ export const ShopPresetsBar: React.FC<ShopPresetsBarProps> = React.memo(
             </span>
             <div className="min-w-0">
               <h2 className="truncate text-xs font-bold text-ink">
-                Bộ Setup nhanh ({visiblePresets.length}/{maxPresets})
+                Bộ trang bị nhanh ({visiblePresets.length}/{maxPresets})
               </h2>
               <p className="hidden truncate text-[11px] text-ink-muted sm:block">
                 Lưu tối đa {maxPresets} bộ trang bị cá nhân & chuyển đổi 1 chạm không mất đồ
@@ -138,7 +138,7 @@ export const ShopPresetsBar: React.FC<ShopPresetsBarProps> = React.memo(
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             {visiblePresets.length === 0 ? (
               <p className="text-[11px] text-ink-muted">
-                Chưa có Bộ Setup nào. Hãy nhập tên ở góc phải để lưu ngay bộ trang bị hiện tại (không lo mất đồ khi đổi phong cách).
+                Chưa có Bộ trang bị nhanh nào. Hãy nhập tên ở góc phải để lưu ngay bộ trang bị hiện tại (không lo mất đồ khi đổi phong cách).
               </p>
             ) : (
               visiblePresets.map((preset) => {

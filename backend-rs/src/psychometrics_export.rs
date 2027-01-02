@@ -60,7 +60,7 @@ fn round2(v: f64) -> f64 {
 }
 
 fn sanitize_csv_formula(raw: &str) -> String {
-    if raw.starts_with(|c: char| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r')) {
+    if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{raw}")
     } else {
         raw.to_string()

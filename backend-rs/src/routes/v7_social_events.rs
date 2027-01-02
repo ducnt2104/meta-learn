@@ -38,7 +38,7 @@ use uuid::Uuid;
 pub fn sanitize_strict_label(raw: &str, max_chars: usize) -> String {
     let mut s = sanitize_chat_xss(raw);
     // Remove any remaining angle brackets to completely neutralize HTML/script tags in plain-text labels
-    s = s.replace('<', "").replace('>', "");
+    s = s.replace(['<', '>'], "");
     s.trim()
         .chars()
         .filter(|c| !c.is_control())
@@ -287,7 +287,7 @@ pub async fn build_leaderboards_hub_payload(
             let mut attackers: Vec<BossRaidAttackerEntry> = boss_opt
                 .map(|b| b.attackers.into_values().collect())
                 .unwrap_or_default();
-            attackers.sort_by(|a, b| b.damage.cmp(&a.damage));
+            attackers.sort_by_key(|a| std::cmp::Reverse(a.damage));
             for (idx, atk) in attackers.into_iter().take(30).enumerate() {
                 let rank = idx + 1;
                 let display = if atk.display_name.trim().is_empty() {
@@ -656,8 +656,8 @@ async fn get_or_init_weekly_boss_raid(db: &Database) -> AppResult<BossRaidDoc> {
         hp_current: BOSS_MAX_HP,
         hp_max: BOSS_MAX_HP,
         status: "active".to_string(),
-        reward_chest_id: "chest_boss_raid_vu_tru".to_string(),
-        reward_chest_name: "Rương Chiến Lợi Phẩm Boss Toàn Server".to_string(),
+        reward_chest_id: "chest_su_kien_mua".to_string(),
+        reward_chest_name: "Rương Sự Kiện Mùa".to_string(),
         reward_mlc: 500,
         reward_mld: 6,
         ends_at,
@@ -678,7 +678,7 @@ fn format_boss_raid_state(
     my_attacks_today: u32,
 ) -> serde_json::Value {
     let mut ranked: Vec<&BossRaidAttackerEntry> = boss.attackers.values().collect();
-    ranked.sort_by(|a, b| b.damage.cmp(&a.damage));
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.damage));
     let top_attackers: Vec<serde_json::Value> = ranked
         .iter()
         .take(15)
@@ -1136,9 +1136,9 @@ pub async fn checkin_streak_survival(
     let (_, _, mlc, mld, item_lbl) = SURVIVAL_REWARDS[(next_day - 1) as usize];
     let mut inv_grants = Vec::new();
     if next_day == 5 {
-        inv_grants.push(("chest_tri_thuc_co_ban".to_string(), 1, "event".to_string()));
+        inv_grants.push(("chest_tri_thuc".to_string(), 1, "event".to_string()));
     } else if next_day == 7 {
-        inv_grants.push(("chest_tinh_anh_lam".to_string(), 1, "event".to_string()));
+        inv_grants.push(("chest_tinh_van".to_string(), 1, "event".to_string()));
     }
 
     let claimed_i32: Vec<i32> = prog.survival_claimed_days.iter().map(|&d| d as i32).collect();

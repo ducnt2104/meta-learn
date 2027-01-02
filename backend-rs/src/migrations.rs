@@ -464,6 +464,7 @@ pub async fn run_startup_migrations(db: &Database) {
         run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
         run_v6_0_catalog_events_indexes(db).await;
         run_v7_0_hyper_upgrade_migration(db).await;
+        run_v8_0_unified_chests_and_loadout_sync(db).await;
         tracing::debug!(
             migration = MIGRATION_V4_2_ID,
             "MongoDB 12-collection schema already migrated; indexes verified"
@@ -691,6 +692,159 @@ pub async fn run_startup_migrations(db: &Database) {
     run_v5_0_1_cleanup_duplicate_mlg_keys(db).await;
     run_v6_0_catalog_events_indexes(db).await;
     run_v7_0_hyper_upgrade_migration(db).await;
+    run_v8_0_unified_chests_and_loadout_sync(db).await;
+}
+
+const MIGRATION_V8_0_ID: &str = "v8_0_unified_chests_and_loadout_sync";
+
+/// Pure deterministic wallet migration helper for `v8_0_unified_chests_and_loadout_sync`:
+/// Consolidates legacy chest keys in `wallet.inventory` & `wallet.mystery_pity` onto the 5 canonical
+/// v8.0 chest IDs (`chest_tri_thuc`, `chest_tinh_van`, `chest_than_thoai`, `chest_doc_ban`, `chest_su_kien_mua`).
+/// NEVER touches `balance`, `mld_balance`, RBAC roles, classes, or exams.
+/// Returns `true` if any key was migrated or normalized.
+pub fn migrate_wallet_legacy_chests_v8(wallet: &mut crate::models_v3::UserWalletDoc) -> bool {
+    let mut changed = false;
+
+    // 1. Migrate legacy chest keys in `wallet.inventory` (summing quantities safely)
+    let legacy_inv_keys: Vec<String> = wallet
+        .inventory
+        .keys()
+        .filter(|k| {
+            crate::catalog_v7_data::canonicalize_chest_id(k)
+                .is_some_and(|canon| canon != k.as_str())
+        })
+        .cloned()
+        .collect();
+
+    for old_key in legacy_inv_keys {
+        let Some(canon) = crate::catalog_v7_data::canonicalize_chest_id(&old_key) else {
+            continue;
+        };
+        if let Some(old_entry) = wallet.inventory.remove(&old_key) {
+            changed = true;
+            if old_entry.quantity > 0 {
+                let target = wallet
+                    .inventory
+                    .entry(canon.to_string())
+                    .or_insert_with(|| crate::models_v3::InventoryItemEntry {
+                        item_id: canon.to_string(),
+                        quantity: 0,
+                        tier: 1,
+                        source: old_entry.source.clone(),
+                        acquired_at: old_entry.acquired_at.clone(),
+                        serial_number: old_entry.serial_number,
+                        trade_locked_until: old_entry.trade_locked_until.clone(),
+                    });
+                target.item_id = canon.to_string();
+                target.quantity = target.quantity.saturating_add(old_entry.quantity);
+            }
+        }
+    }
+
+    // 2. Migrate legacy chest keys in `wallet.mystery_pity` (preserving max accumulated pity)
+    let legacy_pity_keys: Vec<String> = wallet
+        .mystery_pity
+        .keys()
+        .filter(|k| {
+            crate::catalog_v7_data::canonicalize_chest_id(k)
+                .is_some_and(|canon| canon != k.as_str())
+        })
+        .cloned()
+        .collect();
+
+    for old_key in legacy_pity_keys {
+        let Some(canon) = crate::catalog_v7_data::canonicalize_chest_id(&old_key) else {
+            continue;
+        };
+        if let Some(old_pity) = wallet.mystery_pity.remove(&old_key) {
+            changed = true;
+            let entry = wallet.mystery_pity.entry(canon.to_string()).or_insert(0);
+            *entry = (*entry).max(old_pity);
+        }
+    }
+
+    if wallet.schema_version < 8 {
+        wallet.schema_version = 8;
+        changed = true;
+    }
+    changed
+}
+
+/// Idempotent startup migration `v8_0_unified_chests_and_loadout_sync`:
+/// Migrates legacy chest keys in `wallet.inventory` & `wallet.mystery_pity` onto the 5 canonical
+/// chest IDs WITHOUT ever touching `balance`, `mld_balance`, RBAC roles, classes, or exams.
+pub async fn run_v8_0_unified_chests_and_loadout_sync(db: &Database) {
+    let mig_col = db.collection::<Document>("schema_migrations");
+    if mig_col
+        .find_one(doc! { "_id": MIGRATION_V8_0_ID })
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+
+    let wallets_col =
+        crate::db_collections::ConsolidatedDbExt::col::<crate::models_v3::UserWalletDoc>(
+            db,
+            "user_wallets",
+        );
+    let mut wallets_migrated = 0u64;
+    if let Ok(mut cur) = wallets_col
+        .find(doc! {
+            "$or": [
+                { "schema_version": { "$lt": 8_i32 } },
+                { "schema_version": { "$exists": false } }
+            ]
+        })
+        .batch_size(100)
+        .await
+    {
+        while let Ok(Some(mut wallet)) = cur.try_next().await {
+            if !migrate_wallet_legacy_chests_v8(&mut wallet) {
+                continue;
+            }
+            if let (Ok(inv_bson), Ok(pity_bson)) = (
+                mongodb::bson::to_bson(&wallet.inventory),
+                mongodb::bson::to_bson(&wallet.mystery_pity),
+            ) {
+                // Strict minimal `$set`: NEVER touches balance, mld_balance, roles, classes, or exams!
+                let _ = wallets_col
+                    .update_one(
+                        doc! { "user_id": &wallet.user_id },
+                        doc! {
+                            "$set": {
+                                "inventory": inv_bson,
+                                "mystery_pity": pity_bson,
+                                "schema_version": 8_i32,
+                            }
+                        },
+                    )
+                    .await;
+                wallets_migrated += 1;
+            }
+        }
+    }
+
+    let _ = mig_col
+        .replace_one(
+            doc! { "_id": MIGRATION_V8_0_ID },
+            doc! {
+                "_id": MIGRATION_V8_0_ID,
+                "version": "8.0.0",
+                "wallets_migrated": wallets_migrated as i64,
+                "applied_at": now_iso(),
+            },
+        )
+        .upsert(true)
+        .await;
+
+    tracing::info!(
+        migration = MIGRATION_V8_0_ID,
+        wallets_migrated,
+        "Applied v8.0 unified chests & mystery_pity migration cleanly (zero balance/RBAC impact)"
+    );
 }
 
 const MIGRATION_V7_0_ID: &str = "v7_0_hyper_upgrade_inventory_and_real_usage";

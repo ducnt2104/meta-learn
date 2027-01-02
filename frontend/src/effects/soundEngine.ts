@@ -1,6 +1,7 @@
 import { SOUND_PACKS_CATALOG, getSoundPackById } from '../catalog';
 import { getCachedPhase2ItemById, isPhase2ItemId } from '../catalog/phase2ExpansionLoader';
 import type { SoundEventType, SoundPackConfig } from '../catalog/types';
+import type { AudioChannelId, AudioMixerSettings } from '../types/v8';
 import { getWasmSync, isWasmMainReady } from '../lib/wasmRuntime';
 
 type WebkitWindow = Window &
@@ -8,6 +9,8 @@ type WebkitWindow = Window &
     AudioContext?: typeof AudioContext;
     webkitAudioContext?: typeof AudioContext;
   };
+
+export const AUDIO_MIXER_STORAGE_KEY = 'metalearn_audio_mixer_v8';
 
 export interface SfxPackMeta {
   id: string;
@@ -112,13 +115,170 @@ export const SFX_PACKS_CATALOG_8: SfxPackMeta[] = [
   },
 ];
 
+export type AlertSfxEventName =
+  | 'lockdown_violation'
+  | 'focus_start'
+  | 'focus_end'
+  | 'exam_warn_5m'
+  | 'exam_warn_1m'
+  | 'exam_5min_warning'
+  | 'pomodoro_start'
+  | 'pomodoro_end';
+
+export type SfxEventName =
+  | SoundEventType
+  | AlertSfxEventName
+  | 'correct'
+  | 'wrong'
+  | 'quest'
+  | 'gift'
+  | 'levelup'
+  | 'hover'
+  | 'tab_switch'
+  | 'purchase'
+  | 'equip'
+  | 'equip_whoosh'
+  | 'unlock_epic'
+  | 'unlock_s_ss_sss'
+  | 'answer_correct'
+  | 'answer_wrong'
+  | 'exam_complete'
+  | 'message_received'
+  | 'level_up'
+  | 'gift_open'
+  | 'purchase_mlc'
+  | 'purchase_mld'
+  | 'card_pickup'
+  | 'magnet_snap'
+  | 'milestone_fanfare'
+  | 'upgrade_tier_1'
+  | 'upgrade_tier_2'
+  | 'upgrade_tier_3'
+  | 'upgrade_tier_4'
+  | 'upgrade_tier_5'
+  | 'upgrade_tier_6'
+  | 'upgrade_tier_7'
+  | 'upgrade_t2'
+  | 'upgrade_t3'
+  | 'upgrade_t4'
+  | 'upgrade_t5'
+  | 'upgrade_t6'
+  | 'upgrade_t7'
+  | 'chest_shake'
+  | 'chest_drumroll'
+  | 'chest_unlock'
+  | 'chest_reveal'
+  | 'chest_rare'
+  | 'chest_epic'
+  | 'chest_legendary'
+  | 'chest_mythic'
+  | 'chest_supreme'
+  | 'gacha_summon'
+  | 'boss_hit'
+  | 'answer_select'
+  | 'exam_submit'
+  | 'high_score_top1'
+  | 'achievement_unlock';
+
+export interface CompiledSfxTone {
+  freq: number;
+  end_freq?: number | null;
+  wave: OscillatorType;
+  offset_sec: number;
+  attack_sec: number;
+  decay_sec: number;
+  gain: number;
+  filter_freq: number;
+  filter_q: number;
+  filter_type?: BiquadFilterType;
+}
+
+export interface CompiledSfxNoise {
+  offset_sec: number;
+  duration_sec: number;
+  gain: number;
+  center_freq: number;
+  q: number;
+}
+
+export interface CompiledSfxEvent {
+  tones: CompiledSfxTone[];
+  noises: CompiledSfxNoise[];
+}
+
+const ALERT_EVENT_SET: ReadonlySet<string> = new Set<string>([
+  'lockdown_violation',
+  'focus_start',
+  'focus_end',
+  'exam_warn_5m',
+  'exam_warn_1m',
+  'exam_5min_warning',
+  'pomodoro_start',
+  'pomodoro_end',
+]);
+
+const DEFAULT_MIXER_SETTINGS: AudioMixerSettings = {
+  masterVolume: 0.85,
+  sfxVolume: 0.55,
+  alertsVolume: 0.85,
+  musicVolume: 0.45,
+  mutedAll: false,
+};
+
+function clamp01(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(1, n));
+}
+
+function loadPersistedMixerSettings(): AudioMixerSettings {
+  try {
+    if (typeof localStorage === 'undefined') return { ...DEFAULT_MIXER_SETTINGS };
+    const raw = localStorage.getItem(AUDIO_MIXER_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_MIXER_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<AudioMixerSettings>;
+    return {
+      masterVolume: clamp01(parsed.masterVolume, DEFAULT_MIXER_SETTINGS.masterVolume),
+      sfxVolume: clamp01(parsed.sfxVolume, DEFAULT_MIXER_SETTINGS.sfxVolume),
+      alertsVolume: clamp01(parsed.alertsVolume, DEFAULT_MIXER_SETTINGS.alertsVolume),
+      musicVolume: clamp01(parsed.musicVolume, DEFAULT_MIXER_SETTINGS.musicVolume),
+      mutedAll: Boolean(parsed.mutedAll),
+    };
+  } catch {
+    return { ...DEFAULT_MIXER_SETTINGS };
+  }
+}
+
+function persistMixerSettings(settings: AudioMixerSettings): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(AUDIO_MIXER_STORAGE_KEY, JSON.stringify(settings));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 let audioCtx: AudioContext | null = null;
 let noiseBuffer: AudioBuffer | null = null;
-let masterMuted = false;
-let masterVolume = 0.45;
+let mixerSettings: AudioMixerSettings = loadPersistedMixerSettings();
+let legacySfxMuted = false;
+let legacyMasterScale = 0.45;
 let activePackId: string = SOUND_PACKS_CATALOG[0]?.id ?? 'sound_phim_co_blue';
 let unlockBound = false;
 let lastHoverTs = 0;
+const mixerListeners = new Set<(settings: AudioMixerSettings) => void>();
+
+function notifyMixerListeners(): void {
+  const snap = { ...mixerSettings };
+  for (const fn of mixerListeners) {
+    try {
+      fn(snap);
+    } catch {
+      // isolate listener errors
+    }
+  }
+}
 
 function getOrCreateContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -137,7 +297,7 @@ function getOrCreateContext(): AudioContext | null {
 function getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
   if (noiseBuffer && noiseBuffer.sampleRate === ctx.sampleRate) return noiseBuffer;
   try {
-    const length = Math.max(1, Math.floor(ctx.sampleRate * 0.25));
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 0.35));
     const buf = ctx.createBuffer(1, length, ctx.sampleRate);
     const ch = buf.getChannelData(0);
     if (isWasmMainReady()) {
@@ -146,7 +306,7 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
         noiseBuffer = buf;
         return buf;
       } catch {
-        // fall through
+        // fall through to deterministic JS noise bed
       }
     }
     let last = 0;
@@ -160,6 +320,75 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
   } catch {
     return null;
   }
+}
+
+export function getAudioMixerSettings(): AudioMixerSettings {
+  return { ...mixerSettings };
+}
+
+export function setAudioMixerSettings(
+  patch: Partial<AudioMixerSettings>,
+): AudioMixerSettings {
+  mixerSettings = {
+    masterVolume:
+      patch.masterVolume !== undefined
+        ? clamp01(patch.masterVolume, mixerSettings.masterVolume)
+        : mixerSettings.masterVolume,
+    sfxVolume:
+      patch.sfxVolume !== undefined
+        ? clamp01(patch.sfxVolume, mixerSettings.sfxVolume)
+        : mixerSettings.sfxVolume,
+    alertsVolume:
+      patch.alertsVolume !== undefined
+        ? clamp01(patch.alertsVolume, mixerSettings.alertsVolume)
+        : mixerSettings.alertsVolume,
+    musicVolume:
+      patch.musicVolume !== undefined
+        ? clamp01(patch.musicVolume, mixerSettings.musicVolume)
+        : mixerSettings.musicVolume,
+    mutedAll: patch.mutedAll !== undefined ? Boolean(patch.mutedAll) : mixerSettings.mutedAll,
+  };
+  persistMixerSettings(mixerSettings);
+  notifyMixerListeners();
+  return { ...mixerSettings };
+}
+
+export function setChannelVolume(
+  channel: AudioChannelId,
+  volume: number,
+): AudioMixerSettings {
+  const safeVol = clamp01(volume, 0.5);
+  switch (channel) {
+    case 'master':
+      return setAudioMixerSettings({ masterVolume: safeVol });
+    case 'sfx':
+      return setAudioMixerSettings({ sfxVolume: safeVol });
+    case 'alerts':
+      return setAudioMixerSettings({ alertsVolume: safeVol });
+    case 'music':
+      return setAudioMixerSettings({ musicVolume: safeVol });
+    default:
+      return getAudioMixerSettings();
+  }
+}
+
+export function setAllAudioMuted(muted: boolean): AudioMixerSettings {
+  return setAudioMixerSettings({ mutedAll: Boolean(muted) });
+}
+
+export function getEffectiveChannelGain(channel: Exclude<AudioChannelId, 'master'>): number {
+  if (mixerSettings.mutedAll) return 0;
+  const master = clamp01(mixerSettings.masterVolume, 0.85);
+  if (channel === 'sfx') return master * clamp01(mixerSettings.sfxVolume, 0.55);
+  if (channel === 'alerts') return master * clamp01(mixerSettings.alertsVolume, 0.85);
+  return master * clamp01(mixerSettings.musicVolume, 0.45);
+}
+
+export function subscribeAudioMixer(cb: (settings: AudioMixerSettings) => void): () => void {
+  mixerListeners.add(cb);
+  return () => {
+    mixerListeners.delete(cb);
+  };
 }
 
 export function ensureAudioUnlocked(): void {
@@ -182,19 +411,19 @@ export function ensureAudioUnlocked(): void {
 }
 
 export function setSoundMuted(muted: boolean): void {
-  masterMuted = Boolean(muted);
+  legacySfxMuted = Boolean(muted);
 }
 
 export function isSoundMuted(): boolean {
-  return masterMuted;
+  return mixerSettings.mutedAll || legacySfxMuted;
 }
 
 export function setSoundMasterVolume(volume: number): void {
-  masterVolume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.45));
+  legacyMasterScale = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0.45));
 }
 
 export function getSoundMasterVolume(): number {
-  return masterVolume;
+  return legacyMasterScale;
 }
 
 export function setActiveSoundPack(packId?: string | null): void {
@@ -254,134 +483,226 @@ export function buildPhase2SoundRecipe(packId: string): SoundPackConfig {
   };
 }
 
-interface CompiledSfxTone {
-  freq: number;
-  end_freq?: number | null;
-  wave: OscillatorType;
-  offset_sec: number;
-  attack_sec: number;
-  decay_sec: number;
-  gain: number;
-  filter_freq: number;
-  filter_q: number;
-  filter_type?: BiquadFilterType;
+/**
+ * Generates an ascending crystalline forge chime whose base frequency, peak overtone,
+ * chord richness, and luminous tail scale monotonically from Tier 1 through Tier 7.
+ */
+function buildTierForgeChime(tier: 1 | 2 | 3 | 4 | 5 | 6 | 7, g: number): CompiledSfxEvent {
+  // Ascending scale roots: C4 -> D4 -> E4 -> G4 -> A4 -> B4 -> C5 (strictly increasing)
+  const roots: Record<1 | 2 | 3 | 4 | 5 | 6 | 7, number> = {
+    1: 261.63,
+    2: 293.66,
+    3: 329.63,
+    4: 392.0,
+    5: 440.0,
+    6: 493.88,
+    7: 587.33,
+  };
+  const root = roots[tier];
+  const tones: CompiledSfxTone[] = [];
+  const noises: CompiledSfxNoise[] = [];
+
+  if (tier >= 4) {
+    // Resonant sub forge anvil thump
+    tones.push({
+      freq: 110 + tier * 8,
+      end_freq: 48,
+      wave: 'sine',
+      offset_sec: 0,
+      attack_sec: 0.01,
+      decay_sec: 0.35 + tier * 0.07,
+      gain: g * (0.58 + tier * 0.04),
+      filter_freq: 480,
+      filter_q: 1.0,
+    });
+  }
+
+  // Ascending forge sweep voices
+  const sweepSteps = Math.min(4, Math.max(2, Math.ceil(tier / 2) + 1));
+  for (let i = 0; i < sweepSteps; i += 1) {
+    const ratio = 1 + i * 0.5;
+    tones.push({
+      freq: root * ratio,
+      end_freq: root * ratio * 1.5,
+      wave: tier >= 5 && i === 0 ? 'sawtooth' : 'triangle',
+      offset_sec: i * 0.085,
+      attack_sec: 0.008,
+      decay_sec: 0.16 + tier * 0.025,
+      gain: g * (0.45 + i * 0.07),
+      filter_freq: 2600 + tier * 750,
+      filter_q: 1.6,
+    });
+  }
+
+  // Crystalline chord bloom scaled by tier
+  const burstOffset = sweepSteps * 0.085 + 0.04;
+  const intervals =
+    tier <= 2
+      ? [2, 2.5, 3]
+      : tier <= 4
+      ? [2, 2.5, 3, 4]
+      : tier === 5
+      ? [2, 2.5, 3, 3.75, 4.5]
+      : tier === 6
+      ? [2, 2.5, 3, 3.75, 4.5, 5.25]
+      : [2, 2.5, 3, 3.75, 4.5, 5.25, 6];
+
+  intervals.forEach((mult, idx) => {
+    tones.push({
+      freq: root * mult,
+      wave: idx % 2 === 0 ? 'sine' : 'triangle',
+      offset_sec: burstOffset + idx * 0.028,
+      attack_sec: 0.006,
+      decay_sec: 0.34 + tier * 0.11,
+      gain: g * Math.max(0.36, 0.86 - idx * 0.07),
+      filter_freq: Math.min(14000, 4200 + tier * 1250),
+      filter_q: 1.1,
+    });
+  });
+
+  noises.push({
+    offset_sec: Math.max(0, burstOffset - 0.02),
+    duration_sec: 0.12 + tier * 0.045,
+    gain: g * (0.14 + tier * 0.035),
+    center_freq: 3600 + tier * 600,
+    q: 1.3,
+  });
+
+  return { tones, noises };
 }
 
-interface CompiledSfxNoise {
-  offset_sec: number;
-  duration_sec: number;
-  gain: number;
-  center_freq: number;
-  q: number;
-}
-
-interface CompiledSfxEvent {
-  tones: CompiledSfxTone[];
-  noises: CompiledSfxNoise[];
-}
-
-export type SfxEventName =
-  | SoundEventType
-  | 'correct'
-  | 'wrong'
-  | 'quest'
-  | 'gift'
-  | 'levelup'
-  | 'hover'
-  | 'tab_switch'
-  | 'purchase'
-  | 'equip'
-  | 'unlock_epic'
-  | 'unlock_s_ss_sss'
-  | 'answer_correct'
-  | 'answer_wrong'
-  | 'exam_complete'
-  | 'message_received'
-  | 'level_up'
-  | 'gift_open'
-  | 'purchase_mlc'
-  | 'purchase_mld'
-  | 'upgrade_t2'
-  | 'upgrade_t3'
-  | 'upgrade_t4'
-  | 'upgrade_t5'
-  | 'upgrade_t6'
-  | 'upgrade_t7'
-  | 'chest_shake'
-  | 'chest_unlock'
-  | 'chest_reveal'
-  | 'gacha_summon'
-  | 'boss_hit'
-  | 'answer_select'
-  | 'exam_5min_warning'
-  | 'exam_submit'
-  | 'high_score_top1'
-  | 'achievement_unlock'
-  | 'pomodoro_start'
-  | 'pomodoro_end';
-
-function compileFallbackSfx(
-  packId: string,
+export function compileSfxRecipe(
   event: SfxEventName,
-  vol: number,
+  packId: string = activePackId,
+  vol = 0.7,
 ): CompiledSfxEvent {
   const sfxPack = SFX_PACKS_CATALOG_8.find((p) => p.id === packId) ?? SFX_PACKS_CATALOG_8[0];
   const wave = sfxPack.wave;
   const f0 = sfxPack.baseFreq;
   const filt = sfxPack.filterFreq;
-  const g = Math.max(0.01, Math.min(0.48, vol * 0.36));
+  const g = Math.max(0.01, Math.min(0.52, vol * 0.42));
 
   switch (event) {
-    case 'hover':
+    // ── Alerts Channel ──────────────────────────────────────────────
+    case 'lockdown_violation':
+      // Urgent dual-tone discipline alarm (A5 <-> F#5 sawtooth/triangle pulses)
       return {
         tones: [
-          {
-            freq: f0 * 1.45,
-            end_freq: f0 * 1.6,
-            wave: 'sine',
-            offset_sec: 0,
-            attack_sec: 0.003,
-            decay_sec: 0.032,
-            gain: g * 0.24,
-            filter_freq: filt,
-            filter_q: 1.0,
-          },
+          { freq: 880, end_freq: 932.33, wave: 'sawtooth', offset_sec: 0, attack_sec: 0.005, decay_sec: 0.14, gain: g * 0.92, filter_freq: 3200, filter_q: 2.0 },
+          { freq: 659.25, end_freq: 622.25, wave: 'sawtooth', offset_sec: 0.16, attack_sec: 0.005, decay_sec: 0.14, gain: g * 0.88, filter_freq: 2800, filter_q: 2.0 },
+          { freq: 880, end_freq: 932.33, wave: 'sawtooth', offset_sec: 0.34, attack_sec: 0.005, decay_sec: 0.15, gain: g * 0.95, filter_freq: 3400, filter_q: 2.1 },
+          { freq: 659.25, end_freq: 587.33, wave: 'triangle', offset_sec: 0.51, attack_sec: 0.005, decay_sec: 0.22, gain: g * 0.84, filter_freq: 2600, filter_q: 1.6 },
+        ],
+        noises: [{ offset_sec: 0, duration_sec: 0.06, gain: g * 0.22, center_freq: 2800, q: 2.6 }],
+      };
+    case 'focus_start':
+    case 'pomodoro_start':
+      // Warm harmonic Zen singing bowl bloom
+      return {
+        tones: [
+          { freq: 293.66, wave: 'sine', offset_sec: 0, attack_sec: 0.035, decay_sec: 0.95, gain: g * 0.72, filter_freq: 1800, filter_q: 1.0 },
+          { freq: 587.33, wave: 'sine', offset_sec: 0.02, attack_sec: 0.04, decay_sec: 0.85, gain: g * 0.45, filter_freq: 2800, filter_q: 1.0 },
+          { freq: 880.0, wave: 'sine', offset_sec: 0.08, attack_sec: 0.03, decay_sec: 0.7, gain: g * 0.32, filter_freq: 3800, filter_q: 1.0 },
         ],
         noises: [],
       };
-    case 'tab_switch':
+    case 'focus_end':
+    case 'pomodoro_end':
+      // Luminous resonant Zen gong & temple bell completion chord
       return {
         tones: [
-          {
-            freq: f0 * 0.9,
-            end_freq: f0 * 1.15,
-            wave,
-            offset_sec: 0,
-            attack_sec: 0.004,
-            decay_sec: 0.065,
-            gain: g * 0.45,
-            filter_freq: filt,
-            filter_q: 1.4,
-          },
+          { freq: 261.63, wave: 'sine', offset_sec: 0, attack_sec: 0.02, decay_sec: 1.25, gain: g * 0.78, filter_freq: 2000, filter_q: 1.0 },
+          { freq: 392.0, wave: 'sine', offset_sec: 0.05, attack_sec: 0.025, decay_sec: 1.15, gain: g * 0.62, filter_freq: 3000, filter_q: 1.0 },
+          { freq: 659.25, wave: 'triangle', offset_sec: 0.14, attack_sec: 0.02, decay_sec: 1.05, gain: g * 0.56, filter_freq: 4200, filter_q: 1.0 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.28, attack_sec: 0.018, decay_sec: 0.95, gain: g * 0.52, filter_freq: 5200, filter_q: 1.0 },
         ],
-        noises: [{ offset_sec: 0, duration_sec: 0.025, gain: g * 0.14, center_freq: 2200, q: 2.2 }],
+        noises: [],
       };
-    case 'answer_select':
+    case 'exam_warn_5m':
+    case 'exam_5min_warning':
       return {
         tones: [
-          {
-            freq: f0 * 1.05,
-            end_freq: f0 * 1.25,
-            wave,
-            offset_sec: 0,
-            attack_sec: 0.003,
-            decay_sec: 0.075,
-            gain: g * 0.55,
-            filter_freq: filt,
-            filter_q: 1.3,
-          },
+          { freq: 587.33, wave: 'sine', offset_sec: 0, attack_sec: 0.008, decay_sec: 0.2, gain: g * 0.76, filter_freq: 3400, filter_q: 1.2 },
+          { freq: 783.99, wave: 'sine', offset_sec: 0.24, attack_sec: 0.008, decay_sec: 0.28, gain: g * 0.82, filter_freq: 3800, filter_q: 1.2 },
         ],
-        noises: [{ offset_sec: 0, duration_sec: 0.02, gain: g * 0.16, center_freq: 2800, q: 2.4 }],
+        noises: [],
+      };
+    case 'exam_warn_1m':
+      return {
+        tones: [
+          { freq: 783.99, wave: 'triangle', offset_sec: 0, attack_sec: 0.004, decay_sec: 0.12, gain: g * 0.8, filter_freq: 4200, filter_q: 1.5 },
+          { freq: 783.99, wave: 'triangle', offset_sec: 0.16, attack_sec: 0.004, decay_sec: 0.12, gain: g * 0.84, filter_freq: 4200, filter_q: 1.5 },
+          { freq: 1046.5, wave: 'triangle', offset_sec: 0.32, attack_sec: 0.004, decay_sec: 0.22, gain: g * 0.88, filter_freq: 4800, filter_q: 1.5 },
+        ],
+        noises: [],
+      };
+
+    // ── Learning Interactive SFX ────────────────────────────────────
+    case 'card_pickup':
+      // Soft bubbly tactile pop
+      return {
+        tones: [
+          { freq: 320, end_freq: 510, wave: 'sine', offset_sec: 0, attack_sec: 0.004, decay_sec: 0.065, gain: g * 0.56, filter_freq: 2600, filter_q: 1.2 },
+        ],
+        noises: [{ offset_sec: 0, duration_sec: 0.018, gain: g * 0.1, center_freq: 1800, q: 1.8 }],
+      };
+    case 'magnet_snap':
+      // Crisp magnetic click lock-in
+      return {
+        tones: [
+          { freq: 1120, end_freq: 640, wave: 'triangle', offset_sec: 0, attack_sec: 0.002, decay_sec: 0.048, gain: g * 0.68, filter_freq: 4600, filter_q: 1.8 },
+          { freq: 760, wave: 'sine', offset_sec: 0.02, attack_sec: 0.002, decay_sec: 0.055, gain: g * 0.45, filter_freq: 3800, filter_q: 1.2 },
+        ],
+        noises: [{ offset_sec: 0, duration_sec: 0.02, gain: g * 0.24, center_freq: 3800, q: 2.5 }],
+      };
+    case 'correct':
+    case 'answer_correct':
+      // Bright major triad (C5-E5-G5-C6)
+      return {
+        tones: [
+          { freq: 523.25, wave: 'sine', offset_sec: 0, attack_sec: 0.005, decay_sec: 0.14, gain: g * 0.66, filter_freq: 4400, filter_q: 1.1 },
+          { freq: 659.25, wave: 'sine', offset_sec: 0.055, attack_sec: 0.005, decay_sec: 0.18, gain: g * 0.7, filter_freq: 5000, filter_q: 1.1 },
+          { freq: 783.99, wave: 'triangle', offset_sec: 0.11, attack_sec: 0.005, decay_sec: 0.26, gain: g * 0.76, filter_freq: 5600, filter_q: 1.1 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.165, attack_sec: 0.006, decay_sec: 0.34, gain: g * 0.62, filter_freq: 6400, filter_q: 1.0 },
+        ],
+        noises: [],
+      };
+    case 'wrong':
+    case 'answer_wrong':
+    case 'error':
+      // Gentle warm low tone (encouraging, never harsh)
+      return {
+        tones: [
+          { freq: 246.94, end_freq: 196.0, wave: 'sine', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.18, gain: g * 0.56, filter_freq: 1100, filter_q: 1.1 },
+          { freq: 196.0, end_freq: 164.81, wave: 'triangle', offset_sec: 0.1, attack_sec: 0.01, decay_sec: 0.22, gain: g * 0.44, filter_freq: 920, filter_q: 1.1 },
+        ],
+        noises: [],
+      };
+    case 'milestone_fanfare':
+      // Celebratory ascending victory chord
+      return {
+        tones: [
+          { freq: 523.25, wave: 'triangle', offset_sec: 0, attack_sec: 0.006, decay_sec: 0.16, gain: g * 0.68, filter_freq: 4600, filter_q: 1.2 },
+          { freq: 659.25, wave: 'triangle', offset_sec: 0.08, attack_sec: 0.006, decay_sec: 0.18, gain: g * 0.72, filter_freq: 5200, filter_q: 1.2 },
+          { freq: 783.99, wave: 'sine', offset_sec: 0.16, attack_sec: 0.006, decay_sec: 0.24, gain: g * 0.78, filter_freq: 5800, filter_q: 1.1 },
+          { freq: 987.77, wave: 'sine', offset_sec: 0.24, attack_sec: 0.006, decay_sec: 0.34, gain: g * 0.74, filter_freq: 6600, filter_q: 1.1 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.32, attack_sec: 0.008, decay_sec: 0.62, gain: g * 0.88, filter_freq: 7600, filter_q: 1.0 },
+          { freq: 1567.98, wave: 'sine', offset_sec: 0.36, attack_sec: 0.01, decay_sec: 0.68, gain: g * 0.62, filter_freq: 8800, filter_q: 1.0 },
+        ],
+        noises: [{ offset_sec: 0.3, duration_sec: 0.22, gain: g * 0.2, center_freq: 6200, q: 1.3 }],
+      };
+
+    // ── Shop, Evolution & Mystery Chests ────────────────────────────
+    case 'equip_whoosh':
+      // Airy light whoosh + crystalline confirm
+      return {
+        tones: [
+          { freq: 340, end_freq: 740, wave: 'sine', offset_sec: 0, attack_sec: 0.015, decay_sec: 0.15, gain: g * 0.52, filter_freq: 3800, filter_q: 1.2 },
+          { freq: 987.77, wave: 'sine', offset_sec: 0.08, attack_sec: 0.006, decay_sec: 0.18, gain: g * 0.58, filter_freq: 5400, filter_q: 1.1 },
+        ],
+        noises: [
+          { offset_sec: 0, duration_sec: 0.16, gain: g * 0.3, center_freq: 2600, q: 0.9 },
+        ],
       };
     case 'equip':
       return {
@@ -411,56 +732,137 @@ function compileFallbackSfx(
         ],
         noises: [],
       };
+    case 'upgrade_tier_1':
+      return buildTierForgeChime(1, g);
+    case 'upgrade_tier_2':
+    case 'upgrade_t2':
+      return buildTierForgeChime(2, g);
+    case 'upgrade_tier_3':
+    case 'upgrade_t3':
+      return buildTierForgeChime(3, g);
+    case 'upgrade_tier_4':
+    case 'upgrade_t4':
+      return buildTierForgeChime(4, g);
+    case 'upgrade_tier_5':
+    case 'upgrade_t5':
+      return buildTierForgeChime(5, g);
+    case 'upgrade_tier_6':
+    case 'upgrade_t6':
+      return buildTierForgeChime(6, g);
+    case 'upgrade_tier_7':
+    case 'upgrade_t7':
+      return buildTierForgeChime(7, g);
+
+    case 'chest_drumroll':
+      // Accelerating rhythmic tension build-up
+      return {
+        tones: [0, 0.13, 0.25, 0.35, 0.44, 0.51, 0.57, 0.62].map((off, idx) => ({
+          freq: 145 + idx * 18,
+          end_freq: 105 + idx * 12,
+          wave: 'triangle' as OscillatorType,
+          offset_sec: off,
+          attack_sec: 0.004,
+          decay_sec: 0.08,
+          gain: g * (0.42 + idx * 0.06),
+          filter_freq: 1400 + idx * 240,
+          filter_q: 1.6,
+        })),
+        noises: [0, 0.13, 0.25, 0.35, 0.44, 0.51, 0.57, 0.62].map((off, idx) => ({
+          offset_sec: off,
+          duration_sec: 0.045,
+          gain: g * (0.14 + idx * 0.025),
+          center_freq: 1800 + idx * 300,
+          q: 2.0,
+        })),
+      };
+    case 'chest_rare':
+      return {
+        tones: [
+          { freq: 523.25, wave: 'triangle', offset_sec: 0, attack_sec: 0.006, decay_sec: 0.22, gain: g * 0.68, filter_freq: 4400, filter_q: 1.2 },
+          { freq: 659.25, wave: 'sine', offset_sec: 0.08, attack_sec: 0.006, decay_sec: 0.32, gain: g * 0.74, filter_freq: 5200, filter_q: 1.1 },
+          { freq: 783.99, wave: 'sine', offset_sec: 0.16, attack_sec: 0.006, decay_sec: 0.44, gain: g * 0.78, filter_freq: 6000, filter_q: 1.1 },
+        ],
+        noises: [{ offset_sec: 0.06, duration_sec: 0.16, gain: g * 0.18, center_freq: 4400, q: 1.4 }],
+      };
+    case 'chest_epic':
     case 'unlock_epic':
       return {
         tones: [
-          { freq: 392, end_freq: 523.25, wave: 'triangle', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.18, gain: g * 0.62, filter_freq: 3800, filter_q: 1.5 },
-          { freq: 659.25, wave: 'triangle', offset_sec: 0.09, attack_sec: 0.008, decay_sec: 0.28, gain: g * 0.72, filter_freq: 4800, filter_q: 1.3 },
-          { freq: 783.99, wave: 'sine', offset_sec: 0.18, attack_sec: 0.008, decay_sec: 0.38, gain: g * 0.78, filter_freq: 5600, filter_q: 1.2 },
-          { freq: 1046.5, wave: 'sine', offset_sec: 0.26, attack_sec: 0.01, decay_sec: 0.52, gain: g * 0.74, filter_freq: 6600, filter_q: 1.1 },
+          { freq: 392, end_freq: 523.25, wave: 'triangle', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.2, gain: g * 0.66, filter_freq: 4000, filter_q: 1.4 },
+          { freq: 659.25, wave: 'triangle', offset_sec: 0.09, attack_sec: 0.008, decay_sec: 0.3, gain: g * 0.74, filter_freq: 5000, filter_q: 1.3 },
+          { freq: 783.99, wave: 'sine', offset_sec: 0.18, attack_sec: 0.008, decay_sec: 0.4, gain: g * 0.8, filter_freq: 5800, filter_q: 1.2 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.26, attack_sec: 0.01, decay_sec: 0.56, gain: g * 0.76, filter_freq: 6800, filter_q: 1.1 },
         ],
-        noises: [{ offset_sec: 0.16, duration_sec: 0.14, gain: g * 0.2, center_freq: 4800, q: 1.4 }],
+        noises: [{ offset_sec: 0.16, duration_sec: 0.18, gain: g * 0.22, center_freq: 5000, q: 1.4 }],
       };
-    case 'unlock_s_ss_sss':
-      // Epic shimmering multi-octave harmonic fanfare for S / SS / SSS / LIMITED unlocks!
+    case 'chest_legendary':
       return {
         tones: [
-          // Deep resonant sub impact
-          { freq: 130.81, end_freq: 65.41, wave: 'sine', offset_sec: 0, attack_sec: 0.012, decay_sec: 0.55, gain: g * 0.68, filter_freq: 600, filter_q: 1.0 },
-          // Shimmering ascending crystal harp arpeggio
-          { freq: 523.25, wave: 'triangle', offset_sec: 0.04, attack_sec: 0.006, decay_sec: 0.24, gain: g * 0.58, filter_freq: 4600, filter_q: 1.4 },
-          { freq: 659.25, wave: 'triangle', offset_sec: 0.1, attack_sec: 0.006, decay_sec: 0.26, gain: g * 0.64, filter_freq: 5200, filter_q: 1.4 },
-          { freq: 783.99, wave: 'sine', offset_sec: 0.16, attack_sec: 0.006, decay_sec: 0.3, gain: g * 0.7, filter_freq: 5800, filter_q: 1.3 },
-          { freq: 987.77, wave: 'sine', offset_sec: 0.22, attack_sec: 0.006, decay_sec: 0.34, gain: g * 0.74, filter_freq: 6400, filter_q: 1.3 },
-          // Grand radiant major-9th diamond fanfare burst + high sparkle octave
-          { freq: 1046.5, wave: 'sine', offset_sec: 0.3, attack_sec: 0.01, decay_sec: 0.78, gain: g * 0.88, filter_freq: 7600, filter_q: 1.1 },
-          { freq: 1318.51, wave: 'triangle', offset_sec: 0.32, attack_sec: 0.01, decay_sec: 0.76, gain: g * 0.74, filter_freq: 7800, filter_q: 1.1 },
-          { freq: 1567.98, wave: 'sine', offset_sec: 0.34, attack_sec: 0.01, decay_sec: 0.82, gain: g * 0.72, filter_freq: 8200, filter_q: 1.1 },
-          { freq: 2093.0, wave: 'sine', offset_sec: 0.4, attack_sec: 0.012, decay_sec: 0.9, gain: g * 0.62, filter_freq: 9200, filter_q: 1.0 },
-          { freq: 2637.02, wave: 'sine', offset_sec: 0.48, attack_sec: 0.015, decay_sec: 0.85, gain: g * 0.46, filter_freq: 10400, filter_q: 1.0 },
+          { freq: 130.81, end_freq: 65.41, wave: 'sine', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.5, gain: g * 0.72, filter_freq: 520, filter_q: 1.0 },
+          { freq: 523.25, wave: 'triangle', offset_sec: 0.04, attack_sec: 0.006, decay_sec: 0.28, gain: g * 0.66, filter_freq: 5200, filter_q: 1.2 },
+          { freq: 783.99, wave: 'sine', offset_sec: 0.12, attack_sec: 0.006, decay_sec: 0.4, gain: g * 0.78, filter_freq: 6200, filter_q: 1.2 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.2, attack_sec: 0.008, decay_sec: 0.64, gain: g * 0.86, filter_freq: 7400, filter_q: 1.1 },
+          { freq: 1567.98, wave: 'sine', offset_sec: 0.28, attack_sec: 0.008, decay_sec: 0.72, gain: g * 0.74, filter_freq: 8600, filter_q: 1.0 },
+        ],
+        noises: [{ offset_sec: 0.06, duration_sec: 0.28, gain: g * 0.26, center_freq: 6000, q: 1.2 }],
+      };
+    case 'chest_mythic':
+    case 'unlock_s_ss_sss':
+      return {
+        tones: [
+          { freq: 130.81, end_freq: 55.0, wave: 'sine', offset_sec: 0, attack_sec: 0.012, decay_sec: 0.62, gain: g * 0.78, filter_freq: 540, filter_q: 1.0 },
+          { freq: 523.25, wave: 'triangle', offset_sec: 0.04, attack_sec: 0.006, decay_sec: 0.26, gain: g * 0.62, filter_freq: 4800, filter_q: 1.3 },
+          { freq: 659.25, wave: 'triangle', offset_sec: 0.1, attack_sec: 0.006, decay_sec: 0.28, gain: g * 0.68, filter_freq: 5400, filter_q: 1.3 },
+          { freq: 783.99, wave: 'sine', offset_sec: 0.16, attack_sec: 0.006, decay_sec: 0.34, gain: g * 0.74, filter_freq: 6200, filter_q: 1.2 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.28, attack_sec: 0.01, decay_sec: 0.82, gain: g * 0.9, filter_freq: 7800, filter_q: 1.1 },
+          { freq: 1567.98, wave: 'sine', offset_sec: 0.34, attack_sec: 0.01, decay_sec: 0.88, gain: g * 0.76, filter_freq: 8800, filter_q: 1.0 },
+          { freq: 2093.0, wave: 'sine', offset_sec: 0.42, attack_sec: 0.012, decay_sec: 0.92, gain: g * 0.64, filter_freq: 9800, filter_q: 1.0 },
         ],
         noises: [
-          { offset_sec: 0.02, duration_sec: 0.24, gain: g * 0.18, center_freq: 4200, q: 1.6 },
-          { offset_sec: 0.3, duration_sec: 0.32, gain: g * 0.28, center_freq: 6400, q: 1.2 },
+          { offset_sec: 0.02, duration_sec: 0.24, gain: g * 0.2, center_freq: 4400, q: 1.5 },
+          { offset_sec: 0.28, duration_sec: 0.34, gain: g * 0.32, center_freq: 6800, q: 1.2 },
         ],
       };
-    case 'answer_correct':
+    case 'chest_supreme':
+      // Celestial SSS grand symphony burst
       return {
         tones: [
-          { freq: 587.33, wave: 'sine', offset_sec: 0, attack_sec: 0.005, decay_sec: 0.13, gain: g * 0.68, filter_freq: 4400, filter_q: 1.1 },
-          { freq: 880, wave: 'sine', offset_sec: 0.075, attack_sec: 0.005, decay_sec: 0.28, gain: g * 0.78, filter_freq: 5600, filter_q: 1.1 },
+          { freq: 146.83, end_freq: 43.65, wave: 'sine', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.9, gain: g * 0.86, filter_freq: 460, filter_q: 1.0 },
+          { freq: 392.0, end_freq: 783.99, wave: 'sawtooth', offset_sec: 0.04, attack_sec: 0.02, decay_sec: 0.34, gain: g * 0.52, filter_freq: 4200, filter_q: 2.0 },
+          { freq: 587.33, end_freq: 1174.66, wave: 'triangle', offset_sec: 0.16, attack_sec: 0.016, decay_sec: 0.34, gain: g * 0.7, filter_freq: 5800, filter_q: 1.6 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.36, attack_sec: 0.008, decay_sec: 1.15, gain: g * 0.92, filter_freq: 8600, filter_q: 1.0 },
+          { freq: 1318.51, wave: 'triangle', offset_sec: 0.39, attack_sec: 0.008, decay_sec: 1.1, gain: g * 0.8, filter_freq: 9200, filter_q: 1.0 },
+          { freq: 1567.98, wave: 'sine', offset_sec: 0.42, attack_sec: 0.008, decay_sec: 1.15, gain: g * 0.78, filter_freq: 9800, filter_q: 1.0 },
+          { freq: 2093.0, wave: 'sine', offset_sec: 0.48, attack_sec: 0.01, decay_sec: 1.12, gain: g * 0.68, filter_freq: 11200, filter_q: 1.0 },
+          { freq: 3135.96, wave: 'sine', offset_sec: 0.56, attack_sec: 0.014, decay_sec: 1.0, gain: g * 0.5, filter_freq: 13200, filter_q: 1.0 },
+        ],
+        noises: [
+          { offset_sec: 0.04, duration_sec: 0.36, gain: g * 0.24, center_freq: 4800, q: 1.4 },
+          { offset_sec: 0.36, duration_sec: 0.46, gain: g * 0.4, center_freq: 7800, q: 1.1 },
+        ],
+      };
+
+    // ── Legacy / General Events ─────────────────────────────────────
+    case 'hover':
+      return {
+        tones: [
+          { freq: f0 * 1.45, end_freq: f0 * 1.6, wave: 'sine', offset_sec: 0, attack_sec: 0.003, decay_sec: 0.032, gain: g * 0.24, filter_freq: filt, filter_q: 1.0 },
         ],
         noises: [],
       };
-    case 'answer_wrong':
-    case 'error':
-    case 'wrong':
+    case 'tab_switch':
       return {
         tones: [
-          { freq: 275, end_freq: 196, wave: 'triangle', offset_sec: 0, attack_sec: 0.006, decay_sec: 0.16, gain: g * 0.56, filter_freq: 1300, filter_q: 1.3 },
-          { freq: 205, end_freq: 164.81, wave: 'sine', offset_sec: 0.09, attack_sec: 0.006, decay_sec: 0.2, gain: g * 0.48, filter_freq: 1000, filter_q: 1.2 },
+          { freq: f0 * 0.9, end_freq: f0 * 1.15, wave, offset_sec: 0, attack_sec: 0.004, decay_sec: 0.065, gain: g * 0.45, filter_freq: filt, filter_q: 1.4 },
         ],
-        noises: [],
+        noises: [{ offset_sec: 0, duration_sec: 0.025, gain: g * 0.14, center_freq: 2200, q: 2.2 }],
+      };
+    case 'answer_select':
+      return {
+        tones: [
+          { freq: f0 * 1.05, end_freq: f0 * 1.25, wave, offset_sec: 0, attack_sec: 0.003, decay_sec: 0.075, gain: g * 0.55, filter_freq: filt, filter_q: 1.3 },
+        ],
+        noises: [{ offset_sec: 0, duration_sec: 0.02, gain: g * 0.16, center_freq: 2800, q: 2.4 }],
       };
     case 'message_received':
       return {
@@ -477,7 +879,6 @@ function compileFallbackSfx(
           { freq: 659.25, wave: 'sine', offset_sec: 0.14, attack_sec: 0.006, decay_sec: 0.24, gain: g * 0.72, filter_freq: 5200, filter_q: 1.2 },
           { freq: 987.77, wave: 'sine', offset_sec: 0.22, attack_sec: 0.006, decay_sec: 0.34, gain: g * 0.78, filter_freq: 6200, filter_q: 1.2 },
           { freq: 1318.51, wave: 'sine', offset_sec: 0.3, attack_sec: 0.008, decay_sec: 0.52, gain: g * 0.82, filter_freq: 7400, filter_q: 1.1 },
-          { freq: 1760, wave: 'sine', offset_sec: 0.38, attack_sec: 0.008, decay_sec: 0.55, gain: g * 0.56, filter_freq: 8600, filter_q: 1.0 },
         ],
         noises: [{ offset_sec: 0.12, duration_sec: 0.18, gain: g * 0.22, center_freq: 5400, q: 1.5 }],
       };
@@ -489,111 +890,21 @@ function compileFallbackSfx(
           { freq: 659.25, wave: 'triangle', offset_sec: 0.085, attack_sec: 0.006, decay_sec: 0.16, gain: g * 0.7, filter_freq: 4800, filter_q: 1.2 },
           { freq: 783.99, wave: 'sine', offset_sec: 0.17, attack_sec: 0.006, decay_sec: 0.2, gain: g * 0.76, filter_freq: 5400, filter_q: 1.2 },
           { freq: 1046.5, wave: 'sine', offset_sec: 0.26, attack_sec: 0.008, decay_sec: 0.45, gain: g * 0.84, filter_freq: 6600, filter_q: 1.1 },
-          { freq: 1567.98, wave: 'sine', offset_sec: 0.34, attack_sec: 0.01, decay_sec: 0.55, gain: g * 0.62, filter_freq: 7800, filter_q: 1.1 },
         ],
         noises: [{ offset_sec: 0.24, duration_sec: 0.16, gain: g * 0.18, center_freq: 5600, q: 1.4 }],
       };
     case 'exam_complete':
     case 'exam_submit':
+    case 'high_score_top1':
+    case 'achievement_unlock':
       return {
         tones: [
-          { freq: 523.25, wave: 'triangle', offset_sec: 0, attack_sec: 0.008, decay_sec: 0.16, gain: g * 0.68, filter_freq: 3800, filter_q: 1.2 },
-          { freq: 659.25, wave: 'triangle', offset_sec: 0.09, attack_sec: 0.008, decay_sec: 0.2, gain: g * 0.72, filter_freq: 4400, filter_q: 1.2 },
-          { freq: 783.99, wave: 'sine', offset_sec: 0.18, attack_sec: 0.008, decay_sec: 0.26, gain: g * 0.78, filter_freq: 5000, filter_q: 1.1 },
-          { freq: 1046.5, wave: 'sine', offset_sec: 0.28, attack_sec: 0.01, decay_sec: 0.48, gain: g * 0.8, filter_freq: 6200, filter_q: 1.1 },
+          { freq: 523.25, wave: 'triangle', offset_sec: 0, attack_sec: 0.006, decay_sec: 0.14, gain: g * 0.68, filter_freq: 4200, filter_q: 1.2 },
+          { freq: 659.25, wave: 'triangle', offset_sec: 0.08, attack_sec: 0.006, decay_sec: 0.16, gain: g * 0.72, filter_freq: 4600, filter_q: 1.2 },
+          { freq: 783.99, wave: 'sine', offset_sec: 0.16, attack_sec: 0.006, decay_sec: 0.24, gain: g * 0.78, filter_freq: 5200, filter_q: 1.2 },
+          { freq: 1046.5, wave: 'sine', offset_sec: 0.25, attack_sec: 0.008, decay_sec: 0.48, gain: g * 0.85, filter_freq: 6200, filter_q: 1.1 },
         ],
         noises: [],
-      };
-    case 'upgrade_t2':
-      return {
-        tones: [
-          { freq: 440, end_freq: 587.33, wave: 'triangle', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.16, gain: g * 0.65, filter_freq: 3600, filter_q: 1.6 },
-          { freq: 659.25, wave: 'sine', offset_sec: 0.12, attack_sec: 0.008, decay_sec: 0.28, gain: g * 0.75, filter_freq: 4600, filter_q: 1.3 },
-          { freq: 880, wave: 'sine', offset_sec: 0.22, attack_sec: 0.008, decay_sec: 0.36, gain: g * 0.7, filter_freq: 5200, filter_q: 1.2 },
-        ],
-        noises: [],
-      };
-    case 'upgrade_t3':
-      return {
-        tones: [
-          { freq: 392, end_freq: 587.33, wave: 'sawtooth', offset_sec: 0, attack_sec: 0.015, decay_sec: 0.2, gain: g * 0.48, filter_freq: 2800, filter_q: 2.0 },
-          { freq: 587.33, end_freq: 880, wave: 'triangle', offset_sec: 0.14, attack_sec: 0.01, decay_sec: 0.22, gain: g * 0.68, filter_freq: 4200, filter_q: 1.6 },
-          { freq: 1046.5, wave: 'sine', offset_sec: 0.28, attack_sec: 0.006, decay_sec: 0.4, gain: g * 0.82, filter_freq: 5800, filter_q: 1.2 },
-          { freq: 1318.5, wave: 'sine', offset_sec: 0.34, attack_sec: 0.006, decay_sec: 0.48, gain: g * 0.72, filter_freq: 6400, filter_q: 1.2 },
-        ],
-        noises: [{ offset_sec: 0.26, duration_sec: 0.14, gain: g * 0.22, center_freq: 4400, q: 1.5 }],
-      };
-    case 'upgrade_t4':
-      return {
-        tones: [
-          { freq: 261.63, end_freq: 523.25, wave: 'sawtooth', offset_sec: 0, attack_sec: 0.02, decay_sec: 0.26, gain: g * 0.45, filter_freq: 2600, filter_q: 2.4 },
-          { freq: 392, end_freq: 783.99, wave: 'triangle', offset_sec: 0.14, attack_sec: 0.02, decay_sec: 0.26, gain: g * 0.58, filter_freq: 3800, filter_q: 2.0 },
-          { freq: 523.25, end_freq: 1046.5, wave: 'triangle', offset_sec: 0.28, attack_sec: 0.015, decay_sec: 0.24, gain: g * 0.7, filter_freq: 4800, filter_q: 1.8 },
-          { freq: 1046.5, wave: 'sine', offset_sec: 0.44, attack_sec: 0.008, decay_sec: 0.62, gain: g * 0.85, filter_freq: 6800, filter_q: 1.2 },
-          { freq: 1318.51, wave: 'sine', offset_sec: 0.46, attack_sec: 0.008, decay_sec: 0.62, gain: g * 0.74, filter_freq: 7000, filter_q: 1.2 },
-          { freq: 1567.98, wave: 'triangle', offset_sec: 0.48, attack_sec: 0.008, decay_sec: 0.68, gain: g * 0.68, filter_freq: 7400, filter_q: 1.2 },
-          { freq: 2093.0, wave: 'sine', offset_sec: 0.54, attack_sec: 0.01, decay_sec: 0.72, gain: g * 0.55, filter_freq: 8200, filter_q: 1.1 },
-        ],
-        noises: [{ offset_sec: 0.42, duration_sec: 0.2, gain: g * 0.28, center_freq: 5200, q: 1.4 }],
-      };
-    case 'upgrade_t5':
-      // Tier 5 Huyền Thoại (S): Deep sub drop + golden brass-synth sweep + radiant 5-note harmonic burst
-      return {
-        tones: [
-          { freq: 110, end_freq: 55, wave: 'sine', offset_sec: 0, attack_sec: 0.015, decay_sec: 0.52, gain: g * 0.72, filter_freq: 520, filter_q: 1.1 },
-          { freq: 293.66, end_freq: 587.33, wave: 'sawtooth', offset_sec: 0.05, attack_sec: 0.02, decay_sec: 0.28, gain: g * 0.48, filter_freq: 3200, filter_q: 2.2 },
-          { freq: 440, end_freq: 880, wave: 'triangle', offset_sec: 0.18, attack_sec: 0.015, decay_sec: 0.28, gain: g * 0.64, filter_freq: 4600, filter_q: 1.8 },
-          { freq: 587.33, end_freq: 1174.66, wave: 'triangle', offset_sec: 0.32, attack_sec: 0.012, decay_sec: 0.26, gain: g * 0.74, filter_freq: 5800, filter_q: 1.6 },
-          { freq: 1174.66, wave: 'sine', offset_sec: 0.48, attack_sec: 0.008, decay_sec: 0.76, gain: g * 0.88, filter_freq: 7600, filter_q: 1.2 },
-          { freq: 1479.98, wave: 'triangle', offset_sec: 0.5, attack_sec: 0.008, decay_sec: 0.76, gain: g * 0.76, filter_freq: 8000, filter_q: 1.1 },
-          { freq: 1760.0, wave: 'sine', offset_sec: 0.52, attack_sec: 0.008, decay_sec: 0.82, gain: g * 0.72, filter_freq: 8600, filter_q: 1.1 },
-          { freq: 2349.32, wave: 'sine', offset_sec: 0.58, attack_sec: 0.01, decay_sec: 0.88, gain: g * 0.58, filter_freq: 9800, filter_q: 1.0 },
-        ],
-        noises: [
-          { offset_sec: 0.04, duration_sec: 0.36, gain: g * 0.2, center_freq: 3600, q: 1.8 },
-          { offset_sec: 0.46, duration_sec: 0.28, gain: g * 0.32, center_freq: 6200, q: 1.3 },
-        ],
-      };
-    case 'upgrade_t6':
-      // Tier 6 Thần Thoại (SS): Dual-octave mythic choir shimmer + crystalline thunder impact
-      return {
-        tones: [
-          { freq: 130.81, end_freq: 48.99, wave: 'sine', offset_sec: 0, attack_sec: 0.012, decay_sec: 0.64, gain: g * 0.78, filter_freq: 480, filter_q: 1.0 },
-          { freq: 329.63, end_freq: 659.25, wave: 'sawtooth', offset_sec: 0.06, attack_sec: 0.02, decay_sec: 0.3, gain: g * 0.46, filter_freq: 3600, filter_q: 2.3 },
-          { freq: 493.88, end_freq: 987.77, wave: 'triangle', offset_sec: 0.18, attack_sec: 0.016, decay_sec: 0.3, gain: g * 0.64, filter_freq: 5000, filter_q: 1.8 },
-          { freq: 659.25, end_freq: 1318.51, wave: 'triangle', offset_sec: 0.32, attack_sec: 0.014, decay_sec: 0.28, gain: g * 0.76, filter_freq: 6200, filter_q: 1.5 },
-          { freq: 1318.51, wave: 'sine', offset_sec: 0.48, attack_sec: 0.008, decay_sec: 0.88, gain: g * 0.9, filter_freq: 8200, filter_q: 1.1 },
-          { freq: 1661.22, wave: 'triangle', offset_sec: 0.5, attack_sec: 0.008, decay_sec: 0.88, gain: g * 0.76, filter_freq: 8600, filter_q: 1.1 },
-          { freq: 1975.53, wave: 'sine', offset_sec: 0.52, attack_sec: 0.008, decay_sec: 0.92, gain: g * 0.74, filter_freq: 9200, filter_q: 1.0 },
-          { freq: 2637.02, wave: 'sine', offset_sec: 0.58, attack_sec: 0.012, decay_sec: 0.96, gain: g * 0.6, filter_freq: 10800, filter_q: 1.0 },
-          { freq: 3135.96, wave: 'sine', offset_sec: 0.66, attack_sec: 0.012, decay_sec: 0.9, gain: g * 0.45, filter_freq: 12000, filter_q: 1.0 },
-        ],
-        noises: [
-          { offset_sec: 0.05, duration_sec: 0.42, gain: g * 0.24, center_freq: 4200, q: 1.6 },
-          { offset_sec: 0.47, duration_sec: 0.36, gain: g * 0.36, center_freq: 7000, q: 1.2 },
-        ],
-      };
-    case 'upgrade_t7':
-      // Tier 7 Siêu Việt (SSS): Grand cinematic celestial symphony with sub shockwave + diamond cascade
-      return {
-        tones: [
-          { freq: 146.83, end_freq: 43.65, wave: 'sine', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.85, gain: g * 0.84, filter_freq: 460, filter_q: 1.0 },
-          { freq: 261.63, end_freq: 523.25, wave: 'sawtooth', offset_sec: 0.04, attack_sec: 0.025, decay_sec: 0.36, gain: g * 0.48, filter_freq: 3600, filter_q: 2.4 },
-          { freq: 392.0, end_freq: 783.99, wave: 'triangle', offset_sec: 0.16, attack_sec: 0.02, decay_sec: 0.34, gain: g * 0.62, filter_freq: 4800, filter_q: 1.9 },
-          { freq: 523.25, end_freq: 1046.5, wave: 'triangle', offset_sec: 0.28, attack_sec: 0.018, decay_sec: 0.34, gain: g * 0.74, filter_freq: 6200, filter_q: 1.6 },
-          { freq: 783.99, end_freq: 1567.98, wave: 'sine', offset_sec: 0.4, attack_sec: 0.012, decay_sec: 0.32, gain: g * 0.78, filter_freq: 7400, filter_q: 1.4 },
-          // Grand SSS chord detonation (C6 + E6 + G6 + B6 + D7 + C7)
-          { freq: 1046.5, wave: 'sine', offset_sec: 0.54, attack_sec: 0.008, decay_sec: 1.15, gain: g * 0.92, filter_freq: 8600, filter_q: 1.0 },
-          { freq: 1318.51, wave: 'triangle', offset_sec: 0.56, attack_sec: 0.008, decay_sec: 1.1, gain: g * 0.78, filter_freq: 9200, filter_q: 1.0 },
-          { freq: 1567.98, wave: 'sine', offset_sec: 0.58, attack_sec: 0.008, decay_sec: 1.15, gain: g * 0.76, filter_freq: 9800, filter_q: 1.0 },
-          { freq: 1975.53, wave: 'sine', offset_sec: 0.62, attack_sec: 0.01, decay_sec: 1.1, gain: g * 0.68, filter_freq: 10800, filter_q: 1.0 },
-          { freq: 2349.32, wave: 'sine', offset_sec: 0.68, attack_sec: 0.012, decay_sec: 1.05, gain: g * 0.58, filter_freq: 11800, filter_q: 1.0 },
-          { freq: 3135.96, wave: 'sine', offset_sec: 0.76, attack_sec: 0.015, decay_sec: 0.95, gain: g * 0.46, filter_freq: 13000, filter_q: 1.0 },
-        ],
-        noises: [
-          { offset_sec: 0.04, duration_sec: 0.48, gain: g * 0.24, center_freq: 4600, q: 1.5 },
-          { offset_sec: 0.52, duration_sec: 0.45, gain: g * 0.4, center_freq: 7600, q: 1.1 },
-        ],
       };
     case 'chest_shake':
       return {
@@ -625,7 +936,6 @@ function compileFallbackSfx(
           { freq: 783.99, wave: 'sine', offset_sec: 0.09, attack_sec: 0.006, decay_sec: 0.42, gain: g * 0.76, filter_freq: 6200, filter_q: 1.2 },
           { freq: 1046.5, wave: 'sine', offset_sec: 0.16, attack_sec: 0.008, decay_sec: 0.68, gain: g * 0.86, filter_freq: 7600, filter_q: 1.1 },
           { freq: 1567.98, wave: 'sine', offset_sec: 0.22, attack_sec: 0.008, decay_sec: 0.74, gain: g * 0.72, filter_freq: 8800, filter_q: 1.0 },
-          { freq: 2093.0, wave: 'sine', offset_sec: 0.3, attack_sec: 0.01, decay_sec: 0.78, gain: g * 0.58, filter_freq: 10200, filter_q: 1.0 },
         ],
         noises: [{ offset_sec: 0.04, duration_sec: 0.34, gain: g * 0.3, center_freq: 6400, q: 1.2 }],
       };
@@ -647,48 +957,11 @@ function compileFallbackSfx(
         ],
         noises: [{ offset_sec: 0, duration_sec: 0.14, gain: g * 0.36, center_freq: 1400, q: 1.2 }],
       };
-    case 'exam_5min_warning':
-      return {
-        tones: [
-          { freq: 587.33, wave: 'sine', offset_sec: 0, attack_sec: 0.01, decay_sec: 0.22, gain: g * 0.75, filter_freq: 3200, filter_q: 1.2 },
-          { freq: 587.33, wave: 'sine', offset_sec: 0.28, attack_sec: 0.01, decay_sec: 0.26, gain: g * 0.8, filter_freq: 3200, filter_q: 1.2 },
-        ],
-        noises: [],
-      };
-    case 'high_score_top1':
-    case 'achievement_unlock':
-      return {
-        tones: [
-          { freq: 523.25, wave: 'triangle', offset_sec: 0, attack_sec: 0.006, decay_sec: 0.14, gain: g * 0.68, filter_freq: 4200, filter_q: 1.2 },
-          { freq: 659.25, wave: 'triangle', offset_sec: 0.08, attack_sec: 0.006, decay_sec: 0.16, gain: g * 0.72, filter_freq: 4600, filter_q: 1.2 },
-          { freq: 783.99, wave: 'sine', offset_sec: 0.16, attack_sec: 0.006, decay_sec: 0.24, gain: g * 0.78, filter_freq: 5200, filter_q: 1.2 },
-          { freq: 1046.5, wave: 'sine', offset_sec: 0.25, attack_sec: 0.008, decay_sec: 0.48, gain: g * 0.85, filter_freq: 6200, filter_q: 1.1 },
-        ],
-        noises: [],
-      };
-    case 'pomodoro_start':
-      return {
-        tones: [
-          { freq: 440, wave: 'sine', offset_sec: 0, attack_sec: 0.015, decay_sec: 0.24, gain: g * 0.6, filter_freq: 2800, filter_q: 1.0 },
-          { freq: 659.25, wave: 'sine', offset_sec: 0.14, attack_sec: 0.015, decay_sec: 0.38, gain: g * 0.65, filter_freq: 3400, filter_q: 1.0 },
-        ],
-        noises: [],
-      };
-    case 'pomodoro_end':
-      return {
-        tones: [
-          { freq: 659.25, wave: 'sine', offset_sec: 0, attack_sec: 0.012, decay_sec: 0.28, gain: g * 0.72, filter_freq: 3600, filter_q: 1.0 },
-          { freq: 783.99, wave: 'sine', offset_sec: 0.16, attack_sec: 0.012, decay_sec: 0.32, gain: g * 0.75, filter_freq: 4000, filter_q: 1.0 },
-          { freq: 1046.5, wave: 'sine', offset_sec: 0.34, attack_sec: 0.015, decay_sec: 0.55, gain: g * 0.78, filter_freq: 4800, filter_q: 1.0 },
-        ],
-        noises: [],
-      };
     case 'coin':
     case 'unlock':
     case 'gift':
     case 'quest':
     case 'success':
-    case 'correct':
     case 'complete':
       return {
         tones: [
@@ -791,16 +1064,29 @@ const NATIVE_PRO_SFX_EVENTS: ReadonlySet<string> = new Set([
   'tab_switch',
   'purchase',
   'equip',
+  'equip_whoosh',
   'unlock_epic',
   'unlock_s_ss_sss',
+  'correct',
+  'wrong',
   'answer_correct',
   'answer_wrong',
+  'card_pickup',
+  'magnet_snap',
+  'milestone_fanfare',
   'exam_complete',
   'message_received',
   'level_up',
   'gift_open',
   'purchase_mlc',
   'purchase_mld',
+  'upgrade_tier_1',
+  'upgrade_tier_2',
+  'upgrade_tier_3',
+  'upgrade_tier_4',
+  'upgrade_tier_5',
+  'upgrade_tier_6',
+  'upgrade_tier_7',
   'upgrade_t2',
   'upgrade_t3',
   'upgrade_t4',
@@ -808,40 +1094,80 @@ const NATIVE_PRO_SFX_EVENTS: ReadonlySet<string> = new Set([
   'upgrade_t6',
   'upgrade_t7',
   'chest_shake',
+  'chest_drumroll',
   'chest_unlock',
   'chest_reveal',
+  'chest_rare',
+  'chest_epic',
+  'chest_legendary',
+  'chest_mythic',
+  'chest_supreme',
   'gacha_summon',
   'boss_hit',
   'answer_select',
   'exam_5min_warning',
+  'exam_warn_5m',
+  'exam_warn_1m',
   'exam_submit',
   'high_score_top1',
   'achievement_unlock',
   'pomodoro_start',
   'pomodoro_end',
+  'focus_start',
+  'focus_end',
+  'lockdown_violation',
 ]);
+
+/**
+ * Plays a discipline/focus/exam alert routed through the dedicated `alerts` channel
+ * (`masterVolume * alertsVolume`, respecting `mutedAll`).
+ */
+export function playAlertSfx(
+  event: AlertSfxEventName,
+  opts?: { volume?: number },
+): void {
+  if (mixerSettings.mutedAll) return;
+  const channelGain = getEffectiveChannelGain('alerts');
+  const effectiveVolume = Math.max(
+    0,
+    Math.min(1, (opts?.volume !== undefined ? opts.volume : 1) * channelGain),
+  );
+  if (effectiveVolume <= 0.002) return;
+  const ctx = getOrCreateContext();
+  if (!ctx) return;
+  try {
+    const compiled = compileSfxRecipe(event, activePackId, effectiveVolume);
+    scheduleCompiledSfx(ctx, compiled);
+  } catch {
+    // Ignore restricted headless audio errors
+  }
+}
 
 export function playSfx(
   event: SfxEventName,
   opts?: { packId?: string; volume?: number },
 ): void {
-  if (masterMuted) return;
+  if (ALERT_EVENT_SET.has(event)) {
+    playAlertSfx(event as AlertSfxEventName, { volume: opts?.volume });
+    return;
+  }
+
+  if (mixerSettings.mutedAll || legacySfxMuted) return;
   if (event === 'hover') {
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (nowMs - lastHoverTs < 55) return;
     lastHoverTs = nowMs;
   }
-  const effectiveVolume = Math.max(
-    0,
-    Math.min(1, (opts?.volume !== undefined ? opts.volume : 1) * masterVolume),
-  );
+
+  const channelGain = getEffectiveChannelGain('sfx');
+  const baseGain = opts?.volume !== undefined ? opts.volume * mixerSettings.masterVolume : channelGain;
+  const effectiveVolume = Math.max(0, Math.min(1, baseGain));
   if (effectiveVolume <= 0.002) return;
   const ctx = getOrCreateContext();
   if (!ctx) return;
 
   const targetPack = opts?.packId ?? activePackId;
 
-  // 1. For v6 Pro SFX events, always use our rich multi-voice harmonic synthesizer
   if (!NATIVE_PRO_SFX_EVENTS.has(event) && isWasmMainReady()) {
     try {
       const wasm = getWasmSync() as unknown as Record<string, ((...a: unknown[]) => unknown) | undefined>;
@@ -853,18 +1179,22 @@ export function playSfx(
           return;
         }
       }
-      const legacyRaw = getWasmSync().audio_compile_sfx_event_json(targetPack, event, effectiveVolume);
+      const legacyRaw = getWasmSync().audio_compile_sfx_event_json(
+        targetPack,
+        event,
+        effectiveVolume,
+      );
       if (legacyRaw && legacyRaw.length > 2) {
         scheduleCompiledSfx(ctx, JSON.parse(legacyRaw) as CompiledSfxEvent);
         return;
       }
     } catch {
-      // fall through smoothly to clean WebAudio procedural synthesis
+      // fall through smoothly to procedural WebAudio synthesis
     }
   }
 
   try {
-    const compiled = compileFallbackSfx(targetPack, event, effectiveVolume);
+    const compiled = compileSfxRecipe(event, targetPack, effectiveVolume);
     scheduleCompiledSfx(ctx, compiled);
   } catch {
     // Ignore restricted headless audio errors
@@ -873,37 +1203,39 @@ export function playSfx(
 
 export function previewSoundPack(packId: string, volume = 0.9): void {
   const sfx8 = SFX_PACKS_CATALOG_8.find((p) => p.id === packId);
-  if (sfx8) {
-    const prevMuted = masterMuted;
-    masterMuted = false;
-    try {
+  const prevMuted = legacySfxMuted;
+  const prevAllMuted = mixerSettings.mutedAll;
+  legacySfxMuted = false;
+  mixerSettings = { ...mixerSettings, mutedAll: false };
+  try {
+    if (sfx8) {
       playSfx('answer_select', { packId, volume });
       if (typeof window !== 'undefined') {
         window.setTimeout(() => {
-          if (!prevMuted) playSfx('purchase', { packId, volume: volume * 0.9 });
+          if (!prevMuted && !prevAllMuted) playSfx('purchase', { packId, volume: volume * 0.9 });
         }, 160);
       }
-    } finally {
-      masterMuted = prevMuted;
+      return;
     }
-    return;
-  }
-  if (typeof window !== 'undefined' && packId && !getSoundPackById(packId) && isPhase2ItemId(packId)) {
-    const recipe = buildPhase2SoundRecipe(packId);
-    previewCustomSynthVoice(recipe.wave, recipe.baseFreq, volume);
-    return;
-  }
-  const prevMuted = masterMuted;
-  masterMuted = false;
-  try {
+    if (
+      typeof window !== 'undefined' &&
+      packId &&
+      !getSoundPackById(packId) &&
+      isPhase2ItemId(packId)
+    ) {
+      const recipe = buildPhase2SoundRecipe(packId);
+      previewCustomSynthVoice(recipe.wave, recipe.baseFreq, volume);
+      return;
+    }
     playSound('click', packId, volume);
     if (typeof window !== 'undefined') {
       window.setTimeout(() => {
-        if (!prevMuted) playSound('coin', packId, volume * 0.9);
+        if (!prevMuted && !prevAllMuted) playSound('coin', packId, volume * 0.9);
       }, 150);
     }
   } finally {
-    masterMuted = prevMuted;
+    legacySfxMuted = prevMuted;
+    mixerSettings = { ...mixerSettings, mutedAll: prevAllMuted };
   }
 }
 
@@ -914,7 +1246,7 @@ export function previewCustomSynthVoice(
 ): void {
   const ctx = getOrCreateContext();
   if (!ctx) return;
-  const vol = Math.max(0.05, Math.min(0.65, volumeOverride ?? masterVolume));
+  const vol = Math.max(0.05, Math.min(0.65, volumeOverride ?? getEffectiveChannelGain('sfx')));
   const tones: CompiledSfxTone[] = [1, 1.25, 1.5, 2].map((ratio, idx) => ({
     freq: Math.max(120, Math.min(1800, baseFreq * ratio)),
     wave,
@@ -927,3 +1259,46 @@ export function previewCustomSynthVoice(
   }));
   scheduleCompiledSfx(ctx, { tones, noises: [] });
 }
+
+/**
+ * Class facade for the v8.0 4-Channel Procedural AudioFXEngine.
+ */
+export class AudioFXEngine {
+  public getSettings(): AudioMixerSettings {
+    return getAudioMixerSettings();
+  }
+
+  public setSettings(patch: Partial<AudioMixerSettings>): AudioMixerSettings {
+    return setAudioMixerSettings(patch);
+  }
+
+  public setChannelVolume(channel: AudioChannelId, volume: number): AudioMixerSettings {
+    return setChannelVolume(channel, volume);
+  }
+
+  public setMutedAll(muted: boolean): AudioMixerSettings {
+    return setAllAudioMuted(muted);
+  }
+
+  public getEffectiveGain(channel: Exclude<AudioChannelId, 'master'>): number {
+    return getEffectiveChannelGain(channel);
+  }
+
+  public subscribe(cb: (settings: AudioMixerSettings) => void): () => void {
+    return subscribeAudioMixer(cb);
+  }
+
+  public playSfx(event: SfxEventName, opts?: { packId?: string; volume?: number }): void {
+    playSfx(event, opts);
+  }
+
+  public playAlert(event: AlertSfxEventName, opts?: { volume?: number }): void {
+    playAlertSfx(event, opts);
+  }
+
+  public compileRecipe(event: SfxEventName, packId?: string, vol = 0.7): CompiledSfxEvent {
+    return compileSfxRecipe(event, packId, vol);
+  }
+}
+
+export const audioFXEngine = new AudioFXEngine();

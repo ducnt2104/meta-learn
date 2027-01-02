@@ -1,3 +1,5 @@
+#![allow(clippy::field_reassign_with_default)]
+
 //! 2D/3D Cinematic VFX Particle Burst Engine (`vfx_burst.rs`).
 //!
 //! Powers fullscreen cinematic animations with 3D perspective projection (`focal / (focal + z)`):

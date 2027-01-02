@@ -978,6 +978,7 @@ pub fn outbox_reconcile_batch_json_impl(
         }
     }
 
+    #[allow(clippy::type_complexity)]
     let mut error_map: HashMap<String, (String, Option<String>, Option<String>, Option<String>)> =
         HashMap::new();
     let mut error_notifications: Vec<Value> = Vec::new();

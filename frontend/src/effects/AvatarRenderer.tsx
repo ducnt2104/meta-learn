@@ -14,6 +14,7 @@ import {
 } from '@/catalog/curatedV8Catalog';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { getWasmSync, isWasmMainReady } from '@/lib/wasmRuntime';
+import { resolveTierVisualSpec } from './tierEvolutionEngine';
 import './effects.css';
 
 interface OptionalEconomySnapshot {
@@ -108,12 +109,13 @@ const CuratedFrameSvg: React.FC<{
   size: number;
   uid: string;
 }> = ({ frame, tier, size, uid }) => {
+  const tierSpec = resolveTierVisualSpec(frame.id, tier);
   const [c0, c1, c2] = frame.colors;
   const accent = frame.accent;
   const gMain = `v8fg_${uid}`;
   const gMetal = `v8fm_${uid}`;
   const gPrism = `v8fp_${uid}`;
-  const strokeBase = tier >= 4 ? 3.2 : tier >= 2 ? 2.8 : 2.3;
+  const strokeBase = 1.9 + tierSpec.borderWidthPx * 0.7;
 
   const renderBaseGeometry = () => {
     switch (frame.geometry) {
@@ -558,10 +560,22 @@ const CuratedFrameSvg: React.FC<{
       width="100%"
       height="100%"
       aria-hidden="true"
-      className="ml-v8-frame-svg absolute -inset-[14%] h-[128%] w-[128%]"
+      className={`ml-v8-frame-svg absolute -inset-[14%] h-[128%] w-[128%] ${
+        tierSpec.hasBreathingAura ? 'ml-v8-breathe' : ''
+      }`}
       data-frame-geometry={frame.geometry}
-      data-frame-tier={tier}
-      data-tier-craft={getTierCraftTag(tier)}
+      data-frame-tier={tierSpec.tier}
+      data-tier-badge={tierSpec.badgeText}
+      data-tier-craft={getTierCraftTag(tierSpec.tier)}
+      style={
+        tierSpec.glowRadiusPx > 0
+          ? {
+              filter: `drop-shadow(0 0 ${Math.round(tierSpec.glowRadiusPx * 0.42)}px ${
+                tierSpec.hasHolographicPrism ? '#38BDF8' : accent
+              })`,
+            }
+          : undefined
+      }
     >
       <defs>
         <linearGradient id={gMain} x1="0%" y1="0%" x2="100%" y2="100%">

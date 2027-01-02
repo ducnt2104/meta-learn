@@ -16,19 +16,25 @@ import {
   Keyboard,
   LayoutGrid,
   Lightbulb,
+  Monitor,
   PlayCircle,
   Search,
+  Smartphone,
   Sparkles,
   X,
 } from 'lucide-react';
 import {
   HANDBOOK_CHAPTERS,
   TOTAL_HANDBOOK_CHAPTERS,
+  adaptHandbookChapterForDevice,
+  adaptHandbookTopicForDevice,
+  detectHandbookDeviceMode,
   fuzzySearchHandbook,
   getHandbookChapterById,
   type HandbookChapter,
   type HandbookChapterIcon,
   type HandbookChapterId,
+  type HandbookDeviceMode,
 } from '@/handbook/handbookData';
 import { launchSpotlightSteps, type SpotlightStep } from '@/components/SpotlightEngine';
 import { launchOnboardingTour } from '@/components/OnboardingTour';
@@ -99,6 +105,7 @@ export function HandbookCornerWidget({ hideFloatingTrigger = false }: HandbookCo
 
   const [open, setOpen] = useState(false);
   const [tucked, setTucked] = useState<boolean>(() => readTuckedState());
+  const [deviceMode, setDeviceMode] = useState<HandbookDeviceMode>(() => detectHandbookDeviceMode());
   const [activeChapterId, setActiveChapterId] = useState<HandbookChapterId>('bat-dau-nhanh');
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
@@ -196,15 +203,23 @@ export function HandbookCornerWidget({ hideFloatingTrigger = false }: HandbookCo
   }, [open, activeChapterId]);
 
   const activeChapter: HandbookChapter = useMemo(() => {
-    return getHandbookChapterById(activeChapterId) || HANDBOOK_CHAPTERS[0];
-  }, [activeChapterId]);
+    const raw = getHandbookChapterById(activeChapterId) || HANDBOOK_CHAPTERS[0];
+    return adaptHandbookChapterForDevice(raw, deviceMode);
+  }, [activeChapterId, deviceMode]);
 
   const activeChapterIdx = useMemo(
     () => HANDBOOK_CHAPTERS.findIndex((c) => c.id === activeChapter.id),
     [activeChapter.id]
   );
 
-  const searchMatches = useMemo(() => fuzzySearchHandbook(searchQuery), [searchQuery]);
+  const searchMatches = useMemo(() => {
+    const raw = fuzzySearchHandbook(searchQuery);
+    if (deviceMode !== 'mobile') return raw;
+    return raw.map((m) => ({
+      ...m,
+      topic: adaptHandbookTopicForDevice(m.topic, 'mobile'),
+    }));
+  }, [searchQuery, deviceMode]);
   const isSearching = searchQuery.trim().length > 0;
 
   const completedChapterIds = useMemo(
@@ -320,19 +335,20 @@ export function HandbookCornerWidget({ hideFloatingTrigger = false }: HandbookCo
 
   // Launch 1 cohesive end-to-end Full Spotlight Tour covering the entire active chapter
   const handleLaunchChapterSpotlight = (chapter: HandbookChapter) => {
-    const steps: SpotlightStep[] = chapter.topics
+    const adapted = adaptHandbookChapterForDevice(chapter, deviceMode);
+    const steps: SpotlightStep[] = adapted.topics
       .filter((t) => Boolean(t.spotlight))
       .map((t) => {
         const sp = t.spotlight!;
         return {
-          id: `handbook-${chapter.id}-${t.id}`,
+          id: `handbook-${adapted.id}-${t.id}`,
           tourId: sp.tourId,
           route: sp.route,
           title: sp.title || t.title,
           description: sp.description,
           tip: sp.tip || t.tip,
           interactive: sp.interactive ?? false,
-          badge: `Chương ${chapter.order} • ${chapter.shortTitle}`,
+          badge: `Chương ${adapted.order} • ${adapted.shortTitle}`,
         };
       });
 
@@ -342,14 +358,14 @@ export function HandbookCornerWidget({ hideFloatingTrigger = false }: HandbookCo
       navigate(steps[0].route);
     }
     window.setTimeout(() => {
-      launchSpotlightSteps(steps);
+      launchSpotlightSteps(steps, deviceMode);
     }, 120);
   };
 
   const handleReplayOnboarding = () => {
     setOpen(false);
     window.setTimeout(() => {
-      launchOnboardingTour();
+      launchOnboardingTour(undefined, deviceMode);
     }, 120);
   };
 
@@ -494,7 +510,7 @@ export function HandbookCornerWidget({ hideFloatingTrigger = false }: HandbookCo
                       autoFocus
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Tìm trong Sổ tay (ví dụ: phòng thi, Coin, Ctrl K)..."
+                      placeholder="Tìm trong Sổ tay (ví dụ: phòng thi, Coin, ngoại tuyến)..."
                       className="input min-h-[36px] py-1.5 pl-8 pr-8 text-xs"
                       aria-label="Tìm kiếm trong Sổ tay Hướng dẫn"
                     />
@@ -510,6 +526,43 @@ export function HandbookCornerWidget({ hideFloatingTrigger = false }: HandbookCo
                     )}
                   </div>
                 )}
+
+                {/* Mobile 2-Device Toggle Pill */}
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-ink-muted">Hướng dẫn cho:</span>
+                  <div
+                    className="inline-flex rounded-lg border border-line bg-surface-muted/60 p-0.5 text-[11px]"
+                    role="group"
+                    aria-label="Chọn thiết bị hướng dẫn"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setDeviceMode('mobile')}
+                      aria-pressed={deviceMode === 'mobile'}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                        deviceMode === 'mobile'
+                          ? 'bg-accent-600 text-white'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      <Smartphone className="h-3 w-3" />
+                      <span>Điện thoại</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeviceMode('desktop')}
+                      aria-pressed={deviceMode === 'desktop'}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                        deviceMode === 'desktop'
+                          ? 'bg-accent-600 text-white'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      <Monitor className="h-3 w-3" />
+                      <span>Máy tính</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* DESKTOP HEADER (>=768px) */}
@@ -530,6 +583,38 @@ export function HandbookCornerWidget({ hideFloatingTrigger = false }: HandbookCo
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
+                    <div
+                      className="inline-flex rounded-xl border border-line bg-surface p-0.5 text-xs"
+                      role="group"
+                      aria-label="Chọn thiết bị hướng dẫn"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setDeviceMode('mobile')}
+                        aria-pressed={deviceMode === 'mobile'}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition-colors ${
+                          deviceMode === 'mobile'
+                            ? 'bg-accent-600 text-white'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        <Smartphone className="h-3.5 w-3.5" />
+                        <span>Điện thoại</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeviceMode('desktop')}
+                        aria-pressed={deviceMode === 'desktop'}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition-colors ${
+                          deviceMode === 'desktop'
+                            ? 'bg-accent-600 text-white'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        <Monitor className="h-3.5 w-3.5" />
+                        <span>Máy tính</span>
+                      </button>
+                    </div>
                     <button
                       type="button"
                       onClick={handleReplayOnboarding}

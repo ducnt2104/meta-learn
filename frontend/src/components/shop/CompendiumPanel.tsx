@@ -241,7 +241,7 @@ export const CompendiumPanel: React.FC = () => {
               Tiến độ Sưu tầm: {ownedCount} / {allItems.length} vật phẩm ({collectionPct}%)
             </h2>
             <p className="text-xs text-slate-300">
-              Khám phá mọi vật phẩm từ Cửa hàng, Bộ Chủ Đề, Triệu hồi, Rương, Study Pass, Sự kiện và Phù hiệu Giáo viên.
+              Khám phá mọi vật phẩm từ Cửa hàng, Bộ Chủ Đề, Triệu hồi, Rương, Thẻ Học Tập Tháng, Sự kiện và Phù hiệu Giáo viên.
             </p>
           </div>
           <div className="rounded-2xl border border-white/15 bg-white/10 px-4 py-2.5 text-right">

@@ -688,7 +688,7 @@ fn slice_chars(s: &str, max_chars: usize) -> String {
 
 pub fn wrap_lines(text: &str, max_chars: usize) -> Vec<String> {
     let max_c = max_chars.max(4);
-    let words: Vec<&str> = text.trim().split_whitespace().collect();
+    let words: Vec<&str> = text.split_whitespace().collect();
     if words.is_empty() {
         return vec![slice_chars(text, max_c)];
     }

@@ -27,7 +27,7 @@ const RARITY_CHOICES: Array<{ id: 'all' | Rarity; label: string }> = [
   { id: 'legendary', label: 'S · Huyền thoại' },
   { id: 'mythic', label: 'SS · Thần thoại' },
   { id: 'supreme', label: 'SSS · Chí tôn' },
-  { id: 'limited', label: 'Hữu hạn · LIMITED' },
+  { id: 'limited', label: 'Hữu hạn · Độc bản' },
 ];
 
 const OWNERSHIP_CHOICES: Array<{ id: ShopOwnershipFilter; label: string }> = [

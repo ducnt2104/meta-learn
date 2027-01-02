@@ -448,9 +448,9 @@ export const ChestRevealModal: React.FC<ChestRevealProps> = ({
                     </span>
 
                     <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-white/15 bg-white/5">
-                      {reward.mld && reward.mld > 0 && !reward.item_id ? (
+                      {Number(reward.mld) > 0 && !reward.item_id ? (
                         <Gem className="h-6 w-6 text-sky-400" />
-                      ) : reward.mlc && reward.mlc > 0 && !reward.item_id ? (
+                      ) : Number(reward.mlc) > 0 && !reward.item_id ? (
                         <Coins className="h-6 w-6 text-amber-400" />
                       ) : (
                         <Sparkles className="h-6 w-6 text-amber-300" />
@@ -462,21 +462,21 @@ export const ChestRevealModal: React.FC<ChestRevealProps> = ({
                         {reward.name}
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-semibold">
-                        {reward.quantity && reward.quantity > 1 && (
+                        {Number(reward.quantity) > 1 ? (
                           <span className="rounded bg-white/10 px-1.5 py-0.5 text-white">
                             x{reward.quantity}
                           </span>
-                        )}
-                        {reward.mlc && reward.mlc > 0 && (
+                        ) : null}
+                        {Number(reward.mlc) > 0 ? (
                           <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-200">
-                            +{formatNumber(reward.mlc)} MLC
+                            +{formatNumber(Number(reward.mlc))} MLC
                           </span>
-                        )}
-                        {reward.mld && reward.mld > 0 && (
+                        ) : null}
+                        {Number(reward.mld) > 0 ? (
                           <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-sky-200">
-                            +{formatNumber(reward.mld)} MLD
+                            +{formatNumber(Number(reward.mld))} MLD
                           </span>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </div>

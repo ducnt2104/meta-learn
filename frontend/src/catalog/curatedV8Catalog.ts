@@ -1,4 +1,12 @@
 import type { Rarity } from './types';
+import {
+  V8_ANIMATED_THEMES_CATALOG,
+  V8_BACKGROUNDS_CATALOG,
+  V8_CLICK_EFFECTS_CATALOG,
+  V8_CURSOR_TRAILS_CATALOG,
+  V8_TASK_EFFECTS_CATALOG,
+  V8_UI_EFFECTS_CATALOG,
+} from './v8VisualCatalog';
 
 // =========================================================================
 // MetaLearn AI v8.0 — Curated High-Craft Shop Catalog & Legacy Migration Map
@@ -1119,48 +1127,18 @@ export const CURATED_STICKER_KEEP_IDS: ReadonlySet<string> = new Set([
 ]);
 
 export const CURATED_FX_KEEP_IDS: ReadonlySet<string> = new Set([
-  // 6 curated UI effects
-  'ui_tinh_gon_mac_dinh',
-  'ui_kinh_suong_mai',
-  'ui_vien_muc_co_dien',
-  'ui_cuc_quang_the',
-  'ui_la_vang_hoang_gia',
-  'ui_prism_bach_kim',
-  // 6 curated backgrounds
-  'bg_luoi_suong_mai',
-  'bg_dom_dom_cat_tien',
-  'bg_song_bien_em',
-  'bg_cuc_quang_bac_au',
-  'bg_hoa_anh_dao_kyoto',
-  'bg_thien_ha_xoay',
-  // 6 curated animated themes
-  'anim_theme_sao_dem_tinh_lang',
-  'anim_theme_cuc_quang_song',
-  'anim_theme_hoa_anh_dao_bay',
-  'anim_theme_cyber_matrix',
-  'anim_theme_tinh_van_xoay',
-  'anim_theme_luong_tu_da_chieu',
-  // 6 curated cursor trails
-  'trail_bui_sao_xanh',
-  'trail_dai_lua_lam',
-  'trail_canh_dao_nhe',
-  'trail_sao_choi_vang',
-  'trail_dai_lua_cuc_quang',
-  'trail_lang_kinh_kim_cuong',
-  // 6 curated click effects
-  'click_vong_song_xanh',
-  'click_radar_nhe',
-  'click_canh_hoa_dao',
-  'click_pha_le_thach_anh',
-  'click_vong_cuc_quang',
-  'click_nova_hoang_kim',
-  // 6 curated task effects
-  'task_phao_giay_vui',
-  'task_sao_bung_no',
-  'task_song_xung_xanh',
-  'task_mua_xu_hoang_kim',
-  'task_phap_tran_thien_van',
-  'task_sieu_tan_tinh_hoang_kim',
+  // 25 curated v8 animated backgrounds (matching Track 1 Rust Backend IDs)
+  ...V8_BACKGROUNDS_CATALOG.map((i) => i.id),
+  // 24+ curated v8 animated themes
+  ...V8_ANIMATED_THEMES_CATALOG.map((i) => i.id),
+  // 24+ curated v8 UI effects
+  ...V8_UI_EFFECTS_CATALOG.map((i) => i.id),
+  // 24+ curated v8 cursor trails
+  ...V8_CURSOR_TRAILS_CATALOG.map((i) => i.id),
+  // 24+ curated v8 click effects
+  ...V8_CLICK_EFFECTS_CATALOG.map((i) => i.id),
+  // 24+ curated v8 task completion effects
+  ...V8_TASK_EFFECTS_CATALOG.map((i) => i.id),
 ]);
 
 // =========================================================================
@@ -1681,12 +1659,14 @@ export function isCuratedStorefrontItem(id: string, category: string): boolean {
     return CURATED_FX_KEEP_IDS.has(normId);
   }
 
-  // Keep functional utilities, evolution stones, exam room items, curated audio & canonical themes
+  // Keep functional utilities, evolution stones, exam room items, curated audio & canonical + v6/v8 shop themes
+  if (category === 'themes') {
+    return !normId.includes('_p2_') && !normId.startsWith('v7_');
+  }
   if (
     category === 'bgm_packs' ||
     category === 'sound_packs' ||
     category === 'voice_packs' ||
-    category === 'themes' ||
     category === 'exam_theme' ||
     category === 'answer_effect' ||
     category === 'transition_effect' ||
@@ -1697,7 +1677,7 @@ export function isCuratedStorefrontItem(id: string, category: string): boolean {
     category === 'vip_privileges' ||
     category === 'mld_perks'
   ) {
-    // Exclude synthetic Phase-2 / v7 clones in audio & themes
+    // Exclude synthetic Phase-2 / v7 clones in audio & exam items
     return !normId.includes('_p2_') && !normId.startsWith('v7_') && !normId.startsWith('v6_');
   }
 
@@ -1706,31 +1686,31 @@ export function isCuratedStorefrontItem(id: string, category: string): boolean {
 
 export const TIER_VISUAL_UNLOCKS_VI: Readonly<Record<number, { title: string; summary: string }>> = {
   1: {
-    title: 'Bậc 1 · Kiến Trúc Tinh Gọn',
-    summary: 'Đường nét hình học nguyên bản, chất liệu sắc nét không nhiễu mắt.',
+    title: 'Bậc 1 • Cơ bản',
+    summary: 'Bảng màu nguyên bản, chuyển động êm dịu không viền phát sáng.',
   },
   2: {
-    title: 'Bậc 2 · Ánh Kim Chải Xước',
-    summary: 'Mở khóa lớp ánh kim chải xước mượt 60FPS và viền vát nổi khối.',
+    title: 'Bậc 2 • Tinh Anh',
+    summary: 'Mở khóa gradient đa tầng chiều sâu và ánh lướt chéo (Shimmer) mượt mà.',
   },
   3: {
-    title: 'Bậc 3 · Quỹ Đạo Chuyển Động',
-    summary: 'Thêm vòng quỹ đạo đồng tâm xoay mượt cùng điểm nhấn tinh tú đối xứng.',
+    title: 'Bậc 3 • Hiếm',
+    summary: 'Bổ sung hạt sáng phụ tầng 2 và viền phát sáng dịu quanh vật phẩm.',
   },
   4: {
-    title: 'Bậc 4 · Hào Quang Vương Miện',
-    summary: 'Bổ sung hào quang sắc nét, 4 điểm lấp lánh góc và ấn ký đỉnh khung.',
+    title: 'Bậc 4 • Sử Thi',
+    summary: 'Mở khóa chuyển động quỹ đạo Parallax, phản hồi gợn sóng khi di chuột/chạm và ấn ký Bậc 4.',
   },
   5: {
-    title: 'Bậc 5 · Tinh Tú Huyền Thoại (S)',
-    summary: 'Mở khóa quỹ đạo elip kép, vi hạt sao nổi và viền vàng tinh tú.',
+    title: 'Bậc 5 • Huyền Thoại',
+    summary: 'Vầng hào quang nhịp thở sống động, vệt sáng kéo dài và tăng mật độ hạt ×1.65.',
   },
   6: {
-    title: 'Bậc 6 · Quang Phổ Thần Thoại (SS)',
-    summary: 'Thêm quỹ đạo vệ tinh xoay ngược chiều và phản quang đa sắc tinh tế.',
+    title: 'Bậc 6 • Thần Thoại',
+    summary: 'Lớp ánh sáng Lăng kính Holographic đa sắc và hiệu ứng bung sáng khi vào trang.',
   },
   7: {
-    title: 'Bậc 7 · Vương Quyền Siêu Việt (SSS)',
-    summary: 'Đỉnh cao vương miện Siêu Việt, vòng tinh tú 6 điểm và ấn chương VII độc bản.',
+    title: 'Bậc 7 • Siêu Việt',
+    summary: 'Viền kim loại xoay 360°, biểu tượng Siêu Việt độc bản và vụ nổ Siêu Tân Tinh khi hoàn thành.',
   },
 };

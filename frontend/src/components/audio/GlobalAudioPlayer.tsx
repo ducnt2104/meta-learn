@@ -2,11 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  Disc3,
   Link2,
   ListMusic,
+  ListPlus,
   Loader2,
   Lock,
   Mic,
+  Music2,
   Pause,
   Play,
   Plus,
@@ -20,6 +24,8 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  X,
+  Youtube,
 } from 'lucide-react';
 import { RARITY_META } from '@/catalog';
 import {
@@ -34,10 +40,13 @@ import { useAudioOptional } from '@/contexts/AudioContext';
 import { useEconomy } from '@/contexts/EconomyContext';
 import { AudioMixerPanel } from './AudioMixerPanel';
 import { CustomAudioUriModal } from './CustomAudioUriModal';
+import { CURATED_YOUTUBE_PRESETS, parseYouTubeUrl } from './YouTubePlayerBridge';
 
 export interface GlobalAudioPlayerProps {
   /** Compact layout suitable for Settings tabs or embedded drawers. */
   compact?: boolean;
+  /** When `floating`, renders the non-blocking global Focus Music Pill + glassmorphism dock mounted outside `<Routes>`. */
+  mode?: 'embedded' | 'floating';
   onNavigateToShopBgm?: () => void;
   className?: string;
 }
@@ -81,6 +90,484 @@ function getTrackRarityStyle(rarity: BgmRarity): {
  * - Personal Custom Audio Playlists
  */
 export const GlobalAudioPlayer: React.FC<GlobalAudioPlayerProps> = ({
+  compact = false,
+  mode = 'embedded',
+  onNavigateToShopBgm,
+  className = '',
+}) => {
+  if (mode === 'floating') {
+    return <FloatingFocusMusicDock className={className} />;
+  }
+  return (
+    <EmbeddedGlobalAudioCenter
+      compact={compact}
+      onNavigateToShopBgm={onNavigateToShopBgm}
+      className={className}
+    />
+  );
+};
+
+/**
+ * Persistent global Focus Music dock mounted outside `<Routes>` in `App.tsx`.
+ * Keeps YouTube & BGM playing seamlessly across route changes, Pomodoro Lockdown, and Direct Study Clock.
+ * Renders a compact non-blocking glassmorphism mini pill clearing mobile bottom nav via
+ * `bottom-[calc(4.75rem+env(safe-area-inset-bottom))]` and expands into a rich vinyl + equalizer player.
+ */
+const FloatingFocusMusicDock: React.FC<{ className?: string }> = ({ className = '' }) => {
+  const audio = useAudioOptional();
+  const [expanded, setExpanded] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [ytInput, setYtInput] = useState('');
+  const [ytErr, setYtErr] = useState<string | null>(null);
+  const [showQueue, setShowQueue] = useState(false);
+
+  // Re-surface pill whenever playback starts
+  useEffect(() => {
+    if (audio?.isPlaying) setDismissed(false);
+  }, [audio?.isPlaying]);
+
+  if (!audio) return null;
+
+  const hasActiveMedia =
+    audio.isPlaying ||
+    audio.isLoadingStream ||
+    audio.sourceMode === 'youtube' ||
+    audio.youtubeQueue.length > 0;
+
+  // Stay unobtrusive until user plays music or opens from trigger
+  if (!hasActiveMedia || dismissed) return null;
+
+  const activeBgmMeta = resolveFocusBgmMeta(audio.activeBgmPackId);
+  const nowTitle =
+    audio.sourceMode === 'youtube'
+      ? audio.youtubeState.title || 'Nhạc Tập Trung YouTube'
+      : audio.sourceMode === 'custom_uri' && audio.activeTrack
+      ? audio.activeTrack.title
+      : activeBgmMeta?.name ?? 'Nhạc nền tập trung';
+  const coverUrl = audio.sourceMode === 'youtube' ? audio.youtubeState.thumbnailUrl : null;
+  const accent = audio.sourceMode === 'youtube' ? '#F43F5E' : activeBgmMeta?.accentColor ?? '#6366F1';
+  const duration = Math.max(0, audio.durationSec);
+  const current = Math.min(audio.currentTimeSec, duration || audio.currentTimeSec);
+
+  const handleYtPlay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setYtErr(null);
+    const parsed = parseYouTubeUrl(ytInput);
+    if (!parsed.valid) {
+      setYtErr(parsed.error || 'Link YouTube chưa hợp lệ.');
+      return;
+    }
+    const res = await audio.playYouTubeUrl(ytInput);
+    if (!res.ok) setYtErr(res.error || 'Không thể phát link YouTube này.');
+    else setYtInput('');
+  };
+
+  const handleYtQueue = () => {
+    setYtErr(null);
+    const parsed = parseYouTubeUrl(ytInput);
+    if (!parsed.valid) {
+      setYtErr(parsed.error || 'Link YouTube chưa hợp lệ.');
+      return;
+    }
+    const res = audio.enqueueYouTubeUrl(ytInput);
+    if (!res.ok) setYtErr(res.error || 'Không thể thêm vào hàng đợi.');
+    else setYtInput('');
+  };
+
+  const cycleRepeat = () => {
+    audio.setRepeatMode(
+      audio.repeatMode === 'all' ? 'one' : audio.repeatMode === 'one' ? 'none' : 'all',
+    );
+  };
+
+  return (
+    <div
+      data-testid="global-focus-music-dock"
+      data-no-print="true"
+      className={`no-print fixed left-3 z-[65] bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-5 md:left-5 ${className}`}
+    >
+      {!expanded ? (
+        <div className="flex max-w-[min(22rem,calc(100vw-1.5rem))] items-center gap-2 rounded-full border border-line-strong/80 bg-surface/90 px-2.5 py-1.5 shadow-xl backdrop-blur-md">
+          {/* Rotating Vinyl / Cover Disc */}
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-line bg-surface-muted shadow-inner"
+            aria-label="Mở Trình Phát Nhạc Tập Trung"
+          >
+            {coverUrl ? (
+              <img
+                src={coverUrl}
+                alt=""
+                className={`h-full w-full object-cover ${audio.isPlaying ? 'animate-spin' : ''}`}
+                style={audio.isPlaying ? { animationDuration: '9s' } : undefined}
+              />
+            ) : (
+              <Disc3
+                className={`h-5 w-5 ${audio.isPlaying ? 'animate-spin' : ''}`}
+                style={{ color: accent, animationDuration: '6s' }}
+              />
+            )}
+            <span className="absolute h-2 w-2 rounded-full bg-surface ring-1 ring-line" />
+          </button>
+
+          {/* Track info + animated equalizer */}
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-bold text-ink">{nowTitle}</p>
+              <p className="flex items-center gap-1.5 text-[10px] text-ink-muted">
+                <span className="inline-flex items-end gap-[2px] h-2.5" aria-hidden="true">
+                  {[0.55, 1, 0.72, 0.9].map((h, i) => (
+                    <span
+                      key={i}
+                      className={`w-[2px] rounded-full ${audio.isPlaying ? 'animate-pulse' : ''}`}
+                      style={{
+                        height: audio.isPlaying ? `${Math.round(h * 100)}%` : '30%',
+                        backgroundColor: accent,
+                        animationDelay: `${i * 140}ms`,
+                      }}
+                    />
+                  ))}
+                </span>
+                <span className="truncate font-mono tabular-nums">
+                  {duration > 0
+                    ? `${formatTime(current)} / ${formatTime(duration)}`
+                    : audio.isPlaying
+                    ? 'Đang phát'
+                    : 'Tạm dừng'}
+                </span>
+              </p>
+            </div>
+          </button>
+
+          {/* Quick Play/Pause + Mute + Close */}
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={audio.togglePlay}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-accent-600 text-white shadow hover:bg-accent-700"
+              aria-label={audio.isPlaying ? 'Tạm dừng nhạc' : 'Phát nhạc'}
+            >
+              {audio.isLoadingStream ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : audio.isPlaying ? (
+                <Pause className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => audio.setBgmMuted(!audio.bgmMuted)}
+              className="flex h-8 w-8 items-center justify-center rounded-full text-ink-muted hover:bg-surface-muted hover:text-ink"
+              aria-label={audio.bgmMuted ? 'Bật tiếng nhạc' : 'Tắt tiếng nhanh'}
+            >
+              {audio.bgmMuted ? (
+                <VolumeX className="h-3.5 w-3.5 text-status-danger" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+            {!audio.isPlaying && (
+              <button
+                type="button"
+                onClick={() => setDismissed(true)}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-ink-muted hover:bg-surface-muted hover:text-ink"
+                aria-label="Ẩn trình phát nhỏ"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Expanded Glassmorphism Trình Phát Nhạc Tập Trung Card */
+        <div className="w-[min(23rem,calc(100vw-1.5rem))] overflow-hidden rounded-2xl border border-line-strong/80 bg-surface/95 shadow-2xl backdrop-blur-xl">
+          <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-muted/50 px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <Music2 className="h-4 w-4 shrink-0 text-accent-600" />
+              <span className="truncate text-xs font-bold text-ink">
+                Trình Phát Nhạc Tập Trung
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setShowQueue((v) => !v)}
+                className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  showQueue
+                    ? 'bg-accent-600 text-white'
+                    : 'text-ink-muted hover:bg-surface hover:text-ink'
+                }`}
+              >
+                Hàng đợi ({audio.youtubeQueue.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpanded(false)}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-muted hover:bg-surface hover:text-ink"
+                aria-label="Thu gọn trình phát nhạc"
+              >
+                <ChevronDown className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3 p-3.5 text-xs">
+            {/* Vinyl Disc + Title + Equalizer */}
+            <div className="flex items-center gap-3">
+              <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-accent-500/40 bg-surface-muted shadow-md">
+                {coverUrl ? (
+                  <img
+                    src={coverUrl}
+                    alt=""
+                    className={`h-full w-full object-cover ${audio.isPlaying ? 'animate-spin' : ''}`}
+                    style={audio.isPlaying ? { animationDuration: '10s' } : undefined}
+                  />
+                ) : (
+                  <Disc3
+                    className={`h-8 w-8 ${audio.isPlaying ? 'animate-spin' : ''}`}
+                    style={{ color: accent, animationDuration: '6s' }}
+                  />
+                )}
+                <span className="absolute h-3 w-3 rounded-full bg-surface ring-2 ring-line" />
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-bold text-ink">{nowTitle}</p>
+                <p className="truncate text-[11px] text-ink-muted">
+                  {audio.sourceMode === 'youtube'
+                    ? 'YouTube Học Tập · Chạy nền xuyên trang'
+                    : activeBgmMeta?.moodLabel || 'Nhạc nền Tập trung'}
+                </p>
+                <div className="mt-1.5 flex h-3 items-end gap-0.5" aria-hidden="true">
+                  {[0.45, 0.9, 0.6, 1, 0.5, 0.85, 0.7, 0.95, 0.55, 0.8].map((h, i) => (
+                    <span
+                      key={i}
+                      className={`w-1 rounded-full transition-all ${audio.isPlaying ? 'animate-pulse' : ''}`}
+                      style={{
+                        height: audio.isPlaying ? `${Math.round(h * 100)}%` : '22%',
+                        backgroundColor: accent,
+                        animationDelay: `${i * 95}ms`,
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Seek Scrubber */}
+            {duration > 0 && (
+              <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums text-ink-muted">
+                <span>{formatTime(current)}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={duration}
+                  step={1}
+                  value={current}
+                  onChange={(e) => audio.seekTo(Number(e.target.value))}
+                  aria-label="Thanh tua thời gian"
+                  className="w-full accent-accent-600"
+                />
+                <span>{formatTime(duration)}</span>
+              </div>
+            )}
+
+            {/* Transport Controls + Volume */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={audio.prevTrack}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl text-ink-secondary hover:bg-surface-muted"
+                  aria-label="Bài trước"
+                >
+                  <SkipBack className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={audio.togglePlay}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-accent-600 text-white shadow-md hover:bg-accent-700"
+                  aria-label={audio.isPlaying ? 'Tạm dừng' : 'Phát'}
+                >
+                  {audio.isLoadingStream ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : audio.isPlaying ? (
+                    <Pause className="h-4 w-4" />
+                  ) : (
+                    <Play className="h-4 w-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={audio.nextTrack}
+                  className="flex h-9 w-9 items-center justify-center rounded-xl text-ink-secondary hover:bg-surface-muted"
+                  aria-label="Bài sau"
+                >
+                  <SkipForward className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={cycleRepeat}
+                  className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+                    audio.repeatMode !== 'none'
+                      ? 'bg-accent-600/15 text-accent-600'
+                      : 'text-ink-muted hover:bg-surface-muted'
+                  }`}
+                  title={
+                    audio.repeatMode === 'one'
+                      ? 'Lặp 1 bài'
+                      : audio.repeatMode === 'all'
+                      ? 'Lặp danh sách'
+                      : 'Không lặp'
+                  }
+                  aria-label="Đổi chế độ lặp"
+                >
+                  {audio.repeatMode === 'one' ? (
+                    <Repeat1 className="h-4 w-4" />
+                  ) : (
+                    <Repeat className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => audio.setBgmMuted(!audio.bgmMuted)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-muted hover:text-ink"
+                  aria-label={audio.bgmMuted ? 'Bật tiếng' : 'Tắt tiếng nhanh'}
+                >
+                  {audio.bgmMuted ? (
+                    <VolumeX className="h-4 w-4 text-status-danger" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={audio.bgmMuted ? 0 : audio.bgmVolume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (audio.bgmMuted && v > 0) audio.setBgmMuted(false);
+                    audio.setBgmVolume(v);
+                  }}
+                  aria-label="Âm lượng nhạc nền"
+                  className="w-20 accent-accent-600"
+                />
+              </div>
+            </div>
+
+            {/* 1-Tap Vietnamese Focus Presets */}
+            <div className="flex flex-wrap gap-1.5">
+              {CURATED_YOUTUBE_PRESETS.slice(0, 4).map((preset) => {
+                const isCur =
+                  audio.sourceMode === 'youtube' && audio.youtubeState.videoId === preset.videoId;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      isCur && audio.isPlaying
+                        ? audio.pauseAudio()
+                        : void audio.playYouTubeUrl(preset.url, preset.title)
+                    }
+                    className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      isCur
+                        ? 'border-rose-500 bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                        : 'border-line bg-surface-muted/50 text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    {preset.title}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Paste YouTube URL or Playlist to play / enqueue */}
+            <form onSubmit={handleYtPlay} className="flex items-center gap-1.5">
+              <Youtube className="h-4 w-4 shrink-0 text-rose-500" />
+              <input
+                type="text"
+                value={ytInput}
+                onChange={(e) => {
+                  setYtInput(e.target.value);
+                  setYtErr(null);
+                }}
+                placeholder="Dán link video / playlist YouTube..."
+                className="input min-w-0 flex-1 py-1.5 text-[11px]"
+              />
+              <button
+                type="submit"
+                className="btn-accent h-8 shrink-0 px-2.5 text-[11px] font-semibold"
+              >
+                Phát
+              </button>
+              <button
+                type="button"
+                onClick={handleYtQueue}
+                className="btn-secondary flex h-8 w-8 shrink-0 items-center justify-center p-0"
+                title="Thêm vào hàng đợi"
+                aria-label="Thêm vào hàng đợi"
+              >
+                <ListPlus className="h-3.5 w-3.5" />
+              </button>
+            </form>
+            {ytErr && <p className="text-[11px] text-status-danger">{ytErr}</p>}
+
+            {/* Queue Drawer */}
+            {showQueue && (
+              <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-line bg-surface-muted/40 p-2">
+                {audio.youtubeQueue.length === 0 ? (
+                  <p className="py-2 text-center text-[11px] text-ink-muted">
+                    Hàng đợi đang trống — dán link YouTube để thêm bài.
+                  </p>
+                ) : (
+                  audio.youtubeQueue.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-[11px] ${
+                        audio.youtubeQueueIndex === idx
+                          ? 'bg-accent-600/15 font-semibold text-accent-600 dark:text-accent-300'
+                          : 'text-ink-secondary hover:bg-surface'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void audio.playYouTubeQueueIndex(idx)}
+                        className="min-w-0 flex-1 truncate text-left"
+                      >
+                        {idx + 1}. {item.title}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => audio.removeYouTubeQueueItem(item.id)}
+                        className="text-ink-muted hover:text-status-danger"
+                        aria-label={`Xóa ${item.title}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const EmbeddedGlobalAudioCenter: React.FC<Omit<GlobalAudioPlayerProps, 'mode'>> = ({
   compact = false,
   onNavigateToShopBgm,
   className = '',

@@ -1200,9 +1200,9 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
           </form>
         )}
 
-        <div className="grid gap-5 lg:grid-cols-[250px_1fr]">
+        <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[250px_minmax(0,1fr)]">
           {/* Class Selector Sidebar */}
-          <aside className="space-y-2">
+          <aside className="min-w-0 max-w-full space-y-2">
             {classes.length === 0 ? (
               <EmptyState icon={Users} title="Chưa có lớp học" description="Tham gia bằng mã lớp hoặc tạo lớp mới." />
             ) : (
@@ -1240,10 +1240,10 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
           {!activeClass ? (
             <EmptyState icon={GraduationCap} title="Chọn một lớp học để bắt đầu" />
           ) : (
-            <div className="space-y-5">
+            <div className="min-w-0 max-w-full space-y-5">
               {/* Custom Class Banner Header */}
               <div
-                className={`relative overflow-hidden rounded-2xl border border-line bg-gradient-to-r p-5 text-white shadow-sm ${activeCoverPreset.gradient}`}
+                className={`relative min-w-0 max-w-full overflow-hidden rounded-2xl border border-line bg-gradient-to-r p-5 text-white shadow-sm ${activeCoverPreset.gradient}`}
                 style={
                   activeClass.cover_image
                     ? {
@@ -1315,11 +1315,11 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
               </div>
 
               {/* Responsive Scrollable Tabs Bar with right fade indicator on mobile */}
-              <div className="relative">
+              <div className="relative min-w-0 max-w-full">
                 <div
                   role="tablist"
                   aria-label="Mục trong lớp học"
-                  className="no-scrollbar flex flex-nowrap gap-1 overflow-x-auto rounded-xl bg-surface-muted p-1 text-xs font-medium md:flex-wrap"
+                  className="no-scrollbar flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-xl bg-surface-muted p-1 text-xs font-medium md:flex-wrap"
                 >
                   {visibleTabs.map(([k, lbl]) => (
                     <button
@@ -1349,7 +1349,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
 
               {/* TAB 1: FEED & ANNOUNCEMENTS */}
               {tab === 'feed' && (
-                <div className="space-y-4">
+                <div className="min-w-0 max-w-full space-y-4">
                   {isManager && (
                     <form onSubmit={handleCreatePost} className="card space-y-3 p-4">
                       <div className="flex flex-wrap gap-2">
@@ -1409,7 +1409,7 @@ export function ClassroomPage({ embedded = false }: { embedded?: boolean }) {
                       return (
                         <div
                           key={p.id}
-                          className={`card space-y-3 p-4 ${p.is_pinned ? 'border-amber-300 dark:border-amber-800' : ''}`}
+                          className={`card min-w-0 max-w-full space-y-3 overflow-hidden p-4 ${p.is_pinned ? 'border-amber-300 dark:border-amber-800' : ''}`}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>

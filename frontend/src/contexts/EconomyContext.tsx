@@ -26,15 +26,18 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { useGraphics } from '@/contexts/GraphicsContext';
 import {
+  CURATED_LEARNING_THEME_IDS,
   FREE_THEME_IDS,
-  isPhase2ThemeId,
+  THEME_SELECTED_EVENT,
+  isAnyCustomShopThemeId,
   resolveCanonicalThemeId,
   useTheme,
   type CanonicalThemeId,
+  type LearningThemeId,
   type ThemeId,
 } from '@/contexts/ThemeContext';
 import { useToast } from '@/contexts/ToastContext';
-import { EffectsStage } from '@/effects/EffectsStage';
+import { VisualFXProvider } from '@/effects/VisualFXProvider';
 import { detectDeviceTier, dispatchCoinFly, dispatchTaskEffect } from '@/effects/canvasEngine';
 import {
   ensureAudioUnlocked,
@@ -1242,11 +1245,26 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
   const isThemeOwned = useCallback(
     (themeId: CanonicalThemeId | ThemeId | string): boolean => {
       if (!themeId) return false;
-      const bare = themeId.startsWith('theme:') ? themeId.slice(6) : themeId;
-      if (isPhase2ThemeId(themeId)) {
-        return ownedSet.has(`theme:${bare}`) || ownedSet.has(bare) || ownedSet.has(bare.toLowerCase());
+      const trimmed = String(themeId).trim();
+      const bare = trimmed.startsWith('theme:') ? trimmed.slice(6) : trimmed;
+      const lowerBare = bare.toLowerCase();
+      if (
+        CURATED_LEARNING_THEME_IDS.has(lowerBare as LearningThemeId) ||
+        FREE_THEME_IDS.has(lowerBare as CanonicalThemeId)
+      ) {
+        return true;
       }
-      const canonical = resolveCanonicalThemeId(themeId as ThemeId);
+      if (isAnyCustomShopThemeId(trimmed)) {
+        return (
+          ownedSet.has(trimmed) ||
+          ownedSet.has(trimmed.toLowerCase()) ||
+          ownedSet.has(`theme:${bare}`) ||
+          ownedSet.has(`theme:${lowerBare}`) ||
+          ownedSet.has(bare) ||
+          ownedSet.has(lowerBare)
+        );
+      }
+      const canonical = resolveCanonicalThemeId(trimmed as ThemeId);
       if (FREE_THEME_IDS.has(canonical)) return true;
       return ownedSet.has(`theme:${canonical}`) || ownedSet.has(canonical);
     },
@@ -2044,9 +2062,14 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
   const equipItem = useCallback(
     (category: ShopCategoryId | 'themes', itemId: string): boolean => {
       if (category === 'themes') {
-        const bare = itemId.startsWith('theme:') ? itemId.slice(6) : itemId;
-        const p2 = isPhase2ThemeId(itemId);
-        const targetId = p2 ? `theme:${bare}` : (bare as CanonicalThemeId);
+        const trimmed = String(itemId || '').trim();
+        const bare = trimmed.startsWith('theme:') ? trimmed.slice(6) : trimmed;
+        const customShop = isAnyCustomShopThemeId(trimmed);
+        const targetId = customShop
+          ? trimmed.startsWith('theme:') || trimmed.startsWith('lim_')
+            ? trimmed
+            : `theme:${bare}`
+          : (bare as CanonicalThemeId);
         if (!isThemeOwned(targetId)) {
           playSound('error');
           toast.warning('Bạn chưa mở khóa chủ đề này.');
@@ -2684,6 +2707,30 @@ export function EconomyProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
+  // Keep Topbar curated/quick theme switcher synchronized with wallet.equipped.theme cleanly!
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onThemeSelected = (ev: Event) => {
+      const nextThemeId = (ev as CustomEvent<{ themeId?: string }>).detail?.themeId;
+      if (!nextThemeId) return;
+      const curTheme = walletRef.current.equipped.theme;
+      const normNext = nextThemeId.startsWith('theme:') ? nextThemeId.slice(6) : nextThemeId;
+      const normCur = (curTheme || '').startsWith('theme:') ? (curTheme || '').slice(6) : (curTheme || '');
+      if (normNext === normCur) return;
+      const nextWallet: UserWalletWithInventory = {
+        ...(walletRef.current as UserWalletWithInventory),
+        equipped: {
+          ...walletRef.current.equipped,
+          theme: nextThemeId,
+        },
+        updated_at_ms: Date.now(),
+      };
+      commitWalletOptimistically(nextWallet);
+    };
+    window.addEventListener(THEME_SELECTED_EVENT, onThemeSelected);
+    return () => window.removeEventListener(THEME_SELECTED_EVENT, onThemeSelected);
+  }, [commitWalletOptimistically]);
+
   return <EconomyContext.Provider value={value}>{children}</EconomyContext.Provider>;
 }
 
@@ -2719,9 +2766,9 @@ function GlobalEffectsOverlayInner({ isExamRoute }: { isExamRoute: boolean }): R
     [effectToggles, soundMuted, isExamRoute]
   );
 
-  // Strictly ONE unified EffectsStage (single rAF loop: z-0 bg <=0.30 opacity + z-[45] cursor/click)
+  // Strictly ONE unified VisualFXProvider (single rAF loop: z-0 live bg + z-[9999] cursor/click)
   return (
-    <EffectsStage
+    <VisualFXProvider
       backgroundId={wallet.equipped.background ?? null}
       animatedThemeId={wallet.equipped.animated_theme ?? null}
       cursorTrailId={wallet.equipped.cursor_trail ?? null}
@@ -2730,10 +2777,10 @@ function GlobalEffectsOverlayInner({ isExamRoute }: { isExamRoute: boolean }): R
       taskEffectId={wallet.equipped.task_effect ?? null}
       soundPackId={wallet.equipped.sound_pack ?? null}
       cosmeticTiers={wallet.cosmetic_tiers}
-      graphicsTier={effectiveReducedMotion ? 1 : graphicsTier}
+      graphicsTier={effectiveReducedMotion ? 2 : graphicsTier}
       toggles={stageToggles}
       intensity={effectIntensity}
-      lowSpecMode={settings.lowSpecMode || effectiveReducedMotion}
+      lowSpecMode={settings.lowSpecMode}
       paused={isExamRoute}
       previewOverride={previewOverride}
     />
